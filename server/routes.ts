@@ -40,7 +40,7 @@ import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId } from "./security";
-import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings } from "@shared/schema";
+import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators } from "@shared/schema";
 import { z } from "zod";
 import { db, readQuery } from "./db";
 import { sql, and, eq, inArray, desc, ilike, or } from "drizzle-orm";
@@ -7385,6 +7385,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "Name, storage backend, and bucket name are required" });
       }
 
+      // Enforce the storageBackend enum HERE, not just on PATCH. The column is a
+      // TS-only `text` enum (no Postgres CHECK), and every backend dispatch is a
+      // `switch(backend){ case "gcs"/"s3"/"minio": … default: <local disk> }`
+      // (logStorageService, storageTieringEngine). So a create with a typo'd or
+      // mis-cased backend ("aws", "S3", "google") was stored and then silently
+      // routed cold-tiered logs to the node's LOCAL disk instead of the object
+      // store the operator asked for — lost on node replacement, unreadable
+      // cross-node. PATCH already rejects an out-of-enum backend; create must too.
+      if (!new Set(["local", "gcs", "s3", "azure_blob", "minio"]).has(storageBackend)) {
+        return res.status(400).json({ message: "storageBackend must be one of local|gcs|s3|azure_blob|minio" });
+      }
+
       // SSRF: customEndpoint becomes the object-store fetch host in the tiering
       // job; reject a private/loopback/metadata endpoint at config time.
       if (customEndpoint && !(await isPublicFetchUrlSafe(customEndpoint))) {
@@ -8010,6 +8022,19 @@ Be specific, actionable, and concise. Use security terminology.`;
         oriInstanceType, oriGpuCount, oriRegion, oriProjectId, oriInstanceId, oriInstanceStatus,
         oriEstimatedCost, healthCheckUrl, artifactStoragePath
       } = req.body;
+      // Validate the enum fields the create path enforces via insertAiModelSchema
+      // but this whitelist-copy PATCH did not. modelType and deploymentType are
+      // TS-only `text` enums (no Postgres CHECK); getBaseUrl/getDefaultModel
+      // (aiModelProvider) treat an off-enum modelType via a `default:` branch that
+      // silently routes to https://api.openai.com/v1 + gpt-4o, and clampTemperature
+      // keys its ceiling on modelType==="anthropic" — so a typo'd PATCH silently
+      // re-provisions provider routing. Reject out-of-enum values, matching create.
+      if (modelType !== undefined && !new Set(["custom_api", "openai", "anthropic", "google", "local", "ollama", "huggingface", "vllm", "llamafile", "gguf", "transformers", "onnx", "tensorrt"]).has(modelType)) {
+        return res.status(400).json({ message: "modelType is not a recognized value" });
+      }
+      if (deploymentType !== undefined && !new Set(["cloud_api", "local_server", "docker", "native", "serverless", "ori_gpu"]).has(deploymentType)) {
+        return res.status(400).json({ message: "deploymentType must be one of cloud_api|local_server|docker|native|serverless|ori_gpu" });
+      }
       const updateData: Record<string, any> = {};
       const safe = { name, displayName, modelType, endpoint, apiKey, headers, maxTokens,
         temperature, isEnabled, priority, capabilities, costPerToken, description, modelPath,
@@ -15982,6 +16007,26 @@ Be specific, actionable, and concise. Use security terminology.`;
         ruleType: b.ruleType ?? "correlation",
         ruleLogic: b.ruleLogic ?? { operator: "AND", conditions: b.conditions ?? [] },
       };
+      // An operator the engine cannot evaluate makes the rule permanently inert
+      // (evaluateCondition's default case returns false), but the row still stores
+      // and lists as enabled — so the analyst believes they are covered. Refuse it
+      // here instead, and say which operators exist.
+      const _badOps = unknownRuleOperators((ruleBody.ruleLogic as any)?.conditions ?? b.conditions);
+      if (_badOps.length) {
+        return res.status(400).json({
+          message: `Unknown condition operator(s): ${_badOps.join(", ")}. A rule using an operator the engine cannot evaluate would never match.`,
+          validOperators: RULE_CONDITION_OPERATORS,
+        });
+      }
+      // `match` is not a field this API accepts; conditions go in `conditions[]`.
+      // Zod strips unknown keys, so a caller sending `match` previously got a 201
+      // for a rule with NO conditions at all — silently discarded intent.
+      if (b?.match !== undefined && !Array.isArray(b?.conditions)) {
+        return res.status(400).json({
+          message: "Unsupported field 'match'. Supply rule conditions as conditions: [{ field, operator, value }].",
+          validOperators: RULE_CONDITION_OPERATORS,
+        });
+      }
       const _ruleDataParsed = insertDetectionRuleSchema.safeParse({ ...ruleBody, tenantId, createdBy: userId });
       if (!_ruleDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _ruleDataParsed.error.errors });
       const ruleData = _ruleDataParsed.data;
@@ -16015,6 +16060,15 @@ Be specific, actionable, and concise. Use security terminology.`;
       // category:"reconnaissance" that no dashboard bucket or rule-list filter
       // matches, and offenses/alerts the rule creates inherit the off-enum severity.
       // .partial() because a PATCH may set any subset of fields.
+      // Same operator screen as the create path — otherwise a rule created valid
+      // can be PATCHed into a permanently inert one with no error.
+      const _patchBadOps = unknownRuleOperators((rawUpdate as any)?.ruleLogic?.conditions ?? (rawUpdate as any)?.conditions);
+      if (_patchBadOps.length) {
+        return res.status(400).json({
+          message: `Unknown condition operator(s): ${_patchBadOps.join(", ")}. A rule using an operator the engine cannot evaluate would never match.`,
+          validOperators: RULE_CONDITION_OPERATORS,
+        });
+      }
       const parsed = insertDetectionRuleSchema.partial().safeParse(rawUpdate);
       if (!parsed.success) return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
       const updated = await storage.updateDetectionRule(req.params.id, parsed.data);
@@ -18662,8 +18716,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         .from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
       if (!existing) return res.status(404).json({ message: "Risk rule not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
-      const { tenantId: _, ...updateData } = req.body;
-      const rule = await storage.updateUebaRiskRule(req.params.id, updateData);
+      // Validate the update the same way create does. Create runs
+      // insertUebaRiskRuleSchema; this PATCH passed req.body straight to .set()
+      // with zero validation, so a non-numeric riskScoreImpact (a `real NOT NULL`
+      // column) or an off-enum anomalySeverity could reach the DB. The uebaEngine
+      // consumer clamps/normalizes at read time, so impact is low — but validating
+      // here keeps create and update symmetric and turns a would-be 500 into a 400.
+      const { tenantId: _, createdBy: _cb, ...rawUpdate } = req.body;
+      const _updateParsed = insertUebaRiskRuleSchema.partial().safeParse(rawUpdate);
+      if (!_updateParsed.success) return res.status(400).json({ message: "Validation failed", details: _updateParsed.error.errors });
+      const rule = await storage.updateUebaRiskRule(req.params.id, _updateParsed.data);
       res.json(rule);
     } catch (error: any) {
       routeLog.error(`Error updating UEBA risk rule: ${error?.message ?? String(error)}`, { stack: error?.stack });

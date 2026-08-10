@@ -2812,6 +2812,52 @@ export const insertCustomThemeSchema = createInsertSchema(customThemes).omit({
   updatedAt: true,
 });
 
+/**
+ * Every condition operator the detection engine actually implements.
+ *
+ * This is the exact set handled by evaluateCondition() in server/realtimePipeline.ts,
+ * whose `default:` case returns false — deliberately, so an operator the engine does
+ * not know can never match. That is the right runtime behaviour and the wrong API
+ * behaviour: a rule carrying a typo'd operator was accepted with `201 Created` and
+ * listed as enabled, while being structurally incapable of ever matching. The
+ * analyst gets a rule they believe is protecting them and no signal that it is inert.
+ *
+ * Kept in sync with the engine by security-regression invariant 779, which
+ * re-derives the operator set from the switch itself and compares BOTH directions —
+ * so wiring a new operator into the engine without exposing it here (or listing one
+ * here the engine cannot evaluate) fails the build by name.
+ */
+export const RULE_CONDITION_OPERATORS = [
+  "contains", "not_contains",
+  "equals", "not_equals",
+  "starts_with", "ends_with",
+  "regex", "not_regex",
+  "gt", "lt", "gte", "lte",
+  "in", "not_in",
+  "contains_any", "not_contains_any",
+  "in_referenceset", "not_in_referenceset",
+  "exists", "not_exists",
+] as const;
+
+export type RuleConditionOperator = (typeof RULE_CONDITION_OPERATORS)[number];
+
+/**
+ * Returns the operators present in `conditions` that the engine cannot evaluate.
+ * Tolerant of shape: a condition with no operator is left to the engine's own
+ * `contains` default, matching compileRule (`c.operator || "contains"`).
+ */
+export function unknownRuleOperators(conditions: unknown): string[] {
+  if (!Array.isArray(conditions)) return [];
+  const valid = new Set<string>(RULE_CONDITION_OPERATORS as readonly string[]);
+  const bad = new Set<string>();
+  for (const c of conditions) {
+    const op = (c as any)?.operator;
+    if (op == null || op === "") continue; // engine defaults to "contains"
+    if (typeof op !== "string" || !valid.has(op)) bad.add(String(op));
+  }
+  return [...bad];
+}
+
 export const insertDetectionRuleSchema = createInsertSchema(detectionRules).omit({
   id: true,
   createdAt: true,

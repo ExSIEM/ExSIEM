@@ -23,6 +23,46 @@ import type { BatchLogEntry } from "../server/batchLogWriter";
 // are detected — two numbers about one corpus, not two that can drift apart.
 import { SCENARIOS, type Scenario } from "./detection-efficacy.scenarios";
 
+/**
+ * How many built-in rules in this database hold logic older than the source.
+ *
+ * Uses the same comparison seedOutOfBoxRules() uses to decide what to refresh —
+ * conditions differing from the resolved library, on a row untouched since
+ * creation — so the answer means exactly "a seed would change this row". Rows a
+ * customer has tuned are excluded: those are meant to differ.
+ */
+async function staleBuiltinCount(): Promise<number> {
+  const { resolveRuleLibrary, OUT_OF_BOX_RULES } = await import("../server/outOfBoxRules");
+  const { isSafeRegexShape } = await import("../server/customParserEngine");
+  const { db } = await import("../server/db");
+  const { sql } = await import("drizzle-orm");
+  // isSafeRegexShape is load-bearing, not decoration. resolveRuleLibrary uses it to
+  // decide whether two same-named rules merge into one regex or stay split under
+  // generated names, so resolving with the default `() => true` produces a
+  // DIFFERENT library — and comparing against it reported all 70,317 rows stale
+  // when exactly one was. The seeder resolves with this predicate; so must this.
+  const builtin = new Map(
+    resolveRuleLibrary(OUT_OF_BOX_RULES as any, isSafeRegexShape).map((r: any) => [r.name, r.conditions]));
+  const res: any = await db.execute(sql`
+    SELECT name, conditions FROM correlation_rules
+     WHERE EXTRACT(EPOCH FROM (COALESCE(updated_at, created_at) - created_at)) <= 2`);
+  // Canonical key order before comparing: `conditions` is jsonb and Postgres
+  // returns it with its own key ordering, so a raw JSON.stringify diff calls every
+  // built-in rule stale. That is the same trap seedOutOfBoxRules fell into.
+  const canon = (v: any): any =>
+    Array.isArray(v) ? v.map(canon)
+    : (v && typeof v === "object")
+      ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])]))
+      : v;
+  let stale = 0;
+  for (const row of ((res?.rows ?? res ?? []) as any[])) {
+    const want = builtin.get(row.name);
+    if (want === undefined) continue;                                  // user-authored
+    if (JSON.stringify(canon(want ?? null)) !== JSON.stringify(canon(row.conditions ?? null))) stale++;
+  }
+  return stale;
+}
+
 (async () => {
   const ok = await ensureRulesLoaded(60_000);
   if (!ok) { console.error("rules failed to load"); process.exit(1); }
@@ -65,9 +105,31 @@ import { SCENARIOS, type Scenario } from "./detection-efficacy.scenarios";
 
   // Gate: this is a protection floor. Ratchet it up as coverage improves; never
   // let it fall. A SIEM that misses most of these is not protecting anyone.
-  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "184");
+  const FLOOR = Number(process.env.EFFICACY_FLOOR ?? "196");
   if (detected.length < FLOOR) {
     console.error(`\n❌ Detection efficacy ${detected.length}/${SCENARIOS.length} is below the required floor of ${FLOOR}`);
+    // …but say WHICH failure this is. The rules come from the DATABASE, while the
+    // fixes to them land in server/outOfBoxRules.ts, and the two are reconciled
+    // only when seedOutOfBoxRules() runs. A database that predates a rule fix
+    // therefore fails this gate in a way that is indistinguishable, from the
+    // output alone, from the rules being genuinely broken — the misses look like
+    // real detection gaps, and the rules they name are present and enabled, just
+    // holding older logic. That reading cost a full investigation before the
+    // database turned out to be one seed behind; without this check the next
+    // person pays the same cost.
+    try {
+      const stale = await staleBuiltinCount();
+      if (stale > 0) {
+        console.error(
+          `\n⚠  ${stale} built-in rule(s) in this database have OLDER logic than server/outOfBoxRules.ts.\n` +
+          `   These misses may be staleness, not broken detections. Seed first, then re-run:\n` +
+          `     npx tsx -e 'import("./server/outOfBoxRules").then(m => m.seedOutOfBoxRules())'`);
+      } else {
+        console.error(`\n(built-in rules are current with server/outOfBoxRules.ts — these are real detection gaps)`);
+      }
+    } catch (e: any) {
+      console.error(`\n(could not check rule freshness: ${e?.message ?? String(e)})`);
+    }
     process.exit(1);
   }
   console.log(`\n✅ Detection efficacy ${detected.length}/${SCENARIOS.length} (floor ${FLOOR})`);

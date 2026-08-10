@@ -3,6 +3,232 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.904.0] - 2026-08-10
+
+A parser that renders a field into `message` and sets no typed column is invisible to every threshold, groupBy and uniqueField rule keyed on it. The record reads fine in the UI and detects on nothing. `npm run parsers:ledger` grades those THIN and reports which fields were present in the raw line and dropped; this release works that list, checking each candidate against the vendor's own documented schema rather than against the parser.
+
+**46 parsers moved THIN → RICH** (1993 → 2039 RICH, 557 → 511 THIN, measured on the same corpus before and after). Every one is pinned by `tests/parser-field-keying.test.ts` (42 assertions) against the real corpus line.
+
+These were not one bug repeated. Four distinct shapes:
+
+### Fixed
+
+- **The parser read a field name the vendor never emits.** Shodan Monitor calls the exposed address `ip_str`, Censys `censys_ip`, GreyNoise `ip`, Signal Sciences `remoteIP`, Fastly `client_ip`, Doppler `ip`, Dragos `src_ip` (the parser read `ip`), and Varonis camelCases everything (`userName` / `deviceName` / `alertName`). All of them reached for a generic `src_ip`. A WAF feed with no attacker IP is the one thing a WAF feed must not be; the Varonis case was worse still — an insider-threat alert ("Abnormal admin behavior", 4,102 files read) arrived with an **empty message**, no user and no device.
+
+- **The value was read, used, and then discarded.** OpsGenie's `action` ("Create" / "Acknowledge" / "Close" — the entire alert lifecycle, and the only way to measure time-to-acknowledge), Checkov's `result`, Avast/AVG's `action`, Prisma Access's `action`, GitHub Advanced Security's `alertType`, Azure ACR's `action`, and Menlo's `action` are each computed into a local, used to pick `level` or built into the message, and set as no field. Several parsers *gate* on the field they then drop. Area1 and Vade Secure go further: both compute `sender` into a local that is never referenced at all — the giveaway that the field plumbing was never finished.
+
+- **The parser read the wrong nesting level.** AWS Macie arrives inside an EventBridge envelope; reading the top level made `message` the **empty string on every finding** and pinned severity at info regardless of score. Censys ASM hides the port under `data` and the address under `entity`. Google Chronicle's `principal.ip` is a *repeated* UDM field (`["10.4.0.21"]`), so `safeIp()` received an array and returned undefined — the same repeated-field trap the function's own comment already documents for `detection`, one level deeper — and it read `detectionTimestamp`, which is not a UDM field name, so every record silently fell back to ingest time.
+
+- **Threat-intel indicators were printed and keyed nowhere.** MISP, Anomali ThreatStream and IBM X-Force each render the indicator into the message and set no column, so an imported feed could not be joined against a single observed connection. MISP's own attribute types now decide direction (`ip-src` vs `ip-dst`), and the `ip-src|port` composite is split rather than handed whole to `safeIp()`, which would reject it and lose the address too.
+
+- **Cortex XDR alerts with `host_ip` but no `local_ip` carried no IP and no hostname.** `host_ip` and `endpoint_name` — Cortex's other canonical IP/host fields, and the common shape for XDR Agent detections — were not read at all. `host_ip` is repeated in parts of the Cortex API, so it is unwrapped before `safeIp()`.
+
+- **NXLog-shipped PowerShell 4104 events named no user and collapsed the whole fleet into one bucket.** `im_msvistalog` emits `AccountName` / `Hostname`; the parser read only `UserName` / `Computer`, so `source` fell back to the literal string `"powershell"` for every host in the estate. A hard-coded IP literal in an `http(s)://` URL inside the script block now becomes `destinationIp` — the stage-2 callback is most of the reason to catch a 4104.
+
+- **Checkly logged failing synthetic monitors as info.** Checkly reports the outcome as `result` ("passing" / "failing"); only `status` was read, so every result was `"unknown"` and the `/FAILED/` test that picks `level` never once matched.
+
+### Deliberately left unset
+
+Inventing a field that is not there is worse than leaving it empty, and four of these are now pinned as negative controls:
+
+- GreyNoise's `actor` ("Mirai") names a **threat actor**, not an account — it goes to `fields.threat_actor`, not `user`.
+- An Extreme EXOS `port` is a **switch interface**, not a transport port — filing it in `NormalizedLog.port` would silently match interface 443 against HTTPS rules. It goes to `fields.switch_interface`.
+- Actimize's `account` is a **bank account number** — unlike ARCON PAM's `account`, which genuinely is the privileged principal and is often the only one a vault-mediated session names.
+- Terrascan, Brakeman and Chef InSpec findings quote CIDRs, source code and CIS control text. None of those dotted quads is an observed address, and none becomes a `sourceIp`.
+
+### Hardened
+
+- The security-regression gate pinning Cortex XDR's `sourceIp` fallback was anchored on one exact source expression, so a **correct** extension of the chain read as a regression while a wrong one written on the next line would still have passed. It now resolves the fallback chain — through intermediate locals — and requires every field in it to be IP-typed. Both the direct and the laundered-through-a-local reintroduction of the process MD5 are caught, as is deleting the `host_ip` array unwrap.
+- `tests/parser-discriminator-fidelity.test.ts` was never wired into CI. It is now, alongside the new field-keying test.
+
+## [2.903.0] - 2026-08-09
+
+jsonb key order made "is this built-in rule current?" always answer no. Plus a correction to a claim shipped in 2.878.0.
+
+### Correction to 2.878.0
+
+That release recorded, under Verified: *"`tests/detection-efficacy.test.ts` fails at 150/159 against its floor of 159 on a clean checkout of `main` — nine ATT&CK scenarios whose rules are present and enabled in the database but which no rule matches."*
+
+The failure was real and the rules were present. The **cause** was not what that sentence implies. The development database was one seed behind, holding older copies of rules whose logic had already been fixed in `server/outOfBoxRules.ts`; the detections were not broken. After running `seedOutOfBoxRules()`: **184/184, 100%**.
+
+I confirmed the failure pre-existed my change — by re-running on a stashed tree — and treated that as sufficient. It establishes only that I did not cause it, not what caused it, and I wrote it up as though it were a product defect. It was not one.
+
+### Fixed
+
+- **The refresh-on-upgrade pass could never conclude "already current"** (`server/outOfBoxRules.ts`).
+  `correlation_rules.conditions` is jsonb, and Postgres stores jsonb in its own canonical key order — shortest key first, then bytewise. A built-in rule therefore round-trips out of the database as `{field, value, operator}` while the literal in this file is `{field, operator, value}`. `sameConditions` compared them with a plain `JSON.stringify`, which is order-sensitive, so **every** built-in rule read as differing from itself — identical regex, different key order. The pass that exists to bring shipped rules up to current logic consequently re-`UPDATE`d all ~70,000 built-in rows on every startup, writing the same bytes back each time, and its "already current" branch was unreachable. Both operands are now canonicalised before comparison.
+
+- **The efficacy gate could not tell a stale database from a broken detection** (`tests/detection-efficacy.test.ts`).
+  The rules come from the database; fixes to them land in source; the two meet only when the seeder runs. A database one seed behind fails this gate in a way that is, from the output alone, indistinguishable from the rules being genuinely broken — the misses look like coverage gaps and the rules they name are present and enabled, just older. That reading cost a full investigation. On failure the test now reports how many built-in rules are older than source and says plainly which failure it is, naming the seeder command when they are stale and stating "these are real detection gaps" when they are not.
+
+  The freshness check hit the **same** trap on its first run, reporting **all 70,317 rows stale when exactly one was** — caught before shipping and fixed the same way. It also has to resolve the rule library with `isSafeRegexShape`, the predicate the seeder uses: that predicate decides whether two same-named rules merge into one regex or stay split under generated names, so resolving without it compares against a different library entirely.
+
+### Added
+
+- Invariant **779** pins the canonical comparison in both places, the absence of the old key-order-sensitive form, the stale-vs-real diagnostic in both directions, and the shape-predicate argument.
+
+### Verified
+
+- Both diagnostic branches exercised end to end against a live database: one built-in rule rolled back to an older regex (with `updated_at = created_at`, so it still reads as untouched) → the gate reports exactly **1** stale rule; seeded → the gate reports the rules are current. The seeder repaired that row, which it could not have done before the comparison fix.
+- `detection-efficacy` **184/184 (100%)**, floor 184.
+- Gate **2702/0**; `tsc` clean.
+
+## [2.902.0] - 2026-08-10
+
+Settles the last open Medium from the external defect list by running it live instead of reasoning about it — and it was real.
+
+### Fixed
+
+- **A detection rule the engine can never evaluate was accepted as `201 Created`** (`shared/schema.ts`, `server/routes.ts`). `evaluateCondition` ends in `default: return false` — deliberately, so an operator the engine does not implement can never match (a positive alias would over-count a threshold window). That is right at runtime and wrong at the API: `POST /api/detection-rules` stored a condition with `operator: "INVALID_OP"` and returned success, and the rule then listed as enabled. The analyst gets a rule they believe is protecting them, with nothing anywhere saying it is inert. **Confirmed live against a running server before fixing** — the reported payload really did return 201. Both write paths (`POST` and `PATCH`) now screen every condition's operator against `RULE_CONDITION_OPERATORS` and reject an unknown one with `400`, naming the offender and returning the valid set, so the caller can fix it without reading source.
+- **A second, quieter half the report did not mention: the payload's conditions were silently discarded.** The reported body carries `match: {any: [...]}`, which is not a field this API accepts — Zod stripped it, and the rule was created with `conditions: []`. A rule with no conditions is not merely useless: `evaluateRule` is `conditions.every(...)`, and `.every()` on an empty array is **vacuously true**, so anywhere such a row is compiled it matches every log. An unsupported `match` payload is now refused with a message pointing at `conditions: [{ field, operator, value }]` rather than stored as an empty rule.
+
+### Added
+
+- **Security-regression invariant 778** — and the oracle is the engine, not a hand-kept list. It re-derives the operator set from `evaluateCondition`'s own `switch` and compares **both directions**: an operator the engine gains but the API rejects is a usable feature silently turned off, and one declared here that the engine cannot evaluate would re-open the exact hole this closes. Revert-proven in both directions (dropping `in_referenceset` fails with `missing: in_referenceset`; adding `fantasy_op` fails with `extra: fantasy_op`), plus a parse-sanity floor so a broken regex cannot make the check vacuous. Gate **2696/0**.
+- Fixes the recurring `VERSION` / `package.json` drift again (2.899.0 vs 2.898.0), which the gate's version-consistency invariant was flagging on `main`.
+
+### Scoped honestly
+
+The report's stated impact — "these rules will never fire in the correlation engine" — overstates the blast radius. `POST /api/detection-rules` writes `detection_rules`, while the realtime pipeline compiles `correlation_rules` and endpoint agents pull `agent_detection_rules`; `detection_rules` is read by the list endpoint and a dedup check. So the defect is an **API contract** failure — the product reports success for input it cannot honour — rather than a silently broken production detection path. It is worth fixing on those terms alone, and the vacuous-`every()` hazard above is why the empty-conditions case is refused too.
+
+## [2.901.0] - 2026-08-10
+
+Three more create/update validation asymmetries, found by a systematic field-by-field audit of every resource with both handlers — the same root pattern as the gate-rules / retention / tenant / MISP fixes: a field the update path validates that the create path (or vice versa) does not, backed by a TS-only column with no database constraint.
+
+### Fixed — `POST /api/storage/buckets` accepted an out-of-enum `storageBackend` (data-durability)
+
+The create handler checked `storageBackend` was *present* but not that it was valid; `PATCH` already validated it against `local|gcs|s3|azure_blob|minio`. The column is a TypeScript-only `text` enum (no Postgres CHECK), and every backend dispatch is a `switch(backend){ case "gcs"/"s3"/"minio": … default: <local disk> }` (`logStorageService`, `storageTieringEngine`). So a bucket created with a typo'd or mis-cased backend (`"aws"`, `"S3"`, `"google"`) was stored and then silently routed cold-tiered logs to the **node's local disk** instead of the object store the operator configured — lost on node replacement, unreadable cross-node. Create now rejects an out-of-enum backend with `400`, matching the update path.
+
+### Fixed — `PATCH /api/ai-models/:id` didn't validate `modelType` / `deploymentType` (provider mis-routing)
+
+`POST` runs `insertAiModelSchema` (which enforces both enums); the `PATCH` handler SSRF-guards the endpoint but then whitelist-copies the body with no schema, so `modelType`/`deploymentType` were written through unchecked. `getBaseUrl`/`getDefaultModel` (`aiModelProvider`) treat an off-enum `modelType` via a `default:` branch that silently routes to `https://api.openai.com/v1` + `gpt-4o`, and `clampTemperature` keys its ceiling on `modelType === "anthropic"` — so a typo'd `PATCH` silently re-provisioned provider routing and the temperature clamp. `PATCH` now rejects an out-of-enum `modelType`/`deploymentType` with `400`.
+
+### Fixed — `PATCH /api/ueba/risk-rules/:id` ran no validation (defense-in-depth)
+
+`POST` runs `insertUebaRiskRuleSchema`; the `PATCH` handler passed `req.body` straight to `.set()`. The consumer (`uebaEngine`) clamps/normalizes at read time so a bad value was bounded, but a non-numeric `riskScoreImpact` (a `real NOT NULL` column) reached the DB as a `500`. `PATCH` now validates with `insertUebaRiskRuleSchema.partial()`, turning that into a clean `400` and keeping create/update symmetric.
+
+### Verified
+
+- Live: storage bucket bad/mis-cased backend → `400`, valid `s3`/`local` → `201`; ai-model `PATCH` bad `modelType`/`deploymentType` → `400`, valid → `200`, non-enum field → `200`; ueba `PATCH` non-numeric `riskScoreImpact` → `400` (was `500`), valid → `200`.
+- Security-regression invariant **778** (gate **2695/0**): each fix pinned; the ai-models one fails by name when reverted. `tsc` clean; doc-verification 158/158.
+- The audit also cleared the field: webhooks, OTLP, HEC, EDR, detection-rules, threat-rules, IOCs, offenses, cases, report-templates, credential-monitoring, IP-access-rules, pipeline-rules, agent-detection-rules all validate symmetrically. `themes` `PATCH` has the same gap but is purely presentational (no security/data consumer) and was left unchanged.
+
+## [2.900.0] - 2026-08-10
+
+A comment promised a safety net that does not exist, and detection silently stopped under load.
+
+### Fixed
+
+- **Single-event detection checks were discarded under backpressure, with no counter and no log** (`server/realtimePipeline.ts`).
+
+  The streaming matcher dropped a check outright once 20 were in flight:
+
+  ```ts
+  // Skipped checks are handled by the batch correlation path in processLogBatch().
+  if (_pendingThresholdChecks >= MAX_PENDING_THRESHOLD_CHECKS) continue;
+  ```
+
+  **There is no `processLogBatch`.** The name appears nowhere else in the repository — the safety net the comment promised was never built. A second comment on the same loop (`multi-event rules handled by batch path`) pointed at the same missing function.
+
+  And this is the one case with no recovery. `fireIfThresholdMet` re-counts its window from the database, so for a **multi-event** rule a dropped trigger is merely late — the next matching event's recount still sees the earlier rows. But the loop admits only `rule.threshold === 1`, and `threshold <= 1` sets `skipCountGate`: the event **is** the trigger, there is no window and no recount. A dropped check is an alert that never fires. Data exfiltration, allowlist violation, known-bad hash match, EDR detection — the high-signal detections are all threshold 1.
+
+  So detection degraded under exactly the burst traffic that makes it matter, and nothing said so: no counter, no log line, and a comment asserting it was handled.
+
+  Over-cap arrivals are now **queued** rather than discarded. The cap still bounds concurrency — which is what actually protects the connection pool — while the queue turns an over-cap arrival from a permanent loss into a bounded delay. The queue is bounded (an unbounded one converts a detection outage into a memory outage), a freed slot pulls the next queued check so the queue really drains, and only a genuinely full queue drops — counted, logged at **error** naming the consequence (rate-limited so a burst is not a log flood), and published as `exsiem_correlation_checks_dropped_total` alongside queued/pending gauges.
+
+### On the cap's size, which is not changed
+
+`MAX_PENDING_THRESHOLD_CHECKS` exists to stop `fireIfThresholdMet` exhausting the DB pool. But this path carries only `threshold === 1` rules, and those take the `skipCountGate` branch — they never call `fetchThresholdCandidates`, i.e. they never issue the expensive window `SELECT` the cap was written to bound. The cap was throttling the cheap, unrecoverable path while the expensive path never reached it.
+
+Whether 20 is right for the cheap path needs load measurement this environment cannot do, so the default is **unchanged** and made tunable rather than raised on a guess.
+
+### Added
+
+- `tests/correlation-backpressure-loss.test.ts` (14). It establishes the premise rather than asserting it — walking `server/` to prove `processLogBatch` is defined nowhere — then pins the queue, its bound, its drain, the counter, the metric, and *why* this path is the unrecoverable one. **8 fail on revert.**
+
+### Caught in my own fix
+
+The metrics wiring first used `require("../realtimePipeline")` inside a `try/catch`. This file is ESM, so `require` is not defined; the catch would have swallowed the `ReferenceError` and emitted **no metrics while looking healthy** — the same shape as the defect being fixed. Replaced with a static import, and the test asserts `require(` is absent. The three series were then confirmed to actually render, not merely to be coded.
+
+### Environment note
+
+`tests/rule-verification.test.ts` fails identically on a pristine checkout of main (`6 passed, 1 failed` — an UNTESTED-rule ledger drift from a parallel workstream), verified by stashing. Not a regression from this change. `VERSION` and `package.json` also disagreed on main again (2.899.0 vs 2.898.0); both are consistent at 2.900.0 here.
+
+
+## [2.899.0] - 2026-08-10
+
+### Verified — dual-write soak with the divergence check that can finally fire
+
+With the previous release's `chCounts()` fix in place, the soak harness ran
+against a live ClickHouse engine (`tools/ch-dev-server.py`, chdb — the real
+engine as a library) alongside PostgreSQL: **144,000 events** at ~796 EPS
+over 3 minutes.
+
+```
+PostgreSQL : persisted 144,000 · distinct 144,000 · unexplained 0
+ClickHouse : persisted 144,000 · distinct 144,000 · gap 0 · duplicates 0
+```
+
+Both stores agree exactly, event for event — the first run in this
+codebase's history where the PG/ClickHouse divergence columns contain
+numbers rather than "n/a". The ExQL degraded-tier gate also ran against the
+live engine for the first time here: **8/8** — a search that loses its
+ClickHouse leg reports the loss instead of presenting one week of Postgres
+as three months of answer.
+
+## [2.898.0] - 2026-08-10
+
+### Fixed — Tines was unreachable for the only feed a SIEM receives
+
+`parseTines` required `type` + `status` plus a story/agent/team name.
+
+Tines' **audit log** — `GET /api/v1/audit_logs`, which is the feed Panther,
+Google SecOps and Hunters actually ingest — carries none of those. Its entries
+are `{created_at, operation_name, id, inputs, outputs, request_ip,
+request_user_agent, user_id, user_email, tenant_id}`.
+
+Accepting that shape immediately exposed that the **body** assumed the story-run
+shape too. The record routed and rendered as:
+
+```
+undefined story= status=undefined
+```
+
+Claimed, and then emptied. An audit entry's content is the operation, who
+performed it and from where — it now reports those, and populates `user` and
+`sourceIp`, which it never did.
+
+### Fixed — a zero-trust network event reported as a USB insertion
+
+`parseCrowdStrikeDeviceControlJson` gated on a bare `device_id`, which is what
+every product that knows about a device emits. A **Twingate** resource-access
+record carrying `device_id`/`device_name` was claimed and rendered as:
+
+```
+CrowdStrike Device Control: resource_access USB vendor=?
+```
+
+— with the resource, the verdict and the client IP all dropped. Device Control
+is about **removable media**, so it now requires the USB identity, or the device
+id alongside a Falcon signal.
+
+### Two process notes, both caught before shipping
+
+**A first-match replace hit the wrong sibling parser.** The Device Control edit
+landed on the *syslog* parser of the same name rather than the JSON one. That
+parser has no `obj` in scope, so `tsc` caught it at once, and the fix is now
+applied by function scope rather than by first textual match. This is the second
+occurrence — the earlier one was a ServiceNow severity map, where the edit landed
+on the syslog sibling and the JSON bug survived a round.
+
+**Widening a gate exposed a body that could not handle the new shape** — for the
+third batch running, after Meraki and Azure. Stated once more because it keeps
+recurring: a gate widened without reading the body it unlocks is not a fix.
+
+### Coverage
+
+Realistic coverage **1,238** of 3,840. Corpus 3,011 lines. Invariant 777.
+
 ## [2.897.0] - 2026-08-10
 
 Parser sweep round four: eight more zero-coverage identities got realistic vendor records, and the round's defect was a dead gate — killed by operator precedence.

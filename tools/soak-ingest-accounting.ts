@@ -195,14 +195,16 @@ async function pgDistinctCount(): Promise<number | null> {
 async function chCounts(): Promise<{ rows: number; distinct: number } | null> {
   if (!clickhouse.isEnabled) return null;
   try {
-    const res: any = await (clickhouse as any).query(
-      `SELECT count() AS n, uniqExact(id) AS d FROM logs WHERE tenant_id = {tenant:String}`,
-      { tenant: TENANT },
-    );
-    const arr = res?.data ?? res;
-    const row = Array.isArray(arr) ? arr[0] : null;
-    if (!row) return null;
-    return { rows: Number(row.n ?? 0), distinct: Number(row.d ?? 0) };
+    // Through the service's own guarded reads — the previous version called a
+    // `clickhouse.query()` method that does not exist, against a `logs` table
+    // that does not exist either, so the PG/CH divergence check this harness
+    // advertises had NEVER produced a number: it caught the throw and reported
+    // null, which the balance sheet printed as "clickhouse: n/a". A divergence
+    // gate that cannot fire is worse than none — the same lesson as the
+    // rule-verification gate that silently skipped in CI.
+    const rows = await clickhouse.countTotal({ tenantId: TENANT });
+    const distinct = await clickhouse.countDistinctIds({ tenantId: TENANT });
+    return { rows, distinct };
   } catch (e: any) {
     console.error(`  ⚠️  ClickHouse count failed: ${e?.message ?? String(e)}`);
     return null;

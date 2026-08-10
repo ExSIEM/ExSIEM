@@ -774,6 +774,81 @@ function _atdMalwareName(obj: any): string | undefined {
   return typeof n === "string" && n.trim() ? n.trim().slice(0, 120) : undefined;
 }
 
+/** Extreme EXOS switch topology: the interface and VLAN an event concerns.
+ *  Kept out of NormalizedLog.port on purpose — see the call site.
+ *  Stump Industries, LLC */
+function _extremeFields(obj: any): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  if (typeof obj?.port === "string" || typeof obj?.port === "number") out.switch_interface = obj.port;
+  if (typeof obj?.vlan_name === "string") out.vlan = obj.vlan_name;
+  if (typeof obj?.stacking_slot === "string" || typeof obj?.stacking_slot === "number") out.stacking_slot = obj.stacking_slot;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** IP indicators out of a MISP Event, honouring MISP's own attribute-type
+ *  direction: `ip-src`/`ip-src|port` describe the attacker side, `ip-dst`/
+ *  `ip-dst|port` the contacted side. Attributes may also be nested one level
+ *  down inside Object[].Attribute[]. The `|port` composite types encode the
+ *  value as "ip|port", so the port is split out rather than fed to safeIp,
+ *  which would reject the whole thing and lose the address too.
+ *  Stump Industries, LLC */
+function _mispIndicators(ev: any): { sourceIp?: string; destinationIp?: string; port?: number } {
+  const attrs: any[] = [];
+  const push = (a: unknown) => { if (Array.isArray(a)) attrs.push(...a); };
+  push(ev?.Attribute);
+  if (Array.isArray(ev?.Object)) for (const o of ev.Object) push(o?.Attribute);
+  const out: { sourceIp?: string; destinationIp?: string; port?: number } = {};
+  for (const a of attrs) {
+    const type = typeof a?.type === "string" ? a.type : "";
+    if (!/^ip-(src|dst)(\|port)?$/.test(type) || typeof a?.value !== "string") continue;
+    const [rawIp, rawPort] = a.value.split("|");
+    const ip = safeIp(rawIp);
+    if (!ip) continue;
+    if (type.startsWith("ip-src")) { if (!out.sourceIp) out.sourceIp = ip; }
+    else if (!out.destinationIp) out.destinationIp = ip;
+    if (out.port === undefined && rawPort !== undefined) out.port = safePort(rawPort);
+  }
+  return out;
+}
+
+/** Callback IP literal embedded in a PowerShell script block — only from an
+ *  http(s):// URL, so an unrelated dotted-quad in a string argument (a version
+ *  number, a subnet mask, a file path) is not promoted to a network indicator.
+ *  Private/loopback ranges are kept: lateral movement to an internal host is a
+ *  real detection, and safeIp already rejects anything malformed.
+ *  Stump Industries, LLC */
+function _psScriptCallbackIp(text: unknown): string | undefined {
+  if (typeof text !== "string" || !text) return undefined;
+  const m = text.match(/https?:\/\/((?:\d{1,3}\.){3}\d{1,3})(?::\d+)?(?:[/?#]|$)/i);
+  return m ? safeIp(m[1]) : undefined;
+}
+
+/** Tracee syscall identity: the syscall name, the binary that made it, and the
+ *  container it ran in. Returns undefined rather than an empty object so the
+ *  field stays absent when the record carries none of them.
+ *  Stump Industries, LLC */
+function _traceeFields(obj: any): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  if (typeof obj?.eventName === "string") out.syscall = obj.eventName;
+  if (typeof obj?.processName === "string") out.process = obj.processName;
+  if (typeof obj?.processId === "number") out.pid = obj.processId;
+  if (typeof obj?.containerName === "string") out.container = obj.containerName;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** First network indicator from a Trellix ATD Summary.Ips array. ATD emits
+ *  `Ips: [{Ipv4, Port}]` with both values as STRINGS; the caller runs them
+ *  through safeIp/safePort so a malformed entry yields undefined rather than a
+ *  bogus field. Returns the first entry only — the rest stay in rawLine.
+ *  Stump Industries, LLC */
+function _atdFirstIp(summary: any): { Ipv4?: unknown; Port?: unknown } | undefined {
+  const ips = summary?.Ips ?? summary?.ips;
+  if (!Array.isArray(ips)) return undefined;
+  const first = ips.find((e: any) => e && typeof e === "object" && (e.Ipv4 ?? e.ipv4));
+  if (!first) return undefined;
+  return { Ipv4: first.Ipv4 ?? first.ipv4, Port: first.Port ?? first.port };
+}
+
 /** Windows 4625 Status/SubStatus, appended only when present and only when the
  *  value is not already carried by `failureReason` (which prefers SubStatus). */
 function _winStatus(ed: any, obj: any): string | undefined {
@@ -26917,7 +26992,15 @@ function parseTraceeB167Json(line: string): NormalizedLog | null {
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
+      // Tracee spells it `hostName`, and the gate above already tests for that
+      // exact key — yet the body only looked for `hostname`/`host`, so every
+      // syscall event arrived with no node. Without it a runtime-security rule
+      // cannot say WHICH node ran the syscall, which is most of the value.
+      // eventName/processName go to `fields` so ExQL can pivot on the syscall
+      // and the binary without re-parsing rawLine.
+      // Stump Industries, LLC
+      hostname: obj.hostname || obj.host || (typeof obj.hostName === "string" ? obj.hostName : undefined),
+      fields: _traceeFields(obj),
       rawLine: line,
       parserUsed: "parseTraceeB167Json",
     };
@@ -32730,6 +32813,14 @@ function parseExtremeNetworksJson(obj: any): NormalizedLog | null {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "extreme-networks", level, category: "network",
     message: `ExtremeNetworks: port=${obj.port ?? "?"}${obj.vlan_name ? ` vlan=${obj.vlan_name}` : ""}`,
+    // `port` here is an EXOS SWITCH INTERFACE ("1:24"), not a TCP/UDP port, so
+    // it deliberately does NOT go into NormalizedLog.port — filing a switch
+    // interface number where every rule expects a transport port would silently
+    // match interface 443 against HTTPS traffic. It is exposed as a field
+    // instead, where an ExQL query can ask for it by its real meaning.
+    // Stump Industries, LLC
+    action: typeof obj.status === "string" ? obj.status : undefined,
+    fields: _extremeFields(obj),
     rawLine: JSON.stringify(obj), parserUsed: "parseExtremeNetworksJson",
   };
 }
@@ -32774,6 +32865,13 @@ function parseLogSentinelJson(obj: any): NormalizedLog | null {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "logsentinel", level, category: "siem",
     message: `LogSentinel: actor=${obj.actor_id ?? "?"}${obj.action ? ` action=${obj.action}` : ""}${obj.application_id ? ` app=${obj.application_id}` : ""}`,
+    // All three of actor / action / application were rendered into the message
+    // and set as no field, so a tamper-evident audit trail could not be queried
+    // by who did what in which app — the only three questions it exists to
+    // answer. Stump Industries, LLC
+    action: typeof obj.action === "string" ? obj.action : undefined,
+    user: safeUser(obj.actor_id ?? obj.actor),
+    application: typeof obj.application_id === "string" ? obj.application_id : undefined,
     rawLine: JSON.stringify(obj), parserUsed: "parseLogSentinelJson",
   };
 }
@@ -33115,6 +33213,13 @@ function parseArea1EmailJson(obj: any): NormalizedLog | null {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "area1-email", level, category: "email",
     message: `Area1Email: disposition=${disposition ?? "?"} score=${phishScore ?? "?"} campaign=${campaignId ?? "?"}`,
+    // `sender` was read into a local and never used — a dead variable that is
+    // the giveaway this parser's field plumbing was never finished. The
+    // disposition (MALICIOUS | SUSPICIOUS | CLEAN) is the verdict a rule keys
+    // on, and it was message-only too.
+    // Stump Industries, LLC
+    action: typeof disposition === "string" ? disposition : undefined,
+    user: safeUser(sender),
     rawLine: JSON.stringify(obj), parserUsed: "parseArea1EmailJson",
   };
 }
@@ -33130,6 +33235,15 @@ function parseAgariEmailJson(obj: any): NormalizedLog | null {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "agari-email", level, category: "email",
     message: `AgariEmail: action=${policyAction ?? "?"} dmarc=${dmarcResult ?? "?"} domain=${fromDomain ?? "?"}`,
+    // policy_action ("reject" | "quarantine" | "none") is THE outcome of a
+    // DMARC evaluation and was rendered into text only, so "how many messages
+    // did we reject for this domain today" could not be asked. from_domain is
+    // a domain, not an account, so it is only promoted to `user` when the
+    // record actually carries an address (header_from).
+    // Stump Industries, LLC
+    action: typeof policyAction === "string" ? policyAction : undefined,
+    user: safeUser(typeof obj.header_from === "string" && obj.header_from.includes("@") ? obj.header_from : undefined),
+    application: typeof fromDomain === "string" ? fromDomain : undefined,
     rawLine: JSON.stringify(obj), parserUsed: "parseAgariEmailJson",
   };
 }
@@ -33162,6 +33276,12 @@ function parseVadeSecureJson(obj: any): NormalizedLog | null {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "vade-secure", level, category: "email",
     message: `VadeSecure: verdict=${verdict ?? "?"} category=${category ?? "?"} score=${spamScore ?? "?"}`,
+    // Same unfinished plumbing as Area1: `sender` computed, never used, and
+    // filter_verdict ("blocked" | "delivered" | "quarantined") — the outcome —
+    // set as no field at all.
+    // Stump Industries, LLC
+    action: typeof verdict === "string" ? verdict : undefined,
+    user: safeUser(sender),
     rawLine: JSON.stringify(obj), parserUsed: "parseVadeSecureJson",
   };
 }
@@ -33649,6 +33769,11 @@ function parseTwilioJson(obj: any): NormalizedLog | null {
     timestamp: obj.timestamp ?? obj.DateCreated ?? new Date().toISOString(),
     source: "twilio", level, category: "cloud",
     message: `Twilio: account=${account} resource=${resource} status=${status}${obj.ErrorCode ? ` error=${obj.ErrorCode}` : ""}`,
+    // The delivery status drives `level` and was set as no field. account_sid is
+    // an ACCOUNT IDENTIFIER, not a person, so it is not promoted to `user`.
+    // Stump Industries, LLC
+    action: status !== undefined && status !== null ? String(status) : undefined,
+    application: resource !== undefined && resource !== null ? String(resource) : undefined,
     rawLine: JSON.stringify(obj), parserUsed: "parseTwilioJson",
   };
 }
@@ -33661,6 +33786,11 @@ function parseVonageJson(obj: any): NormalizedLog | null {
     timestamp: obj.timestamp ?? obj["message-timestamp"] ?? new Date().toISOString(),
     source: "vonage", level, category: "cloud",
     message: `Vonage: account=${obj.account ?? obj.api_key} resource=${obj.resource ?? "?"} status=${obj.status}${obj["error-text"] ? ` error=${obj["error-text"]}` : ""}`,
+    // Same as Twilio: the gate REQUIRES obj.status, `level` is derived from it,
+    // and it was set as no field — so "rejected" could not be counted.
+    // Stump Industries, LLC
+    action: obj.status !== undefined && obj.status !== null ? String(obj.status) : undefined,
+    application: typeof obj.resource === "string" ? obj.resource : undefined,
     rawLine: JSON.stringify(obj), parserUsed: "parseVonageJson",
   };
 }
@@ -33766,6 +33896,13 @@ function parseAzureContainerRegistryJson(obj: any): NormalizedLog | null {
     timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
     source: "azure-container-registry", level, category: "cloud",
     message: `Azure ACR: registry=${obj.registry ?? obj.loginServer} repo=${obj.repo ?? obj.repository ?? "?"}${obj.tag ? `:${obj.tag}` : ""} action=${action} status=${obj.status ?? "?"}`,
+    // The gate REQUIRES obj.action/operationName and `level` is derived from
+    // it, yet it was set as no field — so a registry feed could not be filtered
+    // to image deletions, the one ACR event that matters for supply chain.
+    // Stump Industries, LLC
+    action: typeof action === "string" ? action : undefined,
+    application: typeof obj.repo === "string" ? obj.repo : typeof obj.repository === "string" ? obj.repository : undefined,
+    hostname: typeof obj.registry === "string" ? obj.registry : typeof obj.loginServer === "string" ? obj.loginServer : undefined,
     user: safeUser(obj.user ?? obj.identity?.claims?.upn), rawLine: JSON.stringify(obj), parserUsed: "parseAzureContainerRegistryJson",
   };
 }
@@ -34049,7 +34186,15 @@ function parseAzureStorageJson(obj: any): NormalizedLog | null {
     timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
     source: "azure-storage", level, category: "cloud",
     message: `Azure Storage: account=${account}${container ? ` container=${container}` : ""} op=${operation} status=${status ?? "?"}`,
-    sourceIp: safeIp(obj.ip ?? obj.callerIpAddress), rawLine: JSON.stringify(obj), parserUsed: "parseAzureStorageJson",
+    // The operation drives `level` two lines up and was set as no field, so a
+    // blob-storage feed could not be filtered to deletes. `account` here is a
+    // STORAGE ACCOUNT (a resource), so it goes to application, not user.
+    // Stump Industries, LLC
+    sourceIp: safeIp(obj.ip ?? obj.callerIpAddress),
+    action: typeof operation === "string" ? operation : undefined,
+    application: typeof account === "string" ? account : undefined,
+    user: safeUser(obj.identity?.claims?.upn ?? obj.callerUpn ?? obj.user),
+    rawLine: JSON.stringify(obj), parserUsed: "parseAzureStorageJson",
   };
 }
 
@@ -34122,6 +34267,13 @@ function parsePrismaAccessJson(obj: any): NormalizedLog | null {
     source: "prisma-access", level, category: "firewall",
     message: `Prisma Access: ${obj.action}${obj.app ? ` app=${obj.app}` : ""}${obj.src ? ` src=${obj.src}` : ""}${obj.dst ? ` dst=${obj.dst}` : ""}${obj.url_cat ? ` url_cat=${obj.url_cat}` : ""}${obj.tenant ? ` tenant=${obj.tenant}` : ""}`,
     sourceIp: safeIp(obj.src), destinationIp: safeIp(obj.dst), port: safePort(obj.dport ? Number(obj.dport) : undefined),
+    // The gate REQUIRES obj.action and the level is derived from it, yet it was
+    // never set as a field — so on a SASE firewall feed no rule could count
+    // denies. user/app are the other two dimensions Prisma Access is queried by.
+    // Stump Industries, LLC
+    action: typeof obj.action === "string" ? obj.action : undefined,
+    application: typeof obj.app === "string" ? obj.app : undefined,
+    user: safeUser(obj.user ?? obj.source_user),
     rawLine: JSON.stringify(obj), parserUsed: "parsePrismaAccessJson",
   };
 }
@@ -34137,6 +34289,15 @@ function parseKubeArmorJson(obj: any): NormalizedLog | null {
     timestamp: obj.timestamp ?? obj.UpdatedTime ?? new Date().toISOString(),
     source: "kubearmor", level, category: "container-security",
     message: `KubeArmor: ns=${obj.namespace} pod=${obj.pod ?? "?"}${obj.process ? ` process=${obj.process}` : ""}${obj.resource ? ` resource=${obj.resource}` : ""} action=${obj.action}`,
+    // `action` was rendered into the message and then never set as a field, so
+    // "Block" vs "Audit" was invisible to every rule that filters on action —
+    // the one distinction that matters for an enforcement engine. The
+    // requesting identity sits in the admission request (Kyverno/KubeArmor
+    // admission path emits `admissionRequest.userInfo.username`, typically a
+    // service account) and was dropped entirely.
+    // Stump Industries, LLC
+    action: typeof obj.action === "string" ? obj.action : undefined,
+    user: safeUser(obj.admissionRequest?.userInfo?.username ?? obj.owner?.name ?? obj.user ?? obj.username),
     hostname: obj.node, rawLine: JSON.stringify(obj), parserUsed: "parseKubeArmorJson",
   };
 }
@@ -34472,6 +34633,12 @@ function parseShuffleSOARJson(obj: any): NormalizedLog | null {
     timestamp: obj.timestamp ?? obj.started_at ?? new Date().toISOString(),
     source: "shuffle-soar", level, category: "soar",
     message: `Shuffle SOAR: workflow=${obj.workflow}${obj.execution_id ? ` exec=${obj.execution_id}` : ""}${obj.action ? ` action=${obj.action}` : ""} status=${obj.status ?? "?"}`,
+    // A SOAR stream is only useful if you can ask "which workflow step failed,
+    // and how often" — the workflow name and the step were message-only.
+    // Stump Industries, LLC
+    action: typeof obj.action === "string" ? obj.action : undefined,
+    application: typeof obj.workflow === "string" ? obj.workflow : undefined,
+    user: safeUser(obj.user ?? obj.executed_by),
     rawLine: JSON.stringify(obj), parserUsed: "parseShuffleSOARJson",
   };
 }
@@ -34558,7 +34725,12 @@ function parseActimizeJson(obj: any): NormalizedLog | null {
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.alert_type ? "warn" : "info");
   const msg = obj.message ?? `Actimize account=${obj.account} alert=${obj.alert_type ?? "none"} amount=${obj.amount ?? "?"} case=${obj.case_id ?? "?"}`;
-  return { timestamp: ts, source: "actimize", level: lvl, category: "financial-crime", message: msg, sourceIp: safeIp(obj.src_ip), user: safeUser(obj.user), rawLine: JSON.stringify(obj), parserUsed: "actimize-json" };
+  // `account` is deliberately NOT promoted to `user` the way ARCON's is: here
+  // it is a BANK ACCOUNT NUMBER, not a principal, and filing one under `user`
+  // would make every user-keyed rule count account numbers as identities.
+  // alert_type is the classification a fraud feed is triaged by.
+  // Stump Industries, LLC
+  return { timestamp: ts, source: "actimize", level: lvl, category: "financial-crime", message: msg, sourceIp: safeIp(obj.src_ip), user: safeUser(obj.user), action: typeof obj.alert_type === "string" ? obj.alert_type : undefined, rawLine: JSON.stringify(obj), parserUsed: "actimize-json" };
 }
 
 // Jumio identity verification JSON event
@@ -34789,7 +34961,8 @@ function parseDockerScoutJson(obj: any): NormalizedLog | null {
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.critical_count > 0 ? "error" : obj.cve_count > 0 ? "warn" : "info");
   const msg = obj.message ?? `DockerScout image=${obj.image} cves=${obj.cve_count ?? 0} critical=${obj.critical_count ?? 0} policy=${obj.policy ?? "?"}`;
-  return { timestamp: ts, source: "docker-scout", level: lvl, category: "container-security", message: msg, sourceIp: safeIp(obj.src_ip), rawLine: JSON.stringify(obj), parserUsed: "docker-scout-json" };
+  // Image message-only, as in Clair. Stump Industries, LLC
+  return { timestamp: ts, source: "docker-scout", level: lvl, category: "container-security", message: msg, sourceIp: safeIp(obj.src_ip), application: String(obj.image) || undefined, action: typeof obj.policy === "string" ? obj.policy : undefined, rawLine: JSON.stringify(obj), parserUsed: "docker-scout-json" };
 }
 
 // Clair vulnerability scanner JSON event
@@ -34804,7 +34977,10 @@ function parseClairJson(obj: any): NormalizedLog | null {
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : obj.high_count > 0 ? "warn" : "info");
   const msg = obj.message ?? `Clair image=${obj.image} vulnerabilities=${obj.vulnerabilities ?? 0} high=${obj.high_count ?? 0}`;
-  return { timestamp: ts, source: "clair", level: lvl, category: "container-security", message: msg, sourceIp: safeIp(obj.src_ip), rawLine: JSON.stringify(obj), parserUsed: "clair-json" };
+  // The image was rendered into the message and set as no field — see the
+  // note in parseAqua for why it is `application` rather than `process`.
+  // Stump Industries, LLC
+  return { timestamp: ts, source: "clair", level: lvl, category: "container-security", message: msg, sourceIp: safeIp(obj.src_ip), application: String(obj.image) || undefined, rawLine: JSON.stringify(obj), parserUsed: "clair-json" };
 }
 
 // Zarf supply chain JSON event
@@ -34866,7 +35042,12 @@ function parseArconPAMJson(obj: any): NormalizedLog | null {
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
   const msg = obj.message ?? `ArconPAM account=${obj.account} user=${obj.user ?? "?"} action=${obj.action ?? "?"} privilege=${obj.privilege ?? "?"}`;
-  return { timestamp: ts, source: "arcon-pam", level: lvl, category: "pam", message: msg, sourceIp: safeIp(obj.src_ip), user: safeUser(obj.user), action: obj.action, rawLine: JSON.stringify(obj), parserUsed: "arcon-pam-json" };
+  // In a PAM record the privileged ACCOUNT is itself a security principal —
+  // often the only one named, since ARCON emits `account` alone for
+  // vault-mediated sessions where no separate operator is recorded. Falling
+  // back to it keeps privileged-access rules from going blind on exactly the
+  // sessions that matter most. Stump Industries, LLC
+  return { timestamp: ts, source: "arcon-pam", level: lvl, category: "pam", message: msg, sourceIp: safeIp(obj.src_ip), user: safeUser(obj.user ?? obj.account), action: obj.action, rawLine: JSON.stringify(obj), parserUsed: "arcon-pam-json" };
 }
 
 // IBM Security Verify JSON event
@@ -35879,17 +36060,23 @@ function parseChecklyJson(obj: any): NormalizedLog | null {
   const checkId = obj.check_id;
   const checkName = obj.check_name ?? "unknown";
   const checkType = obj.check_type;
-  const status = obj.status ?? "unknown";
+  // Checkly's check-result webhook reports the outcome as `result`
+  // ("passing" | "failing"); only `status` was read, so every result was
+  // "unknown" and `level` never once evaluated to error — a failing synthetic
+  // monitor was logged as info. Stump Industries, LLC
+  const status = obj.status ?? obj.result ?? "unknown";
   const error = obj.error;
   const duration = obj.duration_ms;
   const location = obj.location;
-  const level = /FAILED/i.test(status) ? "error" : "info";
+  const level = /FAIL/i.test(status) ? "error" : "info";
   return {
     timestamp: ts,
     source: "checkly",
     level,
     category: "synthetic-monitoring",
     message: `Checkly: check=${checkName}${checkType ? ` type=${checkType}` : ""} status=${status}${error ? ` err=${error}` : ""}${duration !== undefined ? ` dur=${duration}ms` : ""}${location ? ` loc=${location}` : ""} id=${checkId}`,
+    action: String(status) !== "unknown" ? String(status) : undefined,
+    application: checkName !== "unknown" ? String(checkName) : (checkId ? String(checkId) : undefined),
     rawLine: JSON.stringify(obj),
     parserUsed: "checkly-json",
   };
@@ -35973,6 +36160,10 @@ function parseMenloSecurityJson(obj: any): NormalizedLog | null {
     message: `Menlo: action=${action}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${dstUrl ? ` url=${dstUrl}` : ""}${threat ? ` threat=${threat}` : ""}${isolationMode ? ` isolation=${isolationMode}` : ""}`,
     user: safeUser(user),
     sourceIp: safeIp(srcIp),
+    // Gate requires obj.action; body computed it and dropped it. For an
+    // isolation product "blocked" vs "isolated" vs "allowed" is the event.
+    // Stump Industries, LLC
+    action: typeof action === "string" ? action : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "menlo-security-json",
   };
@@ -36357,6 +36548,9 @@ function parseSyftJson(obj: any): NormalizedLog | null {
     level,
     category: "supply-chain-security",
     message: `Syft SBOM: image=${image} format=${sbomFormat} status=${status}${pkgCount !== undefined ? ` packages=${pkgCount}` : ""}${vulnCount !== undefined ? ` vulns=${vulnCount}` : ""}`,
+    // Image message-only, as in Clair. Stump Industries, LLC
+    application: image !== "unknown" ? String(image) : undefined,
+    action: status !== "unknown" ? String(status) : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "syft-json",
   };
@@ -36381,6 +36575,12 @@ function parseCosignJson(obj: any): NormalizedLog | null {
     level,
     category: "supply-chain-security",
     message: `Cosign: image=${image} sig=${sigStatus}${keyless ? " keyless=true" : ""}${issuer ? ` issuer=${issuer}` : ""}${subject ? ` subject=${subject}` : ""}`,
+    // An unverified signature is a supply-chain event you must be able to
+    // filter for; both the image and the verification result were text only.
+    // Stump Industries, LLC
+    application: image ? String(image) : undefined,
+    action: sigStatus !== undefined && sigStatus !== null ? String(sigStatus) : undefined,
+    user: safeUser(typeof subject === "string" && subject.includes("@") ? subject : undefined),
     rawLine: JSON.stringify(obj),
     parserUsed: "cosign-json",
   };
@@ -37163,7 +37363,9 @@ function parseCiscoSecureEmailJson(obj: any): NormalizedLog | null {
     category: "email-security",
     message: `Cisco ESA ${action}: ${verdict} ${threat ? "(" + threat + ")" : ""} from ${fromAddr || "unknown"} to ${toAddr || "unknown"}${mid ? " mid=" + mid : ""}`,
     user: safeUser(toAddr || undefined),
-    action: action.toLowerCase(),
+    // Same empty-string action as Avanan when only a verdict is present.
+    // Stump Industries, LLC
+    action: (action || verdict).toLowerCase() || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "cisco-secure-email-json",
   };
@@ -37188,7 +37390,9 @@ function parseBroadcomEmailJson(obj: any): NormalizedLog | null {
     category: "email-security",
     message: `Broadcom Email ${action}: ${verdict} ${threat ? "(" + threat + ")" : ""} from ${sender || "unknown"} to ${recipient || "unknown"}`,
     user: safeUser(recipient || undefined),
-    action: action.toLowerCase(),
+    // Same empty-string action as Avanan when only a verdict is present.
+    // Stump Industries, LLC
+    action: (action || verdict).toLowerCase() || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "broadcom-email-json",
   };
@@ -37215,7 +37419,12 @@ function parseAvananJson(obj: any): NormalizedLog | null {
     category: "email-security",
     message: `Avanan ${action}: ${verdict || type} from ${from || "unknown"} to ${to || "unknown"}`,
     user: safeUser(to || undefined),
-    action: action.toLowerCase(),
+    // Avanan records the disposition under `verdict` when no separate remedial
+    // `action` was taken; the old code emitted the EMPTY STRING for those, so a
+    // "malicious" verdict was indistinguishable from an unclassified message.
+    // Matching how Agari/Area1/Vade are handled: verdict is the disposition.
+    // Stump Industries, LLC
+    action: (action || verdict).toLowerCase() || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "avanan-json",
   };
@@ -39318,7 +39527,11 @@ function parseDragosJson(obj: any): NormalizedLog | null {
   // present (Dragos-specific) rather than the broad obj.group.
   const indicatorType = obj.indicator_type ?? "";
   const asset = obj.asset ?? "";
-  const ip = obj.ip ?? obj.source_ip ?? "";
+  // `src_ip`/`dst_ip` are what Dragos' notification JSON actually emits; only
+  // `ip`/`source_ip` were read, so an OT detection naming both ends of a
+  // PLC conversation arrived with neither. On an ICS network the asset is the
+  // host, and the industrial protocol is the pivot. Stump Industries, LLC
+  const ip = obj.ip ?? obj.source_ip ?? obj.src_ip ?? "";
   const confidence = obj.confidence ?? "";
   const severity = obj.severity ?? "";
   const event = obj.event ?? obj.detection ?? "ICSAlert";
@@ -39334,6 +39547,9 @@ function parseDragosJson(obj: any): NormalizedLog | null {
     category: "ot_security",
     message: `Dragos: ${event}${group ? ` group=${group}` : ""}${indicatorType ? ` type=${indicatorType}` : ""}${asset ? ` asset=${asset}` : ""}${confidence ? ` confidence=${confidence}` : ""}`,
     sourceIp: safeIp(ip || undefined),
+    destinationIp: safeIp(obj.dst_ip ?? obj.destination_ip),
+    protocol: typeof obj.protocol === "string" ? obj.protocol.toLowerCase() : undefined,
+    hostname: typeof asset === "string" && asset ? asset : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseDragosJson",
   };
@@ -46623,6 +46839,10 @@ function parseIBMXForceExchangeJson(obj: any): NormalizedLog | null {
     level: isMalicious ? "error" : score >= 5 ? "warn" : "info",
     category: "threat_intelligence",
     message: `IBM X-Force: ${type} score ${score}/10 — ${indicator}${reasons ? ` [${reasons.slice(0, 80)}]` : ""}`,
+    // obj.ip is read three lines up to build `indicator` and then thrown away.
+    // safeIp gates it, so a url/hash/malware report contributes nothing here.
+    // Stump Industries, LLC
+    sourceIp: safeIp(obj.ip),
     rawLine: JSON.stringify(obj),
     parserUsed: "ibm-xforce-json",
   };
@@ -49125,8 +49345,16 @@ function parseWindowsPowerShellJson(obj: any): NormalizedLog | null {
   const ed = obj?.event_data ?? obj?.winlog?.event_data ?? obj;
   const scriptText = ed?.ScriptBlockText ?? obj?.ScriptBlockText ?? obj?.Payload;
   const path = ed?.Path ?? obj?.Path;
-  const user = ed?.UserName ?? obj?.UserName ?? obj?.user?.name;
-  const computer = obj?.Computer ?? obj?.host?.name;
+  // NXLog's im_msvistalog — the most common Windows shipper — emits
+  // `AccountName`/`Domain`/`Hostname`, not `UserName`/`Computer`. The parser
+  // read only the latter, so a real 4104 script-block event arrived with no
+  // user and, worse, `source` fell back to the literal "powershell" for every
+  // host in the estate. `source: computer` is what the UI groups by, so an
+  // entire fleet of 4104s collapsed into one indistinguishable bucket.
+  // Stump Industries, LLC
+  const user = ed?.UserName ?? obj?.UserName ?? obj?.user?.name
+    ?? (ed?.AccountName ?? obj?.AccountName);
+  const computer = obj?.Computer ?? obj?.host?.name ?? obj?.Hostname ?? obj?.hostname;
   if (!scriptText && !path) return null;
   const isSuspicious = /invoke-expression|iex\s*\(|downloadstring|system\.net\.webclient|frombase64|encodedcommand|-bypass|-noprofile|-hidden|amsiutils|mimikatz|invoke-mimikatz|invoke-bloodhound|sharphound|cobalt|rubeus/i.test(scriptText ?? path ?? "");
   const isEncoded = /[A-Za-z0-9+/]{20,}={0,2}/.test(scriptText ?? "") && /frombase64|encodedcommand/i.test(scriptText ?? "");
@@ -49138,6 +49366,13 @@ function parseWindowsPowerShellJson(obj: any): NormalizedLog | null {
     message: `PowerShell [EID ${eidStr}]${isSuspicious ? " [SUSPICIOUS]" : ""}${isEncoded ? " [ENCODED]" : ""}: ${path ?? "script block"} user=${user ?? "?"}${scriptText ? " script=" + scriptText.slice(0, 100) + "..." : ""}`,
     user: safeUser(user),
     hostname: computer,
+    // A downloader's stage-2 host is the whole point of catching a 4104. When
+    // the script block hard-codes a bare IP literal (the common case for
+    // commodity loaders), that address is the callback target, so it goes in
+    // destinationIp — never sourceIp, which would invert the direction and
+    // make the victim look like the attacker. Domain-name URLs are left to the
+    // centralized IOC extractor.
+    destinationIp: _psScriptCallbackIp(scriptText ?? path),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseWindowsPowerShellJson",
   };
@@ -49310,7 +49545,17 @@ function parseCrowdStrikeDeviceControlJson(obj: any): NormalizedLog | null {
   const action = obj?.Action ?? obj?.action;
   const hostname = obj?.HostName ?? obj?.ComputerName ?? obj?.host_name;
   const user = obj?.UserName ?? obj?.user_name;
-  if (!deviceId && !usbVendor) return null;
+  // `device_id` alone is not a Device Control marker — it is what every product
+  // that knows about a device emits. A Twingate resource-access record carrying
+  // device_id/device_name was claimed here and rendered as "CrowdStrike Device
+  // Control: resource_access USB vendor=?" — a zero-trust network event
+  // reported as a USB insertion, with the resource, the verdict and the client
+  // IP all dropped. Device Control is about REMOVABLE MEDIA: require the USB
+  // identity, or the device id alongside a CrowdStrike/DC signal.
+  if (!usbVendor
+      && !(deviceId && (obj?.USBProductId ?? obj?.usb_product_id ?? obj?.USBSerial
+                        ?? obj?.DevicePolicy ?? obj?.falcon ?? obj?.crowdstrike
+                        ?? obj?.aid ?? obj?.cid ?? policy))) return null;
   if (!evtType && !policy) return null;
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
@@ -49525,6 +49770,16 @@ function parseTrellixATDJson(obj: any): NormalizedLog | null {
     // a 16-char prefix for readability, which is display, not data: the full
     // digest goes to iocs, which is what extractLogHashes reads.
     message: `Trellix ATD: "${name ?? "sample"}" verdict=${desc ?? severity}${_atdMalwareName(obj) ? ` malware=${_atdMalwareName(obj)}` : ""} md5=${md5 ?? "?"} sha256=${sha256 ? sha256.slice(0, 16) + "..." : "?"}`,
+    // `Summary.Ips` is the network the detonation actually reached out to —
+    // the sandbox's C2 observation, and the single most pivotable thing in an
+    // ATD report. It was dropped, so a confirmed-malicious sample told the
+    // correlation engine nothing about where it called home. It goes in
+    // destinationIp, not sourceIp: the sandbox is the source, the entry is the
+    // callback target. Ipv4/Port are strings in ATD's JSON; safeIp/safePort
+    // reject anything that is not really one.
+    // Stump Industries, LLC
+    destinationIp: safeIp(_atdFirstIp(summary)?.Ipv4),
+    port: safePort(_atdFirstIp(summary)?.Port),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseTrellixATDJson",
   };
@@ -49662,7 +49917,16 @@ function parseCortexXDREnrichedJson(obj: any): NormalizedLog | null {
   // parser doesn't require local_ip, so that fallback routinely wrote a 32-char MD5 into
   // sourceIp (and message `ip=`), corrupting IP correlation/GeoIP/threat-intel. Fall back
   // only to other IP-typed Cortex fields; leave it undefined when the event has no IP.
-  const localIp = obj?.local_ip ?? obj?.action_local_ip;
+  // host_ip and endpoint_name are Cortex's OTHER canonical IP/host fields and
+  // were not read at all: an alert carrying host_ip but no local_ip (the common
+  // shape for XDR Agent detections, as opposed to network-module ones) arrived
+  // with no IP and no hostname. Both are IP/host-typed, so they honour the
+  // constraint stated above — no hash ever reaches sourceIp. host_ip is
+  // sometimes an ARRAY in the Cortex API; take the first entry.
+  // Stump Industries, LLC
+  const rawHostIp = Array.isArray(obj?.host_ip) ? obj.host_ip[0] : obj?.host_ip;
+  const localIp = obj?.local_ip ?? obj?.action_local_ip ?? rawHostIp;
+  const endpoint = obj?.endpoint_name ?? obj?.host_name;
   const mitre = obj?.mitre_tactic_id_and_name ?? obj?.mitre_technique_id_and_name;
   if (!alertId || !name) return null;
   if (!severity && !category) return null;
@@ -49678,6 +49942,7 @@ function parseCortexXDREnrichedJson(obj: any): NormalizedLog | null {
     message: `Cortex XDR: [${severity}] "${name}" cat=${category ?? "?"} actor=${actor ?? "?"} user=${user ?? "?"} ip=${localIp ?? "?"}${mitreStr ? " MITRE=" + mitreStr.slice(0, 60) : ""}`,
     user: safeUser(user),
     sourceIp: safeIp(localIp),
+    hostname: typeof endpoint === "string" && endpoint ? endpoint : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseCortexXDREnrichedJson",
   };
@@ -50265,6 +50530,12 @@ function parseBrakemanJson(obj: any): NormalizedLog | null {
     level: sevMap[confidence ?? "Medium"] ?? "warn",
     category: "vulnerability",
     message: `Brakeman: ${warnType ?? "warning"} in ${file ?? "?"}:${line ?? "?"} — ${warnings.length} total warnings`,
+    // The scanned application is the dimension every AppSec report groups by,
+    // and it was set as no field. No IP is emitted: a Brakeman warning quotes
+    // SOURCE CODE, and a dotted-quad appearing in a Ruby string literal is not
+    // an observed connection. Stump Industries, LLC
+    action: warnType ? String(warnType) : "warning",
+    application: typeof scanInfo.app_path === "string" ? scanInfo.app_path : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseBrakemanJson",
   };
@@ -50452,6 +50723,13 @@ function parseOpsGenieJson(obj: any): NormalizedLog | null {
     level: sevMap[priority] ?? "info",
     category: "incident_management",
     message: `OpsGenie${action ? ` ${action}` : ""}: [${priority}] ${message || alertId} — ${status}${source ? ` (${source})` : ""}`,
+    // `action` ("Create" | "Acknowledge" | "Close" | "AddNote") is read into a
+    // local above and discarded. It is the entire lifecycle of the alert:
+    // without it you cannot measure time-to-acknowledge, which is the number an
+    // incident-management feed exists to produce. Stump Industries, LLC
+    action: action || undefined,
+    application: source || undefined,
+    user: safeUser(alert.username ?? alert.owner ?? obj.username),
     rawLine: JSON.stringify(obj),
     parserUsed: "opsgenie-json",
   };
@@ -50737,6 +51015,12 @@ function parseAWSDevOpsGuru(obj: any): NormalizedLog | null {
     level: sevMap[severity] ?? "info",
     category: "cloud_security",
     message: `AWS DevOps Guru: [${severity}] ${type} insight ${insightId} — ${status}${resource ? ` on ${resource}` : ""}${region ? ` in ${region}` : ""}`,
+    // messageType ("NEW_INSIGHT" | "CLOSED_INSIGHT") is what distinguishes an
+    // opening incident from a resolving one, and it was not even read. Without
+    // it every insight looked equally live and the feed could not be closed out.
+    // Stump Industries, LLC
+    action: String(detail.messageType ?? detail.MessageType ?? status ?? "") || undefined,
+    application: resource || type || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-devops-guru-json",
   };
@@ -50816,6 +51100,13 @@ function parseStackRoxACS(obj: any): NormalizedLog | null {
     level: sevMap[severity] ?? "warn",
     category: "container_security",
     message: `ACS/StackRox: [${severity}] "${policyName}"${deployName ? ` on deployment ${deployName}` : ""}${namespace ? ` in ${namespace}` : ""}${state ? ` [${state}]` : ""}`,
+    // Deployment, namespace and cluster were all rendered into text and set as
+    // no field, so "which cluster is violating this policy, and how often" —
+    // the only question you ask of a container-security feed — needed a
+    // substring search of the message. Stump Industries, LLC
+    action: state || undefined,
+    application: deployName ? (namespace ? `${namespace}/${deployName}` : deployName) : undefined,
+    hostname: typeof alert.deployment?.clusterName === "string" ? alert.deployment.clusterName : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "stackrox-acs-json",
   };
@@ -50896,6 +51187,13 @@ function parseTerrascan(obj: any): NormalizedLog | null {
     level: highCount > 0 ? "error" : "warn",
     category: "cloud_security",
     message: `Terrascan: ${violations.length} violations (${highCount} high/critical)${ruleId ? ` — top: ${ruleId}` : ""}${description ? `: ${description.slice(0, 80)}` : ""}${resource ? ` in ${resource}` : ""}`,
+    // The violated resource is the only thing you can remediate, and it was
+    // message-only. NOTE: no IP is set even though a Terrascan finding often
+    // quotes a CIDR ("ingress from 0.0.0.0/0") — that is policy text, not an
+    // observed address, and promoting it to sourceIp would put a fictional
+    // connection in front of an analyst. Stump Industries, LLC
+    action: "violation",
+    application: resource || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "terrascan-json",
   };
@@ -51075,6 +51373,12 @@ function parseCheckovJson(obj: any): NormalizedLog | null {
     level: isFail ? (sevMap[severity] ?? "warn") : "info",
     category: "cloud_security",
     message: `Checkov: [${severity}] ${checkId} ${result}${resource ? ` — ${resource}` : ""}${filePath ? ` in ${filePath}` : ""}${checkType ? ` (${checkType})` : ""}`,
+    // `result` (PASSED | FAILED) drives `level` three lines up and was then set
+    // as no field, so an IaC feed could not be filtered to just the failures —
+    // and a passing check and a failing one differed only in message text.
+    // Stump Industries, LLC
+    action: result || undefined,
+    application: resource || filePath || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "checkov-json",
   };
@@ -51172,6 +51476,11 @@ function parseChefInSpecJson(obj: any): NormalizedLog | null {
     level: failedCount > 0 ? "warn" : "info",
     category: "compliance",
     message: `InSpec: profile "${profileName}" — ${failedCount} failed, ${passedCount} passed of ${totalControls}${topFailed ? `; top failure: ${topFailed.id ?? topFailed.title}` : ""}`,
+    // Compliance drift is only actionable per profile and per outcome, and
+    // neither was a field. No IP: the CIS control text quotes example addresses,
+    // which are documentation, not observations. Stump Industries, LLC
+    action: failedCount > 0 ? "failed" : "passed",
+    application: profileName || undefined,
     iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj),
     parserUsed: "chef-inspec-json",
@@ -51196,6 +51505,11 @@ function parseAvastAVGJson(obj: any): NormalizedLog | null {
     level: "warn",
     category: "malware",
     message: `Avast/AVG: ${type} "${threatName}" ${action}${filePath ? ` — ${filePath}` : ""}${hostname ? ` on ${hostname}` : ""}`,
+    // The gate REQUIRES obj.action, the body reads it into a local, and it was
+    // then set as no field — so "quarantined" vs "deleted" vs "allowed" (the
+    // difference between a contained infection and a live one) was invisible to
+    // every rule. Stump Industries, LLC
+    action: action || undefined,
     user: safeUser(username || undefined),
     hostname: hostname || undefined,
     rawLine: JSON.stringify(obj),
@@ -51385,6 +51699,15 @@ function parseGitHubAdvancedSecurity(obj: any): NormalizedLog | null {
     level: sevMap[ruleSeverity] ?? (state === "open" ? "warn" : "info"),
     category: "application_security",
     message: `GitHub Advanced Security: ${tool} [${ruleSeverity || state}] ${ruleId}${repo ? ` in ${repo}` : ""} — ${state}`,
+    // `alertType` is computed above from obj.action ("created" | "reopened" |
+    // "fixed" | "closed_by_user") and was then discarded, so no rule could tell
+    // a NEW critical finding from one being closed out — the single most
+    // important distinction in a code-scanning webhook stream. The repository
+    // is the natural application dimension and was likewise message-only.
+    // Stump Industries, LLC
+    action: alertType,
+    application: repo || undefined,
+    user: safeUser(obj.sender?.login ?? alert.dismissed_by?.login),
     rawLine: JSON.stringify(obj),
     parserUsed: "github-advanced-security-json",
   };
@@ -51944,6 +52267,14 @@ function parseAnomaliJson(obj: any): NormalizedLog | null {
     level,
     category: "threat_intel",
     message: `Anomali ThreatStream: ${itype} ${value} confidence=${confidence} [${severity}]${tlp ? ` TLP=${tlp}` : ""}${source ? ` src=${source}` : ""}`,
+    // The observable itself was rendered into the message and set as no field,
+    // so an imported ThreatStream feed could not be joined against traffic.
+    // ThreatStream's itype encodes the observable kind (mal_ip, scan_ip, c2_ip,
+    // bot_ip, apt_ip …); only the *_ip family is promoted, so a mal_domain or
+    // mal_url value is never mistaken for an address. Indicator IPs go in
+    // sourceIp, matching parseAbuseIPDB.
+    // Stump Industries, LLC
+    sourceIp: /(^|_)ip$/i.test(String(itype)) ? safeIp(value) : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "anomali-json",
   };
@@ -57338,6 +57669,12 @@ function parseAqua(obj: any): NormalizedLog | null {
       level: /CRITICAL|HIGH/.test(sev) ? "error" : /MEDIUM/.test(sev) ? "warn" : "info",
       category: "vulnerability",
       message: `[${sev}] ${obj.vulnerability_id} in ${obj.image || obj.artifact}: ${obj.title || obj.description || ""}`,
+      // The scanned image is the ONLY dimension a container-vulnerability feed
+      // can be grouped or deduplicated by, and it was message-only. It is filed
+      // as `application`, not `process`: an image is not a running process, and
+      // a rule that treats it as one would never match a real execution event.
+      // Stump Industries, LLC
+      application: String(obj.image || obj.artifact) || undefined,
       rawLine: JSON.stringify(obj).substring(0, 500),
       parserUsed: "aqua",
     };
@@ -57722,6 +58059,10 @@ function parseOPAGatekeeper(obj: any): NormalizedLog | null {
       level: allowed ? "info" : "warn",
       category: "policy",
       message: `OPA decision=${allowed ? "allow" : "deny"} id=${obj.decision_id}`,
+      // allow/deny is the ENTIRE content of a policy decision and was rendered
+      // into text only, so an admission-control feed could not be filtered to
+      // the denials. Stump Industries, LLC
+      action: allowed ? "allow" : "deny",
       rawLine: JSON.stringify(obj).substring(0, 500),
       parserUsed: "opa",
     };
@@ -57847,6 +58188,13 @@ function parseMISP(obj: any): NormalizedLog | null {
     level: sev,
     category: "threat_intelligence",
     message: `[threat_level:${ev.threat_level_id}] Event #${ev.id}: ${ev.info}`,
+    // The indicators are the entire point of a MISP event and they lived only
+    // in Event.Attribute[], rendered nowhere and keyed nowhere — so an imported
+    // "Emotet C2 IPs" event could not be joined against a single observed
+    // connection. MISP's own attribute types carry the direction (`ip-src` vs
+    // `ip-dst`), so it is honoured rather than dumping both into sourceIp.
+    // Stump Industries, LLC
+    ...(_mispIndicators(ev)),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "misp",
   };
@@ -58696,14 +59044,35 @@ function parseChronicle(obj: any): NormalizedLog | null {
   if (!det?.ruleName || !obj?.type) return null;
   if (!["RULE_DETECTION", "IOC_MATCHES", "GCTI_FINDING"].includes(obj.type)) return null;
   const sev = String(det.severity || "medium").toLowerCase();
-  const srcIp = obj.collectionElements?.find((e: any) => e.label === "src")?.references?.[0]?.event?.principal?.ip;
+  // The SAME repeated-field trap this function already documents for
+  // `detection`, one level deeper and unfixed: in Chronicle's UDM,
+  // principal.ip is a REPEATED field, so the real payload is `"ip": ["10.4.0.21"]`.
+  // safeIp() received the array, returned undefined, and every detection from
+  // Google SecOps arrived with no source IP — blinding every threshold,
+  // groupBy and uniqueField rule that keys on one. hostname and user.userid sit
+  // beside it in the same principal noun and were never read at all.
+  const principal = obj.collectionElements?.find((e: any) => e.label === "src")
+    ?.references?.[0]?.event?.principal;
+  const rawIp = principal?.ip;
+  const srcIp = Array.isArray(rawIp) ? rawIp[0] : rawIp;
+  const hostname = principal?.hostname;
+  // UDM nests the account under principal.user; `userid` is the canonical field,
+  // with emailAddresses as the fallback some sources populate instead.
+  const user = principal?.user?.userid
+    ?? (Array.isArray(principal?.user?.emailAddresses) ? principal.user.emailAddresses[0] : undefined);
   return {
-    timestamp: obj.detectionTimestamp ? new Date(obj.detectionTimestamp) : new Date(),
+    // Google's Detection resource field is `detectionTime`; `detectionTimestamp`
+    // is not a UDM field name, so every record fell back to Date.now() and the
+    // event carried the INGEST time rather than the detection time.
+    timestamp: obj.detectionTime ? new Date(obj.detectionTime)
+      : obj.detectionTimestamp ? new Date(obj.detectionTimestamp) : new Date(),
     source: "google-chronicle",
     level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
     category: "threat_detection",
     message: `[${sev}] ${det.ruleName}: ${(det.alertState || "").toLowerCase()} type=${obj.type}`,
     sourceIp: safeIp(srcIp),
+    hostname: typeof hostname === "string" ? hostname : undefined,
+    user: typeof user === "string" ? user : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "google-chronicle",
   };
@@ -59116,16 +59485,40 @@ function parseForescoutJson(obj: any): NormalizedLog | null {
 //    { "type": "story_run|agent_run|...", "story_name": "...", "status": "success|error", "timestamp": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseTines(obj: any): NormalizedLog | null {
-  if (!obj?.type || !obj?.status) return null;
-  if (!obj?.story_name && !obj?.agent_name && !obj?.team_name) return null;
-  if (!["story_run", "agent_run", "story_error", "audit"].includes(obj.type) && !/tines/i.test(JSON.stringify(obj).substring(0, 100))) return null;
-  const isFailure = /error|fail/i.test(obj.status);
+  // Tines' AUDIT LOG — GET /api/v1/audit_logs, which is the feed Panther,
+  // Google SecOps and Hunters actually ingest — carries none of these: its
+  // entries are {created_at, operation_name, id, inputs, outputs, request_ip,
+  // request_user_agent, user_id, user_email, tenant_id}. Requiring type+status
+  // plus a story/agent/team name made this parser unreachable for the only
+  // Tines feed a SIEM receives.
+  const tinesAudit = obj?.operation_name != null
+    && (obj?.user_email != null || obj?.user_id != null || obj?.request_ip != null);
+  if (!tinesAudit) {
+    if (!obj?.type || !obj?.status) return null;
+    if (!obj?.story_name && !obj?.agent_name && !obj?.team_name) return null;
+  }
+  if (!tinesAudit
+      && !["story_run", "agent_run", "story_error", "audit"].includes(obj.type)
+      && !/tines/i.test(JSON.stringify(obj).substring(0, 100))) return null;
+  const isFailure = /error|fail/i.test(String(obj.status ?? ""));
+  // The body assumed the story-run shape too, so an audit entry rendered as
+  // "undefined story= status=undefined" — claimed, and then emptied. An audit
+  // log's content is the OPERATION, who performed it and from where.
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? new Date(obj.timestamp)
+             : obj.created_at ? new Date(obj.created_at) : new Date(),
     source: "tines",
     level: isFailure ? "error" : "info",
     category: "soar",
-    message: `${obj.type} story=${obj.story_name || ""} status=${obj.status}`,
+    message: tinesAudit
+      ? `Tines audit: ${obj.operation_name}`
+        + `${obj.user_email ? ` user=${obj.user_email}` : obj.user_id ? ` user_id=${obj.user_id}` : ""}`
+        + `${obj.request_ip ? ` from=${obj.request_ip}` : ""}`
+        + `${obj.tenant_id ? ` tenant=${obj.tenant_id}` : ""}`
+      : `${obj.type} story=${obj.story_name || ""} status=${obj.status}`,
+    user: safeUser(obj.user_email),
+    sourceIp: safeIp(obj.request_ip),
+    action: tinesAudit ? String(obj.operation_name) : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "tines",
   };
@@ -66576,14 +66969,22 @@ function parseShodanMonitorJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.shodan_monitor_id && !obj.shodan_alert_id && !obj.shodan_query) return null;
+    // Shodan names the exposed address `ip_str` (its banner/alert schema),
+    // never `src_ip` — so the generic read below found nothing and every
+    // Shodan Monitor alert arrived with no IP and no port, blinding any
+    // threshold or groupBy rule keyed on the exposed host. The scanned
+    // address is the indicator, so it goes in sourceIp, matching the
+    // convention parseAbuseIPDB already uses for intel sources.
+    // Stump Industries, LLC
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Shodan Monitor",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
       message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      sourceIp: safeIp(obj.ip_str || obj.ip || obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      port: safePort(obj.port),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,
@@ -66617,14 +67018,19 @@ function parseCensysJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.censys_ip && !obj.censys_host_id && !obj.censys_certificate_id) return null;
+    // The gate reads censys_ip and then the body ignored it, reaching for a
+    // src_ip that a Censys exposure record never carries. The very field
+    // that admits the line was the one being dropped.
+    // Stump Industries, LLC
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Censys",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
       message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      sourceIp: safeIp(obj.censys_ip || obj.ip || obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      port: safePort(obj.port),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,
@@ -66699,16 +67105,26 @@ function parseGreyNoiseIntelligenceJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.greynoise_riot && !obj.greynoise_noise && !obj.greynoise_ip_context) return null;
+    // GreyNoise keys every context/RIOT record on a bare `ip`; src_ip is not
+    // part of its schema, so the scanned address was dropped on every record.
+    // `actor` deliberately does NOT go to `user` — it names a threat actor
+    // ("Mirai"), and feeding that to user-keyed rules would fabricate an
+    // account that does not exist. It is exposed as a field instead.
+    // Stump Industries, LLC
+    const gnFields: Record<string, string | number> = {};
+    if (typeof obj.classification === "string") gnFields.classification = obj.classification;
+    if (typeof obj.actor === "string") gnFields.threat_actor = obj.actor;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "GreyNoise Intelligence",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
       message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      sourceIp: safeIp(obj.ip || obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
+      fields: Object.keys(gnFields).length ? gnFields : undefined,
       rawLine: line,
       parserUsed: "parseGreyNoiseIntelligenceJson",
     };
@@ -66871,8 +67287,14 @@ function parseFastlyWafB218Json(line: string): NormalizedLog | null {
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
       message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      // Fastly names the client address `client_ip`; the gate already keys on
+      // fastly_waf_action ("block" | "log" | "allow") and the body then dropped
+      // it, so neither the attacker nor whether the request was actually
+      // blocked survived the parse.
+      // Stump Industries, LLC
+      sourceIp: safeIp(obj.client_ip || obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      action: typeof obj.fastly_waf_action === "string" ? obj.fastly_waf_action : undefined,
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,
@@ -66912,10 +67334,18 @@ function parseSignalSciencesB218Json(line: string): NormalizedLog | null {
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
       message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      // Signal Sciences names the client address `remoteIP` — src_ip is not in
+      // its request schema, so every WAF request arrived with no attacker IP:
+      // the one field a WAF feed exists to give you. `agentResponseCode` is how
+      // SigSci signals enforcement (406 = the agent blocked it), which is the
+      // allow/block distinction, and the site is the natural host dimension.
+      // Stump Industries, LLC
+      sourceIp: safeIp(obj.remoteIP || obj.remote_ip || obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      action: obj.agentResponseCode === 406 || obj.responseCode === 406 ? "blocked"
+        : obj.agentResponseCode !== undefined ? "allowed" : undefined,
       user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
+      hostname: obj.hostname || obj.host || (typeof obj.signal_sciences_site === "string" ? obj.signal_sciences_site : undefined),
       rawLine: line,
       parserUsed: "parseSignalSciencesB218Json",
     };
@@ -68629,11 +69059,18 @@ function parseVaronisB227Json(line: string): NormalizedLog | null {
       source: "Varonis",
       level: mapSeverity(obj.severity || obj.alert_severity || "info"),
       category: "security",
-      message: obj.rule_name || obj.alert_name || obj.message || "",
+      // Varonis' alert API is camelCase — alertName / userName / deviceName —
+      // and this parser only looked for the snake_case forms, so a DFIR alert
+      // ("Abnormal admin behavior", 4102 files read) arrived with an EMPTY
+      // message, no user and no device: the three things an insider-threat
+      // investigation is run on. accessType (Read/Write/Delete) is the action.
+      // Stump Industries, LLC
+      message: obj.rule_name || obj.alert_name || obj.alertName || obj.message || "",
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.samaccountname || obj.user || obj.username),
-      hostname: obj.device_name || obj.hostname || obj.host,
+      action: typeof obj.accessType === "string" ? obj.accessType : undefined,
+      user: safeUser(obj.samaccountname || obj.user || obj.username || obj.userName),
+      hostname: obj.device_name || obj.hostname || obj.host || obj.deviceName,
       rawLine: line,
       parserUsed: "parseVaronisB227Json",
     };
@@ -71418,16 +71855,29 @@ function parseCensysAsmB240Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.censys_asm && obj.product !== "censys-asm" && !obj.censys_attack_surface) return null;
+    // Censys ASM risk events describe the asset in `entity` and the risk in
+    // `data`; neither the exposed address (entity.ipAddress) nor the exposed
+    // port (data.port) was read, so a RISK_OPENED for "RDP reachable from the
+    // internet" landed with no host and no port — the two fields an exposure
+    // rule keys on. severity likewise lives under data, not at the root.
+    // Stump Industries, LLC
+    const asmEntity = obj.entity ?? {};
+    const asmData = obj.data ?? {};
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Censys ASM",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level: mapSeverity(asmData.riskSeverity || obj.severity || obj.level || "info"),
       category: "security",
       message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      sourceIp: safeIp(asmEntity.ipAddress || obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      port: safePort(asmData.port ?? obj.port),
+      // Censys reports the protocol uppercase ("RDP"); NormalizedLog.protocol is
+      // lowercase across every parser so rules can compare it without casing.
+      protocol: typeof asmData.protocol === "string" ? asmData.protocol.toLowerCase() : undefined,
+      action: typeof obj.type === "string" ? obj.type : undefined,
       user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
+      hostname: obj.hostname || obj.host || (typeof asmEntity.name === "string" ? asmEntity.name : undefined),
       rawLine: line,
       parserUsed: "parseCensysAsmB240Json",
     };
@@ -84663,15 +85113,22 @@ function parseDopplerSecretsJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.doppler_event && obj.product !== "doppler" && !obj.workplace_id) return null;
+    // Doppler names the principal `actor` and the address `ip`. A secret.read
+    // by a non-deploy principal is exactly the event a rule wants to group by
+    // user and by IP, and both were dropped: the parser read `user`/`src_ip`,
+    // neither of which appears in a Doppler activity record. doppler_event
+    // ("secret.read") is the action.
+    // Stump Industries, LLC
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Doppler Secrets",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
       message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      sourceIp: safeIp(obj.ip || obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
+      action: typeof obj.doppler_event === "string" ? obj.doppler_event : undefined,
+      user: safeUser(obj.actor || obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseDopplerSecretsJson",
@@ -96274,11 +96731,21 @@ function parseAwsMacieExtJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
       source: "AWS Macie",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      // Macie arrives wrapped in an EventBridge envelope: everything real lives
+      // under `detail`, and this parser only looked at the top level — so the
+      // message was the EMPTY STRING on every finding, and the severity always
+      // defaulted to info regardless of the actual score. A "SensitiveData:
+      // S3Object/Personal" high finding was indistinguishable from noise.
+      // Stump Industries, LLC
+      level: mapSeverity(obj.detail?.severity?.description || obj.severity || obj.level || "info"),
       category: "security",
-      message: obj.message || obj.msg || obj.description || obj.title || "",
+      message: obj.message || obj.msg || obj.description || obj.title
+        || obj.detail?.title || obj.detail?.description || "",
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      action: typeof obj.detail?.type === "string" ? obj.detail.type : undefined,
+      application: typeof obj.detail?.resourcesAffected?.s3Bucket?.name === "string"
+        ? obj.detail.resourcesAffected.s3Bucket.name : undefined,
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,

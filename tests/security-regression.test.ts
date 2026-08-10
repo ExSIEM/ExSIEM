@@ -3674,9 +3674,38 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // actor_process_image_md5 (a process HASH) when a file/process detection had no
   // local_ip, stuffing a 32-char MD5 into the IP-typed field. Fall back only to
   // IP-typed Cortex fields (sibling to the parseCortexXDRJson username fix).
-  ok(/const localIp = obj\?\.local_ip \?\? obj\?\.action_local_ip;/.test(lp) &&
-     !/const localIp = obj\?\.local_ip \?\? obj\?\.actor_process_image_md5/.test(lp),
-    "logParsers.ts parseCortexXDREnrichedJson: sourceIp (localIp) must not fall back to actor_process_image_md5 (a hash in an IP-typed field corrupts correlation/GeoIP)");
+  // Pinned by INTENT, not by literal text: the chain may legitimately grow
+  // (host_ip was added later, and it is IP-typed), but every link in it must
+  // name an IP-typed Cortex field. Anchoring on one exact expression made a
+  // correct extension look like a regression while still permitting a wrong
+  // one to be written on the next line.
+  const IP_TYPED = new Set(["local_ip", "action_local_ip", "host_ip", "action_remote_ip", "remote_ip"]);
+  // Scope to THIS parser: `const localIp` appears in three unrelated functions,
+  // and matching the first one graded a different parser entirely.
+  const cortexBody = lp.slice(lp.indexOf("function parseCortexXDREnrichedJson"))
+    .split("\nfunction ")[0];
+  const chain = cortexBody.match(/const localIp = ([^;]+);/)?.[1] ?? "";
+  // A link may be a local (rawHostIp) rather than obj?.X — resolve it back to
+  // the object field it was built from, so indirection cannot launder a hash in.
+  const resolve = (expr: string): string[] => [
+    ...[...expr.matchAll(/obj\?\.([A-Za-z0-9_]+)/g)].map((m) => m[1]),
+    ...[...expr.matchAll(/(?<!\.)\b([a-z][A-Za-z0-9]*)\b/g)]
+      .map((m) => m[1])
+      .filter((id) => new RegExp(`const ${id} = `).test(cortexBody) && id !== "localIp")
+      .flatMap((id) => resolve(cortexBody.match(new RegExp(`const ${id} = ([^;]+);`))?.[1] ?? "")),
+  ];
+  const referenced = [...new Set(resolve(chain))];
+  ok(chain.length > 0 && referenced.length > 0 && referenced.every((f) => IP_TYPED.has(f)),
+    "logParsers.ts parseCortexXDREnrichedJson: every field sourceIp (localIp) falls back to must be IP-typed — a hash or hostname in an IP-typed field corrupts correlation/GeoIP"
+    + (referenced.length ? ` [chain: ${referenced.join(" ?? ")}]` : ""));
+  // host_ip is an ARRAY in parts of the Cortex API; taking element 0 must
+  // happen BEFORE safeIp, or safeIp rejects the array and the alert loses its
+  // IP exactly as it did before host_ip was read at all.
+  // Checked against the RESOLVED field set, not the chain text: host_ip usually
+  // reaches localIp through a local, so testing the literal expression let the
+  // unwrap be deleted without the gate noticing.
+  ok(!referenced.includes("host_ip") || /Array\.isArray\(obj\?\.host_ip\)\s*\?\s*obj\.host_ip\[0\]/.test(cortexBody),
+    "logParsers.ts parseCortexXDREnrichedJson: host_ip is repeated in the Cortex API, so it must be unwrapped before it reaches safeIp");
 }
 
 // ── 259. Scheduled compliance reports must actually be dispatched ─
@@ -13806,7 +13835,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "184"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "196"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 
@@ -14734,6 +14763,123 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const pu = read("tests/parser-universe.test.ts");
   ok(/every level map emits only error\|warn\|info\|debug/.test(pu),
     "…and a ratchet keeps it that way — it found a third offender the manual sweep missed");
+}
+
+
+// ── 777. The only feed a SIEM receives was the one shape not accepted ──────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // parseTines required type + status + a story/agent/team name. Tines' AUDIT
+  // LOG — GET /api/v1/audit_logs, the feed Panther, Google SecOps and Hunters
+  // actually ingest — carries none of them. The parser was unreachable for the
+  // only Tines feed a SIEM ever sees.
+  ok(/the feed Panther,\s*\n?\s*\/\/ Google SecOps and Hunters actually ingest/.test(raw)
+     && /const tinesAudit = obj\?\.operation_name != null/.test(lp),
+    "tines: the audit-log shape reaches the parser");
+  ok(/claimed, and then emptied/.test(raw) && /Tines audit: \$\{obj\.operation_name\}/.test(lp),
+    "…and the body reports the operation, actor and source rather than empty story fields");
+
+  // device_id is not a removable-media marker.
+  ok(/Device Control is about REMOVABLE MEDIA/.test(raw)
+     && /!\(deviceId && \(obj\?\.USBProductId/.test(lp),
+    "crowdstrike-device-control: a zero-trust network event is no longer a USB insertion");
+}
+
+// ── 778. Create/update validation asymmetries: enum enforced on one path only ──
+{
+  const rt = stripLineComments(read("server/routes.ts"));
+  // storage-buckets: PATCH validated storageBackend against the enum; POST only
+  // checked presence. The backend drives a runtime switch that defaults an
+  // unknown value to LOCAL disk — so a typo'd backend at create silently routed
+  // cold-tiered logs off the intended object store onto the node's disk. Both
+  // paths must now enforce the enum.
+  const bucketGuards = (rt.match(/new Set\(\[\s*"local",\s*"gcs",\s*"s3",\s*"azure_blob",\s*"minio"\s*\]\)\.has/g) || []).length;
+  ok(bucketGuards >= 2,
+    `routes.ts: both POST and PATCH /api/storage/buckets must screen storageBackend against the enum (found ${bucketGuards}, need >=2)`);
+  ok(/storageBackend must be one of local\|gcs\|s3\|azure_blob\|minio/.test(rt),
+    "routes.ts: POST /api/storage/buckets rejects an out-of-enum storageBackend at create");
+
+  // ai-models: POST ran insertAiModelSchema (enforcing the modelType/deploymentType
+  // enums); the whitelist-copy PATCH did not — an off-enum modelType silently
+  // re-routed the provider (getBaseUrl/getDefaultModel default branch → OpenAI).
+  ok(/modelType is not a recognized value/.test(rt),
+    "routes.ts: PATCH /api/ai-models validates modelType against its enum");
+  ok(/deploymentType must be one of cloud_api\|local_server\|docker\|native\|serverless\|ori_gpu/.test(rt),
+    "routes.ts: PATCH /api/ai-models validates deploymentType against its enum");
+
+  // ueba/risk-rules: POST ran insertUebaRiskRuleSchema; PATCH passed req.body
+  // straight to .set() — a non-numeric riskScoreImpact (real NOT NULL) would 500.
+  ok(/insertUebaRiskRuleSchema\.partial\(\)\.safeParse\(rawUpdate\)/.test(rt),
+    "routes.ts: PATCH /api/ueba/risk-rules validates via insertUebaRiskRuleSchema.partial(), matching create");
+}
+
+
+
+// ── 779. A rule the engine cannot evaluate must not be accepted as created ───
+{
+  const sch = read("shared/schema.ts");
+  const rt  = stripComments(read("server/routes.ts"));
+  const rp  = read("server/realtimePipeline.ts");
+  // evaluateCondition's `default:` returns false, deliberately — an operator the
+  // engine does not know can never match. Correct at runtime, wrong at the API:
+  // a rule carrying a typo'd operator was stored and listed as enabled while being
+  // structurally incapable of firing. Confirmed live: the payload returned 201.
+  ok(/export const RULE_CONDITION_OPERATORS = \[/.test(sch),
+    "schema: the operators the engine implements are named in one place");
+  // The oracle is the engine, not a hand-kept list — compare BOTH directions.
+  const evalFn = rp.slice(rp.indexOf("switch (cond.operator)"));
+  const body = evalFn.slice(0, evalFn.indexOf("\n}"));
+  const engineOps = new Set([...body.matchAll(/case\s+"([a-z_]+)":/g)].map(m => m[1]));
+  const declBlock = sch.match(/export const RULE_CONDITION_OPERATORS = \[([\s\S]*?)\] as const;/)?.[1] ?? "";
+  const declared = new Set([...declBlock.matchAll(/"([a-z_]+)"/g)].map(m => m[1]));
+  const missing = [...engineOps].filter(o => !declared.has(o));
+  const extra   = [...declared].filter(o => !engineOps.has(o));
+  ok(engineOps.size >= 15, `engine operator switch parsed (${engineOps.size} cases — a broken parse would make this vacuous)`);
+  ok(missing.length === 0,
+    `every operator the engine evaluates is exposed — missing: ${missing.join(", ") || "none"} (an operator the engine gained but the API rejects is a usable feature turned off)`);
+  ok(extra.length === 0,
+    `and none is declared that the engine cannot evaluate — extra: ${extra.join(", ") || "none"} (that would re-open the inert-rule hole this closes)`);
+  ok((rt.match(/unknownRuleOperators\(/g) ?? []).length >= 2,
+    "routes: both POST and PATCH /api/detection-rules screen condition operators");
+  ok(/Unsupported field 'match'/.test(rt),
+    "…and an unsupported `match` payload is refused rather than silently stored as a rule with zero conditions");
+}
+
+// ── 780. jsonb key order made "is this rule current?" always answer no ────────
+{
+  const oob = read("server/outOfBoxRules.ts");
+  const eff = read("tests/detection-efficacy.test.ts");
+
+  // `conditions` is jsonb. Postgres stores jsonb in its OWN canonical key order
+  // (shortest key first, then bytewise), so a built-in rule round-trips as
+  // {field, value, operator} while the literal in outOfBoxRules.ts is
+  // {field, operator, value}. Comparing them with a plain JSON.stringify reports
+  // every built-in rule as differing — identical regex, different key order — so
+  // the refresh-on-upgrade pass could never conclude "already current" and
+  // re-UPDATEd all ~70,000 built-in rows on every startup, writing back the same
+  // bytes. Canonicalise before comparing.
+  ok(/Key-order-INSENSITIVE/.test(oob) && /Object\.keys\(v\)\.sort\(\)/.test(oob),
+    "seedOutOfBoxRules compares rule conditions with canonical key order, or every built-in row is 'stale' forever");
+  ok(!/const sameConditions = \(a: any, b: any\) => JSON\.stringify\(a \?\? null\) === JSON\.stringify\(b \?\? null\);/.test(oob),
+    "…and no longer uses the raw key-order-sensitive comparison");
+
+  // The efficacy gate reads rules from the DATABASE while fixes to them land in
+  // source; the two meet only when the seeder runs. A database one seed behind
+  // therefore fails this gate looking exactly like broken detections — the rules
+  // it names are present and enabled, just holding older logic. Say which failure
+  // it is rather than leaving the reader to investigate.
+  ok(/staleBuiltinCount/.test(eff) && /have OLDER logic than server\/outOfBoxRules\.ts/.test(eff),
+    "detection-efficacy distinguishes a stale database from a real detection gap when it fails");
+  ok(/these are real detection gaps/.test(eff),
+    "…and says so explicitly when the rules ARE current, so the failure is not misread as staleness");
+  // Same canonicalisation, or the diagnostic cries wolf on every rule.
+  ok(/Canonical key order before comparing/.test(eff) && /Object\.keys\(v\)\.sort\(\)/.test(eff),
+    "…comparing with canonical key order (a raw diff reported all 70,317 rows stale when one was)");
+  // resolveRuleLibrary's shape predicate changes which same-named rules merge, so
+  // resolving without it compares against a different library entirely.
+  ok(/resolveRuleLibrary\(OUT_OF_BOX_RULES as any, isSafeRegexShape\)/.test(eff),
+    "…and resolves the library with isSafeRegexShape, the same predicate the seeder uses");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
