@@ -1050,11 +1050,22 @@ install_postgresql() {
     local _tsdb_pkg="timescaledb-2-postgresql-${_pg_major}"
     log "Detected PostgreSQL ${_pg_major} — installing ${_tsdb_pkg}"
     apt-get install -y "${_tsdb_pkg}" 2>/dev/null && {
-        # Enable TimescaleDB in postgresql.conf
+        # Enable TimescaleDB in postgresql.conf. Merge into any EXISTING active
+        # shared_preload_libraries rather than appending a second directive:
+        # Postgres honours only the last such line, so a blind append would
+        # silently drop libraries an operator already preloaded (e.g.
+        # pg_stat_statements) on a pre-existing database.
         PG_CONF=$(find /etc/postgresql -name "postgresql.conf" 2>/dev/null | head -1)
         if [ -n "$PG_CONF" ]; then
-            if ! grep -q "timescaledb" "$PG_CONF"; then
-                echo "shared_preload_libraries = 'timescaledb'" >> "$PG_CONF"
+            if ! grep -qE "^[[:space:]]*shared_preload_libraries[[:space:]]*=.*timescaledb" "$PG_CONF"; then
+                if grep -qE "^[[:space:]]*shared_preload_libraries[[:space:]]*=" "$PG_CONF"; then
+                    # Append timescaledb to the existing (uncommented) list...
+                    sed -i -E "s/^([[:space:]]*shared_preload_libraries[[:space:]]*=[[:space:]]*')([^']*)'/\1\2,timescaledb'/" "$PG_CONF"
+                    # ...dropping a leading comma if that list had been empty.
+                    sed -i -E "s/^([[:space:]]*shared_preload_libraries[[:space:]]*=[[:space:]]*'),/\1/" "$PG_CONF"
+                else
+                    echo "shared_preload_libraries = 'timescaledb'" >> "$PG_CONF"
+                fi
                 systemctl restart postgresql 2>/dev/null || true
                 log "TimescaleDB enabled in postgresql.conf"
             fi
