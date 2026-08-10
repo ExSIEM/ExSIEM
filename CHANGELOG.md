@@ -3,6 +3,54 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.924.0] - 2026-08-10
+
+Tenth pass over the untested rule library, picked off the ledger's UNTESTED-critical list rather than by guessing what to look at: DCSync, NTDS.dit, SAM, LSASS, Kerberos, pass-the-hash, and the Linux and cloud equivalents. Eighteen probed, fifteen already worked — and then the alert-multiplicity bench found something worth more than the three fixes.
+
+### Fixed — three rules on the credential-theft chain
+
+- **`Pass-the-Hash Authentication Detected`** read "pass the hash detected". Windows never writes that. It writes a 4624 whose **shape** gives the attack away: Logon Type 9 via the `seclogo` provider is `runas /netonly`, and a Type 3 NTLM logon with **Key Length 0** is the classic signature. Ordinary NTLM file-share logons carry a key length — which matters, because a bare "Type 3 + NTLM" rule would alert on half the logons in a Windows estate. Both the NTLM-with-key-length and the Kerberos-with-zero-key-length cases are now benign templates so that stays true.
+- **`Print Spooler Exploitation (PrintNightmare)`** read "PrintNightmare exploit". The exploit's fingerprint is **spoolsv.exe becoming a parent**: the spooler starts printer drivers, never `cmd`, `powershell` or `rundll32`. A DLL under `spool\drivers` is *not* the signal — that is also exactly what a legitimate driver install does — so that branch survives only when the driver came off a UNC share, and a real HP driver install is in the benign corpus to prove it.
+- **`SSH Authorized Keys Added to Root`** wanted "new key added to root". auditd names the **path**; a shell names the **redirect**. Root's own `authorized_keys` matches on the path alone; any other account needs an append or a key blob, so a login that merely *uses* a key stays quiet.
+
+### Fixed — one event, five alerts
+
+The multiplicity bench failed, and the reason mattered more than the three fixes above. Creating **one** user account raised **five** alerts; adding one account to Administrators raised three; a pass-the-hash raised three criticals under the same alert title; disabling one conditional access policy raised four. That is not defence in depth — it is the same sentence said several times, and it is paid for in triage time by whoever is on call at a company with no SOC.
+
+**Seven rules folded into four survivors.** Each survivor was widened to the **union** of what it absorbs and proven a superset case-by-case before the others were removed, so no line the library previously matched stops matching:
+
+| retired | survivor |
+|---|---|
+| `Pass-the-Hash Authentication Detected`, `Pass-the-Hash Attack Detected` | `Pass-the-Hash Detected` |
+| `New User Account Created` | `Windows Event 4720 - User Account Created` |
+| `Windows Event 4728/4732 - Privileged Group Membership Added`, `User Added to Privileged Group` | `User Added to Admin Group` |
+| `Azure AD Conditional Access Policy Disabled (variant 2)` and `(variant 3)` | `Azure AD Conditional Access Policy Disabled` |
+
+The conditional-access case is worth naming: **three definitions shipped under one name**. The seeder could not merge them (the unioned regex failed the ReDoS shape gate) so it renamed two apart into "(variant 2)" and "(variant 3)" — which is the mechanism working as designed, and a silent duplicate-alert factory. They are now one hand-merged union that does pass the gate.
+
+Two rules got their distinction back instead of being retired:
+
+- the **4720/4722** rule now requires **both** halves. Its first branch matched a bare 4720, so "created and immediately enabled" fired on every account ever made.
+- the conditional-access **`Modified`** rule no longer carries the `disabled`/`deleted` branches the `Disabled` rule owns, so switching a policy off no longer also raises a "modified" alert.
+
+### Also fixed while merging
+
+- `net user X Passw0rd /add` has **two** tokens before `/add`, which the old `\S+` could not span, and `useradd[912]:` has no space after the binary name. The account-creation rule missed both.
+- The merged pass-the-hash pattern came out at **499 of the 500-character shape cap** — one character from being rejected and shipping *enabled and dead*. A redundant branch (`overpass.the.hash`, already covered because `.` matches the hyphen) was dropped for headroom, and a test pins that the case is still caught.
+
+### Regenerated
+
+- The **rule-verification ledger fixture** now includes the AI/agent rule pack seeded in 2.923.0. The pack added 28 rules to the seeded database and 8 scenarios; the ledger baseline was not regenerated with it, so the untested-debt ratchet was measuring against a database it no longer described.
+
+### Measured
+
+- efficacy 219 → **242** scenarios, **242/242** detected; floor raised
+- rule ledger PROVEN 275 → **299**, UNTESTED **1472**, DEAD **0**, NOISY **0**
+- library 1752 → **1745** shipped rules (seven duplicates folded in), 1773 seeded with the AI pack
+- false positives **0.00%** held while the benign corpus grew 174 → **180**
+- alert multiplicity **1.75 → 1.73** *while* detected coverage rose 191 → **212**
+- security-regression **2739** invariants pass; shipped-rule compile gate 0 failures; tsc clean
+
 ## [2.923.0] - 2026-08-10
 
 Closes the CSP item the external list raised — but not the way it asked, and the useful part is what the audit found instead.
