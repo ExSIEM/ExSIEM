@@ -11028,8 +11028,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers venafi: requires a certificate-shaped field, not the generic EventType+Result");
   ok(/!obj\.fileCatalogId && !obj\.installerFileName/.test(lp),
     "logParsers cbAppControl: requires file state / enforcement level, not a bare policyName");
-  ok(/const jamfMarker = obj\.jssID/.test(lp),
+  // …and `serialNumber` is not an Apple device id either — every MDM, EDR and
+  // asset tool reports one, so a Dell Windows laptop enrolled in Microsoft Intune
+  // was arriving as a Jamf record from a product that only manages Apple estates.
+  ok(/const jamfMarker = obj\.udid \?\? obj\.jssID/.test(lp),
     "logParsers jamf: requires an Apple device id or Jamf marker, not a bare policyName");
+  ok(/if \(!jamfMarker && !\/jamf\/i\.test/.test(lp),
+    "logParsers jamf: a bare serialNumber no longer satisfies the gate on its own");
   ok(/A Prisma Cloud alert ALWAYS names a cloud resource/.test(read("server/logParsers.ts")),
     "logParsers prismaCloud: requires a cloud resource, not policyName+status");
   ok(/const jcUser = obj\?\.username \|\| obj\?\.initiated_by\?\.username \|\| obj\?\.initiated_by\?\.email/.test(lp),

@@ -34730,14 +34730,37 @@ function parseCiscoCrossworkJson(obj: any): NormalizedLog | null {
 // Cisco ThousandEyes JSON alert event
 //   { "test": "Corp_VPN_Health", "agent": "te-agent-nyc01", "type": "End-to-End Network", "loss": 18, "latency": 340, "thousandeyes_version": "2024.03" }
 function parseCiscoThousandEyesJson(obj: any): NormalizedLog | null {
+  // The vendor-marker list was snake_case only (`test_id`, `account_group`) while
+  // the ThousandEyes API is camelCase throughout, so no real record could clear
+  // even this first gate.
   if (!obj?.thousandeyes_version && obj?.vendor !== 'cisco' && obj?.source !== 'cisco-thousandeyes'
-      && !obj?.aid && !obj?.test_id && !obj?.account_group && !obj?.thousandeyes) return null;
-  if (!obj?.test || !obj?.type) return null;
-  const level = (obj.loss ?? 0) > 10 ? "error" : (obj.loss ?? 0) > 5 ? "warn" : "info";
+      && !obj?.aid && !obj?.test_id && !obj?.testId && !obj?.account_group
+      && !obj?.accountGroupName && !obj?.roundId && !obj?.thousandeyes) return null;
+  // The gate demanded bare `test` and `type`. ThousandEyes names its test
+  // `testName`/`testId`, its agent `agentName`/`agentId`, and the measurement
+  // family `metricsType` — the sibling parseThousandEyes gates on exactly those,
+  // so the two parsers for one vendor disagreed about the vendor's own field
+  // names and this one matched nothing that arrives. An 18.5%-loss test with a
+  // hard connect error fell through to the generic JSON reader.
+  const test = obj.test ?? obj.testName ?? obj.test_name ?? obj.testId ?? obj.test_id;
+  const kind = obj.type ?? obj.metricsType ?? obj.metrics_type ?? obj.testType;
+  if (test === undefined || kind === undefined) return null;
+  const agent = obj.agent ?? obj.agentName ?? obj.agent_name ?? obj.agentId;
+  const loss = typeof obj.loss === "number" ? obj.loss : undefined;
+  const err = obj.errorType ?? obj.error_type ?? "";
+  // A reachability error is a hard failure regardless of the loss percentage —
+  // a refused connection reports loss=0 on some test types, so scoring purely on
+  // loss called a fully-down service "info".
+  const level: "error" | "warn" | "info" =
+    err && !/none/i.test(String(err)) ? "error"
+    : (loss ?? 0) > 10 ? "error" : (loss ?? 0) > 5 ? "warn" : "info";
   return {
-    timestamp: obj.timestamp ?? obj.startDate ?? new Date().toISOString(),
+    timestamp: obj.timestamp ?? obj.startDate ?? obj.date ?? new Date().toISOString(),
     source: "cisco-thousandeyes", level, category: "monitoring",
-    message: `ThousandEyes: test=${obj.test}${obj.agent ? ` agent=${obj.agent}` : ""} type=${obj.type}${obj.loss !== undefined ? ` loss=${obj.loss}%` : ""}${obj.latency ? ` latency=${obj.latency}ms` : ""}`,
+    message: `ThousandEyes: test=${test}${agent !== undefined ? ` agent=${agent}` : ""} type=${kind}`
+      + `${loss !== undefined ? ` loss=${loss}%` : ""}${obj.latency ? ` latency=${obj.latency}ms` : ""}`
+      + `${err ? ` error=${err}${obj.errorDetail ? ` (${obj.errorDetail})` : ""}` : ""}`,
+    destinationIp: safeIp(obj.serverIp ?? obj.server_ip),
     rawLine: JSON.stringify(obj), parserUsed: "parseCiscoThousandEyesJson",
   };
 }
@@ -47541,6 +47564,17 @@ function parseIvantiEPMMJson(obj: any): NormalizedLog | null {
   const platform = obj.platform ?? obj.os ?? obj.operatingSystem ?? "";
   if (!deviceId && !platform) return null;
   if (!obj.complianceState && !obj.compliance_state && !obj.policyViolation) return null;
+  // `id` + `operatingSystem` + `complianceState` is not an Ivanti record — it is
+  // the shape of EVERY MDM on the market, and this parser sits ahead of Intune,
+  // Jamf and Workspace ONE in the chain. A Windows laptop enrolled in Microsoft
+  // Intune was being reported as an Ivanti EPMM device: wrong vendor, and the
+  // device NAME replaced by a GUID because EPMM has no deviceName to read.
+  // Require a name EPMM actually emits before claiming the record.
+  const epmmMarker = obj.deviceId ?? obj.device_id ?? obj.userEmailAddress ?? obj.user_email
+    ?? obj.policyViolation ?? obj.policy_violation ?? obj.registrationState ?? obj.mdmManaged
+    ?? obj.epmm ?? obj.mobileiron
+    ?? (/ivanti|epmm|mobileiron/i.test(String(obj.vendor ?? "") + String(obj.source ?? "")) || undefined);
+  if (epmmMarker === undefined) return null;
   const user = obj.userEmailAddress ?? obj.user_email ?? obj.username ?? "";
   const compliance = obj.complianceState ?? obj.compliance_state ?? "";
   const violation = obj.policyViolation ?? obj.policy_violation ?? obj.reason ?? "";
@@ -47570,8 +47604,13 @@ function parseJamfJson(obj: any): NormalizedLog | null {
   // BeyondTrust ProcessLaunch denial was being rendered as a Jamf event with empty
   // computer/serial/user fields. Require the serial or udid, or an explicit Jamf
   // marker, before claiming the record.
-  const jamfMarker = obj.jssID ?? obj.jamfProId ?? obj.jamfId ?? obj.managementId;
-  if (!serial && !jamfMarker && !/jamf/i.test(String(obj.source ?? obj.vendor ?? ""))) return null;
+  // …and `serialNumber` is not an Apple device id either. Every MDM, EDR and
+  // asset tool on the market reports one, so a Dell Windows laptop enrolled in
+  // Microsoft Intune arrived here as a Jamf record — Jamf manages Apple estates
+  // and cannot have produced it. Require something only Jamf emits.
+  const jamfMarker = obj.udid ?? obj.jssID ?? obj.jamfProId ?? obj.jamfId ?? obj.managementId
+    ?? obj.computerName ?? obj.computer_name;
+  if (!jamfMarker && !/jamf/i.test(String(obj.source ?? obj.vendor ?? ""))) return null;
   const computer = obj.computerName ?? obj.computer_name ?? obj.deviceName ?? "";
   const user = obj.username ?? obj.user ?? obj.userEmailAddress ?? "";
   const policy = obj.policyName ?? obj.policy_name ?? "";
@@ -48691,26 +48730,76 @@ function parseZscalerInternetAccessJson(obj: any): NormalizedLog | null {
 
 function parseMSIntuneJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
-  // Intune audit events: operationType + targetResources + actor.userPrincipalName
-  const opType = obj.operationType ?? obj.activityType ?? obj.operationName ?? "";
-  if (!opType) return null;
-  const target = Array.isArray(obj.targetResources) ? obj.targetResources[0] : null;
-  if (!target && !obj.deviceName && !obj.deviceId) return null;
-  const deviceId = obj.deviceId ?? target?.id ?? "";
-  const deviceName = obj.deviceName ?? target?.displayName ?? "";
-  const user = obj.actor?.userPrincipalName ?? obj.userPrincipalName ?? obj.userId ?? "";
+  // Two shapes reach this parser, and neither of the ones Microsoft Graph
+  // actually returns used to match:
+  //   deviceManagement/auditEvents  — `activity` / `activityOperationType` /
+  //     `activityResult` / `actor.userPrincipalName` / `resources[]`. The old
+  //     gate demanded `targetResources`, which is the AZURE AD audit shape, so a
+  //     remote device **Wipe** performed by an admin fell through to the generic
+  //     JSON reader: no user, no host, no verdict, the whole record as the
+  //     message, and Microsoft's `componentName` leaking in as the category.
+  //   deviceManagement/managedDevices — `deviceName` + `complianceState` with no
+  //     operation field at all, so it was rejected here and claimed upstream by
+  //     Ivanti EPMM instead (wrong vendor entirely).
+  // `activity` ("Wipe ManagedDevice") and `displayName` ("Wipe") name the actual
+  // operation; `activityType` is the coarse enum ("Action") and says nothing.
+  const opType = obj.operationType ?? obj.operationName ?? obj.activity ?? obj.displayName
+    ?? obj.activityType ?? obj.activityOperationType ?? "";
+  const target = Array.isArray(obj.targetResources) ? obj.targetResources[0]
+    : Array.isArray(obj.resources) ? obj.resources[0] : null;
   const compliance = obj.complianceState ?? obj.managedDeviceComplianceState ?? "";
-  const action = opType || (obj.action ?? "");
-  const isNonCompliant = /NonCompliant|Blocked|Failed|Retired|Wiped/i.test(compliance + action);
+  const deviceName = obj.deviceName ?? target?.displayName ?? "";
+  // A managedDevices record is an inventory row, not an operation — accept it on
+  // the device + compliance pair, but only with a marker Intune actually emits so
+  // this does not become the over-broad MDM gate it just displaced.
+  const isInventory = !!compliance && !!deviceName
+    && (obj.managementAgent !== undefined || obj.managedDeviceOwnerType !== undefined
+        || obj.azureADRegistered !== undefined || obj.deviceEnrollmentType !== undefined
+        || obj.userPrincipalName !== undefined);
+  // An operation name alone claims far too much — `displayName` is on half the
+  // JSON in existence. The audit shape needs the operation AND something it acted
+  // on AND a Graph audit marker before this parser may speak for the record.
+  const hasTarget = !!target || !!obj.deviceName || !!obj.deviceId;
+  const auditShape = obj.activityDateTime !== undefined || obj.componentName !== undefined
+    || obj.actor !== undefined || obj.operationType !== undefined || obj.operationName !== undefined;
+  if (!((opType && hasTarget && auditShape) || isInventory)) return null;
+  const deviceId = obj.deviceId ?? target?.resourceId ?? target?.id ?? "";
+  const user = obj.actor?.userPrincipalName ?? obj.userPrincipalName ?? obj.actor?.userId ?? obj.userId ?? "";
+  const result = String(obj.activityResult ?? obj.result ?? "");
+  const op = String(opType || obj.action || "");
+  // Wipe / Retire / RemoteLock destroy or cut off a managed endpoint. They were
+  // scored `info` because the old severity test only looked for the PAST tense
+  // ("Wiped"), which Graph never writes — the operation name is the imperative.
+  const destructive = /\b(?:Wipe|Retire|RemoteLock|ResetPasscode|Delete|FactoryReset|AutopilotReset)\b/i.test(op);
+  const failed = /fail|error|denied/i.test(result);
+  const isNonCompliant = /NonCompliant|Blocked|Failed|Retired|Wiped/i.test(String(compliance) + op);
+  const level: "error" | "warn" | "info" =
+    destructive || failed ? "warn" : isNonCompliant ? "warn" : "info";
+  const extras: Record<string, string> = {};
+  if (result) extras.activityResult = result;
+  if (compliance) extras.complianceState = String(compliance);
+  if (obj.componentName) extras.intuneComponent = String(obj.componentName);
+  if (obj.actor?.ipAddress) extras.actorIp = String(obj.actor.ipAddress);
+  if (obj.osVersion) extras.osVersion = String(obj.osVersion);
+  if (obj.serialNumber) extras.serialNumber = String(obj.serialNumber);
   return {
-    timestamp: obj.activityDateTime ? new Date(obj.activityDateTime) : new Date(),
+    timestamp: obj.activityDateTime ? new Date(obj.activityDateTime)
+      : obj.lastSyncDateTime ? new Date(obj.lastSyncDateTime) : new Date(),
     source: "microsoft-intune",
-    level: isNonCompliant ? "warn" : "info",
+    level,
     category: "endpoint",
-    message: `Intune ${action} device=${deviceName} compliance=${compliance}`,
+    message: `Intune ${op || "device"} device=${deviceName || deviceId || "?"}`
+      + `${compliance ? ` compliance=${compliance}` : ""}`
+      + `${result ? ` result=${result}` : ""}`
+      + `${user ? ` by=${user}` : ""}`,
     user: safeUser(user),
-    hostname: deviceName || deviceId,
-    action,
+    hostname: deviceName || undefined,
+    sourceIp: safeIp(obj.actor?.ipAddress),
+    // Prefer the outcome over the operation name: `action` is the verdict field
+    // the shipped rule predicates key on, and "Wipe" answers a different question
+    // than "did it succeed". The operation stays in the message either way.
+    action: result ? (failed ? "deny" : "allow") : (op || undefined),
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseMSIntuneJson",
   };
@@ -49988,14 +50077,30 @@ function parseCrowdStrikeRTRJson(obj: any): NormalizedLog | null {
   // a bare SessionId+EventType pair swallowed unrelated JSON (backup jobs, etc.).
   if (!cmdName && !operator) return null;
   if (!sessionId && !evtType) return null;
+  // RTR is an operator typing commands on a production host. WHAT they typed was
+  // dropped, so `runscript -CloudFile='CollectMemory'` and
+  // `runscript -CloudFile='ExfilData'` reached storage as the same record — the
+  // one field that separates incident response from an insider using the IR tool.
+  const cmdLine = obj?.CommandString ?? obj?.command_string ?? obj?.CommandLine ?? obj?.command_line ?? "";
+  const failed = /fail|error|denied|timeout/i.test(String(status ?? ""));
+  const extras: Record<string, string> = {};
+  if (cmdLine) extras.commandLine = String(cmdLine).slice(0, 512);
+  if (sessionId) extras.rtrSessionId = String(sessionId);
+  if (status !== undefined && status !== null) extras.rtrStatus = String(status);
+  if (obj?.aid) extras.crowdstrikeAid = String(obj.aid);
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "crowdstrike-rtr",
-    level: "warn",
+    level: failed ? "error" : "warn",
     category: "endpoint",
-    message: `CrowdStrike RTR: ${evtType ?? cmdName ?? "command"} on ${hostname ?? "?"} by ${operator ?? "?"} status=${status ?? "?"}`,
+    message: `CrowdStrike RTR: ${evtType ?? cmdName ?? "command"} on ${hostname ?? "?"} by ${operator ?? "?"} status=${status ?? "?"}`
+      + `${cmdLine ? ` cmd="${String(cmdLine).slice(0, 300)}"` : ""}`,
     user: safeUser(operator),
     hostname: hostname,
+    // `action` is the verdict field; an RTR record carried none, so no outcome
+    // filter could tell a refused command from one that ran on the host.
+    action: status !== undefined && status !== null ? (failed ? "deny" : "allow") : undefined,
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseCrowdStrikeRTRJson",
   };

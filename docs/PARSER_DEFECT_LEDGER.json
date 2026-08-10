@@ -48,7 +48,7 @@
     {
       "id": "parseCiscoThousandEyesJson",
       "severity": "high",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": false
     },
     {
@@ -193,7 +193,7 @@
     {
       "id": "parseMSIntuneJson",
       "severity": "high",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": false
     },
     {
@@ -211,7 +211,7 @@
     {
       "id": "parseCrowdStrikeRTRJson",
       "severity": "high",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": false
     },
     {

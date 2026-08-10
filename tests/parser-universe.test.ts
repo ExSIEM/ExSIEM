@@ -3163,6 +3163,119 @@ const covered = new Set<string>();
 }
 
 
+// ── 3w. MDM records reach the vendor that produced them ───────────────────
+// The MDM gates were all universal — `id` + `operatingSystem` + `complianceState`
+// for Ivanti, a bare `serialNumber` for Jamf — so whichever ran first claimed
+// every MDM record on the wire. A Dell Windows laptop enrolled in Microsoft
+// Intune was reported first as Ivanti EPMM and then as Jamf: two products that
+// could not have produced it (Jamf manages Apple estates), with the device name
+// replaced by a GUID and no user at all.
+{
+  const managedDevice = JSON.stringify({
+    id: "a1b2c3d4", deviceName: "LAPTOP-4471", managedDeviceOwnerType: "company",
+    complianceState: "noncompliant", operatingSystem: "Windows", osVersion: "10.0.19045.4046",
+    userPrincipalName: "jrivera@acme.com", emailAddress: "jrivera@acme.com",
+    lastSyncDateTime: "2026-08-09T11:58:02Z", enrolledDateTime: "2025-03-04T09:12:00Z",
+    jailBroken: "Unknown", managementAgent: "mdm", azureADRegistered: true,
+    deviceEnrollmentType: "windowsAzureADJoin", serialNumber: "5CD1234ABC",
+    model: "Latitude 7440", manufacturer: "Dell Inc.",
+  });
+  const dev: any = parseLogLine(managedDevice);
+  ok(dev?.source === "microsoft-intune",
+    `3w: a Windows Intune device is not some other vendor's MDM record (got ${dev?.source})`);
+  ok(dev?.hostname === "LAPTOP-4471",
+    `3w: the device NAME survives, not the enrolment GUID (got ${dev?.hostname})`);
+  ok(dev?.user === "jrivera@acme.com",
+    `3w: the device's user survives (got ${dev?.user})`);
+  ok(dev?.level === "warn",
+    `3w: a noncompliant device is not routine info (got ${dev?.level})`);
+
+  // A remote wipe: destructive, admin-initiated, and it used to fall all the way
+  // through to the generic JSON reader — no user, no host, no verdict, the whole
+  // record as the message and Microsoft's componentName leaking in as category.
+  const wipe: any = parseLogLine(JSON.stringify({
+    id: "c5c8a2f1-0f3e-4c1e-9d2a-77f0b1a2c3d4", displayName: "Wipe", componentName: "Enrollment",
+    actor: { type: "admin", auditActorType: "ItPro", applicationDisplayName: "Microsoft Intune Portal",
+      userPrincipalName: "admin@acme.com", ipAddress: "203.0.113.44", userId: "9f2b1d" },
+    activity: "Wipe ManagedDevice", activityDateTime: "2026-08-09T12:04:11.123Z",
+    activityType: "Action", activityOperationType: "Set", activityResult: "Success",
+    resources: [{ displayName: "LAPTOP-4471", modifiedProperties: [], type: "ManagedDevice", resourceId: "a1b2c3" }],
+    category: "Enrollment",
+  }));
+  ok(wipe?.source === "microsoft-intune",
+    `3w: a remote wipe is attributed to Intune, not the generic JSON reader (got ${wipe?.source})`);
+  ok(wipe?.user === "admin@acme.com",
+    `3w: the admin who ordered the wipe is named (got ${wipe?.user})`);
+  ok(wipe?.hostname === "LAPTOP-4471",
+    `3w: the device that got wiped is named (got ${wipe?.hostname})`);
+  ok(/wipe/i.test(String(wipe?.message)),
+    `3w: the message says a wipe happened (got ${String(wipe?.message).slice(0, 70)})`);
+  ok(wipe?.level === "warn",
+    `3w: destroying a managed endpoint is not routine info (got ${wipe?.level})`);
+  ok(wipe?.category === "endpoint",
+    `3w: Microsoft's componentName does not leak in as the category (got ${wipe?.category})`);
+  ok(wipe?.action != null, `3w: the wipe carries a verdict (got ${wipe?.action})`);
+
+  // …and the widened Intune gate must not become the over-broad one it displaced.
+  const notIntune: any = parseLogLine(JSON.stringify({
+    displayName: "Quarterly Revenue", id: "rpt-88", owner: "finance", rows: 4120,
+  }));
+  ok(notIntune?.source !== "microsoft-intune",
+    `3w: a bare displayName+id is not an Intune audit event (got ${notIntune?.source})`);
+}
+
+// ── 3x. An RTR record says what was typed on the host ─────────────────────
+// Real Time Response is an operator running commands on a production endpoint.
+// The command itself was dropped, so `runscript -CloudFile='CollectMemory'` and
+// `runscript -CloudFile='ExfilData'` arrived as the same record — the one field
+// separating incident response from an insider abusing the IR tool. No `action`
+// either, so no outcome filter could tell a refused command from one that ran.
+{
+  const rtr = (over: any) => JSON.stringify({
+    event_type: "RTRSessionStart", SessionId: "8f2c1d9a-4e5b-4c11-a1f2-9b3d5e7a0c11",
+    CommandName: "runscript", OperatorName: "kwong@acme.com", HostName: "WIN-SRV-DC02",
+    aid: "3f9b2c", cid: "a7d1e", Status: "success",
+    CommandString: "runscript -CloudFile='CollectMemory' -CommandLine=''",
+    timestamp: "2026-08-09T13:41:02Z", OfflineQueued: false, ...over,
+  });
+  const ok1: any = parseLogLine(rtr({}));
+  ok(ok1?.source === "crowdstrike-rtr", `3x: an RTR record routes to RTR (got ${ok1?.source})`);
+  ok(/CollectMemory/.test(String(ok1?.message)) || /CollectMemory/.test(String(ok1?.fields?.commandLine)),
+    "3x: the command the operator typed survives");
+  ok(ok1?.action != null, `3x: an RTR command carries a verdict (got ${ok1?.action})`);
+
+  const refused: any = parseLogLine(rtr({ Status: "failed", CommandString: "runscript -CloudFile='ExfilData'" }));
+  ok(String(refused?.message) !== String(ok1?.message),
+    "3x: two different commands do not produce the same record");
+  ok(refused?.level === "error" && ok1?.level !== "error",
+    `3x: a failed command outranks a successful one (failed=${refused?.level} ok=${ok1?.level})`);
+}
+
+// ── 3y. ThousandEyes matched none of its own vendor's field names ─────────
+// The gate demanded bare `test` and `type` plus snake_case vendor markers, while
+// the API is camelCase throughout (`testName`, `testId`, `metricsType`,
+// `accountGroupName`) — the sibling parseThousandEyes gates on exactly those. Two
+// parsers for one vendor disagreed about the vendor's own field names, and this
+// one matched nothing that arrives: an 18.5%-loss test with a refused connection
+// fell through to the generic JSON reader.
+{
+  const te: any = parseLogLine(JSON.stringify({
+    testName: "HQ to Salesforce", testId: 4487211, agentName: "London-3", agentId: 112,
+    roundId: 1786104900, metricsType: "http-server", loss: 18.5, latency: 242,
+    errorType: "Connect", errorDetail: "Connection refused", responseCode: 0,
+    serverIp: "203.0.113.9", accountGroupName: "Acme Prod", date: "2026-08-09 14:15:00",
+  }));
+  ok(te?.source === "cisco-thousandeyes",
+    `3y: a ThousandEyes test result routes to ThousandEyes (got ${te?.source})`);
+  ok(/HQ to Salesforce/.test(String(te?.message)),
+    `3y: WHICH test failed survives (got ${String(te?.message).slice(0, 70)})`);
+  ok(/Connect/.test(String(te?.message)),
+    "3y: the reachability error survives, not just the loss percentage");
+  ok(te?.level === "error",
+    `3y: a refused connection is an error whatever the loss number says (got ${te?.level})`);
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -3196,8 +3309,8 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  const OPEN_CEILING = 24;   // may only shrink
-  const FIXED_FLOOR = 24;    // may only grow
+  const OPEN_CEILING = 21;   // may only shrink
+  const FIXED_FLOOR = 27;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
