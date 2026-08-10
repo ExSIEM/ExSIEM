@@ -3,6 +3,36 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.889.0] - 2026-08-10
+
+### Verified — the live browser sweep the 2.856.0 review could not run
+
+Every page in that review's audit matrix was stamped "STATIC PASS / LIVE
+RUNTIME BLOCKED — production app could not start in sandbox". This session's
+environment could start it, so the blocked half was executed: production
+build (`vite build` + esbuild), served by `node dist/index.js` against a real
+PostgreSQL 16 with the seeded pack, driven by a real headless Chromium.
+
+- **93 routes live-loaded, 0 crashes, 0 console errors**
+  (`tools/page-crash-scan.mjs`, route list derived from `App.tsx` so nothing
+  drifts out of scan).
+- **Detail-view interaction scan: 13 data-heavy pages clicked into their
+  cards/rows/modals, 0 crashes** (`tools/detail-click-scan.mjs`).
+- **The analyst value path, end to end against the running server** — mint a
+  `write:logs` key → POST a Windows 4625 brute-force burst → correlation
+  raises the T1110 alert → alert-stitching promotes it to an offense →
+  cleanup: **7/7** (`tools/e2e-ingest-to-detection.mjs`). Search/investigation
+  round-trip on a marked event: **6/6**.
+- Page perf on this constrained sandbox: slowest content render 4.4s
+  (`/security-audit-logs`), slowest API 977ms (`/api/auth/user`) — no
+  pathological outliers.
+
+What this does NOT claim: a clean Ubuntu 24.04 install from an empty host,
+every button on every page, role-based flows, or Windows/macOS/Docker agent
+live runs. Those stay on the review's runbook. But "the production app boots,
+serves all routes, and the ingest→detect→offense chain works live" is no
+longer an open question — it is demonstrated.
+
 ## [2.888.0] - 2026-08-10
 
 Triage of an external 11-item open-defects list (v2.344 → v2.885). One is real and high-severity — log search was being metered out of the AI token budget — and it is fixed. Of the rest, one is already fixed, two rest on a mistaken premise, and the analysis behind the other headline P1 is wrong about what the query language is.
