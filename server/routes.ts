@@ -3740,6 +3740,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (tenantData.apiQuotaPerMinute != null && (!Number.isInteger(tenantData.apiQuotaPerMinute) || tenantData.apiQuotaPerMinute < 0)) {
         return res.status(400).json({ message: "apiQuotaPerMinute must be a non-negative integer" });
       }
+      // alertThreshold is a plain text column, so insertTenantSchema does not
+      // constrain it — a typo'd value ("hihg") is stored and then read by
+      // checkAndSendThreatAlerts as `severityOrder[x] || 1`, silently degrading
+      // to the "low" threshold (alert on everything). The PATCH path already
+      // rejects an out-of-enum value; mirror it here so create and update agree.
+      if (tenantData.alertThreshold != null && !["critical", "high", "medium", "low"].includes(tenantData.alertThreshold)) {
+        return res.status(400).json({ message: "alertThreshold must be one of critical|high|medium|low" });
+      }
       // bindplane_agent_id / fluentbit_agent_id are UNIQUE + nullable: Postgres allows many
       // NULLs but not two identical ''. The create form sends "" for a blank agent ID, so a
       // second blank-ID tenant collided on the unique constraint (23505 → a confusing

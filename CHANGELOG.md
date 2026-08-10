@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.890.0] - 2026-08-10
+
+Another API-consistency gap found by live boundary testing: tenant **create** validated less than tenant **update**, so a typo'd `alertThreshold` was accepted at creation and silently changed a tenant's notification behavior. Also corrects a documentation error in the tenant API.
+
+### Fixed — `POST /api/tenants` accepted an out-of-enum `alertThreshold`
+
+`alertThreshold` is a plain `text` column, so `insertTenantSchema` (derived from the table) puts no enum on it. The create handler validated `apiQuotaPerMinute` inline but not `alertThreshold`, so `{"alertThreshold": "hihg"}` was stored. `checkAndSendThreatAlerts` (`server/routes.ts`) then reads it as `severityOrder[value] || 1` — an unrecognized value falls through to `1`, the **"low"** threshold, so the tenant silently starts alerting on *everything*. It fails toward more alerts rather than fewer (safe for a SIEM), but the stored config still diverges from any valid setting with no error, and the operator's intended threshold is lost.
+
+`PATCH /api/tenants/:id` already rejected an out-of-enum `alertThreshold`; the create path now mirrors it exactly (`400 "alertThreshold must be one of critical|high|medium|low"`), so create and update agree.
+
+### Fixed — the tenant API docs listed fields that don't exist
+
+`docs/API.md` documented `POST /api/tenants` as taking `{ "name", "slug", "plan"?, "contactEmail"? }`. The `tenants` table has **no `slug` or `plan` column** — zod strips both silently, so a client sending them got a tenant without them and no error. The docs now list the real fields (`name`, `contactEmail` required; `alertThreshold`, `emailEnabled`, `mfaRequired`, `allowBackupCodes`, `apiQuotaPerMinute`, `bindplaneAgentId`, `fluentbitAgentId`), note that create is superadmin-only and auto-seeds roles, and drop the phantom `?tenant=<slug>` phrasing on the SSO discovery route.
+
+### Verified
+
+- Live: bogus `alertThreshold` rejected `400`, valid `"high"` accepted, default (`high`) preserved when omitted; `apiQuotaPerMinute` negative/float still rejected on both paths.
+- Security-regression invariant **774** (gate **2678/0**): both `POST` and `PATCH /api/tenants` must screen `alertThreshold` — fails by name (2 assertions) when the create-path check is reverted. `tsc` clean; doc-verification 158/158.
+- The broader round-2 sweep (cross-tenant read isolation, PATCH field preservation on IOCs/saved-searches, duplicate-name `409`, unknown-id `404` across seven resources, list-`limit` clamping) surfaced no server defects — the two IOC/tenant "anomalies" were a field-name alias (`severity`→`threatLevel`, working) and this doc error.
+
 ## [2.889.0] - 2026-08-10
 
 ### Verified — the live browser sweep the 2.856.0 review could not run

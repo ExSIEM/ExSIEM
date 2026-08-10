@@ -14671,6 +14671,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…while natural-language search still reaches aiSearchLimiter (the fix is a split, not a removal)");
 }
 
+// ── 774. Tenant create must validate alertThreshold, matching the PATCH path ───
+{
+  const rt = stripLineComments(read("server/routes.ts"));
+  // alertThreshold is a plain text column (no schema enum), and
+  // checkAndSendThreatAlerts reads it as `severityOrder[x] || 1` — so a typo'd
+  // value silently degrades to the "low" threshold (alert on everything). PATCH
+  // /api/tenants/:id already rejects an out-of-enum value; the create path must
+  // too, or the two disagree and a create-time typo is stored unnoticed.
+  const guardCount = (rt.match(/alertThreshold must be one of critical\|high\|medium\|low/g) || []).length;
+  ok(guardCount >= 2,
+    `routes.ts: both POST and PATCH /api/tenants must reject an out-of-enum alertThreshold (found ${guardCount}, need >=2)`);
+  ok(/tenantData\.alertThreshold != null && !\["critical", "high", "medium", "low"\]\.includes/.test(rt),
+    "routes.ts: POST /api/tenants screens alertThreshold against the critical|high|medium|low enum");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -206,7 +206,7 @@ Admin-driven MFA enrollment for enterprise rollouts.
 ```
 GET /api/auth/sso/providers
 ```
-Public (the login page needs it). Returns the safe subset of SSO config — protocol, display name, login URL — for the tenant resolved from `?tenant=<slug>` or the request hostname: `{ "providers": [...] }`, or `{ "providers": [], "degraded": true }` if discovery fails.
+Public (the login page needs it). Returns the safe subset of SSO config — protocol, display name, login URL — for the tenant resolved from the `?tenant=<hint>` query (a tenant identifier) or the request hostname: `{ "providers": [...] }`, or `{ "providers": [], "degraded": true }` if discovery fails.
 
 ```
 GET  /api/auth/saml                — redirect to the IdP (SP-initiated login)
@@ -1620,10 +1620,12 @@ See [HA_AND_RECOVERY.md](HA_AND_RECOVERY.md) for topology and failover.
 ## Multi-Tenant Management
 
 ```
-GET   /api/tenants        — list tenants (admin)
-POST  /api/tenants        — create: { "name", "slug", "plan"?, "contactEmail"? }
-PATCH /api/tenants/:id    — update
+GET   /api/tenants        — list tenants (superadmin)
+POST  /api/tenants        — create a tenant (superadmin)
+PATCH /api/tenants/:id    — update (":id" or "current" for the caller's own tenant)
 ```
+
+**Create request:** `{ "name" (required), "contactEmail" (required), "alertThreshold"?: "critical|high|medium|low", "emailEnabled"?, "mfaRequired"?, "allowBackupCodes"?, "apiQuotaPerMinute"?: >= 0, "bindplaneAgentId"?, "fluentbitAgentId"? }`. Creating a tenant is **superadmin-only** (it fans out heavy per-tenant seeding — roles, detection rules, cloud rules) and seeds the built-in Administrator/Analyst/Viewer roles automatically. Unknown fields are ignored. `bindplaneAgentId`/`fluentbitAgentId` are unique (blank is stored as null); `apiQuotaPerMinute` must be a non-negative integer.
 
 All data is tenant-scoped; see [Conventions](#conventions). Per-tenant AI budgets live at `GET|POST /api/enterprise/budget/:tenantId`.
 
