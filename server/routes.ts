@@ -12460,8 +12460,19 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Server-side type/threatLevel filters — the client sends these and re-filters
       // locally, but its re-filter can only narrow the (capped) rows it received, so
       // matches beyond the cap were silently missing from the table and CSV export.
-      const type = typeof req.query.type === "string" && req.query.type !== "all" ? req.query.type : undefined;
-      const threatLevel = typeof req.query.threatLevel === "string" && req.query.threatLevel !== "all" ? req.query.threatLevel : undefined;
+      // Normalize the type filter through the SAME canonicalizer create uses
+      // (ip -> IP, domain -> Domain). Without this, ?type=ip — the documented
+      // lowercase value — never string-equals the stored canonical "IP", so the
+      // filter returned zero rows.
+      const type = typeof req.query.type === "string" && req.query.type !== "all" ? normalizeIocType(req.query.type) : undefined;
+      // `severity` is the documented filter alias for the threatLevel column
+      // (create and PATCH already alias the two; the schema only has threatLevel).
+      // Accept it so ?severity=critical actually filters instead of being silently
+      // ignored while the handler read only ?threatLevel=.
+      const threatLevel =
+        (typeof req.query.threatLevel === "string" && req.query.threatLevel !== "all") ? req.query.threatLevel :
+        (typeof req.query.severity === "string" && req.query.severity !== "all") ? req.query.severity :
+        undefined;
       const iocFilters = (type || threatLevel) ? { type, threatLevel } : undefined;
       const cache = CacheService.getInstance();
       if (!search) {
@@ -12575,6 +12586,12 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/iocs", apiLimiter, isAuthenticated, requireScope("write:ioc"), requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const normalizedType = normalizeIocType(req.body.type);
+      // `severity` is the documented request alias for the `threatLevel` column
+      // (the schema only has `threatLevel`). PATCH already honors this alias; the
+      // create path silently dropped it — a POST with severity:"critical" was
+      // stored as the "medium" default, so the indicator was under-triaged. Map
+      // it here so create and update behave identically.
+      const aliasedThreatLevel = req.body.threatLevel ?? req.body.severity;
       const iocData = {
         // `source` is a NOT NULL column but the README didn't document it as
         // required. Default to "manual" when the caller (curl / quick-add UI)
@@ -12586,6 +12603,8 @@ Be specific, actionable, and concise. Use security terminology.`;
         // Normalize a Domain value so it can actually match (strip "*." / trailing
         // "."), via the shared helper — see normalizeIocValue above.
         value: normalizeIocValue(normalizedType, req.body.value),
+        // Fold the `severity` alias into `threatLevel` (see aliasedThreatLevel).
+        ...(aliasedThreatLevel !== undefined ? { threatLevel: aliasedThreatLevel } : {}),
         // `source` is a NOT NULL column; default it when the caller omits it
         // (e.g. manually-added IOCs) so creation doesn't 400 on validation.
         source: req.body.source || "manual",
