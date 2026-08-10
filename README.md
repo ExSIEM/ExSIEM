@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.917.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.918.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -114,6 +114,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > **v2.906.0 — RICH is a floor, not a clean bill of health.** The ledger only ever inspected THIN parsers for dropped fields, so a parser that set one field and dropped four was graded RICH and never looked at again. Extending the check to every parser surfaced 80 previously invisible findings; 10 of the worst are fixed, taking it to 72.
 
 > **v2.908.0 — the RICH-but-partial list, round two.** Six more parsers that extracted something and still dropped a field that was in the line, including the one that made every Windows brute-force rule shipper-dependent. 72 → 67.
+
+> **v2.918.0 — the RICH-but-partial list, round four.** Five more parsers where a vendor names a field something no generic reader would try: Check Point calls the destination port `service`, FortiNAC calls the isolated endpoint `hostName`, CyberArk PTA calls the stolen account `account`. 59 → 54.
 
 > **Latest (2.917.0)** — **six techniques that fired nothing.** Twelve probed; five silent. **Firewall Disabled** read only the netsh/ufw command lines, so turning a host firewall off from the GUI or by Group Policy — Windows EventID **2003/2009 "EnableFirewall Value: No"** — was the one way we could not see (EventID 2004, a rule *added*, stays out). **Webhook Exfiltration** waited for the word "exfil" in a proxy log, which records a URL, a byte count and a user-agent; it now keys on the webhook host plus scale or automation. **OAuth Token Abuse** read none of the fields Entra writes the risk into (`riskDetail`/`riskEventType`: tokenIssuerAnomaly, anomalousToken) and asked for three in half an hour — each branch is already the IdP's own conclusion. **SharePoint Data Mining** counted distinct `document_id`, a field no parser and no vendor sets, so the threshold could not be reached however many documents were taken. Two techniques had **no rule at all**: T1018 host discovery (the discriminator is iteration, not ICMP) and T1499.004 crash loop (systemd counts the restarts itself). A dormant account waking up stays uncovered on purpose — it needs a last-seen baseline a regex cannot express. Efficacy **196 → 207** scenarios, 207/207 detected; PROVEN **261 → 267**, UNTESTED **1486 → 1482**, DEAD 0, NOISY 0; false positives **0.00% held** while the benign corpus grew **158 → 166**; multiplicity mean 1.75 held with detected coverage **171 → 181**. Gate green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 

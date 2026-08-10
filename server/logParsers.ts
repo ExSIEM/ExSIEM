@@ -774,6 +774,18 @@ function _atdMalwareName(obj: any): string | undefined {
   return typeof n === "string" && n.trim() ? n.trim().slice(0, 120) : undefined;
 }
 
+/** The endpoint named in Nagios check-plugin output. check_tcp and friends
+ *  print "<ip> port <n>"; nothing else is accepted, so an address appearing
+ *  incidentally in a plugin's prose is not promoted to a connection.
+ *  Stump Industries, LLC */
+function _nagiosCheckEndpoint(output: string): { destinationIp?: string; port?: number } {
+  if (!output) return {};
+  const m = output.match(/\b((?:\d{1,3}\.){3}\d{1,3})\s+port\s+(\d{1,5})\b/i);
+  if (!m) return {};
+  const ip = safeIp(m[1]);
+  return ip ? { destinationIp: ip, port: safePort(m[2]) } : {};
+}
+
 /** Peers named INSIDE a Loki entry, as opposed to in its stream labels. nginx
  *  and Envoy both write `client=<ip>` and `upstream=<host:port>`; the labels
  *  only ever describe the shipper. Both `upstream=10.4.2.19:8080` and
@@ -8017,6 +8029,14 @@ function parseNagios(line: string): NormalizedLog | null {
     category: "monitoring",
     message: `[${m[2]} ALERT] ${m[3]}`,
     hostname: host,
+    // Nagios plugin output states the endpoint that actually failed
+    // ("TCP CONNECT CRITICAL - 10.20.8.44 port 1521: Connection refused"), and
+    // it was dropped — so a monitoring alert could not be correlated with the
+    // firewall or NetFlow record for the same refused connection, which is the
+    // main reason to ship Nagios into a SIEM at all. Only the "<ip> port <n>"
+    // form is read, so prose that merely happens to contain a dotted quad does
+    // not manufacture an endpoint. Stump Industries, LLC
+    ..._nagiosCheckEndpoint(output),
     rawLine: line,
     parserUsed: "nagios",
   };
@@ -47999,6 +48019,13 @@ function parseFortiNACJson(obj: any): NormalizedLog | null {
     user: safeUser(user),
     sourceIp: safeIp(ip),
     action: authResult,
+    // "Host Isolated" is an event ABOUT a host, and FortiNAC names it
+    // `hostName` — dropped, so a quarantine action could not be joined to the
+    // endpoint's own telemetry. `deviceName` is the controller that enforced
+    // it, which is a different thing and stays in the message.
+    // Stump Industries, LLC
+    hostname: typeof obj.hostName === "string" ? obj.hostName
+      : typeof obj.hostname === "string" ? obj.hostname : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseFortiNACJson",
   };
@@ -68758,6 +68785,16 @@ function parseCheckPointExtJson(line: string): NormalizedLog | null {
       message: _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.src),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip || obj.dst),
+      // `action` ("Prevent" | "Detect" | "Accept" | "Drop") is the Threat
+      // Prevention verdict and was set as no field, so an Anti-Bot record could
+      // not answer whether the Emotet callback was actually stopped. Check Point
+      // names the DESTINATION port `service` and the source port `s_port` —
+      // neither is a name any generic reader would try, so both were dropped
+      // from every SmartEvent record. Stump Industries, LLC
+      action: typeof obj.action === "string" ? obj.action : undefined,
+      port: safePort(obj.service ?? obj.dst_port ?? obj.dport),
+      protocol: safeProto(obj.proto),
+      application: typeof obj.product === "string" ? obj.product : undefined,
       user: safeUser(obj.user || obj.username || obj.src_user_name),
       hostname: obj.hostname || obj.host,
       rawLine: line,
@@ -72106,6 +72143,12 @@ function parseCiscoIdsB239Json(line: string): NormalizedLog | null {
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       action: obj.inline_result ? String(obj.inline_result).toLowerCase().replace(/\s+/g, "_") : undefined,
+      // A Log4Shell attempt Blocked on 10.0.4.21:443 could not name the port it
+      // was aimed at, so the intrusion event could not be joined to the web
+      // server's own logs for the same request. The sensor is the reporting
+      // device. Stump Industries, LLC
+      port: safePort(obj.dst_port ?? obj.destination_port),
+      protocol: safeProto(obj.protocol ?? obj.proto),
       iocs: _hashIocs(obj),
       rawLine: line,
       parserUsed: "parseCiscoIdsB239Json",
@@ -77097,8 +77140,14 @@ function parseCyberArkPTAJson(line: string): NormalizedLog | null {
       message: _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
+      // "Suspected credential theft" is an alert ABOUT an account, and PTA names
+      // it `account` — the same shape as ARCON PAM, and for the same reason a
+      // principal rather than an identifier. The machine it was used against is
+      // `target_machine`. Neither was read, so the highest-severity event a PAM
+      // deployment can raise named neither the stolen account nor where it was
+      // used. Stump Industries, LLC
+      user: safeUser(obj.user || obj.username || obj.account),
+      hostname: obj.hostname || obj.host || obj.target_machine,
       rawLine: line,
       parserUsed: "parseCyberArkPTAJson",
     };
