@@ -3,6 +3,32 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.932.0] - 2026-08-10
+
+A correlation rule can stop firing forever, and nothing anywhere says so.
+
+### Fixed
+
+- **The threshold candidate cap failed closed in silence** (`server/realtimePipeline.ts`).
+  `fireIfThresholdMet` re-counts a rule's window from the database rather than trusting the in-memory tally, and it fetches that window with a bound — `THRESHOLD_CANDIDATE_CAP`, 20000 rows. When the fetch comes back truncated *and* the threshold was not already met on the untruncated prefix, the function returns without firing. That decision is right: an approximate count must never raise an offense. What was wrong is that the branch was a bare `plog.warn` with no counter and no metric, so a rule whose candidate window sits above the cap never fires, never will, and is indistinguishable from a rule that simply has nothing to say.
+
+  The busiest rules on the busiest tenants are the ones that overflow the cap, and "busiest" is the definition of an incident. The failure mode is therefore precisely inverted: the system goes quiet exactly when it is supposed to be loudest.
+
+  Now the branch increments `_candidateCapSuppressions`, records the offending rule id, and emits a 30-second rate-limited `plog.error` that says **DID NOT FIRE** in those words rather than describing a truncated fetch. `getCandidateCapSuppressions()` exports the count and last rule id, and `/metrics` publishes `exsiem_correlation_candidate_cap_suppressions_total`.
+
+  It is a **separate series** from `exsiem_correlation_checks_dropped_total`: backpressure drops mean the worker is behind and the remedy is capacity, whereas a cap suppression means a rule's window is structurally too wide and the remedy is to narrow the rule. Folding them into one counter would average two unrelated diagnoses into one uninterpretable number.
+
+- **The cap is now env-tunable with a floor** (`THRESHOLD_CANDIDATE_CAP`, default 20000, minimum 1000).
+  A deployment that legitimately needs a wider window can raise it; the 1000 floor exists because a misparsed or zeroed value would otherwise fail closed on essentially every rule at once.
+
+### Verification
+
+`tests/candidate-cap-suppression-visibility.test.ts` — 11 assertions, all passing. The negative control (fix reverted) gives 3 passed / 8 failed, so the file measures the fix rather than the surrounding code. The metric was confirmed to actually render through the `/metrics` handler, not merely to be defined; the exporter uses a static import, because a `require()` inside a `try` in an ESM module swallows its own `ReferenceError` and emits nothing.
+
+### Not touched
+
+`tests/rule-verification.test.ts` fails identically on pristine `main` (UNTESTED 1472 -> 1607, and the numbers are still moving between fetches). That is a parallel workstream's in-flight rule-coverage programme, deliberately left alone.
+
 ## [2.931.0] - 2026-08-10
 
 AWS format sweep: DNS telemetry had no parser, and CloudTrail never said which resource.
