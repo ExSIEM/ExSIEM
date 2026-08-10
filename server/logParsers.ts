@@ -757,6 +757,34 @@ function _hashIocs(obj: any, extra?: Array<string | undefined | null>): string[]
  *  identifier-vs-digest distinction is the part worth pinning. */
 export const _testHashIocs = (obj: any) => _hashIocs(obj);
 
+/** Twistlock/Prisma puts the literal process command in audits[].command; the
+ *  top-level `msg` is prose about it. Bounded scan, first command wins. */
+function _twistlockCommand(obj: any): string | undefined {
+  const audits = Array.isArray(obj?.audits) ? obj.audits : [];
+  for (const a of audits.slice(0, 8)) {
+    const c = a?.command ?? a?.cmd ?? a?.process?.command;
+    if (typeof c === "string" && c.trim()) return c.trim().slice(0, 300);
+  }
+  return undefined;
+}
+
+/** Trellix ATD nests the family attribution under Summary. */
+function _atdMalwareName(obj: any): string | undefined {
+  const n = obj?.Summary?.MalwareName ?? obj?.Summary?.malwareName ?? obj?.MalwareName;
+  return typeof n === "string" && n.trim() ? n.trim().slice(0, 120) : undefined;
+}
+
+/** Windows 4625 Status/SubStatus, appended only when present and only when the
+ *  value is not already carried by `failureReason` (which prefers SubStatus). */
+function _winStatus(ed: any, obj: any): string | undefined {
+  const st = ed?.Status ?? obj?.Status;
+  const sub = ed?.SubStatus ?? obj?.SubStatus;
+  const parts: string[] = [];
+  if (typeof st === "string" && /^0x[0-9a-f]+$/i.test(st)) parts.push(`status=${st}`);
+  if (typeof sub === "string" && /^0x[0-9a-f]+$/i.test(sub)) parts.push(`subStatus=${sub}`);
+  return parts.length ? " " + parts.join(" ") : undefined;
+}
+
 function _msgOrSummary(obj: any): string {
   if (obj == null || typeof obj !== "object") return "";
   for (const k of _MSG_DIRECT) {
@@ -2575,7 +2603,15 @@ function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   if (!isMcAfee) return null;
 
   // Extract fields from XML-style or KV-style McAfee logs
-  const threatName = line.match(/(?:ThreatName|threat_name|VirusName|threat)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  // A QUOTED threat name containing spaces was truncated at the first space:
+  // the old capture was `["']?([^"'<\s;]+)`, so ThreatName="EICAR test file"
+  // yielded "EICAR". Malware names routinely contain spaces ("EICAR test file",
+  // "Generic Trojan", "Exploit CVE-2021-44228"), and the threat NAME is what a
+  // detection rule and an analyst both key on — a truncated one matches nothing
+  // and reads as a different threat. Prefer the full quoted value, and keep the
+  // unquoted behaviour unchanged for KV-style records.
+  const _tnMatch = line.match(/(?:ThreatName|threat_name|VirusName|threat)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
+  const threatName = _tnMatch?.[1] ?? _tnMatch?.[2] ?? _tnMatch?.[3];
   const threatSeverity = line.match(/(?:ThreatSeverity|Severity|severity)[=:>\s]+["']?(\w+)/i)?.[1];
   // Only IP-labelled fields, and require a dotted-quad value. The old alternation
   // included GMTTime (a timestamp) and *HostName fields; since String.match takes
@@ -2689,7 +2725,11 @@ function parseMcAfeeJSON(obj: any): NormalizedLog | null {
     return {
       timestamp: obj.DetectionDate ? new Date(obj.DetectionDate) : new Date(),
       source: "trellix-dlp", level: "warn", category: "data_loss_prevention",
-      message: `DLP: ${obj.ViolatedRuleName || obj.PolicyName || ""} by ${obj.UserName || "unknown"}`,
+      // ActionTaken ("Blocked" / "Allowed") is the whole point of a DLP event and
+      // reached neither the message nor the action column, so a rule asking
+      // "did the exfiltration actually get stopped?" had nothing to read.
+      message: `DLP: ${obj.ViolatedRuleName || obj.PolicyName || ""} by ${obj.UserName || "unknown"}${obj.ActionTaken ? ` action=${obj.ActionTaken}` : ""}${obj.FileName ? ` file=${obj.FileName}` : ""}`,
+      action: obj.ActionTaken ? String(obj.ActionTaken).toLowerCase() : undefined,
       sourceIp: safeIp(obj.SourceIP), user: safeUser(obj.UserName), hostname: obj.MachineName,
       iocs: _hashIocs(obj),
       rawLine: JSON.stringify(obj), parserUsed: "trellix-dlp-json",
@@ -49062,7 +49102,14 @@ function parseWindowsLogonJson(obj: any): NormalizedLog | null {
     source: computer ?? "windows-security",
     level: eidStr === "4625" || eidStr === "4649" ? "warn" : evt.level,
     category: evt.category,
-    message: `[EID ${eidStr}] ${evt.desc}: user=${fullUser} logonType=${ltStr} from=${srcIp ?? "?"} auth=${authPkg ?? "?"}${failureReason ? " reason=" + failureReason : ""}`,
+    // Status / SubStatus are the codes that say WHY a 4625 failed, and they are
+    // the difference between three completely different investigations:
+    // 0xC000006A bad password (spray), 0xC0000064 no such user (enumeration),
+    // 0xC0000072 account disabled, 0xC0000234 locked out. `failureReason` prefers
+    // the human string and falls back to SubStatus, so on a record carrying both
+    // the codes never appeared anywhere — and a rule keyed on the sub-status,
+    // which is how password-spray detection is normally written, could not fire.
+    message: `[EID ${eidStr}] ${evt.desc}: user=${fullUser} logonType=${ltStr} from=${srcIp ?? "?"} auth=${authPkg ?? "?"}${failureReason ? " reason=" + failureReason : ""}${_winStatus(ed, obj) ?? ""}`,
     user: safeUser(fullUser),
     sourceIp: safeIp(srcIp),
     hostname: computer,
@@ -49405,7 +49452,11 @@ function parseTrellixATDJson(obj: any): NormalizedLog | null {
     source: "trellix-atd",
     level: severity >= 4 ? "error" : severity >= 2 ? "warn" : "info",
     category: "endpoint",
-    message: `Trellix ATD: "${name ?? "sample"}" verdict=${desc ?? severity} md5=${md5 ?? "?"} sha256=${sha256 ? sha256.slice(0, 16) + "..." : "?"}`,
+    // MalwareName is the family attribution — what the sandbox actually decided
+    // this is — and it was dropped entirely. The sha256 is deliberately shown as
+    // a 16-char prefix for readability, which is display, not data: the full
+    // digest goes to iocs, which is what extractLogHashes reads.
+    message: `Trellix ATD: "${name ?? "sample"}" verdict=${desc ?? severity}${_atdMalwareName(obj) ? ` malware=${_atdMalwareName(obj)}` : ""} md5=${md5 ?? "?"} sha256=${sha256 ? sha256.slice(0, 16) + "..." : "?"}`,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseTrellixATDJson",
   };
@@ -56403,7 +56454,12 @@ function parseCortexXDR(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.action_remote_ip),
     hostname: obj.endpoint_name || obj.host_name,
     user: safeUser(obj.actor_effective_username || obj.user_name),
-    action: /alert|block|prevent/i.test(obj.alert_category || obj.action || "") ? "blocked" : undefined,
+    // `alert_category || action` SHORT-CIRCUITS: alert_category is "Malware" on a
+    // blocked malware alert, which is truthy, so obj.action ("BLOCKED") was never
+    // consulted and the event was not marked blocked. Test BOTH — the verdict is
+    // the field a "was it stopped?" rule keys on, and reading it as undefined
+    // turns a prevented attack into one that looks like it succeeded.
+    action: /alert|block|prevent|denied/i.test(`${obj.action ?? ""} ${obj.alert_category ?? ""}`) ? "blocked" : undefined,
     iocs: extractHashIocs(JSON.stringify(obj)),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cortex-xdr",
@@ -57546,7 +57602,11 @@ function parseTwistlock(obj: any): NormalizedLog | null {
     source: "twistlock",
     level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
     category: "container_security",
-    message: `[${sev}] ${obj.category}: ${obj.type || ""} ${obj.msg || ""} techniques=${obj.attackTechniques.join(",")}`,
+    // obj.msg is PROSE ("nc spawned a shell with a socket attached to…"); the
+    // literal command line lives in audits[].command. For a reverseShell
+    // incident that command is the single most actionable field in the record,
+    // and a rule matching on process arguments had nothing to match.
+    message: `[${sev}] ${obj.category}: ${obj.type || ""} ${obj.msg || ""}${_twistlockCommand(obj) ? ` command=${_twistlockCommand(obj)}` : ""} techniques=${obj.attackTechniques.join(",")}`,
     hostname: obj.hostname,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "twistlock",
@@ -71049,11 +71109,15 @@ function parseCiscoIdsB239Json(line: string): NormalizedLog | null {
       source: "Cisco IDS",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
-      message: _msgOrSummary(obj),
+      // _msgOrSummary flattens the record but drops inline_result — the IPS
+      // verdict (Blocked / Would Block / Allowed). Without it an intrusion event
+      // that was PREVENTED is indistinguishable from one that got through.
+      message: `${_msgOrSummary(obj)}${obj.inline_result ? ` inline_result=${obj.inline_result}` : ""}`,
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
+      action: obj.inline_result ? String(obj.inline_result).toLowerCase().replace(/\s+/g, "_") : undefined,
       iocs: _hashIocs(obj),
       rawLine: line,
       parserUsed: "parseCiscoIdsB239Json",

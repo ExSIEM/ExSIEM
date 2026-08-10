@@ -3,6 +3,37 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.895.0] - 2026-08-09
+
+Seven parsers dropped the field that decides the event. Each was a different failure.
+
+### Fixed
+
+A correlation rule matches on `message` and the typed columns. A parser that claims a record and drops its **deciding** field produces a log that looks fine, reads fine, and cannot be detected on. The fidelity audit's dropped-discriminator count went **9 → 1**, and the one remaining is a confirmed false positive (below).
+
+- **cortex-xdr marked a BLOCKED attack as not blocked — a logic bug** (`server/logParsers.ts`). The verdict test was `/alert|block|prevent/i.test(obj.alert_category || obj.action || "")`. On a blocked malware alert `alert_category` is `"Malware"` — truthy — so the `||` short-circuited and `obj.action` (`"BLOCKED"`) was **never read**. The `action` column came back `undefined`, and a prevented attack was indistinguishable from one that succeeded. Both fields are now tested.
+
+- **Trellix ePO truncated every threat name containing a space — a regex bug.** The capture was `["']?([^"'<\s;]+)`, which stops at the first whitespace, so `ThreatName="EICAR test file"` yielded **`EICAR`**. Malware names routinely contain spaces ("Generic Trojan", "Exploit CVE-2021-44228"), and a truncated name matches no rule while reading as a *different* threat. Quoted values are now taken whole; unquoted KV behaviour is unchanged.
+
+- **Windows 4625 never emitted Status or SubStatus.** `failureReason` prefers the human string and falls back to `SubStatus`, so on a record carrying both, the codes appeared nowhere. Those codes are the difference between three separate investigations: `0xC000006A` bad password (spray), `0xC0000064` no such user (enumeration), `0xC0000072` disabled, `0xC0000234` locked out. Password-spray detection is normally written against the sub-status, and it had nothing to read.
+
+- **Cisco IDS dropped `inline_result`** — the IPS verdict. A *prevented* intrusion was indistinguishable from one that got through. Now in the message and the `action` column.
+
+- **Trellix DLP dropped `ActionTaken`.** Blocked-vs-allowed is the whole point of a DLP event; a rule asking whether the exfiltration was actually stopped had nothing to read.
+
+- **Twistlock dropped the command line.** `obj.msg` is *prose* ("nc spawned a shell with a socket attached to…"); the literal command sits in `audits[].command`. For a `reverseShell` incident that command is the most actionable field in the record.
+
+- **Trellix ATD dropped `MalwareName`** — the sandbox's family attribution, i.e. what the verdict actually identified.
+
+- **`VERSION` and `package.json` disagreed on main** (2.893.0 vs 2.892.0), so the security gate was failing on a pristine checkout — verified by running it on main alone. `updateService` reports `currentVersion` from `VERSION`, so a deployment announced a version it was not. Another session repaired this independently before this branch merged; both files are consistent at 2.895.0 here.
+
+### Not fixed, deliberately
+
+The one remaining audit finding — `parseMSDefenderXDRJson` "dropping" the value `null` — is a **false positive**. The source record carries `"threatName":null`; there is no name to preserve, and the audit's regex captured the literal JSON token. Writing the word "null" into the message to clear the finding would be strictly worse than the finding. It is left standing, and a test asserts the message does **not** contain it.
+
+### Added
+
+- `tests/parser-discriminator-fidelity.test.ts` (9) — drives the **real corpus lines** through the real parser and checks the deciding field reaches something a rule can match. **7 fail on revert.**
 ## [2.894.0] - 2026-08-10
 
 ### Fixed — five parsers unreachable for the shape their vendor actually emits
