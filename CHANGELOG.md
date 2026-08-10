@@ -3,6 +3,71 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.939.0] - 2026-08-10
+
+The syslog envelope's own time was always discarded.
+
+### Fixed
+
+- **Enveloped vendors arrived stamped with ingest time** (`_preferEnvelopeTs`, all four envelope re-dispatch sites).
+  The dispatch strips a `<PRI>` 3164/5424 envelope and re-parses the inner payload with the vendor's parser, merging envelope metadata back with `timestamp: specific.timestamp ?? parsed.timestamp` — but `specific.timestamp` is ALWAYS set (parsers stamp `new Date()` when the body has no time), so the `??` never fired and the envelope's header time was discarded on every such line. pfSense filterlog, FTD, WLC — any vendor whose body carries no timestamp, forwarded over syslog (the normal enterprise path) — broke time-ordered views and windowed rules. The envelope's header time is now substituted whenever the inner result is ingest-time, guarded to plausibly-recent envelopes (a yearless 3164 header months old is as likely a wrong-year inference as a real event time; the guard keeps the stale-fixture case on its pre-fix behavior).
+- **Slack's `anomaly` event — its own compromised-credential signal — was filed at info** (`parseSlackAudit`); `anomaly`, `session_fingerprint*` and `session_reset*` now escalate to warn.
+- **pfSense filterlog read no timestamp at all** (`parsePfSense`); a bare line's own RFC-3164 header now feeds the same yearless inference klog uses (enveloped lines get the envelope fix above).
+
+### Added
+
+- **10 realistic records for the most common formats in any deployment** (`tests/fixtures/parser-corpus/coverage_realistic_11.json`): pfSense filterlog RDP block, RFC 5424 structured-data, Sysmon EventID 1 XML (process + hashes + parent), Zeek conn TSV, Suricata EVE Log4j alert, Okta failed session, Duo push denial, GitHub protected-branch override, Slack anomaly, sshd failed password — probed first: all ten already routed to their correct parsers, and these records pin the verdicts, actors and event times so that stays true.
+
+### Verified
+
+- parser-universe 275/0; parser-corpus routing green; event-time-fidelity green; security gate green; `tsc` clean.
+
+
+## [2.938.0] - 2026-08-10
+
+Eight background sweeps stop at a row cap and say nothing. And every error line was printed twice.
+
+### Fixed
+
+- **A periodic sweep that hits its row cap now says so** (`server/sweepCoverage.ts`, new; wired into eight engines).
+
+  The pattern is everywhere in the background jobs:
+
+  ```ts
+  const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);
+  for (const t of allTenants) { /* enforce retention */ }
+  ```
+
+  The cap is defensible — an unbounded fan-out inside a `setInterval` is worse. What is not defensible is that nothing anywhere recorded hitting it. Tenant 5001 simply never had its data purged, its dark log sources noticed, or its out-of-box rules installed, and the only symptom was an absence: a table that grows forever, an alert that never arrives. Absences do not page anyone.
+
+  Two things made it worse than an ordinary cap. There is no `ORDER BY`, so *which* rows fall past the cap is Postgres heap order — stable enough that the same tenants stay excluded run after run, unstable enough (after a VACUUM, an UPDATE, a new page) that the set can change with nothing in the configuration changing. And the caps are reachable: an MSSP *is* thousands of tenants, and one seeded deployment creates 300 ingestion sources per tenant, so seventeen tenants cross the source-health cap.
+
+  The sharpest case is `sourceHealthMonitor`. Its entire purpose is noticing a log source that went dark. Past 5000 sources it went dark itself, on an arbitrary subset, permanently.
+
+  `takeCapped` makes hitting the cap an EVENT rather than a silence. It does not remove the cap — capping is correct, and raising a limit until it stops hurting is how an interval job becomes an outage. It makes the cap observable so the operator can raise it deliberately.
+
+  Wired into: `retentionEngine` (both the enforcement sweep and `purgeableTenantIds`), `sourceHealthMonitor`, `outOfBoxPlaybooks`, `outOfBoxAgentRules`, `defaultGateRules`, `zeroTrustEngine`, `detectionValidation`, `assetDiscovery`.
+
+- **Detection is exact, not a `length >= cap` heuristic.**
+  Call sites fetch `cap + 1` rows via `probe(cap)`. More than `cap` coming back means at least one row was excluded; exactly `cap` means full coverage. A `>= cap` comparison would fire a false alarm on the one deployment that has precisely 5000 tenants — and a coverage-gap signal that cries wolf is a coverage-gap signal nobody reads. Deliberately NOT reported: how many rows were skipped. The +1 probe knows only "at least one", and printing `rows.length - cap` would tell a deployment missing forty thousand tenants that it was missing one.
+
+- **`exsiem_sweep_coverage_gap_total` and `_open`** on `/metrics`, labelled by sweep and cap. Two series because they answer different questions: the counter keeps a gap that opened and closed on the record, and the gauge lets an alert fire on the live condition rather than on a number that never decreases. Labelled separately because "retention is missing tenants" and "asset discovery is missing tenants" have different remedies.
+
+- **Every error line was printed twice** (`server/logger.ts`).
+  The logger carries two Console transports: one at `level: 'error'` with `stderrLevels: ['error']`, and one at `level: 'debug'` added when `NODE_ENV !== 'production'`. In winston `level: 'debug'` means "debug AND everything more severe", so the second transport also matched `error` — which the first had already sent to stderr. One `log.error(...)` produced two lines, one per stream, and anything merging them (`2>&1`, `docker logs`, journald, every CI runner) showed each error duplicated.
+
+  `NODE_ENV` is unset by default, so a plain `docker run` or a bare `node dist/index.js` took that branch. This was never confined to a developer's terminal.
+
+  It is not cosmetic here. The error lines that matter in this codebase are the ones an operator counts by eye during an incident — "COVERAGE GAP", "DID NOT FIRE", ClickHouse write failures — and all of them are rate-limited precisely so a count means something. A doubled line reads as two occurrences of a thing that happened once. The filter is scoped to that one Console transport, so errors keep reaching stderr, `ExSIEM.log` and `ExSIEM.error` unchanged.
+
+### Verification
+
+- `tests/sweep-coverage-gap.test.ts` — 50 assertions, all passing. The boundary is walked at cap-1 / cap / cap+1 against a **live PostgreSQL table** with real inserted rows, so it measures Postgres's behaviour rather than a belief about it. Negative control (fixes reverted, module stubbed to export nothing): 17 passed / 33 failed.
+- `tests/logger-stream-duplication.test.ts` — 11 assertions, all passing. It spawns real child processes and counts real lines on each real stream, at each level, with `NODE_ENV` unset and set to `production`. Negative control: 8 passed / 3 failed.
+- `npm run test:gate` — 2749 passed, 0 failed. `tsc --noEmit` clean.
+
+The negative control earned its keep twice this round: it exposed that the "no un-probed scan left behind" assertion passed vacuously on the four files whose cap is a named constant rather than a numeric literal, and then that its replacement matched a substring ending at `.limit(` and so could never see the argument it claimed to check. Both are now anchored per file to that file's actual work-list scan, with the argument captured.
+
 ## [2.937.0] - 2026-08-10
 
 - **A decimal `TicketEncryptionType` no longer discards the record.** `.toLowerCase()` on a number threw, sending every Kerberos 4768/4769/4771 from such an exporter to `raw`. Encryption type and status are coerced first and a decimal 23 renders as `0x17`; Kerberos records also now carry an `action`, so a granted service ticket differs from a refused pre-auth.

@@ -188,9 +188,32 @@ const logger = winston.createLogger({
   exitOnError: false
 });
 
-// In development also show info/debug on stdout
+// In development also show info/debug on stdout.
+//
+// `level: 'debug'` in winston means "debug AND everything more severe", so this
+// transport also matched `error` — which the transport above already routes to
+// stderr. Every error line was therefore emitted TWICE, once on each stream, and
+// a caller who piped `2>&1` (which is what `npm start | tee`, docker logs, and
+// every CI runner do) saw each one duplicated.
+//
+// That is not merely cosmetic on this codebase. The error lines that matter here
+// are precisely the ones counted by eye during an incident — "COVERAGE GAP",
+// "DID NOT FIRE", ClickHouse write failures — and a doubled line reads as two
+// occurrences of a thing that happened once.
+//
+// The guard is NODE_ENV !== 'production', and NODE_ENV is unset by default: a
+// plain `docker run` or a bare `node dist/index.js` takes this branch, so this
+// was never confined to a developer's terminal.
+//
+// `format.combine` with a filter that returns false drops the entry for THIS
+// transport only. Errors keep going to stderr and to ExSIEM.error; they simply
+// stop being echoed to stdout as well.
 if (process.env.NODE_ENV !== 'production') {
-  logger.add(new winston.transports.Console({ level: 'debug', format: consoleFormat }));
+  const notError = winston.format((info) => (info.level === 'error' ? false : info));
+  logger.add(new winston.transports.Console({
+    level: 'debug',
+    format: winston.format.combine(notError(), consoleFormat),
+  }));
 }
 
 logger.info('ExSIEM logger initialized', { service: 'logger', logDir: LOG_DIR, mainLog: LOG_FILE, errorLog: ERROR_FILE });

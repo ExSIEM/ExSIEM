@@ -31,6 +31,7 @@ import { db } from "./db";
 import { tenants, securityLogs, alerts } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { escapeLike } from "./storage";
+import { probe, takeCapped } from "./sweepCoverage";
 
 const log = createChildLogger("zero-trust");
 
@@ -811,7 +812,10 @@ export function startZeroTrustScheduler(): void {
     if (scheduleTimer) return;
     async function cycle() {
       try {
-        const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(1000);
+        const allTenants = takeCapped(
+          await db.select({ id: tenants.id }).from(tenants).limit(probe(1000)),
+          1000, "zero-trust:tenants", "tenant",
+        );
         for (const tenant of allTenants) {
           try {
             const assessment = await assessZeroTrust(tenant.id);

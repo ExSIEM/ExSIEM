@@ -1404,6 +1404,30 @@ function _memoHit(fn: _TopParser, parsed: NormalizedLog): NormalizedLog {
   return parsed;
 }
 
+// The inner parser stamps `new Date()` when its body carries no time — the
+// COMMON case behind a syslog envelope, where the event's time lives in the
+// header the dispatch just stripped (pfSense filterlog, FTD, WLC, …).
+// `specific.timestamp ?? parsed.timestamp` never fired because timestamp is
+// always set, so the envelope's own header time was ALWAYS discarded and every
+// enveloped no-body-time vendor arrived stamped with ingest time. Prefer the
+// envelope's header time whenever the inner result is ingest-time (within 2s
+// of now); a real event time extracted by the inner parser still wins.
+function _preferEnvelopeTs(specific: NormalizedLog, envTs: Date | string | undefined | null): NormalizedLog {
+  if (envTs == null) return specific;
+  const t = specific.timestamp instanceof Date ? specific.timestamp.getTime() : Date.parse(String(specific.timestamp));
+  if (Number.isFinite(t) && Math.abs(t - Date.now()) < 2_000) {
+    const e = envTs instanceof Date ? envTs : new Date(envTs);
+    // A 3164 envelope time is YEARLESS and year-inferred; months from now it
+    // is as likely a wrong-year guess as a real event time (an inner body can
+    // carry its own explicit date the inner parser simply didn't read).
+    // Substitute only when the envelope time is plausibly a live stream's.
+    if (!isNaN(e.getTime()) && Math.abs(e.getTime() - Date.now()) < 45 * 24 * 3600_000) {
+      return { ...specific, timestamp: e };
+    }
+  }
+  return specific;
+}
+
 // Recursive re-parse wrapper for the syslog envelope branches: inner payloads
 // must never record or consult the per-source memo (the source's format is the
 // OUTER envelope; memoizing the inner vendor fn would hijack non-syslog lines).
@@ -4925,8 +4949,20 @@ function parsePfSense(line: string): NormalizedLog | null {
   //   IPv4: tos,ecn,ttl,id,offset,flags,protoId,protoText(16),len,src(18),dst(19),srcport(20),dstport(21)
   //   IPv6: class,flowlabel,hlim,protoText(12),protoId(13),len,src(15),dst(16),srcport(17),dstport(18)
   const isV6 = f[8] === "6";
+  // The syslog header carries the event's own time — filterlog was stamped
+  // with ingest time, which breaks time-ordered views and windowed rules.
+  // RFC-3164 headers are yearless; reuse the same inference klog gets.
+  let pfTs = new Date();
+  const hdr = line.match(/^(?:<\d+>)?([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})/);
+  if (hdr) {
+    const mon = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].indexOf(hdr[1]);
+    if (mon >= 0) {
+      const t = new Date(_yearlessUtcMs(mon, Number(hdr[2]), Number(hdr[3]), Number(hdr[4]), Number(hdr[5]), 0, 0));
+      if (Number.isFinite(t.getTime())) pfTs = t;
+    }
+  }
   return {
-    timestamp: new Date(), source: "pfsense",
+    timestamp: pfTs, source: "pfsense",
     level: action === "block" ? "warn" : "info", category: "firewall",
     message: line, sourceIp: safeIp(isV6 ? f[15] : f[18]), destinationIp: safeIp(isV6 ? f[16] : f[19]),
     port: safePort(isV6 ? f[18] : f[21]), protocol: safeProto(isV6 ? f[12] : f[16]),
@@ -59293,7 +59329,10 @@ function parseSlackAudit(obj: any): NormalizedLog | null {
   if (!obj?.action || !obj?.actor?.type) return null;
   if (!obj?.entity?.type && !obj?.context?.ip_address) return null;
   if (!obj?.actor?.user?.email && !obj?.actor?.admin) return null;
-  const isRisky = /member_left|channel_deleted|admin|role_change|app_install|bulk_export|email_change|password_change|_failed|login_failed|mfa_disable|file_public_link/i.test(obj.action);
+  // `anomaly` is Slack's own compromised-credential signal (impossible ASN/IP
+  // change, session token reuse) and `session_fingerprint_updated`/`user_
+  // session_reset_by_admin` are its aftermath — all were filed at "info".
+  const isRisky = /anomaly|session_fingerprint|session_reset|member_left|channel_deleted|admin|role_change|app_install|bulk_export|email_change|password_change|_failed|login_failed|mfa_disable|file_public_link/i.test(obj.action);
   return {
     timestamp: obj.date_create ? new Date(parseInt(obj.date_create) * 1000) : new Date(),
     source: "slack-enterprise",
@@ -98273,7 +98312,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
         const specific = _parseInner(inner, tenantId);
         if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog5424") {
           // Preserve syslog-envelope metadata the inner line doesn't carry
-          return { ...specific, timestamp: specific.timestamp ?? parsed.timestamp, rawLine: line };
+          return { ..._preferEnvelopeTs(specific, parsed.timestamp), rawLine: line };
         }
       }
       return parsed;
@@ -98294,7 +98333,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
       if (priNum >= 0 && priNum <= 191 && inner.length > 4) {
         const specific = _parseInner(inner, tenantId);
         if (specific && specific.parserUsed !== "raw") {
-          return { ...specific, rawLine: line };
+          return { ..._preferEnvelopeTs(specific, ts), rawLine: line };
         }
         const { level } = parseSeverityFromPRI(priNum);
         const tsValid = !isNaN(new Date(ts).getTime());
@@ -98367,7 +98406,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
           if (cand.length <= 8) continue;
           const specific = _parseInner(cand, tenantId);
           if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog3164") {
-            return { ...specific, timestamp: specific.timestamp ?? parsed.timestamp, rawLine: line };
+            return { ..._preferEnvelopeTs(specific, parsed.timestamp), rawLine: line };
           }
         }
       }
@@ -98380,7 +98419,8 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     if (envelopeStripped && envelopeStripped !== trimmed && envelopeStripped.length > 8) {
       const fallback = _parseInner(envelopeStripped, tenantId);
       if (fallback && fallback.parserUsed !== "raw" && fallback.parserUsed !== "syslog3164") {
-        return { ...fallback, rawLine: line };
+        const envTs = _parseRfc3164Utc(trimmed.replace(/^<\d{1,3}>/, ""));
+        return { ..._preferEnvelopeTs(fallback, envTs), rawLine: line };
       }
     }
   }
