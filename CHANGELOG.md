@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.941.0] - 2026-08-10
+
+Second batch against the verification backlog — cloud, Kubernetes and federation this time.
+
+### Added — 12 attack lines for high/critical UNTESTED rules the first batch did not reach
+
+Continuing EX30-002. The first pass covered endpoint and Windows techniques; this one goes at the areas the review named and that batch missed: cloud IAM and storage exposure, Kubernetes control-plane abuse, federation forgery, and WMI persistence. Real provider audit records and vendor log lines throughout — S3 bucket policy opened to `Principal: "*"` (T1567.002), EC2 snapshot shared to an external account (T1537), GCP IAM binding granting `roles/owner` (T1098.003), GCP firewall opened to `0.0.0.0/0` on ingress (T1562.007), GCP storage bucket IAM opened to `allUsers` (T1530), GCP service-account impersonation via `GenerateAccessToken` (T1548.005), MOVEit CVE-2023-34362 Cl0p webshell drop (T1190), Golden SAML via an `ADFSDump` token-signing export (T1606.002), WMI `__EventFilter`/`__FilterToConsumerBinding` persistence (T1546.003), a Kubernetes service-account token read from inside a pod (T1552.007), unauthenticated kubelet API exec on port 10250 (T1610), and NoSQL injection through the `$where` operator (T1190).
+
+**Attribution measured, not inferred.** Another session added scenarios to the same corpus while this was in flight, so the batch was measured with and without itself rather than claiming the whole delta: these 12 lines move **PROVEN 341 → 357 (+16)** and **UNTESTED 1,418 → 1,402 (−16)**. All **293** corpus lines are detected and the efficacy floor rises **281 → 293**; the ledger is rewritten so the ratchet baseline moves with it (`rule-verification` 7/7).
+
+Still honest about the shape of it: **1,402 rules remain untested.** Two batches in, PROVEN has gone 299 → 357 across the session — real progress, and nowhere near done.
+
 ## [2.940.0] - 2026-08-10
 
 Eleventh pass over the untested rule library — the Defense Evasion and Impact halves, which is what happens either side of a ransomware detonation. Eighteen techniques probed, fourteen already worked. Then the alert-multiplicity bench found something worse than duplication.
