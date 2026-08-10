@@ -508,4 +508,25 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Aug  3 12:00:00 {host} Sysmon: Driver loaded: ImageLoaded: C:\\Windows\\System32\\drivers\\nvlddmkm.sys Signed: true SignatureStatus: Valid Signature: NVIDIA Corporation` },
   { id: "exchange-mailbox-move", bucket: "clean", why: "A mailbox migration between databases — an admin operation that is not an export.",
     line: `{"CreationTime":"2026-08-03T12:00:00","Operation":"MailboxMoveRequest","Workload":"Exchange","UserId":"admin@corp.com","Parameters":[{"Name":"Identity","Value":"{user}@corp.com"}]}` },
+
+  // The routine counterparts of the eighth pass. Each of these is the thing the
+  // new pattern must NOT confuse itself with: the admin ADDING a firewall rule,
+  // the browser talking to a webhook host, one file downloaded, one sign-in, one
+  // ping, one post-deploy restart.
+  { id: "fw-rule-added", bucket: "clean", why: "An admin adding a firewall exception. EventID 2004 is routine; 2003 (EnableFirewall=No) is not.",
+    line: `<13>Aug  3 12:00:00 {host} Microsoft-Windows-Windows Firewall With Advanced Security: EventID=2004 A rule has been added to the Windows Defender Firewall exception list. Rule Name: Corp VPN Profile: Domain` },
+  { id: "fw-profile-enabled", bucket: "clean", why: "Group Policy turning the firewall back ON — the same event ID family, the opposite value.",
+    line: `<13>Aug  3 12:00:00 {host} Microsoft-Windows-Windows Firewall With Advanced Security: EventID=2003 A Windows Defender Firewall setting in the Domain profile has changed. New Setting: EnableFirewall Value: Yes` },
+  { id: "teams-webhook-browser", bucket: "clean", why: "A browser tab talking to a Teams webhook host over CONNECT. Same host, no automation UA, no bulk body.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: 10.0.0.{i} TCP_TUNNEL/200 8200 CONNECT corp.webhook.office.com:443 - HIER_DIRECT/52.113.194.132 user-agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0"` },
+  { id: "slack-desktop-traffic", bucket: "clean", why: "The Slack desktop app doing what it does all day.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: 10.0.0.{i} TCP_TUNNEL/200 41200 CONNECT app.slack.com:443 - HIER_DIRECT/52.113.194.132 user-agent="Slack/4.38.125"` },
+  { id: "sharepoint-single-download", bucket: "clean", why: "One person opening one document. The bulk rule keys on an ItemCount in the hundreds.",
+    line: `{"CreationTime":"2026-08-03T12:00:00","Operation":"FileDownloaded","Workload":"SharePoint","UserId":"{user}@corp.com","SourceFileName":"Q3-plan.pptx","SiteUrl":"https://corp.sharepoint.com/sites/Sales","ItemCount":1}` },
+  { id: "entra-interactive-signin", bucket: "clean", why: "An ordinary interactive sign-in with no risk detail — the negative case for the OAuth token rule.",
+    line: `{"time":"2026-08-03T12:00:00Z","category":"SignInLogs","properties":{"userPrincipalName":"{user}@corp.com","ipAddress":"10.0.0.{i}","authenticationProtocol":"none","riskDetail":"none","conditionalAccessStatus":"success","isInteractive":true}}` },
+  { id: "helpdesk-single-ping", bucket: "clean", why: "Someone pinging one server. A sweep is a counted loop; this is a keystroke.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: Image: C:\\Windows\\System32\\PING.EXE CommandLine: ping -n 4 fileserver01 User: CORP\\{user}` },
+  { id: "systemd-restart-once", bucket: "clean", why: "A service restarted once after a deploy. The crash-loop rule needs the counter in double figures.",
+    line: `<14>Aug  3 12:00:00 {host} systemd[1]: nginx.service: Scheduled restart job, restart counter is at 1.` },
 ];

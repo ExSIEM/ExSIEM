@@ -3,6 +3,37 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.917.0] - 2026-08-10
+
+Six techniques that fired nothing, and the count that was never taken. Twelve probed against the shipped library; five were silent, and the fifth is still silent on purpose.
+
+### Fixed
+
+- **Host firewall turned off from the GUI or by Group Policy logged nothing** (`Firewall Disabled or Rules Flushed`). The rule read only the netsh/ufw/iptables command lines. Windows writes EventID **2003/2009** — "A Windows Defender Firewall setting in the Domain profile has changed. New Setting: EnableFirewall Value: No" — so the quietest way to disable a host firewall was the one way we could not see. EventID **2004** (a rule was *added*) is deliberately excluded: that is routine admin, not evasion.
+- **Webhook exfiltration waited for the word "exfil"** (`Slack / Teams Data Exfiltration via Webhook`). A proxy log records a URL, a byte count and a user-agent; it does not record the analyst's conclusion. The rule now keys on the webhook host (Slack / Discord / Teams / Telegram / Zapier) plus evidence of **scale** (a six-digit body) or of **automation** (requests/curl/Go/PowerShell), so a browser tab talking to Teams stays quiet and a scripted dump does not.
+- **OAuth token replay read none of the fields the IdP writes** (`OAuth Token Abuse - Refresh Token Reuse`). Entra puts the risk in `riskDetail`/`riskEventType` as `tokenIssuerAnomaly` or `anomalousToken`; the pattern read neither, and asked for **three** hits in thirty minutes. Every branch is already the IdP's own conclusion that a token was abused, so one is the finding.
+- **Bulk SharePoint download counted a field nobody sets** (`SharePoint/Confluence Data Mining`). Two defects, both fatal: the pattern waited for prose Office 365 never emits, and the distinct-count keyed on `document_id`, which no parser and no vendor populates — the unique set stayed empty and the threshold could not be reached however many documents were taken. The bulk marker now lives **in** the pattern (an `ItemCount` in the hundreds, "1240 files downloaded"), so one event is the finding.
+- **The first bulk-download count was itself too loose.** "A three-digit number, then a word like *file*, then a word like *sync*" also describes a PostgreSQL checkpoint line and an auditd PATH record; the false-positive bench caught all three — including this rule's own decoy — before it shipped. The count is now bound to the noun it counts.
+
+### Added
+
+- **Host Discovery Sweep from an Endpoint** (T1018). Nothing in the library saw a subnet sweep: the port-scan rules key on the *firewall's* view, which never sees a sweep run from a machine we already own. The discriminator is **iteration**, not ICMP — a counted `for /L … do @ping` loop, `fping -g`, `nmap -sn`, `netdiscover`, or `1..254 | Test-Connection` — so a help-desk ping stays quiet.
+- **Service Crash Loop Under systemd Start Limit** (T1499.004). The technique had no rule, and the surrounding DoS rules all wait for a security device to say "flood". The host says it first: systemd counts the restarts itself. One SEGV is a bug; a restart counter in double figures, `start-limit-hit`, or "Start request repeated too quickly" is a service being driven into the ground.
+- **11 detection-efficacy scenarios** (196 → **207**, all detected) and **8 benign templates** (158 → **166**) — the routine counterpart of each new pattern: the admin *adding* a firewall rule, the browser talking to a webhook host, one file downloaded, one interactive sign-in, one ping, one post-deploy restart.
+
+### Not fixed, on purpose
+
+- **A dormant account suddenly authenticating** (T1078.002) has no rule and gets no scenario. It needs a last-seen baseline the SIEM keeps and a regex cannot express. Matching the words "account dormant" would only re-create the defect this work exists to remove.
+
+### Measured
+
+- efficacy 196 → **207** scenarios, **207/207** detected; floor raised
+- rule ledger PROVEN 261 → **267**, UNTESTED 1486 → **1482**, DEAD **0**, NOISY **0**
+- false positives **0.00%** held while the benign corpus grew 158 → **166**
+- alert multiplicity mean **1.75** held; detected coverage 171 → **181**
+- security-regression gate **2691** invariants pass; tsc clean
+
+
 ## [2.916.0] - 2026-08-10
 
 ### Verified — the full hot→warm→cold storage pipeline, live, end to end
