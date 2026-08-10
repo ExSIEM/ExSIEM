@@ -1,0 +1,302 @@
+{
+  "$schema": "internal — see tests/parser-universe.test.ts block 3t",
+  "purpose": "Live ledger of adversarially-confirmed parser defects. Each entry is a defect that survived independent refutation, not a raw agent claim (raw claims run ~38% false-positive). status=fixed means a reproduction test shipped alongside the fix.",
+  "counts_are_derived": "Do not hand-edit the counts; tests/parser-universe.test.ts derives them and ratchets open downward.",
+  "defects": [
+    {
+      "id": "parseGraylogJson",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseAzureAKSAuditJson",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "parseSentinelOneDeepVizJson",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "parseFortiGateJson",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "parseMSDefenderForCloudJson",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "github-advanced-security-json",
+      "severity": "high",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "cisco-meraki-json",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "parseCiscoThousandEyesJson",
+      "severity": "high",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "jfrog-xray-json",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "armis-json",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "tines",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "trellix-dlp-json",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sonatype-nexus-json",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "asimily-json",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseTwingateJson",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "parseClarotyJson",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "gitlab-security-json",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "parseSentinelOneRangerJson",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "google-chronicle",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "kube-bench-json",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "parseAzureBlobJson",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseGCPArtifactRegistryJson",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseServiceNowJson",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "qradar-json",
+      "severity": "low",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "parseVMwarevSphereJson",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "sophos-intercept-x",
+      "severity": "low",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "trellix-edr-json",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "digitalocean",
+      "severity": "high",
+      "status": "dismissed",
+      "hasRealisticFixture": false,
+      "note": "Refuted on re-examination: the reported record was missing a field the parser legitimately requires, so the non-match was correct behaviour, not a defect."
+    },
+    {
+      "id": "google-cloud-ids-json",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseGCPBeyondCorpJson",
+      "severity": "low",
+      "status": "fixed",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseIcingaJson",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "parseMSIntuneJson",
+      "severity": "high",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "ruckus-smartzone-json",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseOpenSCAPJson",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseCrowdStrikeRTRJson",
+      "severity": "high",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "windows-service-event",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "parseWindowsKerberosJson",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "parseMSSentinelJson",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "parseAzureFirewallJson",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "winlogbeat",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseCyberArkEPMJson",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseAwsNitroEnclavesJson",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseAzureKeyVaultB302Json",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "gate-requires-marker-no-real-line-carries",
+      "severity": "low",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseClarotyXDomeAssetSyslog",
+      "severity": "low",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseArmisOTAssetJson",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseAWSPermissionBoundariesAuditJson",
+      "severity": "low",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "parseAWSVPCLatticeJson",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "azure",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false
+    }
+  ]
+}

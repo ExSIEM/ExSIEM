@@ -4128,7 +4128,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
       try {
         const agent = await storage.createAgent(agentData as any);
-        return res.status(201).json(agent);
+        // Mask the row (every other agent handler routes through maskAgent), then
+        // re-attach the freshly-minted plaintext apiKey which create is meant to
+        // surface exactly once. Without maskAgent this was the ONE agent response
+        // that returned the raw apiKeyHash column — no marginal disclosure here
+        // (the plaintext is in the same body, and hash = sha256(plaintext)), but
+        // it violated the codebase's "never return apiKeyHash" invariant and would
+        // become a real leak if a future flow stopped returning the plaintext.
+        return res.status(201).json({ ...maskAgent(agent), apiKey: (agent as any).apiKey });
       } catch (createErr: any) {
         // Unique violation on (tenant_id, name): an agent with this name
         // already exists in the tenant. Return 409 instead of 500/400 so

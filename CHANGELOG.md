@@ -3,6 +3,106 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.927.0] - 2026-08-10
+
+Tenth pass over the untested rule library, picked off the ledger's UNTESTED-critical list rather than by guessing what to look at: DCSync, NTDS.dit, SAM, LSASS, Kerberos, pass-the-hash, and the Linux and cloud equivalents. Eighteen probed, fifteen already worked — and then the alert-multiplicity bench found something worth more than the three fixes.
+
+### Fixed — three rules on the credential-theft chain
+
+- **`Pass-the-Hash Authentication Detected`** read "pass the hash detected". Windows never writes that. It writes a 4624 whose **shape** gives the attack away: Logon Type 9 via the `seclogo` provider is `runas /netonly`, and a Type 3 NTLM logon with **Key Length 0** is the classic signature. Ordinary NTLM file-share logons carry a key length — which matters, because a bare "Type 3 + NTLM" rule would alert on half the logons in a Windows estate. Both the NTLM-with-key-length and the Kerberos-with-zero-key-length cases are now benign templates so that stays true.
+- **`Print Spooler Exploitation (PrintNightmare)`** read "PrintNightmare exploit". The exploit's fingerprint is **spoolsv.exe becoming a parent**: the spooler starts printer drivers, never `cmd`, `powershell` or `rundll32`. A DLL under `spool\drivers` is *not* the signal — that is also exactly what a legitimate driver install does — so that branch survives only when the driver came off a UNC share, and a real HP driver install is in the benign corpus to prove it.
+- **`SSH Authorized Keys Added to Root`** wanted "new key added to root". auditd names the **path**; a shell names the **redirect**. Root's own `authorized_keys` matches on the path alone; any other account needs an append or a key blob, so a login that merely *uses* a key stays quiet.
+
+### Fixed — one event, five alerts
+
+The multiplicity bench failed, and the reason mattered more than the three fixes above. Creating **one** user account raised **five** alerts; adding one account to Administrators raised three; a pass-the-hash raised three criticals under the same alert title; disabling one conditional access policy raised four. That is not defence in depth — it is the same sentence said several times, and it is paid for in triage time by whoever is on call at a company with no SOC.
+
+**Seven rules folded into four survivors.** Each survivor was widened to the **union** of what it absorbs and proven a superset case-by-case before the others were removed, so no line the library previously matched stops matching:
+
+| retired | survivor |
+|---|---|
+| `Pass-the-Hash Authentication Detected`, `Pass-the-Hash Attack Detected` | `Pass-the-Hash Detected` |
+| `New User Account Created` | `Windows Event 4720 - User Account Created` |
+| `Windows Event 4728/4732 - Privileged Group Membership Added`, `User Added to Privileged Group` | `User Added to Admin Group` |
+| `Azure AD Conditional Access Policy Disabled (variant 2)` and `(variant 3)` | `Azure AD Conditional Access Policy Disabled` |
+
+The conditional-access case is worth naming: **three definitions shipped under one name**. The seeder could not merge them (the unioned regex failed the ReDoS shape gate) so it renamed two apart into "(variant 2)" and "(variant 3)" — which is the mechanism working as designed, and a silent duplicate-alert factory. They are now one hand-merged union that does pass the gate.
+
+Two rules got their distinction back instead of being retired:
+
+- the **4720/4722** rule now requires **both** halves. Its first branch matched a bare 4720, so "created and immediately enabled" fired on every account ever made.
+- the conditional-access **`Modified`** rule no longer carries the `disabled`/`deleted` branches the `Disabled` rule owns, so switching a policy off no longer also raises a "modified" alert.
+
+### Also fixed while merging
+
+- `net user X Passw0rd /add` has **two** tokens before `/add`, which the old `\S+` could not span, and `useradd[912]:` has no space after the binary name. The account-creation rule missed both.
+- The merged pass-the-hash pattern came out at **499 of the 500-character shape cap** — one character from being rejected and shipping *enabled and dead*. A redundant branch (`overpass.the.hash`, already covered because `.` matches the hyphen) was dropped for headroom, and a test pins that the case is still caught.
+
+### Regenerated
+
+- The **rule-verification ledger fixture** now includes the AI/agent rule pack seeded in 2.923.0. The pack added 28 rules to the seeded database and 8 scenarios; the ledger baseline was not regenerated with it, so the untested-debt ratchet was measuring against a database it no longer described.
+
+### Measured
+
+- efficacy 219 → **242** scenarios, **242/242** detected; floor raised
+- rule ledger PROVEN 275 → **299**, UNTESTED **1472**, DEAD **0**, NOISY **0**
+- library 1752 → **1745** shipped rules (seven duplicates folded in), 1773 seeded with the AI pack
+- false positives **0.00%** held while the benign corpus grew 174 → **180**
+- alert multiplicity **1.75 → 1.73** *while* detected coverage rose 191 → **212**
+- security-regression **2739** invariants pass; shipped-rule compile gate 0 failures; tsc clean
+
+## [2.926.0] - 2026-08-10
+
+- **GCP service parsers no longer eaten by the generic audit reader.** `parseGCPAuditLog` now defers to `parseGoogleCloudIDSJson`, `parseGCPArtifactRegistryJson` and `parseGCPBeyondCorpJson`. Worst case: a CRITICAL Cobalt Strike C2 finding carrying both endpoints, destination port and protocol reached storage as `source=gcp category=cloud message="ids.googleapis.com%2Fthreat"` with no addresses — indistinguishable from any other GCP log line. Cloud IDS also only read a bare `finding`, never the `jsonPayload` envelope GCP actually delivers, so it could not have claimed the record even running first.
+- **Artifact Registry / BeyondCorp fidelity.** A package deletion scored `info` and dropped `resourceName`, so two deletions read identically; BeyondCorp lost which zero-trust connection was torn down.
+- **IBM QRadar offences carry a verdict and a disposition.** The winning twin emitted no `action` at all and dropped `status`, so a CLOSED offence arrived byte-identical to a live one. Now carries action (matching the sibling parser's convention), `offenseStatus`, severity/credibility/relevance, event count and assignee.
+- **`docs/PARSER_DEFECT_LEDGER.json` + block 3t:** confirmed-defect counts are derived on every run with a one-way `OPEN_CEILING` ratchet, replacing a hand-kept tally that had drifted from 20 to a reported 26.
+- **Parser count corrected** 3,864 → 3,859 across README, `docs/SUPPORTED_LOG_SOURCES.md` and `server/puntConsumer.ts`, with the two coverage ratchets lowered to match the deleted Wazuh parsers.
+
+## [2.925.0] - 2026-08-10
+
+A response-body secret-leakage audit — a live probe that plants a sentinel secret in ~15 resource types and greps every read path for it, plus a systematic static sweep of every secret-bearing table in `shared/schema.ts` — confirmed the codebase masks/strips every secret (API keys, passwords, MFA secrets, encrypted credentials, private keys, webhook/OAuth secrets) on every list/get/create/update path. No plaintext-secret or encrypted-blob leak exists. The sweep surfaced one contract-consistency deviation.
+
+### Fixed — `POST /api/agents` returned the raw `apiKeyHash` column instead of masking it
+
+Every other agent handler (`GET` list/`:id`, revoke, enroll-cert) routes its row through `maskAgent`, which masks both `apiKey` and `apiKeyHash`. The create handler alone returned `storage.createAgent`'s raw row, so the response carried the SHA-256 `apiKeyHash` column unmasked. This was **not practically exploitable** — create also returns the freshly-minted plaintext `apiKey` by design (the one-time contract), and `apiKeyHash = sha256(apiKey)`, so the hash added zero marginal disclosure at that instant — but it broke the codebase's own "never return `apiKeyHash`" invariant that `maskAgent` enforces everywhere else, and would become a real leak the moment any future flow stopped returning the plaintext.
+
+Create now returns `{ ...maskAgent(agent), apiKey: agent.apiKey }` — the row masked (`apiKeyHash` → `***hidden***`), with the one-time plaintext key re-attached. So the create response still shows the usable `exs_…` key exactly once, and the raw hash column is gone from every agent response.
+
+### Verified
+
+- Live: `POST /api/agents` returns a valid one-time plaintext `exs_…` key with `apiKeyHash: "***hidden***"` and no 64-hex hash anywhere in the body. The sentinel-secret sweep across ~15 secret-bearing resources (MISP, notification channels, webhooks, data-export drains, storage buckets, EDR collectors, AI models, integrations, credential-monitoring, log sources, agents, API keys, users) found **0 leaks** on create/list/get.
+- Security-regression invariant **788** (gate **2741/0**): create must route through `maskAgent` and re-attach the one-time key — fails by name when reverted. `tsc` clean; doc-verification 158/158.
+
+## [2.924.0] - 2026-08-10
+
+`_extractDetectionFields` gives every one of ~3,800 parsers a uniform `fields` bag — processName, commandLine, filePath, userAgent, httpMethod, requestUrl, eventId — without each vendor parser having to plumb them through. That leverage cuts both ways. A defect there is a defect on **every source at once**, and it does not surface as a parse failure or an empty field. It surfaces as a field that is present, plausible, and wrong.
+
+All four below were found the same way: feeding real vendor payloads through `parseLogLine` and comparing each extracted value against the value that was actually in the record.
+
+### Fixed
+
+- **A nested object became the literal character `{`.** Callers pass permissive value patterns (`userAgent` uses `[^"]{1,300}`) and the extractor matches against the RAW record, so when a vendor nests the key as an object the capture began at the brace and stopped at the next quote. Okta (`client.userAgent: {rawUserAgent, os, browser}`) and Azure AD sign-in logs both do exactly that — two of the highest-volume identity sources any SIEM ingests. A field that holds the same wrong character on every record is worse than an absent one: it silently groups the entire source into a single bucket. Okta's real agent string is now recovered by name (`rawUserAgent`); Azure's nested spelling is unknown to the extractor, so the field is left **absent** rather than invented.
+
+- **Every Windows path taken out of JSON was doubled.** The regex reads raw text, so a JSON value still carries JSON's escaping — the text holds `C:\\Users` for the value `C:\Users`, and nothing undid it. `fields.processName` on a **4688 Process Create** — the most rule-carrying process telemetry there is — came back as `C:\\Windows\\System32\\cmd.exe`, and every Sigma-style rule written against the real path matched none of it. Same on SentinelOne, CrowdStrike, and anything else shipping paths as JSON. Unescaping is gated on the record actually being a JSON document: in a KV syslog line a lone backslash is literal, and `C:\Temp\new\bad.exe` would otherwise be rewritten to contain a **tab and a newline**.
+
+- **A bare KV value ran to end of line.** With no closing delimiter, the permissive patterns swallowed everything after the value: `filePath` on a CEF malware alert came back as `C:\Temp\dropper.exe fname=dropper.exe act=blocked` — three fields welded into one, matching no rule and reading as nonsense to an analyst. The value is now cut at the next `key=` pair, **not** at the first space, because Windows paths legitimately contain spaces (`C:\Program Files\…`) and cutting there would truncate more records than it fixed. Quoted values keep their own delimiter and are not second-guessed.
+
+- **The trigger gate was narrower than the extractor it guards.** The cheap pre-check listed `FileName`, `FilePath` and `LogonType` in camelCase only, which do not match the snake_case spellings `file_name`, `file_path`, `full_path` and `logon_type` that the extractor itself looks for three hundred lines below. A syslog line reading `alert=malware file_path=C:\Temp\dropper.exe` returned from the gate before a single field was extracted — losing not just `filePath` but `eventId`, `processName` and `commandLine` too, since one missing spelling skips the whole pass. `target_filename=` worked only by coincidence, because the string "FileName" happens to appear inside it. That is exactly the kind of accident that lets a gap like this survive a green suite.
+
+### Verification
+
+`tests/detection-field-extraction.test.ts` — 17 assertions comparing extracted values against the values the records actually carried, not against the extractor's own idea of them. **Eight mutations attempted, eight caught**, including four that a weaker test missed on the first pass:
+
+- unescaping unconditionally (which corrupts KV paths through `\t` and `\n`),
+- collapsing `\\` → `\` blindly (which destroys the leading pair of a UNC path),
+- cutting a bare value at the first space (which truncates `C:\Program Files\…`),
+- reverting the trigger gate to camelCase.
+
+One of those failures was in my own test rather than the code: the first version of the KV case landed on a branch that asserted nothing, so mutation M3 passed against it. The case was rewritten around `C:\Temp\new\bad.exe` — a path whose `\t` and `\n` make the corruption unmissable — before the fix was considered pinned.
+
+Gate 2739/0, smoke 13658/0, parser-universe 214/0, parser-field-keying 75/0, `test:health` 7/7 suites, `tsc` clean.
+
 ## [2.924.0] - 2026-08-10
 
 Tenth pass over the untested rule library, picked off the ledger's UNTESTED-critical list rather than by guessing what to look at: DCSync, NTDS.dit, SAM, LSASS, Kerberos, pass-the-hash, and the Linux and cloud equivalents. Eighteen probed, fifteen already worked — and then the alert-multiplicity bench found something worth more than the three fixes.
@@ -50,6 +150,7 @@ Two rules got their distinction back instead of being retired:
 - false positives **0.00%** held while the benign corpus grew 174 → **180**
 - alert multiplicity **1.75 → 1.73** *while* detected coverage rose 191 → **212**
 - security-regression **2739** invariants pass; shipped-rule compile gate 0 failures; tsc clean
+
 
 ## [2.923.0] - 2026-08-10
 

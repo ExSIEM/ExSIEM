@@ -15085,6 +15085,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `no client source uses <object>/<embed>/<applet>/<iframe> — ${offenders.length ? offenders.map((f) => f.split("/").pop()).join(", ") : "none"} (adding one silently breaks under these directives)`);
 }
 
+// ── 788. POST /api/agents must route the created row through maskAgent ─────────
+{
+  const rt = stripLineComments(read("server/routes.ts"));
+  // Every agent handler (list/get/revoke/enroll-cert) masks apiKeyHash via
+  // maskAgent; the create handler alone returned the raw row, exposing the
+  // apiKeyHash column. No marginal disclosure (the one-time plaintext apiKey is
+  // in the same body and hash=sha256(plaintext)), but it broke the codebase's
+  // "never return apiKeyHash" invariant and would leak the moment a future flow
+  // stopped returning the plaintext. Create now masks the row and re-attaches the
+  // one-time plaintext key.
+  ok(/return res\.status\(201\)\.json\(\{ \.\.\.maskAgent\(agent\), apiKey: \(agent as any\)\.apiKey \}\)/.test(rt),
+    "routes.ts: POST /api/agents returns maskAgent(agent) + the one-time plaintext apiKey, never the raw apiKeyHash");
+  // maskAgent must keep masking apiKeyHash (the property being relied on).
+  ok(/apiKeyHash: agent\.apiKeyHash \? "\*\*\*hidden\*\*\*" : agent\.apiKeyHash/.test(rt),
+    "routes.ts: maskAgent masks apiKeyHash");
+}
+
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
