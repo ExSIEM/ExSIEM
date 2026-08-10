@@ -2225,7 +2225,7 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2549;
+  const FLOOR = 2555;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
@@ -2864,7 +2864,7 @@ const covered = new Set<string>();
   console.log(`  exercised ONLY by a guard-derived line      : ${onlyPlaceholder.length}`);
 
   // Realistic coverage may only grow.
-  const REAL_FLOOR = 1237;
+  const REAL_FLOOR = 1245;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {
@@ -2872,7 +2872,7 @@ const covered = new Set<string>();
   }
   // Guard-derived-only coverage may only SHRINK — every realistic record written
   // for one of these converts it, and none may be added back.
-  const PLACEHOLDER_ONLY_CEILING = 1312;
+  const PLACEHOLDER_ONLY_CEILING = 1310;
   ok(onlyPlaceholder.length <= PLACEHOLDER_ONLY_CEILING,
     `3o: identities backed ONLY by a guard-derived line may only shrink: ${onlyPlaceholder.length} <= ceiling ${PLACEHOLDER_ONLY_CEILING}`);
   if (onlyPlaceholder.length < PLACEHOLDER_ONLY_CEILING - 10) {

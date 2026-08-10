@@ -54500,7 +54500,10 @@ function parseCohesityJson(obj: any): NormalizedLog | null {
 //   { "scan_id": "...", "scan_end": timestamp, "hosts": [{"hostname":"...","critical":N,"high":N}],
 //     "hosts_total": N, "critical": N, "high": N }
 function parseNessusScanJson(obj: any): NormalizedLog | null {
-  if (!obj?.scan_id || !obj?.hosts_total === undefined) return null;
+  // `!obj?.hosts_total === undefined` compared a boolean to undefined — always
+  // false, dead clause (same precedence class as the OTX gate). scan_id is the
+  // real requirement; hosts_total is optional (hosts.length covers it below).
+  if (!obj?.scan_id) return null;
   if (!obj?.hosts || !Array.isArray(obj.hosts)) return null;
   if (obj?.critical === undefined && obj?.high === undefined) return null;
   const crit = Number(obj.critical || 0);

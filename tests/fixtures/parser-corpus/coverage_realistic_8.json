@@ -1,0 +1,65 @@
+[
+  {
+    "label": "paloalto-auth",
+    "line": "1,2026/08/08 14:22:31,013201001234,AUTH,auth-fail,2560,2026/08/08 14:22:30,198.51.100.24,corp-dc-radius,amcguire,Corp-Auth-Profile,authentication failed for user: invalid credentials,failed,vsys1",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "parserUsed": "paloalto-auth",
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "observeit",
+    "line": "observeit-fortra: session_id=OIT-77213 user=jmalik action=File_Copy destination=finance-share risk_score=90 policy=Sensitive_File_Access blocked=false endpoint=FIN-WS-2214",
+    "wantFields": {
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "oracle-avdf",
+    "line": "oracle-avdf: alert_name=DDL_Priv_Grant db_user=SVC_REPORTING client_ip=10.44.2.117 policy=Priv_DDL_Block sql_verb=ALTER target_db=PAYMENTS",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "packetfence",
+    "line": "{\"timestamp\":\"2026-08-08T14:22:31Z\",\"mac\":\"38:f9:d3:4b:a2:11\",\"user\":\"guest-4471\",\"vlan\":\"quarantine\",\"status\":\"unregistered\",\"packetfence_version\":\"13.2.0\",\"src_ip\":\"10.44.9.71\",\"ssid\":\"ACME-GUEST\",\"message\":\"Node 38:f9:d3:4b:a2:11 isolated to quarantine VLAN: posture check failed (missing EDR agent)\"}",
+    "wantSourceIp": "10.44.9.71",
+    "wantFields": {
+      "parserUsed": "packetfence-json",
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "nessus-scan-json",
+    "line": "{\"scan_id\":\"88213\",\"scan_name\":\"Weekly - Prod DB subnet\",\"scan_end\":1786198951,\"hosts_total\":24,\"critical\":3,\"high\":11,\"medium\":42,\"hosts\":[{\"hostname\":\"db-ora-03.corp.example\",\"critical\":2,\"high\":4}]}",
+    "wantFields": {
+      "parserUsed": "nessus-scan-json",
+      "category": "*"
+    }
+  },
+  {
+    "label": "nozomi",
+    "line": "{\"name\":\"New OT Protocol Node\",\"severity\":\"high\",\"src\":{\"ip\":\"10.80.4.19\"},\"dst\":{\"ip\":\"10.80.4.51\"},\"protocol\":\"s7comm\",\"time\":1786198951000,\"description\":\"Engineering workstation began speaking S7 to PLC-LINE4-07\"}",
+    "wantSourceIp": "10.80.4.19",
+    "wantFields": {
+      "parserUsed": "nozomi",
+      "category": "*"
+    }
+  },
+  {
+    "label": "orca",
+    "line": "{\"state\":{\"alert_severity\":\"high\",\"status\":\"open\",\"created_at\":\"2026-08-08T14:22:31Z\"},\"asset\":{\"name\":\"pay-worker-14\",\"cloud_account\":\"482915031744\",\"cloud_provider\":\"aws\"},\"title\":\"Malware found on compute instance\",\"model\":\"Malware\",\"details\":\"invoice_scan.exe sha256 7f83b165... flagged by 14 engines\"}",
+    "wantFields": {
+      "parserUsed": "orca",
+      "category": "*"
+    }
+  }
+]

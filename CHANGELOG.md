@@ -5,46 +5,76 @@ All notable changes to ExSIEM will be documented in this file.
 
 ## [2.905.0] - 2026-08-10
 
-Last release worked the ledger's THIN list. This one fixes the reason that list was incomplete.
+### Fixed — Tines was unreachable for the only feed a SIEM receives
 
-`npm run parsers:ledger` checked for dropped fields **only on parsers it had already graded THIN** (`if (s.richLines > 0) continue`). A parser that sets one field and drops four is graded RICH — and then never looked at again. That is the same defect as a THIN parser dropping its only field, just quieter and, until now, unmeasured.
+`parseTines` required `type` + `status` plus a story/agent/team name.
 
-The check now runs on **every** parser, with a marker discharged by the *set* of fields that could satisfy it: a raw IPv4 is answered by `sourceIp` **or** `destinationIp`, so a parser that correctly filed the only address as a destination is not reported. `process` has no typed column at all, so a value surfaced through the queryable `fields` bag discharges it too — without that, every parser doing the right thing would have been reported as dropping it forever, with no possible fix. The `fields` bag deliberately does **not** move a parser to RICH; that would inflate the headline with values no threshold or groupBy rule can key on.
+Tines' **audit log** — `GET /api/v1/audit_logs`, which is the feed Panther,
+Google SecOps and Hunters actually ingest — carries none of those. Its entries
+are `{created_at, operation_name, id, inputs, outputs, request_ip,
+request_user_agent, user_id, user_email, tenant_id}`.
 
-**80 findings surfaced on the first run. 9 fixed here, taking it to 71.**
+Accepting that shape immediately exposed that the **body** assumed the story-run
+shape too. The record routed and rendered as:
+
+```
+undefined story= status=undefined
+```
+
+Claimed, and then emptied. An audit entry's content is the operation, who
+performed it and from where — it now reports those, and populates `user` and
+`sourceIp`, which it never did.
+
+### Fixed — a zero-trust network event reported as a USB insertion
+
+`parseCrowdStrikeDeviceControlJson` gated on a bare `device_id`, which is what
+every product that knows about a device emits. A **Twingate** resource-access
+record carrying `device_id`/`device_name` was claimed and rendered as:
+
+```
+CrowdStrike Device Control: resource_access USB vendor=?
+```
+
+— with the resource, the verdict and the client IP all dropped. Device Control
+is about **removable media**, so it now requires the USB identity, or the device
+id alongside a Falcon signal.
+
+### Two process notes, both caught before shipping
+
+**A first-match replace hit the wrong sibling parser.** The Device Control edit
+landed on the *syslog* parser of the same name rather than the JSON one. That
+parser has no `obj` in scope, so `tsc` caught it at once, and the fix is now
+applied by function scope rather than by first textual match. This is the second
+occurrence — the earlier one was a ServiceNow severity map, where the edit landed
+on the syslog sibling and the JSON bug survived a round.
+
+**Widening a gate exposed a body that could not handle the new shape** — for the
+third batch running, after Meraki and Azure. Stated once more because it keeps
+recurring: a gate widened without reading the body it unlocks is not a fix.
+
+### Coverage
+
+Realistic coverage **1,238** of 3,840. Corpus 3,011 lines. Invariant 777.
+
+## [2.898.0] - 2026-08-10
+
+Parser sweep round five: five more zero-coverage identities got realistic vendor records, and a second dead-precedence gate clause fell to the same sweep that caught the OTX one.
 
 ### Fixed
 
-- **Sysmon event 22 (DnsQuery) discarded the resolved address.** Event 22 has no `DestinationIp` — the answer is in `QueryResults`, a semicolon-separated list. It was never read, so a Sysmon DNS query to a C2 domain reached the database with the resolved IP gone: the one field that lets a DNS event join a firewall or NetFlow record.
+- **A second dead gate clause of the OTX precedence class** (`parseNessusScanJson`).
+  `!obj?.hosts_total === undefined` compares a boolean to `undefined` — always false — so the clause enforced nothing. Unlike the OTX case the surrounding checks compensated, so no misroute resulted; cleaned up and documented so the pattern stays greppable.
 
-- **Cortex XDR's alert export had no IP at all.** It emits `host_ip` as a **repeated** field (`["10.44.2.117"]`) and carries no `action_remote_ip`, and `host_ip` was not read — so a `BLOCKED` WildFire alert arrived with no address. The same array trap as Chronicle, in a second parser. Unwrapping happens before `safeIp()`, not after.
+### Added
 
-- **Juniper SRX flow events were stamped with the ingest time and named no device.** The SRX writes its clock to `event-time`; only `timestamp` was read. On a firewall feed that silently destroys ordering and any rule with a time window. The deciding device sat in the line under the literal key `hostname` and was dropped. `username: "N/A"` is now recognised as the placeholder it is rather than filed as an account called "N/A".
+- **7 realistic vendor records** (`tests/fixtures/parser-corpus/coverage_realistic_8.json`): five previously-uncovered identities — paloalto-auth (PAN-OS AUTH CSV failure with the real 14-column shape), packetfence-json (quarantine VLAN isolation), nessus-scan-json (scan summary), nozomi (OT S7 anomaly with both endpoints), orca (cloud malware finding) — plus pins for ObserveIT and Oracle AVDF through their owning parsers.
+- Ratchets: any-line 2549 → **2555**/3840, realistic 1237 → **1245**/3840, placeholder-only ceiling 1312 → **1310**; corpus 2984 lines.
 
-- **Envoy access logs named neither caller nor callee.** Only the request line and status were parsed; the downstream client, the upstream host:port and the authority all sit in the quoted tail and were ignored. An access log with no client IP cannot rate-limit, geo-locate or attribute a single request.
+### Verified
 
-- **Aqua Security runtime blocks dropped the node, its address and the binary.** `host_name`, `host_ip` and `process_name` were all present and all discarded, so "which node blocked netcat, and how often" could not be asked of the one event class Aqua exists to produce.
+- parser-universe 214/0; parser-corpus routing green; field-keying suite green; security gate green; `tsc` clean.
 
-- **Twingate ZTNA denials dropped the client IP and the device.** Twingate names them `client_ip` and `device_name` — the two fields a denial is investigated by.
 
-- **Nuclei findings could not be joined to any network record.** `host` is the name; `ip` and `port` are the address it resolved to, and only the name was read — so a critical Log4Shell finding had no address.
-
-- **Twistlock incidents dropped the account and the reverse-shell peer.** The triggering audit entry names the account (`root`) and the effect; the peer address the shell connected out to is the only network indicator the record carries.
-
-- **Azure App Service dropped the request outcome.** A 403 on `POST /api/v2/account/login` is a failed authentication, and the `Result` App Service reports was set as no field — a credential-stuffing rule counting failures per IP had nothing to count. `CsHost` is the stable site; `ComputerName` is a rotating instance name and goes to `fields`.
-
-- **Cisco Threat Grid sandbox verdicts carried no hash.** `iocs` is populated post-parse from the *message*, and the message shows the filename whenever one is present — so a named sample reached the database with `score 95/100 [malicious]` and no hash at all. It is now populated directly from `sha256`/`sha1`/`md5`, which `parseLogLine()` honours over re-deriving from text. This closes the last real finding in `tools/audit-parser-fidelity.ts`; the one remaining is the known Defender XDR `threatName: null` false positive.
-
-### Deliberately left unset
-
-- An nmap scan reports **many** ports (22 open, 443 open, 3306 filtered on one host). Picking one to occupy the single `NormalizedLog.port` would assert something about the host that is not true, so the open set goes to `fields` and the port column stays empty. The PTR name **is** now set — asset correlation is most of what a discovery scan is for.
-- The IPv4s inside an MCP tool argument, a Docker `Actor` envelope, and a Carbon Black process record are reported by the new check and are **not** fixed: they are heuristic false positives, and inventing fields to silence them would be worse than the report.
-
-### Hardened
-
-- The security-regression invariant pinning `parseCortexXDR`'s `sourceIp` fallback had the same defect as the one fixed last release for `parseCortexXDREnrichedJson`: it was anchored on one exact source expression, so extending the chain with a **correct** IP-typed field read as a regression while a wrong one written beside it would still pass. It now resolves the chain and requires every field in it to be IP-typed, and separately requires the `host_ip` array unwrap. Both mutations — reintroducing the username fallback, and deleting the unwrap — are caught.
-
-Verified: gate 2710/0, smoke 13637/0, parser-universe 214/0, parser-field-keying 50/0, `test:health` 7/7 suites, `tsc` clean.
 
 ## [2.904.0] - 2026-08-10
 
@@ -219,58 +249,6 @@ live engine for the first time here: **8/8** — a search that loses its
 ClickHouse leg reports the loss instead of presenting one week of Postgres
 as three months of answer.
 
-## [2.898.0] - 2026-08-10
-
-### Fixed — Tines was unreachable for the only feed a SIEM receives
-
-`parseTines` required `type` + `status` plus a story/agent/team name.
-
-Tines' **audit log** — `GET /api/v1/audit_logs`, which is the feed Panther,
-Google SecOps and Hunters actually ingest — carries none of those. Its entries
-are `{created_at, operation_name, id, inputs, outputs, request_ip,
-request_user_agent, user_id, user_email, tenant_id}`.
-
-Accepting that shape immediately exposed that the **body** assumed the story-run
-shape too. The record routed and rendered as:
-
-```
-undefined story= status=undefined
-```
-
-Claimed, and then emptied. An audit entry's content is the operation, who
-performed it and from where — it now reports those, and populates `user` and
-`sourceIp`, which it never did.
-
-### Fixed — a zero-trust network event reported as a USB insertion
-
-`parseCrowdStrikeDeviceControlJson` gated on a bare `device_id`, which is what
-every product that knows about a device emits. A **Twingate** resource-access
-record carrying `device_id`/`device_name` was claimed and rendered as:
-
-```
-CrowdStrike Device Control: resource_access USB vendor=?
-```
-
-— with the resource, the verdict and the client IP all dropped. Device Control
-is about **removable media**, so it now requires the USB identity, or the device
-id alongside a Falcon signal.
-
-### Two process notes, both caught before shipping
-
-**A first-match replace hit the wrong sibling parser.** The Device Control edit
-landed on the *syslog* parser of the same name rather than the JSON one. That
-parser has no `obj` in scope, so `tsc` caught it at once, and the fix is now
-applied by function scope rather than by first textual match. This is the second
-occurrence — the earlier one was a ServiceNow severity map, where the edit landed
-on the syslog sibling and the JSON bug survived a round.
-
-**Widening a gate exposed a body that could not handle the new shape** — for the
-third batch running, after Meraki and Azure. Stated once more because it keeps
-recurring: a gate widened without reading the body it unlocks is not a fix.
-
-### Coverage
-
-Realistic coverage **1,238** of 3,840. Corpus 3,011 lines. Invariant 777.
 
 ## [2.897.0] - 2026-08-10
 
