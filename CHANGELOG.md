@@ -3,6 +3,24 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.902.0] - 2026-08-10
+
+Settles the last open Medium from the external defect list by running it live instead of reasoning about it — and it was real.
+
+### Fixed
+
+- **A detection rule the engine can never evaluate was accepted as `201 Created`** (`shared/schema.ts`, `server/routes.ts`). `evaluateCondition` ends in `default: return false` — deliberately, so an operator the engine does not implement can never match (a positive alias would over-count a threshold window). That is right at runtime and wrong at the API: `POST /api/detection-rules` stored a condition with `operator: "INVALID_OP"` and returned success, and the rule then listed as enabled. The analyst gets a rule they believe is protecting them, with nothing anywhere saying it is inert. **Confirmed live against a running server before fixing** — the reported payload really did return 201. Both write paths (`POST` and `PATCH`) now screen every condition's operator against `RULE_CONDITION_OPERATORS` and reject an unknown one with `400`, naming the offender and returning the valid set, so the caller can fix it without reading source.
+- **A second, quieter half the report did not mention: the payload's conditions were silently discarded.** The reported body carries `match: {any: [...]}`, which is not a field this API accepts — Zod stripped it, and the rule was created with `conditions: []`. A rule with no conditions is not merely useless: `evaluateRule` is `conditions.every(...)`, and `.every()` on an empty array is **vacuously true**, so anywhere such a row is compiled it matches every log. An unsupported `match` payload is now refused with a message pointing at `conditions: [{ field, operator, value }]` rather than stored as an empty rule.
+
+### Added
+
+- **Security-regression invariant 778** — and the oracle is the engine, not a hand-kept list. It re-derives the operator set from `evaluateCondition`'s own `switch` and compares **both directions**: an operator the engine gains but the API rejects is a usable feature silently turned off, and one declared here that the engine cannot evaluate would re-open the exact hole this closes. Revert-proven in both directions (dropping `in_referenceset` fails with `missing: in_referenceset`; adding `fantasy_op` fails with `extra: fantasy_op`), plus a parse-sanity floor so a broken regex cannot make the check vacuous. Gate **2696/0**.
+- Fixes the recurring `VERSION` / `package.json` drift again (2.899.0 vs 2.898.0), which the gate's version-consistency invariant was flagging on `main`.
+
+### Scoped honestly
+
+The report's stated impact — "these rules will never fire in the correlation engine" — overstates the blast radius. `POST /api/detection-rules` writes `detection_rules`, while the realtime pipeline compiles `correlation_rules` and endpoint agents pull `agent_detection_rules`; `detection_rules` is read by the list endpoint and a dedup check. So the defect is an **API contract** failure — the product reports success for input it cannot honour — rather than a silently broken production detection path. It is worth fixing on those terms alone, and the vacuous-`every()` hazard above is why the empty-conditions case is refused too.
+
 ## [2.901.0] - 2026-08-10
 
 Three more create/update validation asymmetries, found by a systematic field-by-field audit of every resource with both handlers — the same root pattern as the gate-rules / retention / tenant / MISP fixes: a field the update path validates that the create path (or vice versa) does not, backed by a TS-only column with no database constraint.

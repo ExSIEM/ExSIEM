@@ -14786,6 +14786,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 }
 
 
+// ── 779. A rule the engine cannot evaluate must not be accepted as created ───
+{
+  const sch = read("shared/schema.ts");
+  const rt  = stripComments(read("server/routes.ts"));
+  const rp  = read("server/realtimePipeline.ts");
+  // evaluateCondition's `default:` returns false, deliberately — an operator the
+  // engine does not know can never match. Correct at runtime, wrong at the API:
+  // a rule carrying a typo'd operator was stored and listed as enabled while being
+  // structurally incapable of firing. Confirmed live: the payload returned 201.
+  ok(/export const RULE_CONDITION_OPERATORS = \[/.test(sch),
+    "schema: the operators the engine implements are named in one place");
+  // The oracle is the engine, not a hand-kept list — compare BOTH directions.
+  const evalFn = rp.slice(rp.indexOf("switch (cond.operator)"));
+  const body = evalFn.slice(0, evalFn.indexOf("\n}"));
+  const engineOps = new Set([...body.matchAll(/case\s+"([a-z_]+)":/g)].map(m => m[1]));
+  const declBlock = sch.match(/export const RULE_CONDITION_OPERATORS = \[([\s\S]*?)\] as const;/)?.[1] ?? "";
+  const declared = new Set([...declBlock.matchAll(/"([a-z_]+)"/g)].map(m => m[1]));
+  const missing = [...engineOps].filter(o => !declared.has(o));
+  const extra   = [...declared].filter(o => !engineOps.has(o));
+  ok(engineOps.size >= 15, `engine operator switch parsed (${engineOps.size} cases — a broken parse would make this vacuous)`);
+  ok(missing.length === 0,
+    `every operator the engine evaluates is exposed — missing: ${missing.join(", ") || "none"} (an operator the engine gained but the API rejects is a usable feature turned off)`);
+  ok(extra.length === 0,
+    `and none is declared that the engine cannot evaluate — extra: ${extra.join(", ") || "none"} (that would re-open the inert-rule hole this closes)`);
+  ok((rt.match(/unknownRuleOperators\(/g) ?? []).length >= 2,
+    "routes: both POST and PATCH /api/detection-rules screen condition operators");
+  ok(/Unsupported field 'match'/.test(rt),
+    "…and an unsupported `match` payload is refused rather than silently stored as a rule with zero conditions");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

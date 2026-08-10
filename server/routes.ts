@@ -40,7 +40,7 @@ import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId } from "./security";
-import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings } from "@shared/schema";
+import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators } from "@shared/schema";
 import { z } from "zod";
 import { db, readQuery } from "./db";
 import { sql, and, eq, inArray, desc, ilike, or } from "drizzle-orm";
@@ -16007,6 +16007,26 @@ Be specific, actionable, and concise. Use security terminology.`;
         ruleType: b.ruleType ?? "correlation",
         ruleLogic: b.ruleLogic ?? { operator: "AND", conditions: b.conditions ?? [] },
       };
+      // An operator the engine cannot evaluate makes the rule permanently inert
+      // (evaluateCondition's default case returns false), but the row still stores
+      // and lists as enabled — so the analyst believes they are covered. Refuse it
+      // here instead, and say which operators exist.
+      const _badOps = unknownRuleOperators((ruleBody.ruleLogic as any)?.conditions ?? b.conditions);
+      if (_badOps.length) {
+        return res.status(400).json({
+          message: `Unknown condition operator(s): ${_badOps.join(", ")}. A rule using an operator the engine cannot evaluate would never match.`,
+          validOperators: RULE_CONDITION_OPERATORS,
+        });
+      }
+      // `match` is not a field this API accepts; conditions go in `conditions[]`.
+      // Zod strips unknown keys, so a caller sending `match` previously got a 201
+      // for a rule with NO conditions at all — silently discarded intent.
+      if (b?.match !== undefined && !Array.isArray(b?.conditions)) {
+        return res.status(400).json({
+          message: "Unsupported field 'match'. Supply rule conditions as conditions: [{ field, operator, value }].",
+          validOperators: RULE_CONDITION_OPERATORS,
+        });
+      }
       const _ruleDataParsed = insertDetectionRuleSchema.safeParse({ ...ruleBody, tenantId, createdBy: userId });
       if (!_ruleDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _ruleDataParsed.error.errors });
       const ruleData = _ruleDataParsed.data;
@@ -16040,6 +16060,15 @@ Be specific, actionable, and concise. Use security terminology.`;
       // category:"reconnaissance" that no dashboard bucket or rule-list filter
       // matches, and offenses/alerts the rule creates inherit the off-enum severity.
       // .partial() because a PATCH may set any subset of fields.
+      // Same operator screen as the create path — otherwise a rule created valid
+      // can be PATCHed into a permanently inert one with no error.
+      const _patchBadOps = unknownRuleOperators((rawUpdate as any)?.ruleLogic?.conditions ?? (rawUpdate as any)?.conditions);
+      if (_patchBadOps.length) {
+        return res.status(400).json({
+          message: `Unknown condition operator(s): ${_patchBadOps.join(", ")}. A rule using an operator the engine cannot evaluate would never match.`,
+          validOperators: RULE_CONDITION_OPERATORS,
+        });
+      }
       const parsed = insertDetectionRuleSchema.partial().safeParse(rawUpdate);
       if (!parsed.success) return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
       const updated = await storage.updateDetectionRule(req.params.id, parsed.data);
