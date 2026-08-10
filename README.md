@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.892.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.893.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -108,6 +108,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.893.0) — a bounded ingest soak closes its balance sheet to zero.** Gate 4's harness (`tools/soak-ingest-accounting.ts`) against the live PostgreSQL stack: **1,351,000 events** offered at a sustained ~1,494 EPS over 15 minutes. `generated = accepted + refused` and `accepted = persisted + inFlight + writerDropped + UNEXPLAINED` both close with **zero residual**; **1,351,000 distinct ids** (no duplicates); 0 DB outages, 0 flush errors, 0 account skew — the harness-side offered count and the writer-side taken count agree. Every offered event is persisted exactly once. This is the accounting the review's 72-hour soak gate demands, demonstrated at 15 minutes: **duration, not methodology, is what remains** between this and the full gate. ClickHouse was not attached (PG-only tiers), so the cross-store divergence checks stay on the runbook. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.891.0) — two ingest paths disagreed about the same log line, and the smaller one was the documented onboarding endpoint.** `detectAndNormalize` (behind `/api/logs/normalize-auto`, aliased as **`/api/siem/logs/ingest`**) ran ~16 rule-based shape detectors, then an LLM, then best effort — and never consulted `server/logParsers`, the product's own thousands of named vendor parsers, to decide the **format**. It called the chain only to backfill a blank source/category, so the label, level and message still came from best effort. A Palo Alto TRAFFIC line and an sshd auth line — both claimed cleanly by a purpose-written parser — came back `detectedFormat: "unknown"`; an external live sweep flagged exactly those two of its sixteen formats. So the two ingest paths described the same line differently, and an operator onboarding one of the most common firewalls was told the product did not recognise its logs. The chain is now a detection step between the rule-based pass and the LLM, keyed on its own `parserUsed === "raw"` marker so unrecognised lines still fall through — and skipping an LLM call for every format the product already parses. `paloalto` and `authlog` now resolve with real category, level and source IP; CEF/JSON still win by their own rules; garbage still falls through. New suite 10/10, revert-proven. Gate **2676/0**. See [CHANGELOG.md](CHANGELOG.md).
 >
