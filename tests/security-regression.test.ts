@@ -15165,10 +15165,6 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…keyed on the stable ROLE rather than a pid that changes on every worker restart");
 }
 
-console.log("\n═══════════════════════════════════════════════════");
-console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
-console.log("═══════════════════════════════════════════════════");
-if (failed > 0) { console.log("\nRegressions:\n  - " + fails.join("\n  - ")); process.exit(1); }
 // ── 789. Edge normalisation must not eat a bracket that belongs to the name ──
 // `user` is a GROUPING entity, so the trailing-junk strip exists to stop `bob`
 // and `bob)` splitting a threshold window. Applied as a blanket regex it did the
@@ -15205,4 +15201,67 @@ if (failed > 0) { console.log("\nRegressions:\n  - " + fails.join("\n  - ")); pr
 }
 
 
+// ── 791. A field shippers may emit as a NUMBER must not be string-coerced raw ─
+// Second occurrence of the same shape: a throw inside a parser does not lose a
+// field, it discards the whole record. TicketEncryptionType arrives as a hex
+// string ("0x17"), a decimal number (23) or a decimal string ("23"), and
+// `.toLowerCase()` on the number threw — so any estate whose exporter writes
+// decimals silently lost every 4769. A 4769 for a service account with RC4 IS
+// what Kerberoasting looks like, so the detection lost its evidence, not its
+// formatting.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const _hex = \(v: unknown\): string \| undefined =>/.test(lp),
+    "logParsers kerberos: encryption type and status are coerced before use");
+  ok(/typeof v === "number" \? `0x\$\{v\.toString\(16\)\}`/.test(lp),
+    "logParsers kerberos: a decimal encryption type is rendered as the hex every Sigma rule matches");
+  ok(/3ac: a DECIMAL encryption type does not discard the record/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving the record survives and both spellings agree");
+}
+
+// ── 792. A privilege-management verdict is not read from the event name ──────
+// `event` names the request ("Elevation Request"); whether EPM allowed or refused
+// it lives in `action` / `result`. Testing only `event` scored a BLOCKED
+// elevation of a binary from a Downloads folder as `info` with no `action` at
+// all — invisible to every outcome filter, which is the one question anyone asks
+// of a privilege-management product.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const verdict = String\(obj\.action \?\? obj\.result \?\? obj\.status \?\? obj\.decision \?\? ""\);/.test(lp),
+    "logParsers cyberark-epm: the verdict is read from the verdict fields");
+  ok(/isDenied = \/\\b\(Denied\|Blocked\|Rejected\|Deny\|Block\)\\b\/i\.test\(event \+ " " \+ verdict\)/.test(lp),
+    "logParsers cyberark-epm: the denial test sees the verdict, not just the event name");
+  ok(/3ad: a blocked elevation is not routine info/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving allow and deny do not produce the same record");
+}
+
+
+
+// ── 793. No invariant may sit past the summary and go uncounted ─────────────
+// Four blocks (789-792) were appended AFTER the summary print and the
+// `process.exit(1)` guard. They still executed, so they looked fine — but their
+// results landed after the count was printed, and a FAILURE among them would
+// have incremented `failed` with nothing reporting it and the process exiting 0.
+// A gate that cannot fail is not a gate, and the earlier "2,715 -> 2,742" claim
+// was measuring the other agent's additions rather than these. The file must end
+// with the summary, so this can only happen once.
+{
+  const self = read("tests/security-regression.test.ts");
+  // Split so this literal cannot match itself and shift the boundary.
+  const marker = "Security regression gate: $" + "{passed} passed";
+  const at = self.lastIndexOf(marker);
+  ok(at > 0, "793: the gate summary line is present");
+  const after = self.slice(at);
+  ok(!/\n\s*ok\(/.test(after),
+    "793: no ok() assertion appears after the summary print — it would run uncounted");
+  ok(!/\n\/\/ ── \d+\./.test(after),
+    "793: no numbered invariant block appears after the summary print");
+  ok(/if \(failed > 0\) \{[\s\S]{0,120}process\.exit\(1\); \}\s*\nconsole\.log\("\\n✅/.test(self),
+    "793: the success banner prints only after the failure check, never before it");
+}
+
+console.log("\n═══════════════════════════════════════════════════");
+console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
+console.log("═══════════════════════════════════════════════════");
+if (failed > 0) { console.log("\nRegressions:\n  - " + fails.join("\n  - ")); process.exit(1); }
 console.log("\n✅ All security-regression invariants hold!");
