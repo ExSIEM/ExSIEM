@@ -16,8 +16,16 @@ import { eq, and, ne, sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 import { sweepParserDrift } from "./parserHealth";
+import { probe, takeCapped } from "./sweepCoverage";
 
 const log = createChildLogger("source-health-monitor");
+
+// The monitor whose entire purpose is to notice a log source that went dark must
+// not itself go dark on an arbitrary subset. One seeded tenant carries 300
+// ingestion sources, so seventeen tenants cross this cap — and past it, sources
+// were dropped from monitoring with no signal whatsoever: never silent, never
+// dead, never alerted, exactly the blind spot this file exists to close.
+const SOURCE_SWEEP_CAP = Math.max(100, parseInt(process.env.SOURCE_HEALTH_SOURCE_CAP ?? "5000", 10) || 5000);
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;         // 5 minutes
 const SILENT_THRESHOLD_MS = 15 * 60 * 1000;      // 15 min = silent warning
@@ -31,7 +39,7 @@ let monitorTimer: NodeJS.Timeout | null = null;
 
 async function checkSourceHealth(): Promise<void> {
   try {
-    const enabledSources = await db.select().from(logIngestionSources)
+    const enabledSources = takeCapped(await db.select().from(logIngestionSources)
       .where(and(
         eq(logIngestionSources.isEnabled, true),
         // Respect an explicit operator PAUSE. The Log Sources page's Pause button
@@ -45,7 +53,8 @@ async function checkSourceHealth(): Promise<void> {
         // source out of monitoring, re-creating the blind spot below.
         sql`${logIngestionSources.status} IS DISTINCT FROM 'paused'`,
       ))
-      .limit(5000);
+      .limit(probe(SOURCE_SWEEP_CAP)),
+      SOURCE_SWEEP_CAP, "source-health:enabled-sources", "log source");
 
     const now = Date.now();
 

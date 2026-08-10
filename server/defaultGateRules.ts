@@ -67,11 +67,15 @@ export async function seedDefaultGateRules(): Promise<{ seeded: number; skipped:
   const { gateRules, tenants } = await import("@shared/schema");
   const { inArray } = await import("drizzle-orm");
   const { createChildLogger } = await import("./logger");
+  const { probe, takeCapped } = await import("./sweepCoverage");
   const glog = createChildLogger("gate-seed");
 
   let seeded = 0, skipped = 0;
   try {
-    const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000) as Array<{ id: string }>;
+    const allTenants = takeCapped(
+      await db.select({ id: tenants.id }).from(tenants).limit(probe(5000)),
+      5000, "default-gate-rules:tenants", "tenant",
+    ) as Array<{ id: string }>;
     if (allTenants.length === 0) return { seeded: 0, skipped: 0 };
     const tenantIds = allTenants.map((t: { id: string }) => t.id);
 

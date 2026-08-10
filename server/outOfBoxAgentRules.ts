@@ -21,6 +21,7 @@
  */
 
 import { agentDetectionRules, tenants } from "@shared/schema";
+import { probe, takeCapped } from "./sweepCoverage";
 import { sql, inArray } from "drizzle-orm";
 
 type Severity = "critical" | "high" | "medium" | "low";
@@ -417,7 +418,10 @@ export async function seedOutOfBoxAgentDetectionRules(): Promise<{ seeded: numbe
     }
 
     try {
-      const allTenants = await db.select({ id: tenants.id, name: tenants.name }).from(tenants).limit(5000);
+      const allTenants = takeCapped(
+        await db.select({ id: tenants.id, name: tenants.name }).from(tenants).limit(probe(5000)),
+        5000, "out-of-box-agent-rules:tenants", "tenant",
+      );
 
       if (allTenants.length === 0) {
         rulesLog.info("[Seed] No tenants found — agent detection rules will be seeded when first tenant is created");
