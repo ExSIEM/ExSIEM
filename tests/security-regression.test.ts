@@ -15260,6 +15260,40 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "793: the success banner prints only after the failure check, never before it");
 }
 
+// ── 794. vCenter's managed objects must be unwrapped, never stringified ──────
+// The event API hands you `{ name, <moref> }`, never a bare string. Read raw,
+// the message rendered "host=[object Object]" and an OBJECT landed in
+// `hostname`, so the ESXi host a login was aimed at could not be read or grouped
+// on. vCenter also does not spell failure "LoginFail" — a refused logon is
+// BadUsernameSessionEvent — so a failed root login from an external address was
+// filed as `info` with no source IP, leaving the brute-force threshold rule with
+// no group key to accumulate against.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const _name = \(v: unknown\): string =>/.test(lp),
+    "logParsers vsphere: managed objects are unwrapped to their name");
+  ok(/BadUsername\|NoAccess\|NoPermission\|InvalidLogin\|AccountLocked/.test(lp),
+    "logParsers vsphere: the failure test knows vCenter's own refusal vocabulary");
+  ok(/3af: no managed object stringifies into the message/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving the host resolves and the origin IP survives");
+}
+
+// ── 795. Guardrail removals join the defense-evasion severity list ───────────
+// CT_EVASION exists because audit-tampering verbs SUCCEED — no errorCode, so the
+// isError path filed them at "info". Deleting a permissions boundary is the same
+// shape: it takes the cap off what a role may do, succeeds quietly, and was the
+// quietest possible entry for the step that makes the next step invisible.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  for (const verb of ["DeleteRolePermissionsBoundary", "DeleteUserPermissionsBoundary",
+                      "StopConfigurationRecorder", "DeleteLogGroup", "ScheduleKeyDeletion"]) {
+    ok(new RegExp(`CT_EVASION[\\s\\S]{0,900}${verb}`).test(lp),
+      `logParsers cloudtrail: ${verb} is treated as defense evasion`);
+  }
+  ok(/3ah: an ordinary read-only IAM call stays info/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving a benign IAM read is not promoted with them");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
