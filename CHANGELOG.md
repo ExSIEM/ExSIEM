@@ -3,6 +3,35 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.916.0] - 2026-08-10
+
+### Verified — the full hot→warm→cold storage pipeline, live, end to end
+
+With the VACUUM statement-timeout fix in place, `tools/bench-cross-tier.ts`
+completed its entire cycle against live PostgreSQL + ClickHouse (chdb) + an
+S3-compatible object store, on 4 cores:
+
+- **Ingest, zero silent loss in all three phases**: 100k PG-only @ 8,520 EPS;
+  100k dual-write @ 6,966 EPS; 500k historical dual-write @ 4,445 EPS.
+- **The real tiering cycle** exported 500,000 rows to 100 encrypted Parquet
+  files on the object store: 364.9 MB raw → **20.6 MB (17.7× compression)**,
+  41.2 bytes/event cold vs 949.7 bytes/event hot; PG reclaimed
+  612 MB → 95 MB after the tiered rows left.
+- **Cross-tier ExQL answers with honest plans**: recent search 5ms p50
+  (`tiers=[hot_warm]`); 95-day fan-out 74ms (`+clickhouse`); oldest-rows
+  queries served by cold Parquet 671–752ms (`+cold_parquet`); bloom-pruned
+  needle search 83ms. Every plan names exactly the tiers that served it —
+  the property whose absence this bench originally exposed.
+- Storage economics from measured bytes: cold Parquet ≈ **$0.95 per billion
+  events/month** on S3 Standard ($0.16 on Glacier IR) vs ≈ $75.98 hot PG
+  on gp3.
+
+Also this session, with the live ClickHouse tier attached for the first
+time: `clickhouse-live` 19/0, `reparse-clickhouse` 15/0,
+`verify-clickhouse` 21/21, and security-regression **2,713/0** — 88
+CH-conditional invariants that had never executed in this environment, all
+green.
+
 ## [2.915.0] - 2026-08-10
 
 A cross-tenant IDOR sweep against two live tenants confirmed tenant isolation holds across ~20 core and secondary resources (offenses, IOCs, cases, saved-searches, correlation rules, dashboards, gate-rules, retention, MISP, storage buckets, notification channels, webhooks, reference-sets, detection rules, AI models, API keys) — a tenant-B admin gets 404/403 on every one of tenant A's rows. The sweep surfaced one consistency defect on the hunt DELETEs.
