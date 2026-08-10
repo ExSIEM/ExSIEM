@@ -3,6 +3,24 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.920.0] - 2026-08-10
+
+One template, 1,125 parsers, one lost verdict.
+
+### Fixed
+
+- **The vendor-Ext syslog template dropped every verdict its vendors actually emit** (1,125 parser sites).
+  The template derives level ONLY from a literal `severity=` token, which most of the ~1,100 vendors on it do not emit — they carry the verdict as `risk_score=90`, `risk_level=HIGH`, `bot_score=97`, `statement_risk=High`, `action=block`, `response=406`, `status=FAIL`, `blocked=true`. A credential-stuffing block, a 90-risk exfiltration, a blocked SQLi, a privileged-DDL alert and a failed supply-chain verification all landed at "info", below every alerting threshold. A shared `_extRiskLevel` fallback now reads those verdict tokens when `severity=` is absent, applied uniformly across all 1,125 template sites; lines carrying `severity=` are byte-for-byte unchanged.
+- **XSOAR's syslog parser never read `severity=`** — a high-severity incident logged at info; now warn.
+- **BeyondTrust's failure regex could not match "denied"** — `/deny/` has no `i-e-d`; `den(?:y|ied)` plus reject now matches, so a denied elevation is warn.
+- **The ePO-shaped McAfee parser claimed DAM lines and rendered `"McAfee event "` with an empty message** — DAM-shaped lines (`statement_risk=`, `db_host=`+`sql_verb=`) now defer to the dedicated DAM parser (verdict, user, client IP intact).
+- **The Oracle AVDF gate claimed McAfee DAM lines on the word "oracle" alone** — `db_type=ORACLE` names the MONITORED database, not the log's vendor; a competing DAM vendor's marker (mcafee/trellix/guardium/imperva) now wins.
+
+### Verified
+
+- parser-universe 214/0; parser-corpus routing/fields green; ReDoS gate green; completeness, detection-subject, field-keying green; security gate green; `tsc` clean. Verified live: ObserveIT risk-90, Oracle AVDF alert, in-toto FAIL, DataDome block, Fastly 406, DTEX HIGH, XSOAR high, BeyondTrust denied and McAfee DAM all now parse at warn with their owning parsers.
+
+
 ## [2.919.0] - 2026-08-10
 
 Ninth pass over the untested rule library: twelve techniques probed, six fired nothing, and one rule that had never been measured turned out to alert on every new starter.
