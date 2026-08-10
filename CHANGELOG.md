@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.892.0] - 2026-08-10
+
+MISP was the one URL-bearing config route that didn't SSRF-guard its URL at write time. Found by a live SSRF sweep of every config route.
+
+### Fixed — `POST` / `PATCH /api/misp-configs` stored a URL no sync could ever use
+
+A MISP server's `url` is fetched server-side by the sync, test, browse-events, and search paths. `MispService` already refuses a private/loopback/metadata host at fetch time (`isPublicFetchUrlSafe`, which resolves DNS to defeat rebinding), so it was **not an exploitable SSRF** — but the create/update handlers stored the URL with no validation, so a config pointing at `http://169.254.169.254/…`, `http://127.0.0.1:…`, a `10.x` host, `http://2130706433/` (decimal 127.0.0.1) or `localhost` saved cleanly and then failed **every** sync with an opaque error. Every sibling config route — webhooks, OTLP, EDR, HEC, storage endpoints — rejects the bad URL at write time; MISP was the lone exception.
+
+Both handlers now screen the URL with the same **lexical** guard the EDR route uses (`isAllowedFetchUrl` → `isPrivateHost`), returning `400` at config time. It's deliberately the non-DNS-resolving check: write-time validation must not reject a legitimate MISP host that simply isn't resolvable from the ExSIEM box at the moment of saving. The authoritative DNS-resolving guard stays exactly where it was — at fetch time — as defense against rebinding.
+
+### Verified
+
+- Live: all 5 SSRF targets (metadata, loopback, RFC1918, decimal-IP, `localhost`) rejected `400` on create; a valid public URL accepted `201`; `PATCH` to a metadata URL rejected `400`, `PATCH` to a valid URL and a name-only `PATCH` both `200`. The full config-route SSRF sweep (webhooks, OTLP, EDR, HEC, storage, notification webhooks) is now clean — MISP was the only gap.
+- Security-regression invariant **775** (gate **2681/0**): both handlers must screen the URL with `isAllowedFetchUrl`, and the fetch-time `isPublicFetchUrlSafe` guard must remain — fails by name when either the write-time or fetch-time guard is removed. `tsc` clean; doc-verification 158/158.
+- The rest of round 3 (secret non-echo + mask-back round-trip on webhook/EDR secrets, negative `rateLimitPerMin` not stored, extreme correlation-rule numerics rejected, 2 MB non-ingest body → `413`) confirmed those paths already behave correctly.
+
 ## [2.891.0] - 2026-08-10
 
 Two ingest paths disagreed about the same log line, and the smaller one was the documented onboarding endpoint.

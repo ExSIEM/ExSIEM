@@ -12074,6 +12074,20 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "Invalid MISP configuration data", errors: result.error });
       }
 
+      // MISP is the URL the sync/test/search paths fetch server-side. The
+      // MispService already refuses a private/loopback/metadata host at fetch
+      // time, so such a config could be saved but never worked — every sync
+      // failed with an opaque error. Every sibling config route (webhooks, OTLP,
+      // EDR, HEC, storage) rejects the bad URL at write time; MISP was the one
+      // that didn't. Use the SAME lexical guard the EDR route uses
+      // (isAllowedFetchUrl → isPrivateHost) rather than the DNS-resolving
+      // isPublicFetchUrlSafe: write-time validation must not reject a legitimate
+      // MISP host that simply isn't resolvable from here at save time. The
+      // DNS-rebinding-resistant resolve check stays where it belongs — at fetch.
+      if (result.data.url && !isAllowedFetchUrl(String(result.data.url))) {
+        return res.status(400).json({ message: "MISP url must be a public HTTP(S) endpoint (private, loopback, and cloud-metadata addresses are blocked)" });
+      }
+
       const config = await storage.createMispConfiguration(result.data);
       auditLog(SecurityEvents.CONFIG_CHANGED, { mispConfigId: config.id, name: config.name }, req);
       
@@ -12114,7 +12128,15 @@ Be specific, actionable, and concise. Use security terminology.`;
       const updateData: Record<string, any> = {};
       if (name         !== undefined) updateData.name         = name;
       if (description  !== undefined) updateData.description  = description;
-      if (url          !== undefined) updateData.url          = url;
+      if (url          !== undefined) {
+        // Same write-time SSRF guard as create (lexical isAllowedFetchUrl) — the
+        // MispService refuses a private/loopback/metadata host at fetch time, so
+        // storing one here only yields a config whose every sync fails opaquely.
+        if (url && !isAllowedFetchUrl(String(url))) {
+          return res.status(400).json({ message: "MISP url must be a public HTTP(S) endpoint (private, loopback, and cloud-metadata addresses are blocked)" });
+        }
+        updateData.url = url;
+      }
       // GET masks apiKey as "***hidden***"; a UI that round-trips the whole
       // config back would otherwise write that placeholder over the real
       // key and break MISP auth. Only accept a genuine new key. (Matches the

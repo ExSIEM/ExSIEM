@@ -14686,6 +14686,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: POST /api/tenants screens alertThreshold against the critical|high|medium|low enum");
 }
 
+// ── 775. MISP config writes must SSRF-guard the URL at config time ─────────────
+{
+  const rt = stripLineComments(read("server/routes.ts"));
+  const ms = stripComments(read("server/mispService.ts"));
+  // MISP's `url` is fetched server-side by sync/test/search. MispService already
+  // refuses a private/loopback/metadata host at fetch time, so an unguarded write
+  // stored a config whose every sync failed opaquely — and MISP was the only
+  // URL-config route (vs webhooks/OTLP/EDR/HEC/storage) that skipped the write-
+  // time check. Both POST and PATCH /api/misp-configs must screen the URL, using
+  // the lexical isAllowedFetchUrl (no DNS) so a not-currently-resolvable but
+  // legitimate MISP host isn't rejected at save.
+  const guardCount = (rt.match(/isAllowedFetchUrl\(String\((?:result\.data\.url|url)\)\)/g) || []).length;
+  ok(guardCount >= 2,
+    `routes.ts: both POST and PATCH /api/misp-configs must screen the URL with isAllowedFetchUrl (found ${guardCount}, need >=2)`);
+  ok(/MISP url must be a public HTTP\(S\) endpoint/.test(rt),
+    "routes.ts: MISP URL guard returns a clear 400 message");
+  // The authoritative DNS-resolving guard must remain at fetch time (defense in
+  // depth; the write-time lexical check is not a substitute for it).
+  ok(/isPublicFetchUrlSafe\(this\.config\.url\)/.test(ms),
+    "mispService.ts: the fetch-time isPublicFetchUrlSafe guard must remain as the authoritative SSRF check");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
