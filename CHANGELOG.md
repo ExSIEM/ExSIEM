@@ -3,6 +3,29 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.893.0] - 2026-08-10
+
+### Verified — a bounded ingest soak closes its balance sheet to zero
+
+Gate 4's harness (`tools/soak-ingest-accounting.ts`) run against the live
+PostgreSQL stack: **1,351,000 events** offered at a sustained ~1,494 EPS over
+15 minutes.
+
+```
+generated 1,351,000 = accepted 1,351,000 + refused 0
+accepted  1,351,000 = persisted 1,351,000 + inFlight 0
+                      + writerDropped 0 + UNEXPLAINED 0
+distinct ids: 1,351,000  (no duplicates)
+DB outages: 0 · flush errors: 0 · account skew: 0
+```
+
+Every offered event is persisted exactly once, and the two independent
+accounts (harness-side offered, writer-side taken) agree. This is the
+accounting the review's 72-hour soak gate demands, demonstrated at 15
+minutes — duration, not methodology, is what remains between this and the
+full gate. ClickHouse was not attached (PG-only tiers); the cross-store
+divergence checks stay on the runbook.
+
 ## [2.892.0] - 2026-08-10
 
 MISP was the one URL-bearing config route that didn't SSRF-guard its URL at write time. Found by a live SSRF sweep of every config route.
