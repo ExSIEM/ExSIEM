@@ -14786,6 +14786,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 }
 
 
+
 // ── 779. A rule the engine cannot evaluate must not be accepted as created ───
 {
   const sch = read("shared/schema.ts");
@@ -14814,6 +14815,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes: both POST and PATCH /api/detection-rules screen condition operators");
   ok(/Unsupported field 'match'/.test(rt),
     "…and an unsupported `match` payload is refused rather than silently stored as a rule with zero conditions");
+}
+
+// ── 780. jsonb key order made "is this rule current?" always answer no ────────
+{
+  const oob = read("server/outOfBoxRules.ts");
+  const eff = read("tests/detection-efficacy.test.ts");
+
+  // `conditions` is jsonb. Postgres stores jsonb in its OWN canonical key order
+  // (shortest key first, then bytewise), so a built-in rule round-trips as
+  // {field, value, operator} while the literal in outOfBoxRules.ts is
+  // {field, operator, value}. Comparing them with a plain JSON.stringify reports
+  // every built-in rule as differing — identical regex, different key order — so
+  // the refresh-on-upgrade pass could never conclude "already current" and
+  // re-UPDATEd all ~70,000 built-in rows on every startup, writing back the same
+  // bytes. Canonicalise before comparing.
+  ok(/Key-order-INSENSITIVE/.test(oob) && /Object\.keys\(v\)\.sort\(\)/.test(oob),
+    "seedOutOfBoxRules compares rule conditions with canonical key order, or every built-in row is 'stale' forever");
+  ok(!/const sameConditions = \(a: any, b: any\) => JSON\.stringify\(a \?\? null\) === JSON\.stringify\(b \?\? null\);/.test(oob),
+    "…and no longer uses the raw key-order-sensitive comparison");
+
+  // The efficacy gate reads rules from the DATABASE while fixes to them land in
+  // source; the two meet only when the seeder runs. A database one seed behind
+  // therefore fails this gate looking exactly like broken detections — the rules
+  // it names are present and enabled, just holding older logic. Say which failure
+  // it is rather than leaving the reader to investigate.
+  ok(/staleBuiltinCount/.test(eff) && /have OLDER logic than server\/outOfBoxRules\.ts/.test(eff),
+    "detection-efficacy distinguishes a stale database from a real detection gap when it fails");
+  ok(/these are real detection gaps/.test(eff),
+    "…and says so explicitly when the rules ARE current, so the failure is not misread as staleness");
+  // Same canonicalisation, or the diagnostic cries wolf on every rule.
+  ok(/Canonical key order before comparing/.test(eff) && /Object\.keys\(v\)\.sort\(\)/.test(eff),
+    "…comparing with canonical key order (a raw diff reported all 70,317 rows stale when one was)");
+  // resolveRuleLibrary's shape predicate changes which same-named rules merge, so
+  // resolving without it compares against a different library entirely.
+  ok(/resolveRuleLibrary\(OUT_OF_BOX_RULES as any, isSafeRegexShape\)/.test(eff),
+    "…and resolves the library with isSafeRegexShape, the same predicate the seeder uses");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

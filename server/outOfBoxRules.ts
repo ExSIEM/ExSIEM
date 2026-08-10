@@ -28956,7 +28956,21 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       // untouched since creation (updatedAt within 2s of createdAt). Anything a
       // customer has tuned keeps its own logic, and is reported instead.
       const BUILTIN_BY_NAME = new Map(RESOLVED_RULES.map(r => [r.name, r]));
-      const sameConditions = (a: any, b: any) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+      // Key-order-INSENSITIVE, and that is the whole point. `conditions` is jsonb,
+      // and Postgres stores jsonb with its own canonical key order (shortest key
+      // first, then bytewise), so a row round-trips as {field, value, operator}
+      // while the built-in literal in this file is {field, operator, value}. A
+      // plain JSON.stringify comparison therefore reports EVERY built-in rule as
+      // differing — identical regex, different key order — so this pass could
+      // never conclude "already current" and re-UPDATEd all ~70,000 built-in rows
+      // on every startup, writing the same bytes back each time.
+      const canon = (v: any): any =>
+        Array.isArray(v) ? v.map(canon)
+        : (v && typeof v === "object")
+          ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])]))
+          : v;
+      const sameConditions = (a: any, b: any) =>
+        JSON.stringify(canon(a ?? null)) === JSON.stringify(canon(b ?? null));
       let refreshed = 0, skippedUserEdited = 0;
       for (const row of existingRows) {
         const builtin = BUILTIN_BY_NAME.get(row.name);

@@ -3,6 +3,38 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.903.0] - 2026-08-09
+
+jsonb key order made "is this built-in rule current?" always answer no. Plus a correction to a claim shipped in 2.878.0.
+
+### Correction to 2.878.0
+
+That release recorded, under Verified: *"`tests/detection-efficacy.test.ts` fails at 150/159 against its floor of 159 on a clean checkout of `main` — nine ATT&CK scenarios whose rules are present and enabled in the database but which no rule matches."*
+
+The failure was real and the rules were present. The **cause** was not what that sentence implies. The development database was one seed behind, holding older copies of rules whose logic had already been fixed in `server/outOfBoxRules.ts`; the detections were not broken. After running `seedOutOfBoxRules()`: **184/184, 100%**.
+
+I confirmed the failure pre-existed my change — by re-running on a stashed tree — and treated that as sufficient. It establishes only that I did not cause it, not what caused it, and I wrote it up as though it were a product defect. It was not one.
+
+### Fixed
+
+- **The refresh-on-upgrade pass could never conclude "already current"** (`server/outOfBoxRules.ts`).
+  `correlation_rules.conditions` is jsonb, and Postgres stores jsonb in its own canonical key order — shortest key first, then bytewise. A built-in rule therefore round-trips out of the database as `{field, value, operator}` while the literal in this file is `{field, operator, value}`. `sameConditions` compared them with a plain `JSON.stringify`, which is order-sensitive, so **every** built-in rule read as differing from itself — identical regex, different key order. The pass that exists to bring shipped rules up to current logic consequently re-`UPDATE`d all ~70,000 built-in rows on every startup, writing the same bytes back each time, and its "already current" branch was unreachable. Both operands are now canonicalised before comparison.
+
+- **The efficacy gate could not tell a stale database from a broken detection** (`tests/detection-efficacy.test.ts`).
+  The rules come from the database; fixes to them land in source; the two meet only when the seeder runs. A database one seed behind fails this gate in a way that is, from the output alone, indistinguishable from the rules being genuinely broken — the misses look like coverage gaps and the rules they name are present and enabled, just older. That reading cost a full investigation. On failure the test now reports how many built-in rules are older than source and says plainly which failure it is, naming the seeder command when they are stale and stating "these are real detection gaps" when they are not.
+
+  The freshness check hit the **same** trap on its first run, reporting **all 70,317 rows stale when exactly one was** — caught before shipping and fixed the same way. It also has to resolve the rule library with `isSafeRegexShape`, the predicate the seeder uses: that predicate decides whether two same-named rules merge into one regex or stay split under generated names, so resolving without it compares against a different library entirely.
+
+### Added
+
+- Invariant **779** pins the canonical comparison in both places, the absence of the old key-order-sensitive form, the stale-vs-real diagnostic in both directions, and the shape-predicate argument.
+
+### Verified
+
+- Both diagnostic branches exercised end to end against a live database: one built-in rule rolled back to an older regex (with `updated_at = created_at`, so it still reads as untouched) → the gate reports exactly **1** stale rule; seeded → the gate reports the rules are current. The seeder repaired that row, which it could not have done before the comparison fix.
+- `detection-efficacy` **184/184 (100%)**, floor 184.
+- Gate **2702/0**; `tsc` clean.
+
 ## [2.902.0] - 2026-08-10
 
 Settles the last open Medium from the external defect list by running it live instead of reasoning about it — and it was real.
