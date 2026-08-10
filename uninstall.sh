@@ -869,12 +869,19 @@ remove_scheduled_tasks() {
         print_info "Removed /var/lib/logrotate/exsiem.state"
     fi
 
-    # ── /etc/crontab inline entries added by the installer ────────────────────────
-    # The installer appended: "0 2 * * * exsiem /opt/exsiem/scripts/backup.sh"
-    if [[ -f /etc/crontab ]] && grep -q "exsiem\|$INSTALL_DIR" /etc/crontab 2>/dev/null; then
+    # ── /etc/crontab inline entries added by legacy installers ────────────────────
+    # An old installer appended e.g. "0 2 * * * exsiem /opt/exsiem/scripts/backup.sh".
+    # Match ONLY lines that reference the install-dir PATH, as a fixed string with
+    # a trailing slash (so /opt/exsiem doesn't also hit /opt/exsiem-backups). The
+    # previous bare-"exsiem" regex could delete an operator's unrelated crontab
+    # line that merely mentioned the word.
+    local _crontab_marker="${INSTALL_DIR%/}/"
+    if [[ -f /etc/crontab ]] && grep -qF "$_crontab_marker" /etc/crontab 2>/dev/null; then
         print_info "Removing ExSIEM entries from /etc/crontab..."
-        # Remove any line that references exsiem or the install dir
-        sed -i "/exsiem\|$(echo "$INSTALL_DIR" | sed 's/\//\\\//g')/d" /etc/crontab
+        if grep -vF "$_crontab_marker" /etc/crontab > /etc/crontab.exsiem-tmp; then
+            cat /etc/crontab.exsiem-tmp > /etc/crontab
+        fi
+        rm -f /etc/crontab.exsiem-tmp
         print_success "ExSIEM entries removed from /etc/crontab"
     fi
 
@@ -1190,8 +1197,11 @@ verify_removal() {
     fi
 
     # ── Cron entries ──────────────────────────────────────────────────────────────────
+    # Check for the install-dir path (what we actually remove), not a bare
+    # "exsiem" match — otherwise an operator's own unrelated crontab line would
+    # be reported as a leftover we failed to remove.
     check_removed "Cron entries in /etc/crontab" \
-        "grep -q 'exsiem' /etc/crontab 2>/dev/null"
+        "grep -qF '${INSTALL_DIR%/}/' /etc/crontab 2>/dev/null"
     check_removed "Cron files /etc/cron.d/exsiem*" \
         "ls /etc/cron.d/exsiem /etc/cron.d/exsiem-* 2>/dev/null | grep -q ."
     check_removed "Hourly logrotate cron" "test -f /etc/cron.hourly/exsiem-logrotate"
