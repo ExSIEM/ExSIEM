@@ -2864,7 +2864,7 @@ const covered = new Set<string>();
   console.log(`  exercised ONLY by a guard-derived line      : ${onlyPlaceholder.length}`);
 
   // Realistic coverage may only grow.
-  const REAL_FLOOR = 1205;
+  const REAL_FLOOR = 1216;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {
@@ -2978,6 +2978,41 @@ const covered = new Set<string>();
   for (const f of ["sourceIp", "destinationIp", "user", "hostname"]) {
     ok(!!String(r?.[f] ?? "").trim(), `3r: …and ${f} is populated from SentinelOne's own camelCase name (got ${r?.[f]})`);
   }
+}
+
+
+// ── 3s. No level map may emit a value outside the schema ───────────────────
+// `level` is error|warn|info|debug. Anything else sails through to storage,
+// where every severity filter and threshold comparison silently fails to match
+// it — the record is stored but invisible to the alerting that should have seen
+// it first. Two maps emitted "critical": Cisco IOS syslog severities 0-2 and
+// ServiceNow priority 1, i.e. exactly the most severe records in each.
+{
+  const src = fs.readFileSync(path.join(process.cwd(), "server/logParsers.ts"), "utf8");
+  const LEGAL = new Set(["error", "warn", "info", "debug"]);
+  const offenders: string[] = [];
+  const srcLines = src.split("\n");
+  let cur = "?";
+  for (let i = 0; i < srcLines.length; i++) {
+    const fm = srcLines[i].match(/^(?:export\s+)?function\s+(\w+)/);
+    if (fm) cur = fm[1];
+    // Only maps that actually feed a `level:` field within the next few lines.
+    if (!/\b(sevMap|numMap|levelMap|lvlMap|severityMap)\b\s*:/.test(srcLines[i])) continue;
+    const feedsLevel = srcLines.slice(i, i + 14).some(l => /level:\s*\w*(sevMap|numMap|levelMap|lvlMap|severityMap)\b/.test(l));
+    if (!feedsLevel) continue;
+    const vals = [...srcLines[i].matchAll(/"(\w[\w-]*)"\s*(?:,|\})/g)].map(m => m[1]);
+    const illegal = [...new Set(vals.filter(v => !LEGAL.has(v) && !/^\d+$/.test(v)))];
+    if (illegal.length) offenders.push(`${cur} L${i + 1} -> ${illegal.join(",")}`);
+  }
+  ok(offenders.length === 0,
+    `3s: every level map emits only error|warn|info|debug (${offenders.length} offender(s): ${offenders.slice(0, 4).join(" | ")})`);
+
+  // Behavioural: the two records that used to come out "critical".
+  const snow: any = parseLogLine(JSON.stringify({ event: "IncidentCreated", number: "INC0012345",
+    priority: "1", category: "Security", opened_by: "jrivera", assignment_group: "SOC",
+    short_description: "Malware detected", sys_created_on: "2026-08-08 09:14:02" }));
+  ok(LEGAL.has(String(snow?.level)),
+    `3s: a ServiceNow priority-1 incident has a legal level (got ${snow?.level})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
