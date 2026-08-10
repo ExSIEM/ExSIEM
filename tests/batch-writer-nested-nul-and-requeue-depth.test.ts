@@ -55,6 +55,15 @@ process.env.SESSION_SECRET = process.env.SESSION_SECRET || randomBytes(48).toStr
 // Keep the writer on its plain in-memory path: no durable spool, no fast lane.
 delete process.env.INGEST_SPOOL_ENABLED;
 delete process.env.SYSLOG_FAST_LANE;
+// …and PG as the store of record. This test reads raw_payload back FROM
+// PostgreSQL to prove nested-NUL stripping reached the jsonb column. With a
+// ClickHouse tier attached the dual-write path deliberately NULLs raw_payload
+// in PG once the raw line is safely in ClickHouse (server/batchLogWriter.ts —
+// CH becomes the store of record), so the raw_payload assertions below would
+// read null and fail spuriously for a reason that is correct behaviour, not a
+// regression. Pin the writer to PG-only so the test proves what it claims
+// regardless of an ambient CLICKHOUSE_URL in the environment.
+delete process.env.CLICKHOUSE_URL;
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

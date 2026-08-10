@@ -732,7 +732,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Kerberos ticket reuse or anomalous TGT/TGS activity suggesting lateral movement",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pass.the.ticket|kerberos.ticket.stolen|golden.ticket|silver.ticket|TGT.request.from.unusual|rubeus|mimikatz.*kerberos|kerberoast)" },
+      // Stopped claiming golden tickets, silver tickets and kerberoasting as its
+      // own — it listed all three, so it fired a fourth CRITICAL on every one of
+      // them. Pass-the-ticket is a ticket MOVED between hosts, and the evidence
+      // for that is a ticket artefact on disk (.kirbi, .ccache), a klist export,
+      // or Rubeus being handed a ticket to inject.
+      { field: "message", operator: "regex", value: "(?i)(pass.the.ticket|\\bPtT\\b|kerberos[^\\n]{0,24}ticket[^\\n]{0,24}(stolen|reused|replay|imported|injected)|klist[^\\n]{0,20}(purge|export)|\\.kirbi\\b|\\.ccache\\b|ticket[^\\n]{0,10}(dump|export)[^\\n]{0,20}(base64|kirbi)|Rubeus[^\\n]{0,20}(ptt|/ticket:))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -791,21 +796,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   },
 
   // ── Persistence ────────────────────────────────────────────────────────
-  {
-    name: "Scheduled Task Created for Persistence",
-    description: "New scheduled task creation suggesting persistence mechanism",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(schtasks.*/create|Task\\s+Scheduler.*new.*task|at\\.exe.*add|crontab.*-e|cron.*added|systemd.*service.*enabled)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Persistence",
-    alertTitle: "Scheduled Task Persistence Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1053.005"],
-  },
   {
     name: "Registry Run Key Persistence",
     description: "Modification of registry run keys used for persistence",
@@ -963,7 +953,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "BloodHound or LDAP-based AD enumeration suggesting pre-attack reconnaissance",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bloodhound|sharphound|adrecon|ldap.*enum|LDAP.*search.*samAccountName|Get-ADUser.*-Filter|net\\s+user.*\\/domain)" },
+      // Survivor of FOUR rules that all fired on one SharpHound run. Splitting
+      // "a named tool ran" from "someone enumerated the directory" adds an alert
+      // without adding information here — unlike LSASS, where the tool name and
+      // the memory access are genuinely separate evidence, SharpHound IS the
+      // enumeration. One technique, one finding, carrying the union of all four.
+      { field: "message", operator: "regex", value: "(?i)(bloodhound(\\.py)?|sharphound|adrecon|ADExplorer|neo4j[^\\n]{0,20}(domain|bloodhound)|ldap[^\\n]{0,20}(enum|dump)|ldapsearch[^\\n]{0,80}objectClass|LDAP[^\\n]{0,20}objectclass=\\*|ldap[^\\n]{0,30}(search|query)[^\\n]{0,20}samAccountName|Get-ADUser[^\\n]{0,20}-Filter|net\\s+user[^\\n]{0,20}/domain|SamrQueryInformationGroup|LDAP[^\\n]{0,20}GroupMemberships[^\\n]{0,20}batch|389[^\\n]{0,20}(bulk|large)[^\\n]{0,20}(query|response))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1329,21 +1324,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTechniqueIds: ["T1078.003"],
   },
   {
-    name: "Kerberoasting - SPN Service Ticket Request",
-    description: "Excessive TGS requests for service principal names may indicate Kerberoasting",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(tgs.request|service.ticket|krb5.tgs|(?:^|Event\\s?ID\\D{0,4})4769\\b|kerberos.*spn)" },
-    ],
-    ruleLogic: { threshold: 10, groupBy: "user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Kerberoasting Attempt",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1558.003"],
-  },
-  {
     name: "Admin Account Created Outside Business Hours",
     description: "Administrative account created during off-hours may indicate unauthorized access",
     ruleType: "pattern_match",
@@ -1584,36 +1564,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     mitreTechniqueIds: ["T1003.006"],
   },
   {
-    name: "Golden Ticket - Abnormal Kerberos TGT",
-    description: "Kerberos ticket with unusually long validity or anomalous krbtgt usage indicating golden ticket forgery",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(golden.?ticket|mimikatz.{0,24}kerberos|\\brubeus\\b|krbtgt.{0,60}0x(17|1f)|\\b4768\\b.{0,60}0x(17|1f)|ticket.{0,16}encryption.{0,16}0x17)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Golden Ticket Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1558.001"],
-  },
-  {
-    name: "LDAP Reconnaissance - BloodHound / SharpHound",
-    description: "High-volume LDAP queries or SharpHound/BloodHound tooling signatures indicating AD enumeration",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SharpHound|BloodHound|ldap.*memberof.*ldap.*samaccountname|neo4j.*domain.*trust|389.*bulk.*query|LDAP.*objectclass=\\*)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Discovery",
-    alertTitle: "Active Directory Reconnaissance Detected",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1069.002", "T1087.002"],
-  },
-  {
     name: "NTDS.dit Database Dump Attempt",
     description: "Attempt to access or copy the Active Directory database file",
     ruleType: "pattern_match",
@@ -1630,21 +1580,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
   },
 
   // ── Persistence Mechanisms ────────────────────────────────────────────────────
-  {
-    name: "Scheduled Task Created - Suspicious Binary",
-    description: "Scheduled task or cron job created pointing to suspicious binary or remote path",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(schtasks.*create|at\\.exe.*add|crontab.*-e|New-ScheduledTask).*(temp|appdata|programdata|%public%|http:|\\\\\\\\)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Suspicious Scheduled Task Created",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1053.005"],
-  },
   {
     name: "Registry Run Key Persistence",
     description: "New autorun entry added to registry run keys for persistence",
@@ -1689,7 +1624,11 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "New Windows service created pointing to temp directory or remote path",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((sc.*create|New-Service|7045).*(temp|appdata|%public%|http:|\\\\\\\\|binpath.*cmd|binpath.*powershell)|sc.*create.*binPath.*Temp|service.*install.*AppData.*exe|new.*service.*ProgramData.*suspicious|CreateService.*\\\\Temp\\\\|service.*binary.*random.*name)" },
+      // Not a consolidation — a substring bug. `sc.*create` matched
+      // "s-c-htasks.exe /create", so EVERY suspicious scheduled task also raised
+      // "Service Installed - Suspicious Binary", with the wrong persistence
+      // mechanism named on it. The service verbs are now word-bounded.
+      { field: "message", operator: "regex", value: "(?i)((\\bsc\\.exe\\b|\\bsc\\s+[^\\n]{0,24}create\\b|New-Service|\\b7045\\b|service\\s+install)[^\\n]{0,200}(temp|appdata|%public%|\\\\Users\\\\Public|programdata|http:|\\\\\\\\|binpath[^\\n]{0,20}(cmd|powershell))|(New-Service|\\b7045\\b)[^\\n]{0,200}(unsigned|unquoted))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2227,7 +2166,17 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     ruleType: "pattern_match",
     conditions: [
       { field: "source", operator: "regex", value: "(?i)(Exchange|Office365|Gmail|O365)" },
-      { field: "message", operator: "regex", value: "(?i)(Set-InboxRule|New-InboxRule|createRule|forwardTo|redirectTo).*(external|gmail|yahoo|hotmail|proton|@(?!corp\\.|company\\.))" },
+      // Survivor of FIVE rules on one inbox rule. Two of them were pure analyst
+      // vocabulary ("email rule exfil setup", "email data exfil"), and one was a
+      // MISLABEL — "Microsoft 365 Mailbox Export Rule Created" fired on a
+      // forwarding rule, which is not an export; the genuine export case is owned
+      // by "Mailbox Exported to PST or eDiscovery Export" and is untouched.
+      //
+      // The old pattern also carried `@(?!corp\.|company\.)` — a hardcoded guess
+      // at the customer's own domain, which is wrong for every customer not called
+      // corp or company. Dropped: the forwarding verb plus a consumer mail host is
+      // the evidence, and the rule is already scoped to mail sources above.
+      { field: "message", operator: "regex", value: "(?i)((New-InboxRule|Set-InboxRule|createRule|New-TransportRule)[^\\n]{0,300}(ForwardTo|RedirectTo|ForwardAsAttachmentTo|DeleteMessage|MoveToFolder[^\\n]{0,20}Deleted|MarkAsRead[^\\n]{0,20}DeleteMessage)|Set-Mailbox[^\\n]{0,120}(ForwardingSmtpAddress|ForwardingAddress)|(inbox|mail|transport)[^\\n]{0,10}rule[^\\n]{0,30}(forward|redirect)[^\\n]{0,20}external|(gmail|yahoo|hotmail|outlook|proton|aol)\\.(com|me)[^\\n]{0,60}(forward|redirect))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2588,7 +2537,10 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects creation of scheduled tasks from unusual locations or with suspicious commands, commonly used for persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(schtasks.*(create|/create)|New-ScheduledTask|Register-ScheduledTask).*(AppData|Temp|Public|ProgramData|%APPDATA%|powershell|cmd\\.exe|wscript|cscript)" },
+      // Survivor of the three scheduled-task rules. Also fixes a gap all three
+      // shared: `crontab -e` adding `/tmp/.x.sh` matched none of them, because the
+      // path list said "temp" and Linux says "tmp".
+      { field: "message", operator: "regex", value: "(?i)((schtasks[^\\n]{0,40}/?create|at\\.exe[^\\n]{0,20}add|New-ScheduledTask|Register-ScheduledTask|crontab\\s+-e|cron[^\\n]{0,10}added)[^\\n]{0,300}(temp|/tmp/|appdata|programdata|%public%|\\\\Users\\\\Public|http:|https:|\\\\\\\\|powershell|cmd\\.exe|wscript|cscript|mshta|rundll32)|Task\\s+Scheduler[^\\n]{0,30}new[^\\n]{0,20}task)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2864,22 +2816,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     alertTitle: "MFA Fatigue Attack - Repeated Push Notifications",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1621"],
-  },
-  {
-    name: "New Email Inbox Rule with Forward or Delete",
-    description: "Detects creation of new inbox rules that auto-delete or auto-forward emails, common in BEC and account takeover scenarios.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "source", operator: "regex", value: "(?i)(Exchange|Office365|O365|Gmail|Workspace)" },
-      { field: "message", operator: "regex", value: "(?i)(New-InboxRule|Set-InboxRule|createRule).*(DeleteMessage|MoveToFolder.*Deleted|ForwardTo|RedirectTo|MarkAsRead.*DeleteMessage)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Suspicious Inbox Rule Created",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1098.005"],
   },
   {
     name: "Impossible Travel Login Detected",
@@ -3259,21 +3195,6 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     alertTitle: "Emotet/TrickBot Loader Behavior Detected",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1059.005"],
-  },
-  {
-    name: "BloodHound Active Directory Enumeration",
-    description: "Detects SharpHound/BloodHound AD enumeration which maps attack paths to privileged accounts and domain controllers.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SharpHound|BloodHound|bloodhound\\.py|neo4j.*bloodhound|SamrQueryInformationGroup.*samAccountType|LDAP.*GroupMemberships.*batch)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Reconnaissance",
-    alertTitle: "BloodHound AD Enumeration Detected",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1087.002"],
   },
 
   // ── Data Governance & Compliance ──────────────────────────────────────────
@@ -4415,7 +4336,13 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects Kerberoasting attacks where service ticket requests (TGS-REQ) target service accounts with SPNs for offline password cracking.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TGS.*requested.*RC4|Kerberoast|GetUserSPNs|Invoke-Kerberoast|kerberoas.*request.*RC4|4769.*RC4)" },
+      // This rule now OWNS the RC4 service-ticket evidence that three other rules
+      // were also claiming under different attack names. The event-ID branch is
+      // bound to the word Kerberos rather than to a line prefix, because a
+      // collector renders the same event as "…Security-Auditing: 4769 A Kerberos
+      // service ticket was requested" and the old `(?:^|Event\s?ID…)` anchor
+      // matched neither the start of that line nor an "Event ID" literal.
+      { field: "message", operator: "regex", value: "(?i)(kerberoast|GetUserSPNs|Invoke-Kerberoast|\\brubeus\\b|TGS[^\\n]{0,24}request[^\\n]{0,24}RC4|\\b4769\\b[^\\n]{0,60}Kerberos[^\\n]{0,240}(0x17|0x1f|\\bRC4\\b)|SPN[^\\n]{0,24}(request|roast)[^\\n]{0,24}(bulk|mass|RC4))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -5192,21 +5119,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     alertTitle: "SMB Admin Share Lateral Movement",
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1021.002"],
-  },
-  {
-    name: "Kerberos Silver Ticket Attack",
-    description: "Detects forged Kerberos service tickets (Silver Tickets) used to access specific services without contacting the domain controller.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(silver.?ticket|\\brubeus\\b|mimikatz.{0,24}kerberos|(?:^|Event\\s?ID\\D{0,4})4769\\b.{0,60}0x(17|1f)|forged.{0,16}(service.)?ticket)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Kerberos Silver Ticket Attack",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1558.002"],
   },
 
   // ── Application Layer Attacks ──────────────────────────────────────────────
@@ -11033,21 +10945,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
 
   // ── Email Security Advanced ───────────────────────────────────────────────
   {
-    name: "Email Rule Exfiltration Configuration",
-    description: "Detects creation of inbox forwarding rules to external addresses for silent email exfiltration.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(inbox.*rule.*forward.*external|email.*rule.*exfil.*setup|O365.*forward.*rule.*external|exchange.*forward.*rule.*suspicious|gmail.*filter.*forward.*external)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Collection",
-    alertTitle: "Email Forwarding Rule Created to External Address",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1114.003"],
-  },
-  {
     name: "Email Account Delegation Added",
     description: "Detects addition of account delegation allowing access to another user's mailbox.",
     ruleType: "pattern_match",
@@ -16745,7 +16642,18 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects Silver Ticket attacks forging service tickets without TGT.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Silver.*Ticket.*attack|Kerberos.*service.*ticket.*forge|TGS.*without.*TGT.*detect|silver.*ticket.*service.*forge|mimikatz.*kerberos.*silver)" },
+      // Survivor of FOUR silver-ticket rules. It also absorbs the one that had
+      // `4769 … 0x(17|1f)` in it — which is not a silver ticket at all, it is an
+      // RC4 service ticket, i.e. ordinary kerberoasting and ordinary legacy
+      // traffic. That single branch is why one kerberoasting request raised a
+      // CRITICAL alert with the wrong attack name on it.
+      //
+      // A silver ticket's real signature is a TGS presented with no preceding
+      // TGT, which needs correlation state a pattern cannot hold. So this rule
+      // claims only what a single line can actually prove: explicit forgery, the
+      // mimikatz invocation that carries /service (that IS the silver variant),
+      // and a device that has already reached the conclusion itself.
+      { field: "message", operator: "regex", value: "(?i)(silver.?ticket|forged[^\\n]{0,20}(service[^\\n]{0,4})?ticket|kerberos[^\\n]{0,20}service[^\\n]{0,10}ticket[^\\n]{0,10}forg|TGS[^\\n]{0,24}without[^\\n]{0,24}TGT|kerberos::golden[^\\n]{0,60}/service[:=]|mimikatz[^\\n]{0,24}kerberos[^\\n]{0,20}silver|NTLM[^\\n]{0,20}hash[^\\n]{0,20}silver)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -19780,21 +19688,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "AS-REP Roasting Attack Detected",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1558.004"],
-  },
-  {
-    name: "Silver Ticket Kerberos Attack",
-    description: "Detects Silver Ticket attacks creating forged Kerberos service tickets for unauthorized service access.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(silver.*ticket.*attack|kerberos.*silver.*ticket|forged.*TGS.*service.*ticket|kerberos.*service.*ticket.*forge|rubeus.*silver.*ticket|silver.*ticket.*lateral.*move|NTLM.*hash.*silver.*ticket)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Kerberos Silver Ticket Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1558.002"],
   },
 
   // ── Linux/Unix Advanced Threats ───────────────────────────────────────────────
@@ -25247,21 +25140,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1021.002"],
   },
-  {
-    name: "Silver Ticket Attack Detected",
-    description: "Detects Silver Ticket (forged Kerberos service ticket) attacks for lateral movement.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(silver.*ticket.*detect|kerberos.*service.*ticket.*forge|ST.*forge.*detect|TGS.*spoof.*detect|kerberoast.*silver.*ticket|mimikatz.*silver.*ticket|impacket.*silver.*ticket|ticketer.*silver)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Silver Ticket Kerberos Attack Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1558.002"],
-  },
 
   // ── Batch 77: Linux/Unix Advanced ────────────────────────────────────────
   {
@@ -25498,21 +25376,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1003.006"],
   },
   {
-    name: "Kerberoasting Attack Detected",
-    description: "Detects Kerberoasting — requesting service tickets for offline cracking",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kerberoast|4769.*rc4.*service.*ticket|TGS.*RC4.*encryption|GetUserSPNs|rubeus.*kerberoast|impacket.*kerberoast|SPN.*ticket.*request.*RC4|service.*ticket.*0x17.*hash)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Kerberoasting Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1558.003"],
-  },
-  {
     name: "AS-REP Roasting Attack",
     description: "Detects AS-REP roasting — targeting accounts with Kerberos pre-auth disabled",
     ruleType: "pattern_match",
@@ -25532,7 +25395,12 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects Golden Ticket creation using forged Kerberos TGTs",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(golden.*ticket|forge.*TGT|mimikatz.*kerberos.*golden|rubeus.*golden|krbtgt.*hash.*abuse|4768.*from.*non-DC.*IP|TGT.*unusual.*lifetime|kerberos.*ticket.*10000.*hours)" },
+      // Survivor of the golden-ticket pair. The absorbed rule matched bare
+      // `rubeus` and `ticket.{0,16}encryption.{0,16}0x17` — the second fires on
+      // every RC4 service ticket in the estate, so it labelled kerberoasting as a
+      // golden ticket. This one is scoped to the TGT: event 4768, krbtgt itself,
+      // or the lifetime tell — a ticket good for years rather than hours.
+      { field: "message", operator: "regex", value: "(?i)(golden.?ticket|kerberos::golden(?![^\\n]{0,60}/service[:=])|forge[^\\n]{0,12}TGT|krbtgt[^\\n]{0,60}(hash|abuse|forg|impersonat)|\\b4768\\b[^\\n]{0,60}Kerberos[^\\n]{0,200}0x(17|1f)|TGT[^\\n]{0,24}(unusual|abnormal|excessive)[^\\n]{0,20}lifetime|ticket[^\\n]{0,20}lifetime[^\\n]{0,20}[1-9]\\d{4,}|4768[^\\n]{0,40}from[^\\n]{0,20}non.DC)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -25541,21 +25409,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Golden Ticket Attack - Kerberos TGT Forgery",
     mitreTactics: ["TA0004", "TA0008"],
     mitreTechniqueIds: ["T1558.001"],
-  },
-  {
-    name: "LDAP Reconnaissance Detected",
-    description: "Detects LDAP enumeration used for Active Directory reconnaissance",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ldap.*enum|ldap.*dump|ADExplorer|BloodHound.*collect|SharpHound|ldapsearch.*objectClass|ldap.*query.*samAccountName|389.*large.*response|ldap.*paginated.*query.*admin)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Discovery",
-    alertTitle: "LDAP-Based Active Directory Reconnaissance",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1087.002"],
   },
 
   // ── Batch 82: Container/Docker Security ──────────────────────────────────────
@@ -25682,21 +25535,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Azure AD OAuth Consent Phishing Attack",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1566"],
-  },
-  {
-    name: "Microsoft 365 Mailbox Export Rule Created",
-    description: "Detects inbox forwarding rules that exfiltrate email to external addresses",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(New-InboxRule.*ForwardTo|Set-Mailbox.*ForwardingSmtpAddress|mailbox.*forward.*external|inbox.*rule.*redirect.*external|Exchange.*transport.*rule.*exfil|email.*forward.*gmail|email.*forward.*yahoo|CreatedInboxRule.*external)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Collection",
-    alertTitle: "Microsoft 365 Email Exfiltration Rule Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1114.003"],
   },
   {
     name: "Azure VM Run Command Abuse",
@@ -27096,21 +26934,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   },
 
   // ── Batch 112 – Email Security ────────────────────────────────────────────
-  {
-    name: "Email Data Exfiltration Detected",
-    description: "Detects email-based data exfiltration with large attachments sent to external domains.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(email.*data.*exfil|email.*large.*attachment.*external|exchange.*exfil|mail.*sensitive.*external.*domain|EmailID.*SEND.*external.*attach|email.*attachment.*confidential)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Data Exfiltration",
-    alertTitle: "Email Data Exfiltration Detected",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048.002"],
-  },
   {
     name: "Phishing Email Detected",
     description: "Detects phishing emails classified by email security gateways like Proofpoint.",
@@ -28616,6 +28439,29 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // the library previously matched stops matching.
   "Pass-the-Hash Authentication Detected": "Pass-the-Hash Detected",
   "Pass-the-Hash Attack Detected": "Pass-the-Hash Detected",
+  // Three more one-event-many-alerts clusters: four rules on a SharpHound run,
+  // five on a single mailbox forwarding rule, three on one schtasks line.
+  "LDAP Reconnaissance - BloodHound / SharpHound": "Active Directory Enumeration",
+  "LDAP Reconnaissance Detected": "Active Directory Enumeration",
+  "BloodHound Active Directory Enumeration": "Active Directory Enumeration",
+  "Email Rule Exfiltration Configuration": "Email Forwarding Rule Created to External Domain",
+  "New Email Inbox Rule with Forward or Delete": "Email Forwarding Rule Created to External Domain",
+  "Email Data Exfiltration Detected": "Email Forwarding Rule Created to External Domain",
+  "Microsoft 365 Mailbox Export Rule Created": "Email Forwarding Rule Created to External Domain",
+  "Scheduled Task Created - Suspicious Binary": "Suspicious Scheduled Task Created",
+  "Scheduled Task Created for Persistence": "Suspicious Scheduled Task Created",
+  // Nine rules crowded four Kerberos techniques and did not merely duplicate —
+  // they MISLABELLED. One kerberoasting request raised six alerts, three naming
+  // a different attack, because "a 4769 with RC4" had been written into the
+  // silver-ticket, golden-ticket and pass-the-ticket patterns. An analyst
+  // reading six alerts cannot tell which one is true; that is worse than one
+  // alert with the right name on it.
+  "Kerberos Silver Ticket Attack": "Silver Ticket Attack Detected",
+  "Silver Ticket Kerberos Attack": "Silver Ticket Attack Detected",
+  "Silver Ticket Attack Detected (variant 2)": "Silver Ticket Attack Detected",
+  "Golden Ticket - Abnormal Kerberos TGT": "Golden Ticket Attack Detected",
+  "Kerberoasting Attack Detected (variant 2)": "Kerberoasting Attack Detected",
+  "Kerberoasting - SPN Service Ticket Request": "Kerberoasting Attack Detected",
   // Six rules for T1003.001, all critical. One procdump against lsass raised
   // five alerts; one mimikatz dump raised four. Folded into two that mean
   // different things — a behaviour and a named tool.

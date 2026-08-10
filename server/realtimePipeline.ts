@@ -1550,7 +1550,34 @@ function hydrateThresholdRow(row: any): BatchLogEntry {
 // rare (post-match, cooldown-gated), so this bounded fetch + in-memory pass is off
 // the hot path. If the window genuinely exceeds the cap AND the threshold isn't met
 // on the bounded set, the caller fails closed (never approximates the count).
-const THRESHOLD_CANDIDATE_CAP = 20000;
+const THRESHOLD_CANDIDATE_CAP = Math.max(1000, parseInt(process.env.THRESHOLD_CANDIDATE_CAP ?? "20000", 10) || 20000);
+
+// Rules that could not be evaluated because their candidate window exceeded the
+// cap. Each one is a detection that did NOT fire and will not while the window
+// stays that busy — tracked separately from the backpressure drop above because
+// the cause and the fix differ: that one is concurrency, this one is a single
+// rule whose window is too wide (narrow the rule, shorten its window, or raise
+// THRESHOLD_CANDIDATE_CAP).
+let _candidateCapSuppressions = 0;
+let _lastCandidateCapRuleId = "";
+let _lastCandidateCapWarnAt = 0;
+
+function _maybeWarnCandidateCap(ruleId: string | number): void {
+  const now = Date.now();
+  if (now - _lastCandidateCapWarnAt < 30_000) return;
+  _lastCandidateCapWarnAt = now;
+  plog.error(
+    `Rule ${ruleId} DID NOT FIRE: its candidate window exceeded THRESHOLD_CANDIDATE_CAP (${THRESHOLD_CANDIDATE_CAP}) ` +
+    `and the threshold was not already met on the bounded set, so evaluation failed closed (correct — an approximate ` +
+    `count must never fire an offense). It will keep not firing while the window stays this busy. ` +
+    `${_candidateCapSuppressions} suppression(s) so far. Narrow the rule, shorten its window, or raise the cap.`,
+  );
+}
+
+/** Candidate-cap suppressions, for the metrics endpoint and for tests. */
+export function getCandidateCapSuppressions(): { count: number; lastRuleId: string } {
+  return { count: _candidateCapSuppressions, lastRuleId: _lastCandidateCapRuleId };
+}
 
 // Best-effort creation of the index that serves the grouped threshold-candidate
 // fetch below. fireIfThresholdMet narrows the window by `lower(<col>) = groupVal`
@@ -1727,8 +1754,21 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     survivorIds = inScope.map((c) => String((c as any).id)).filter(Boolean);
     // Fail closed: if the window was truncated AND the threshold wasn't already met
     // on the bounded set, do NOT fire — never substitute an approximate count.
+    //
+    // The DECISION is right; the silence about it was not. This branch means a
+    // rule DID NOT FIRE and cannot, for as long as its candidate window stays
+    // above the cap — so the busiest rules on the busiest tenants, which is to
+    // say the conditions during an actual incident, are exactly the ones that go
+    // quiet. It was a warn line per occurrence with nothing aggregated, so a
+    // permanently-blind rule looked like a quiet one.
+    //
+    // Same class as the backpressure drop fixed in 2.900.0, in the adjacent
+    // branch of this same function: counted, surfaced as a metric, and raised to
+    // ERROR, because "this rule cannot fire" is not a warning.
     if (capHit && !thresholdMet) {
-      plog.warn(`threshold candidate cap (${THRESHOLD_CANDIDATE_CAP}) hit for rule ${rule.id} — failing closed`);
+      _candidateCapSuppressions++;
+      _lastCandidateCapRuleId = String(rule.id);
+      _maybeWarnCandidateCap(rule.id);
       return;
     }
   }

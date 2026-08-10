@@ -481,6 +481,50 @@ export function _parseRfc3164Utc(ts: string, tzOffsetMinutes?: number): Date | n
   return isNaN(d.getTime()) ? null : d;
 }
 
+/** Coerce a vendor's own time value into a Date, whatever unit or shape it
+ *  chose. Returns undefined when the value is absent or not a time, so the
+ *  caller keeps its existing fallback rather than inventing an epoch-0 event.
+ *
+ *  Written because three parsers had three DIFFERENT versions of the same bug:
+ *  Tracee emits `timestamp` in NANOSECONDS and it was passed through raw
+ *  (yielding a date around the year 57,000); Akamai emits `httpMessage.start`
+ *  as a STRING of epoch seconds, which `new Date(str)` parses as a date-string
+ *  and returns Invalid Date for; and Salesforce's `TIMESTAMP` is the compact
+ *  `yyyyMMddHHmmss.SSS` form, which nothing recognised at all. Each was
+ *  silently stamped with ingest time instead.
+ *
+ *  Numeric epochs are disambiguated by MAGNITUDE, not by trusting the vendor:
+ *  10 digits is seconds, 13 milliseconds, 16 microseconds, 19 nanoseconds.
+ *  Stump Industries, LLC */
+function _flexibleEventTime(v: unknown): Date | undefined {
+  if (v === null || v === undefined || v === "") return undefined;
+  if (v instanceof Date) return isNaN(v.getTime()) ? undefined : v;
+  if (typeof v === "number" || (typeof v === "string" && /^\d{9,19}$/.test(v.trim()))) {
+    const n = typeof v === "number" ? v : Number(v.trim());
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    const digits = Math.floor(Math.abs(n)).toString().length;
+    const ms = digits >= 18 ? n / 1e6      // nanoseconds
+      : digits >= 15 ? n / 1e3            // microseconds
+      : digits >= 12 ? n                  // milliseconds
+      : n * 1000;                         // seconds
+    const d = new Date(ms);
+    // Anything outside a plausible log window is not a timestamp we understand.
+    if (isNaN(d.getTime())) return undefined;
+    const y = d.getUTCFullYear();
+    return y >= 1990 && y <= 2100 ? d : undefined;
+  }
+  if (typeof v !== "string") return undefined;
+  const s = v.trim();
+  // Salesforce EventLogFile `TIMESTAMP`: yyyyMMddHHmmss with optional .SSS.
+  const sf = s.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:\.(\d{1,3}))?$/);
+  if (sf) {
+    const d = new Date(Date.UTC(+sf[1], +sf[2] - 1, +sf[3], +sf[4], +sf[5], +sf[6], +(sf[7] ?? 0)));
+    return isNaN(d.getTime()) ? undefined : d;
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? undefined : d;
+}
+
 function extractTimestamp(line: string): string {
   const iso = line.match(/\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:?\d{2})?)\b/);
   // Guard with isNaN like the branches below: the regex matches structurally-
@@ -491,6 +535,38 @@ function extractTimestamp(line: string): string {
   // every field already extracted. Fall through to the other formats instead.
   if (iso) {
     const d = new Date(iso[1]);
+    if (!isNaN(d.getTime())) return d.toISOString();
+  }
+  // `Mon DD YYYY HH:MM:SS` — RFC3164 WITH the year. Cisco ASA emits this
+  // whenever `logging timestamp` is configured (it usually is), and ESET
+  // Endpoint uses it too. Neither the ISO branch above nor the yearless
+  // RFC3164 branch below matches it, and it carries no epoch digits, so every
+  // such event fell all the way through to `new Date()` and was stamped with
+  // INGEST time. On a firewall that silently destroys ordering and defeats
+  // every time-windowed rule — and Cisco ASA is one of the highest-volume
+  // sources any SIEM carries.
+  //
+  // Not anchored to `^`, because the header may be preceded by a PRI
+  // (`<133>Jun 30 2026 …`), but confined to the first 48 characters so a date
+  // written inside a message body is never mistaken for the event time.
+  // Stump Industries, LLC
+  const dated = line.slice(0, 48).match(/\b([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\b/);
+  if (dated) {
+    const mon = _RFC3164_MONTHS[dated[1]];
+    if (mon !== undefined) {
+      const off = _syslogOffsetMin();
+      const d = new Date(Date.UTC(parseInt(dated[3], 10), mon, parseInt(dated[2], 10),
+        parseInt(dated[4], 10), parseInt(dated[5], 10), parseInt(dated[6], 10)) - off * 60_000);
+      if (!isNaN(d.getTime())) return d.toISOString();
+    }
+  }
+  // Fortinet splits the two halves across separate KV fields
+  // (`date=2026-07-02 time=14:23:11`), which no single-token pattern can see.
+  // FortiGate, FortiWeb and FortiAnalyzer all emit this shape.
+  const fortiDate = line.match(/\bdate=(\d{4}-\d{2}-\d{2})\b/);
+  const fortiTime = line.match(/\btime=(\d{2}:\d{2}:\d{2})\b/);
+  if (fortiDate && fortiTime) {
+    const d = new Date(`${fortiDate[1]}T${fortiTime[1]}Z`);
     if (!isNaN(d.getTime())) return d.toISOString();
   }
   const rfc3164 = line.match(/^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})/);
@@ -3730,6 +3806,27 @@ const REQ_MARKER_EVENTS = new Set([
   "AuthorizeSecurityGroupIngress", "RevokeSecurityGroupIngress",
   "ModifyDBSnapshotAttribute", "ModifyDBClusterSnapshotAttribute",
 ]);
+
+// WHICH resource was touched. "GetSecretValue by jmalik" without the secret's
+// name is the Azure Key Vault defect on the AWS side: the one fact an
+// investigation needs — prod/payments/db-password vs a test secret, which
+// instance an SSM session opened, which trail StopLogging silenced — sat in
+// requestParameters and never surfaced. A fixed key list, never a broad dump,
+// so nothing secret-VALUED can ride along (these keys all name resources).
+function cloudTrailResourceMarker(obj: any): string {
+  const rp = obj?.requestParameters;
+  if (!rp || typeof rp !== "object") return "";
+  const v = rp.secretId ?? rp.parameterName ?? rp.keyId ?? rp.target ?? rp.trailName
+    ?? rp.functionName ?? rp.tableName ?? rp.queueUrl ?? rp.roleArn ?? rp.instanceId
+    ?? (rp.bucketName && rp.key ? `${rp.bucketName}/${rp.key}` : rp.bucketName) ?? rp.name;
+  return typeof v === "string" && v ? ` resource=${v.slice(0, 120)}` : "";
+}
+
+// Defense-evasion and audit-tampering verbs — the CloudTrail events an
+// attacker performs precisely so that LATER events are not seen. They carry no
+// errorCode (they succeed), so the isError path filed them at "info": a
+// StopLogging or LeaveOrganization sat below every alerting threshold.
+const CT_EVASION = /^(StopLogging|DeleteTrail|UpdateTrail|PutEventSelectors|DeleteFlowLogs|LeaveOrganization|DeactivateMFADevice|DeleteAlarms|DisableAlarmActions|DeleteDetector|DisassociateFromMasterAccount|DisassociateFromAdministratorAccount|StopMonitoringMembers|DeleteMembers|DisableEbsEncryptionByDefault)$/;
 function cloudTrailReqMarkers(obj: any): string {
   if (!obj?.requestParameters || !REQ_MARKER_EVENTS.has(obj.eventName)) return "";
   const vals: string[] = [];
@@ -3855,11 +3952,11 @@ function parseCloudTrail(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.eventTime ? new Date(obj.eventTime) : new Date(),
     source: obj.eventSource || "cloudtrail",
-    level: isError ? "warn" : "info",
+    level: isError ? "warn" : CT_EVASION.test(String(obj.eventName)) ? "warn" : "info",
     category: isSecurity ? "authentication" : "cloud",
     // FAILED marker is decoupled from errorCode (a ConsoleLogin failure has none, and
     // this avoids "FAILED: undefined"); ` MFA:No` appended only on a successful no-MFA login.
-    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailReqMarkers(obj)}${cloudTrailSemanticMarkers(obj)}${cloudTrailTargetMarkers(obj)}`,
+    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailResourceMarker(obj)}${cloudTrailReqMarkers(obj)}${cloudTrailSemanticMarkers(obj)}${cloudTrailTargetMarkers(obj)}`,
     // Alibaba ActionTrail is CloudTrail-shaped and lands here, but it spells the
     // field `sourceIpAddress` (lowercase p). Reading only AWS's casing dropped the
     // caller IP from the entire Alibaba stream — including RAM CreateAccessKey
@@ -3926,6 +4023,36 @@ function parseVPCFlowLog(line: string): NormalizedLog | null {
     action: action === "REJECT" ? "blocked" : "allowed",
     rawLine: line,
     parserUsed: "vpcflow",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 21b. AWS Route 53 public DNS query logs (CloudWatch Logs export)
+//    log-format-version query-timestamp hosted-zone-id query-name query-type
+//    response-code protocol edge-location resolver-ip edns-client-subnet
+//    e.g. 1.0 2026-08-08T14:22:31Z Z9F3C1B2D8E7A4 c2.example. A NOERROR UDP fra53-c2 203.0.113.99 -
+// DNS query telemetry is prime detection material (C2 domains, DGA bursts,
+// NXDOMAIN floods) and had NO parser — every line fell to raw.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseRoute53QueryLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(
+    /^(1\.\d)\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\s+(Z[A-Z0-9]{4,})\s+(\S+)\s+(A|AAAA|CNAME|MX|TXT|NS|PTR|SRV|SOA|CAA|DS|DNSKEY|ANY|HTTPS|SVCB)\s+(NOERROR|NXDOMAIN|SERVFAIL|REFUSED|FORMERR|NOTIMP)\s+(UDP|TCP)\s+(\S+)\s+(\S+)/i,
+  );
+  if (!m) return null;
+  const [, , ts, zone, qname, qtype, rcode, proto, edge, resolverIp] = m;
+  return {
+    timestamp: new Date(ts),
+    source: "route53",
+    // SERVFAIL is an infrastructure fault; NXDOMAIN is only interesting in
+    // aggregate (DGA detection is a rule's job, not a per-line verdict).
+    level: rcode.toUpperCase() === "SERVFAIL" ? "warn" : "info",
+    category: "dns",
+    message: `${qtype.toUpperCase()} ${qname.replace(/\.$/, "")} ${rcode.toUpperCase()} zone=${zone} edge=${edge}`,
+    sourceIp: safeIp(resolverIp),
+    protocol: safeProto(proto.toLowerCase()),
+    rawLine: line,
+    parserUsed: "route53-query",
   };
 }
 
@@ -6562,7 +6689,11 @@ function parseAkamai(obj: any): NormalizedLog | null {
     && (obj.geo.ip || obj.geo.country);
   if (!hasAttack && !hasHttp && !hasGeo) return null;
   return {
-    timestamp: obj.httpMessage?.start ? new Date(obj.httpMessage.start) : new Date(),
+    // `httpMessage.start` is a STRING of epoch seconds ("1751465000"), and
+    // `new Date(str)` parses that as a date-string and returns Invalid Date —
+    // so a Kona WAF block carried no usable time at all.
+    // Stump Industries, LLC
+    timestamp: _flexibleEventTime(obj.httpMessage?.start) ?? new Date(),
     source: "akamai", level: obj.attackData ? "warn" : "info", category: "waf",
     // `attackData.rules` is only an ARRAY OF OBJECTS in the legacy shape. Kona
     // SIEM sends rules / ruleMessages / ruleActions / ruleTags as PARALLEL
@@ -27224,7 +27355,11 @@ function parseTraceeB167Json(line: string): NormalizedLog | null {
       || (typeof obj.kubernetes === "object" && obj.processName);
     if (!looksTracee) return null;
     return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
+      // Tracee stamps events in NANOSECONDS since the epoch. Passing that
+      // through raw put every syscall event around the year 57,000, which is
+      // not merely wrong but sorts after everything else forever.
+      // Stump Industries, LLC
+      timestamp: _flexibleEventTime(obj.timestamp) ?? new Date().toISOString(),
       source: "Tracee",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
@@ -39673,15 +39808,35 @@ function parseCyberArkEPMJson(obj: any): NormalizedLog | null {
   const agentId = obj.agent_id ?? obj.agentId ?? "";
   if (!event || !user) return null;
   if (!/^EPM-/i.test(String(agentId)) && !/\b(Elevation|EPM|Privilege|Endpoint)\b/i.test(String(event) + String(policy))) return null;
-  const isDenied = /\b(Denied|Blocked|Rejected)\b/i.test(event);
+  // The verdict is not in `event`. `event` names the request ("Elevation
+  // Request"); whether EPM allowed or refused it lives in `action` / `result` /
+  // `status`. Testing only `event` meant a BLOCKED elevation of an executable
+  // from a Downloads folder was scored `info` and carried no `action` at all —
+  // invisible to every outcome filter, which is the one question anyone asks of
+  // a privilege-management product.
+  const verdict = String(obj.action ?? obj.result ?? obj.status ?? obj.decision ?? "");
+  const isDenied = /\b(Denied|Blocked|Rejected|Deny|Block)\b/i.test(event + " " + verdict);
+  const isAllowed = !isDenied && /\b(Allowed|Elevated|Permitted|Granted|Success)\b/i.test(event + " " + verdict);
+  const extras: Record<string, string> = {};
+  if (verdict) extras.epmVerdict = verdict;
+  if (policy) extras.epmPolicy = String(policy);
+  if (obj.reason) extras.epmReason = String(obj.reason);
+  // The hash is a direct IOC and was dropped, so a blocked binary could not be
+  // pivoted against threat intel or matched to the same file seen elsewhere.
+  if (typeof obj.hash === "string") extras.fileHash = obj.hash;
+  else if (typeof obj.sha256 === "string") extras.fileHash = obj.sha256;
+  if (obj.publisher) extras.publisher = String(obj.publisher);
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "cyberark-epm",
     level: isDenied ? "warn" : "info",
     category: "privilege_management",
-    message: `CyberArk EPM: ${event}${app ? ` app=${app}` : ""}${user ? ` user=${user}` : ""}${policy ? ` policy=${policy}` : ""}${machine ? ` host=${machine}` : ""}`,
+    message: `CyberArk EPM: ${event}${verdict ? ` verdict=${verdict}` : ""}${app ? ` app=${app}` : ""}${user ? ` user=${user}` : ""}${policy ? ` policy=${policy}` : ""}${machine ? ` host=${machine}` : ""}${obj.reason ? ` reason=${obj.reason}` : ""}`,
     user: safeUser(user || undefined),
     hostname: machine || undefined,
+    application: (typeof obj.application === "string" && obj.application) || undefined,
+    action: isDenied ? "deny" : isAllowed ? "allow" : (verdict || undefined),
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseCyberArkEPMJson",
   };
@@ -39819,13 +39974,33 @@ function parseClarotyJson(obj: any): NormalizedLog | null {
   if (!alertType || !asset) return null;
   if (!zone && !protocol && !/\b(?:OT|ICS|SCADA|PLC)\b/i.test(String(zone) + String(obj.network ?? "") + String(obj.segment ?? ""))) return null;
   const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  // An OT alert is about one asset reaching another — an engineering workstation
+  // writing to a PLC, an HMI issuing a stop. Only the SOURCE side was kept, so
+  // "Unauthorized PLC Write" named who did it and never what they did it to: the
+  // controller that actually moves the plant. Both halves, or the record cannot
+  // be acted on.
+  const dstAsset = obj.destination_asset ?? obj.dst_asset ?? obj.target_asset ?? "";
+  const dstIp = obj.dst_ip ?? obj.destination_ip ?? obj.dest_ip ?? "";
+  const extras: Record<string, string> = {};
+  if (asset) extras.otSourceAsset = String(asset);
+  if (dstAsset) extras.otTargetAsset = String(dstAsset);
+  if (zone) extras.otZone = String(zone);
+  if (obj.site) extras.otSite = String(obj.site);
+  if (sessionId) extras.otSessionId = String(sessionId);
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "claroty",
     level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
     category: "ot_security",
-    message: `Claroty: ${alertType}${asset ? ` asset=${asset}` : ""}${zone ? ` zone=${zone}` : ""}${protocol ? ` proto=${protocol}` : ""}${sessionId ? ` session=${sessionId}` : ""}`,
+    message: `Claroty: ${alertType}${asset ? ` asset=${asset}` : ""}${dstAsset ? ` target=${dstAsset}` : ""}${zone ? ` zone=${zone}` : ""}${protocol ? ` proto=${protocol}` : ""}${obj.site ? ` site=${obj.site}` : ""}${sessionId ? ` session=${sessionId}` : ""}`,
     sourceIp: safeIp(ip || undefined),
+    destinationIp: safeIp(String(dstIp) || undefined),
+    protocol: typeof protocol === "string" && protocol ? protocol.toLowerCase() : undefined,
+    // An unauthorized write that Claroty saw is an observation, not a block —
+    // it detects, it does not enforce. Say what it says rather than inventing a
+    // verdict the product never rendered.
+    action: /unauthorized|denied|blocked|refused/i.test(String(alertType)) ? "deny" : undefined,
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseClarotyJson",
   };
@@ -49935,8 +50110,18 @@ function parseWindowsKerberosJson(obj: any): NormalizedLog | null {
     ?? ed?.SubjectUserName ?? obj?.SubjectUserName;
   const serviceName = ed?.ServiceName ?? obj?.ServiceName;
   const srcIp = ed?.IpAddress ?? obj?.IpAddress;
-  const encType = ed?.TicketEncryptionType ?? obj?.TicketEncryptionType;
-  const status = ed?.Status ?? obj?.Status;
+  // Shippers emit these three ways: hex string ("0x17"), decimal number (23) or
+  // decimal string ("23"). `.toLowerCase()` on the NUMBER threw, and the throw
+  // did not merely lose a field — it discarded the entire record to `raw`. A
+  // 4769 TGS request is exactly what Kerberoasting looks like, so any estate
+  // whose exporter writes decimals lost the evidence for the detection outright.
+  const _hex = (v: unknown): string | undefined =>
+    v === undefined || v === null ? undefined
+    : typeof v === "number" ? `0x${v.toString(16)}`
+    : /^\d+$/.test(String(v)) ? `0x${parseInt(String(v), 10).toString(16)}`
+    : String(v);
+  const encType = _hex(ed?.TicketEncryptionType ?? obj?.TicketEncryptionType);
+  const status = _hex(ed?.Status ?? obj?.Status);
   const ticketOptions = ed?.TicketOptions ?? obj?.TicketOptions;
   const computer = obj?.Computer ?? obj?.host?.name;
   if (!targetUser && !serviceName) return null;
@@ -49963,6 +50148,10 @@ function parseWindowsKerberosJson(obj: any): NormalizedLog | null {
     user: safeUser(targetUser),
     sourceIp: safeIp(srcIp),
     hostname: computer,
+    // `action` is the verdict field. A Kerberos ticket request either succeeded
+    // or was refused, and carrying no verdict left every outcome filter blind to
+    // the difference between a granted TGS and a rejected pre-auth.
+    action: status !== undefined ? (isFail ? "deny" : "allow") : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseWindowsKerberosJson",
   };
@@ -58727,7 +58916,11 @@ function parseSalesforce(obj: any): NormalizedLog | null {
   const isSuccess = /^(?:LOGIN_NO_ERROR|SUCCESS|OK)$/i.test(sfStatus.trim());
   const isFailure = !isSuccess && /fail|error|denied|invalid|lock/i.test(sfStatus);
   return {
-    timestamp: obj.TIMESTAMP_DERIVED ? new Date(obj.TIMESTAMP_DERIVED) : new Date(),
+    // TIMESTAMP_DERIVED is the ISO form and TIMESTAMP the compact
+    // yyyyMMddHHmmss.SSS one; an EventLogFile export carries either, and only
+    // the first was read — so half the exports were stamped with ingest time.
+    // Stump Industries, LLC
+    timestamp: _flexibleEventTime(obj.TIMESTAMP_DERIVED) ?? _flexibleEventTime(obj.TIMESTAMP) ?? new Date(),
     source: "salesforce",
     level: isFailure ? "warn" : "info",
     category: "application",
@@ -98311,6 +98504,12 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if (/^\d+\s+\d+\s+eni-/.test(trimmed)) {
     const parsed = parseVPCFlowLog(trimmed);
     if (parsed) return _memoHit(parseVPCFlowLog, parsed);
+  }
+
+  // 11b. AWS Route 53 query log — '1.0 <ISO-ts> Z<zone-id> <qname> <qtype> …'
+  if (/^1\.\d\s+\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+    const parsed = parseRoute53QueryLog(trimmed);
+    if (parsed) return _memoHit(parseRoute53QueryLog, parsed);
   }
 
   // 12. iptables/UFW/nftables

@@ -1,6 +1,6 @@
 {
-  "meanAlertsPerEvent": 1.7,
+  "meanAlertsPerEvent": 1.69,
   "maxAlertsOnOneEvent": 4,
-  "detected": 227,
-  "alertsTotal": 387
+  "detected": 239,
+  "alertsTotal": 404
 }

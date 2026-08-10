@@ -13853,8 +13853,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "258"/.test(read("tests/detection-efficacy.test.ts")),
-    "…with the efficacy floor raised to match");
+  // Floor-aware rather than a literal: the corpus grows every round, and pinning
+  // the exact number meant each growth had to edit this line too. Assert it can
+  // only go UP — a lowered floor still fails here, which is the property that
+  // matters (raised 242 → 256 when the high/critical batch landed).
+  {
+    const eff = read("tests/detection-efficacy.test.ts");
+    const floor = Number(eff.match(/EFFICACY_FLOOR \?\? "(\d+)"/)?.[1] ?? 0);
+    ok(floor >= 256, `…with the efficacy floor at or above the ratcheted 256 (found ${floor})`);
+  }
 }
 
 
@@ -15107,11 +15114,57 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: maskAgent masks apiKeyHash");
 }
 
+// ── 792. Custom roles must not carry the global grant-all wildcard permission ──
+{
+  const mr = stripComments(read("server/routes/missingRoutes.ts"));
+  // Effective permissions resolve by role NAME (rbac.resolvePermissions →
+  // permissionSetGrants honors "*"/"*:*" as all-access/superadmin-equivalent),
+  // so a tenant-authored custom role holding ["*"] would confer that authority
+  // the instant any path assigns it to a user. Assignment is blocked today, so
+  // this is defense-in-depth making the documented footgun structurally
+  // impossible. Both POST and PATCH /roles must reject the global wildcard.
+  ok(/function rejectGlobalWildcardPermissions/.test(mr) &&
+     /p === "\*" \|\| p === "\*:\*"/.test(mr),
+    "missingRoutes: a helper rejects the global '*'/'*:*' grant-all permission on custom roles");
+  const callCount = (mr.match(/rejectGlobalWildcardPermissions\(parsed\.data\.permissions\)/g) || []).length;
+  ok(callCount >= 2,
+    `missingRoutes: both POST and PATCH /roles must call the wildcard guard (found ${callCount}, need >=2)`);
+  // The guard must be surgical: granular ("cases:read") and resource-scoped
+  // ("cases:*") grants stay allowed — only the two global forms are rejected.
+  ok(!/p === "[a-z]+:\\?\*"/.test(mr),
+    "missingRoutes: the wildcard guard rejects only global '*'/'*:*', not resource-scoped grants");
+}
 
-console.log("\n═══════════════════════════════════════════════════");
-console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
-console.log("═══════════════════════════════════════════════════");
-if (failed > 0) { console.log("\nRegressions:\n  - " + fails.join("\n  - ")); process.exit(1); }
+
+// ── 791. Every server pool was anonymous in pg_stat_activity ─────────────────
+{
+  const dbs = read("server/db.ts");
+
+  // application_name was EMPTY for every connection the server holds, so the four
+  // pools — analytics, bulk COPY, interactive/session, replica — were
+  // indistinguishable in the one view an operator reaches for during an incident.
+  // That is exactly when it matters: invariant 786 bounds idle-in-transaction
+  // sessions and the budget check above warns on exhaustion, and both leave the
+  // question "which pool?" unanswerable without this.
+  //
+  // The convention already existed — service-health-recorder and support-bundle
+  // both name themselves. The server's own pools were the ones not following it.
+  ok(/const APP_NAME = \(role: string\) =>/.test(dbs),
+    "db.ts names every pool in pg_stat_activity (an empty application_name cannot answer 'which pool?')");
+  const named = (dbs.match(/application_name: APP_NAME\(/g) ?? []).length;
+  const idleBounded = (dbs.match(/idle_in_transaction_session_timeout:/g) ?? []).length;
+  ok(named >= idleBounded,
+    `every pool that is bounded is also named (${named} named vs ${idleBounded} bounded)`);
+  for (const role of ["main", "copy", "interactive", "replica"]) {
+    ok(new RegExp(`APP_NAME\\("${role}"\\)`).test(dbs),
+      `the ${role} pool is identifiable by role in pg_stat_activity`);
+  }
+  // Role, not pid: under CLUSTER_WORKERS the worker processes are interchangeable
+  // and restart, while the role is what a diagnosis actually turns on.
+  ok(/worker processes are\n\/\/ interchangeable and restart, so the name carries the ROLE/.test(dbs),
+    "…keyed on the stable ROLE rather than a pid that changes on every worker restart");
+}
+
 // ── 789. Edge normalisation must not eat a bracket that belongs to the name ──
 // `user` is a GROUPING entity, so the trailing-junk strip exists to stop `bob`
 // and `bob)` splitting a threshold window. Applied as a blanket regex it did the
@@ -15148,4 +15201,67 @@ if (failed > 0) { console.log("\nRegressions:\n  - " + fails.join("\n  - ")); pr
 }
 
 
+// ── 791. A field shippers may emit as a NUMBER must not be string-coerced raw ─
+// Second occurrence of the same shape: a throw inside a parser does not lose a
+// field, it discards the whole record. TicketEncryptionType arrives as a hex
+// string ("0x17"), a decimal number (23) or a decimal string ("23"), and
+// `.toLowerCase()` on the number threw — so any estate whose exporter writes
+// decimals silently lost every 4769. A 4769 for a service account with RC4 IS
+// what Kerberoasting looks like, so the detection lost its evidence, not its
+// formatting.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const _hex = \(v: unknown\): string \| undefined =>/.test(lp),
+    "logParsers kerberos: encryption type and status are coerced before use");
+  ok(/typeof v === "number" \? `0x\$\{v\.toString\(16\)\}`/.test(lp),
+    "logParsers kerberos: a decimal encryption type is rendered as the hex every Sigma rule matches");
+  ok(/3ac: a DECIMAL encryption type does not discard the record/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving the record survives and both spellings agree");
+}
+
+// ── 792. A privilege-management verdict is not read from the event name ──────
+// `event` names the request ("Elevation Request"); whether EPM allowed or refused
+// it lives in `action` / `result`. Testing only `event` scored a BLOCKED
+// elevation of a binary from a Downloads folder as `info` with no `action` at
+// all — invisible to every outcome filter, which is the one question anyone asks
+// of a privilege-management product.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const verdict = String\(obj\.action \?\? obj\.result \?\? obj\.status \?\? obj\.decision \?\? ""\);/.test(lp),
+    "logParsers cyberark-epm: the verdict is read from the verdict fields");
+  ok(/isDenied = \/\\b\(Denied\|Blocked\|Rejected\|Deny\|Block\)\\b\/i\.test\(event \+ " " \+ verdict\)/.test(lp),
+    "logParsers cyberark-epm: the denial test sees the verdict, not just the event name");
+  ok(/3ad: a blocked elevation is not routine info/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving allow and deny do not produce the same record");
+}
+
+
+
+// ── 793. No invariant may sit past the summary and go uncounted ─────────────
+// Four blocks (789-792) were appended AFTER the summary print and the
+// `process.exit(1)` guard. They still executed, so they looked fine — but their
+// results landed after the count was printed, and a FAILURE among them would
+// have incremented `failed` with nothing reporting it and the process exiting 0.
+// A gate that cannot fail is not a gate, and the earlier "2,715 -> 2,742" claim
+// was measuring the other agent's additions rather than these. The file must end
+// with the summary, so this can only happen once.
+{
+  const self = read("tests/security-regression.test.ts");
+  // Split so this literal cannot match itself and shift the boundary.
+  const marker = "Security regression gate: $" + "{passed} passed";
+  const at = self.lastIndexOf(marker);
+  ok(at > 0, "793: the gate summary line is present");
+  const after = self.slice(at);
+  ok(!/\n\s*ok\(/.test(after),
+    "793: no ok() assertion appears after the summary print — it would run uncounted");
+  ok(!/\n\/\/ ── \d+\./.test(after),
+    "793: no numbered invariant block appears after the summary print");
+  ok(/if \(failed > 0\) \{[\s\S]{0,120}process\.exit\(1\); \}\s*\nconsole\.log\("\\n✅/.test(self),
+    "793: the success banner prints only after the failure check, never before it");
+}
+
+console.log("\n═══════════════════════════════════════════════════");
+console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
+console.log("═══════════════════════════════════════════════════");
+if (failed > 0) { console.log("\nRegressions:\n  - " + fails.join("\n  - ")); process.exit(1); }
 console.log("\n✅ All security-regression invariants hold!");

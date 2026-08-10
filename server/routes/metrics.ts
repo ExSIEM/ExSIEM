@@ -19,7 +19,7 @@ import { getIngestMetrics, getCapacityState } from "../capacityMonitor";
 import { batchLogWriter } from "../batchLogWriter";
 import { clickhouse } from "../clickhouseClient";
 import { getIngestQueueStats } from "../ingestQueue";
-import { getCorrelationBackpressure } from "../realtimePipeline";
+import { getCorrelationBackpressure, getCandidateCapSuppressions } from "../realtimePipeline";
 import { getIngestQueueDrainStats } from "../ingestQueueDrain";
 import { isReplicaConfigured, isReplicaHealthy } from "../db";
 import { getDurableAuditWriteFailures } from "../security";
@@ -180,6 +180,19 @@ export function renderPrometheus(): string {
         "Detection checks currently executing (this worker).",
         "gauge", Number(cb.pending ?? 0), '{scope="worker"}');
     }
+  }
+
+  // A rule whose candidate window exceeded THRESHOLD_CANDIDATE_CAP did not fire
+  // and cannot while the window stays that busy. Distinct series from the
+  // backpressure drop above: that one is concurrency (transient, fixed by
+  // capacity), this one is a single rule too wide for its window (fixed by
+  // narrowing the rule or raising the cap). Conflating them would send an
+  // operator to the wrong remedy.
+  {
+    const cc = getCandidateCapSuppressions();
+    out += line("exsiem_correlation_candidate_cap_suppressions_total",
+      "Rule evaluations that failed closed because the candidate window exceeded the cap — detections that did not fire (this worker).",
+      "counter", Number(cc.count ?? 0), '{scope="worker"}');
   }
 
   out += line("exsiem_clickhouse_spool_replay_dropped_total",

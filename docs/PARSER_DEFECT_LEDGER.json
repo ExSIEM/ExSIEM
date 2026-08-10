@@ -96,7 +96,7 @@
     {
       "id": "parseClarotyJson",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": true
     },
     {
@@ -223,7 +223,7 @@
     {
       "id": "parseWindowsKerberosJson",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": true
     },
     {
@@ -247,7 +247,7 @@
     {
       "id": "parseCyberArkEPMJson",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": false
     },
     {
