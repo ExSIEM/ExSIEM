@@ -15258,6 +15258,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes iocs list: ?severity= is honored as the threatLevel filter alias");
 }
 
+// ── 797. IOC confidence is bounded to 0..100 on create AND update ────────────
+// `confidence` is a bare integer column (0–100 by intent, no DB CHECK). Left
+// unguarded, POST/PATCH stored 9999 or -42, which then pinned an entity's
+// profile confidence via entityProfilingRoutes' `Math.max(entry.confidence,
+// ioc.confidence)` and skewed the EXQL `confidence >`/`<` filters. Both write
+// paths must reject out-of-range values, exactly as the case priority/severity
+// guards do for their enum columns.
+{
+  const r = stripComments(read("server/routes.ts"));
+  ok(/const isValidIocConfidence = \(c: any\): boolean =>/.test(r),
+    "routes iocs: a shared confidence-bound helper exists");
+  ok(/return Number\.isFinite\(n\) && n >= 0 && n <= 100;/.test(r),
+    "routes iocs: the helper enforces the finite 0..100 range");
+  // Both write paths must call the guard and 400 on failure.
+  const calls = (r.match(/if \(!isValidIocConfidence\([^)]*\)\) \{\s*return res\.status\(400\)/g) || []).length;
+  ok(calls >= 2,
+    "routes iocs: both POST and PATCH reject an out-of-range confidence (>=2 guarded call sites)");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their

@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.949.0] - 2026-08-10
+
+IOC `confidence` (a 0–100 score) had no range validation on either write path — a live probe stored `9999`, `-42`, and PATCH `250`.
+
+### Fixed — IOC confidence accepted any integer, out of its 0–100 range
+
+- **`POST /api/iocs` and `PATCH /api/iocs/:id` stored out-of-range `confidence`.** The column is a bare `integer` (0–100 by intent) with no DB CHECK constraint, so `confidence: 9999` and `confidence: -42` persisted verbatim. That value then **pinned an entity's profile confidence** — `entityProfilingRoutes` computes `Math.max(entry.confidence, ioc.confidence)`, so a single 9999 IOC drags the whole entity to 9999 — and skewed the EXQL `confidence >`/`confidence <` filters, which compare against the raw column. Both write paths now reject a non-finite or out-of-`[0,100]` confidence with 400, via a shared `isValidIocConfidence` helper, mirroring the existing case priority/severity enum guards.
+
+Verified live: `confidence` of `0`, `100`, `88`, and omitted (defaults to 50) all persist; `-42`, `9999`, and PATCH `250` are rejected with 400. Regression invariant 797 pins both guard sites (source-scan, proven to fail on revert). Security gate **2785/0**, tsc clean, API docs **158/158**.
+
 ## [2.948.0] - 2026-08-10
 
 `level` is the first thing every alert rule, dashboard and digest filters on. A parser that grades a stated-critical record as `info` does not drop it — the row is there, searchable, complete. It is simply never surfaced, and nothing distinguishes it from the noise it was filed among.

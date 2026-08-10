@@ -12582,9 +12582,26 @@ Be specific, actionable, and concise. Use security terminology.`;
     typeof v === "string"
       ? (type === "Domain" ? v.trim().replace(/^\*\./, "").replace(/\.$/, "") : v.trim())
       : v;
+  // A confidence is valid when omitted (defaults to 50) or a finite number in
+  // [0, 100]. Shared by POST and PATCH so the two enforce the same bound.
+  const isValidIocConfidence = (c: any): boolean => {
+    if (c === undefined || c === null) return true;
+    const n = Number(c);
+    return Number.isFinite(n) && n >= 0 && n <= 100;
+  };
 
   app.post("/api/iocs", apiLimiter, isAuthenticated, requireScope("write:ioc"), requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
+      // `confidence` is a 0–100 score. The Drizzle column is a bare integer with
+      // no CHECK constraint (the enum-style bound is TS-only), so an out-of-range
+      // value (9999, -42) persisted and then polluted the entity-profile
+      // confidence — entityProfilingRoutes does `Math.max(entry.confidence,
+      // ioc.confidence)`, so one bad IOC pins an entity's confidence at 9999 —
+      // and skewed the EXQL `confidence >`/`<` filters. Guard it on create AND
+      // update, mirroring the case priority/severity guards.
+      if (!isValidIocConfidence(req.body.confidence)) {
+        return res.status(400).json({ message: "confidence must be a number between 0 and 100" });
+      }
       const normalizedType = normalizeIocType(req.body.type);
       // `severity` is the documented request alias for the `threatLevel` column
       // (the schema only has `threatLevel`). PATCH already honors this alias; the
@@ -12669,6 +12686,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Whitelist mutable fields — prevent tenantId/id injection.
       // `severity` and `threatLevel` are aliases (schema only has threatLevel).
       const { type, value, description, severity, threatLevel, confidence, tags, tlp, expiresAt, isActive, source } = req.body;
+      // Bound confidence to [0, 100] on update as well as create — see
+      // isValidIocConfidence. Without this, PATCH {confidence: 250} stored 250
+      // and polluted the entity-profile confidence + EXQL confidence filters.
+      if (!isValidIocConfidence(confidence)) {
+        return res.status(400).json({ message: "confidence must be a number between 0 and 100" });
+      }
       const updateData: Record<string, any> = {};
       // Normalize `type` to the canonical enum form, exactly as POST does — a
       // lowercase "domain" persisted here would key on the wrong matcher group and
