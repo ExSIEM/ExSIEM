@@ -673,8 +673,6 @@ jobs:
         run: npx tsx tests/redos-shipped-rules.test.ts
       - name: Every shipped rule COMPILES (a pattern the shape gate rejects ships enabled and matches nothing — silently)
         run: npx tsx tests/shipped-rules-compile.test.ts
-      - name: 'Rule verification ledger: no DEAD or NOISY rules; proof cannot fall and untested debt cannot grow silently'
-        run: npx tsx tests/rule-verification.test.ts
       - name: 'Vocabulary audit (report-only): rules whose every path to firing needs a word describing a conclusion, not an observation'
         run: npx tsx tools/rule-vocabulary-audit.mjs --limit=15
       - name: 'Parser ledger (report-only): which parsers extract a field a rule can key on, and which return only text'
@@ -789,6 +787,12 @@ jobs:
         run: npx tsx tests/offense-stitch-and-evidence.test.ts
       - name: Fresh-boot detection gate (v14 F-001 — not-ready until correlation rules loaded)
         run: npx tsx tests/fresh-boot-detection.test.ts
+      # This gate lived in typecheck-and-tests, where no DATABASE_URL exists and
+      # it silently skipped on every run — 25 rules landed without scenarios and
+      # nothing said so. It needs the seeded pack, so it runs here, after the
+      # fresh-boot gate has loaded the rules.
+      - name: 'Rule verification ledger: no DEAD or NOISY rules; proof cannot fall and untested debt cannot grow silently'
+        run: npx tsx tests/rule-verification.test.ts
       - name: Acceptance items 1-3 (readiness gate, attack→log/alert/offense/evidence, syslog parity)
         run: npx tsx tests/acceptance-e2e.test.ts
       - name: v16 audit fixes (SOAR stepOrder, minimal /api/health, offense recycle-bin)

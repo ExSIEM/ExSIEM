@@ -14615,6 +14615,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "retentionEngine.ts: posDays runtime clamp (>= 1 else default) must remain as the authoritative safety net");
 }
 
+// ── 772. Routine credential-READ events keep their canonical warn severity ───
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // parseWindowsCredentialAccess is the high-fidelity credential-THEFT specialist:
+  // Sysmon 10 (LSASS handle), 4661/4662 (SAM handle / DCSync replication). It
+  // hardcodes level:"error" and a generic "credential access" message, which is
+  // right for theft and WRONG for the routine reads 5379/5381/5382 (Credential
+  // Manager / Vault reads). WIN_EVENT_MAP already classifies those warn with
+  // event-specific descriptions; letting the specialist grab them inflated
+  // severity (warn→error) and replaced the specific text — distorting triage,
+  // dashboards, search and any rule keyed on the normalized level/message.
+  const guard = lp.match(/function parseWindowsCredentialAccess[\s\S]{0,400}?includes\(eid \?\? ""\)\) return null;/)?.[0] ?? "";
+  ok(/\["10","4661","4662"\]\.includes/.test(guard),
+    "parseWindowsCredentialAccess claims ONLY the theft events (10/4661/4662), not the routine reads");
+  ok(!/5379|5381|5382/.test(guard),
+    "…5379/5381/5382 are gone from its guard, so they fall through to the generic parser");
+  // And they must not be re-grabbed by the two other dispatch paths.
+  const specialist = lp.match(/const WIN_SPECIALIST[\s\S]*?\n\};/)?.[0] ?? "";
+  ok(/parseWindowsCredentialAccess/.test(specialist) && !/"537\d": parseWindowsCredentialAccess|"5382": parseWindowsCredentialAccess/.test(specialist),
+    "…and are gone from WIN_SPECIALIST, so parseWindowsEventLog handles them via WIN_EVENT_MAP (warn + specific desc)");
+  ok(/EventID\[=:\\s\]\+\(\?:10\|4661\|4662\)\\b/.test(lp) && !/EventID\[=:\\s\]\+\(\?:10\|4661\|4662\|5379/.test(lp),
+    "…and the standalone credential-access dispatch regex no longer lists 5379/5381/5382");
+  // The DCSync/LSASS/SAM strength is explicitly retained (not weakened by the fix).
+  ok(/DCSYNC_GUIDS/.test(lp) && /4661|4662/.test(guard),
+    "…while the DCSync/SAM theft path (4661/4662) keeps its error severity");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

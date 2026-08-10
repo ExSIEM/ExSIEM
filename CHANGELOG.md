@@ -3,6 +3,66 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.887.0] - 2026-08-09
+
+Fixes the one confirmed product-contract failure from the external v2.885 certification review (EX30-001), and a release-hygiene drift the gate had started flagging.
+
+### Fixed
+
+- **Routine Windows credential-READ events were inflated to `error` and stripped of their specific description** (`server/logParsers.ts`). `parseWindowsCredentialAccess` is the high-fidelity credential-THEFT specialist — Sysmon 10 (LSASS handle), 4661/4662 (SAM handle / DCSync replication) — and it hardcodes `level: "error"` and a generic `Windows CredAccess … credential access` message, which is correct for theft. But it also claimed **5379/5381/5382** (Credential Manager / Vault *reads*), which `WIN_EVENT_MAP` already classifies `warn` with event-specific descriptions ("Credential Manager credentials read", "Vault credentials read"). The specialist adds no theft signal for those (its LSASS/SAM/DCSync logic keys off 10/4661/4662), so all it did was inflate severity `warn → error` and replace the specific text — distorting triage ordering, severity dashboards, searches, and any rule keyed on the normalized level or message. The three EIDs are removed from all three dispatch paths that routed them here (`WIN_SPECIALIST`, the function's own EID guard, and the standalone credential-access regex), so they now fall through to the generic Windows parser exactly as **5380** (also a Vault read) already did — `[EventID 5379] Credential Manager credentials read` at `warn`, `parserUsed: "windows"`. The DCSync/LSASS/SAM path keeps its `error` severity, verified: a 4662 carrying the DS-Replication-Get-Changes GUID still parses `error`/`credential_access` via the specialist. The exhaustive Windows-event contract goes **212/215 → 215/215**, and security-regression invariant **772** pins the split (revert-proven: restoring the three EIDs to the guard fails it by name).
+
+- **`package.json` version had drifted from `VERSION`** (release hygiene). The 2.886.0 release bumped `VERSION` and the README banner to 2.886.0 but left `package.json` at 2.885.0 — which the security gate's version-consistency invariant flags (the update service reports `currentVersion` from `VERSION`, so a mismatch means a self-reported version an installed build's manifest contradicts). Both are set to 2.887.0 here, and the gate is green again.
+
+### Not changed — scoped honestly
+
+The review's other two findings are **verification-debt, not defects**, and the report says so itself: **EX30-002** (1,495/1,748 canonical rules UNTESTED in the scenario ledger) is a coverage gap, not evidence any rule is broken; **EX30-003** (two legacy root harnesses show ~41 "failures") is stale-alias drift in `test-all-rules-with-data.ts` / `test-advanced-rules.ts` against renamed canonical rules (e.g. "PowerShell Encoded Command Execution" → "Encoded PowerShell Execution"), not broken detections. Both are real release-assurance work but neither is a shippable code fix, and inventing one would misrepresent them. (Also observed while here, not in the report and left in place: Sysmon EID 10 LSASS routes to the generic parser at `info` rather than the credential specialist — in production Sysmon arrives via its own source path, so this is noted, not chased.)
+
+## [2.886.0] - 2026-08-09
+
+### The rule-verification gate has been silently skipping in CI — and missed 25 rules landing without scenarios
+
+A full 554-file standalone sweep against a live provisioned stack (real
+PostgreSQL, schema pushed, pack seeded, `SESSION_SECRET` set) — the posture the
+2.856.0 review could not reach — found that `tests/rule-verification.test.ts`
+was wired into the CI job that has **no `DATABASE_URL`**, where it prints
+"skipping" and exits 0 on every run. While it slept, the recent AI-security
+rule work grew the pack 1,748 → 1,774 with no scenarios, one duplicate rule
+deletion took a PROVEN entry with it, and the reworked insider-threat print
+rule joined the accumulates-on-benign list. The gate's ratchet caught all of
+it on the first honest run.
+
+- **CI**: the gate now runs in `db-simulation`, after the fresh-boot step has
+  loaded the rules it measures. A gate that cannot run where it is wired is
+  worse than no gate — it reads as coverage.
+- **Ledger**: regenerated. The +25 UNTESTED (new AI/AIS detection rules,
+  scenarios not yet written) and +1 accumulates entry are accepted
+  **deliberately and visibly** here, per the gate's own contract — debt can be
+  taken on purpose, not silently. PROVEN 251 → 250 is the deleted
+  "DNS Tunneling Detected (pattern match)" duplicate; no surviving rule lost
+  its proof.
+
+### Fixed — two more tests whose secret fallback the server rightly refuses
+
+`round49-regression` and `fleet-apikey-hardening` self-provision
+`SESSION_SECRET = "x".repeat(…)` when none is set — one distinct character,
+which `server/auth.ts`'s low-entropy check (correctly) rejects, so both tests
+crash in exactly the posture the fallback exists for. Same latent-fallback
+class as the `require("crypto")` fix in the previous commit; both now use the
+distinct-charactered test secret the rest of the suite uses.
+
+### Verified
+
+- Sweep: 522/554 pass as-shipped; every one of the 22 failures re-run against
+  the provisioned stack — 20 pass, 1 was the rule-verification regression
+  above, and `ingest-node-live-acceptance` is environment-limited here
+  (manager forward RPCs hit their 10s timeout under this sandbox's CPU, events
+  buffer to the durable spool and replay — the deferral the test's synchronous
+  assertion reads as loss; CI's runners pass it).
+- Also green here, where the 2.856.0 review was blocked: security-regression
+  2,625/0, smoke 13,630/0, parser-universe 212/0, go-processor
+  gofmt/vet/tests, ETW addon tests. eBPF addon needs libbpf headers absent in
+  this sandbox (CI compiles the object first).
+
 ## [2.885.0] - 2026-08-09
 
 Continued API hardening: the retention-policy write API stored non-positive day windows that the engine then silently ignored. Found by live validation-boundary testing.

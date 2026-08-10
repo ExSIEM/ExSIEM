@@ -1933,9 +1933,13 @@ const WIN_SPECIALIST: Record<string, (line: string) => NormalizedLog | null> = {
   "4106": parseWindowsPowerShellEvent,
   "4661": parseWindowsCredentialAccess,
   "4662": parseWindowsCredentialAccess,
-  "5379": parseWindowsCredentialAccess,
-  "5381": parseWindowsCredentialAccess,
-  "5382": parseWindowsCredentialAccess,
+  // 5379/5381/5382 are routine Credential Manager / Vault *reads*, not theft.
+  // WIN_EVENT_MAP already classifies them warn with event-specific descriptions,
+  // and the credential-access specialist adds no theft signal for them (its
+  // LSASS/SAM/DCSync logic keys off 10/4661/4662) — it only inflated them to
+  // error and replaced the specific text with a generic "credential access"
+  // message. They are handled by the generic parser here, exactly like 5380.
+  // Correlation may still elevate a read that is part of a chain.
 };
 
 function parseWindowsEventLog(line: string): NormalizedLog | null {
@@ -42264,7 +42268,12 @@ function parseWindowsLateralMovement(line: string): NormalizedLog | null {
 function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
-  if (!["10","4661","4662","5379","5381","5382"].includes(eid ?? "")) return null;
+  // Only the high-confidence credential-THEFT events: Sysmon 10 (LSASS handle),
+  // 4661/4662 (SAM handle / DCSync replication rights). The routine credential-
+  // READ events 5379/5381/5382 are left to the generic parser + WIN_EVENT_MAP,
+  // which classify them warn with their specific descriptions — hardcoding error
+  // and a generic message here inflated severity and lost event semantics.
+  if (!["10","4661","4662"].includes(eid ?? "")) return null;
   const targetImage = line.match(/\bTargetImage[=:\s]+([^\s,;]+)/i)?.[1];
   const isLsass = /lsass/i.test(targetImage ?? line);
   const isSam = /(?:SAM|security\.hive|ntds\.dit)/i.test(line);
@@ -103092,8 +103101,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     if (parsed) return _memoHit(parseWindowsLateralMovement, parsed);
   }
 
-  // 376. Windows credential access (Sysmon EID 10 LSASS, EID 4661/4662 SAM, vault reads)
-  if (/\bEventID[=:\s]+(?:10|4661|4662|5379|5381|5382)\b/i.test(trimmed) && /\b(?:TargetImage|lsass|SAM|SubjectUserName|AccountName)=/i.test(trimmed)) {
+  // 376. Windows credential access (Sysmon EID 10 LSASS, EID 4661/4662 SAM/DCSync).
+  // Routine credential-read events (5379/5381/5382) are NOT here — the generic
+  // Windows parser handles them via WIN_EVENT_MAP at their canonical warn level.
+  if (/\bEventID[=:\s]+(?:10|4661|4662)\b/i.test(trimmed) && /\b(?:TargetImage|lsass|SAM|SubjectUserName|AccountName)=/i.test(trimmed)) {
     const parsed = parseWindowsCredentialAccess(trimmed);
     if (parsed) return _memoHit(parseWindowsCredentialAccess, parsed);
   }
