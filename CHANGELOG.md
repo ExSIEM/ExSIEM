@@ -3,6 +3,81 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.946.0] - 2026-08-10
+
+IOC API: the `severity` field is documented as an alias for the `threatLevel` column, but three code paths silently didn't honor it, and the `type` filter never matched what create actually stores. Found by a live filter-correctness probe.
+
+### Fixed — IOC `severity` alias dropped on create and on the list filter
+
+- **`POST /api/iocs` ignored `severity`.** The schema column is `threatLevel`; `severity` is its documented request alias (PATCH already folded the two). Create spread `req.body` straight into the row, where zod stripped `severity` as a non-column — so `POST {severity:"critical"}` stored the `"medium"` default and the indicator was **under-triaged**. Create now folds `severity` into `threatLevel` exactly as PATCH does.
+- **`GET /api/iocs?severity=` was silently ignored.** The list handler read only `?threatLevel=`, so `?severity=critical` returned every IOC instead of filtering. It now accepts `severity` as the alias.
+- **`GET /api/iocs?type=ip` matched zero rows.** Create canonicalizes the type (`ip → IP`, `domain → Domain`), but the list handler compared the raw lowercase query value against the stored canonical form — so the documented lowercase filter never string-equaled anything. The type filter is now run through the same canonicalizer create uses.
+
+Verified live: `POST {severity:"critical"}` stores `threatLevel:"critical"`; `?type=ip` returns the IP IOC and excludes domains; `?severity=critical` excludes low IOCs. Regression invariant 796 pins all three (source-scan, proven to fail on revert). Security gate **2782/0**, tsc clean, API docs **158/158**.
+
+## [2.945.0] - 2026-08-10
+
+The ATT&CK coverage CSV — the artifact that goes into the audit binder — shipped its verdicts stripped of every caveat saying they might be wrong.
+
+### Fixed
+
+- **The coverage export dropped the whole confidence apparatus** (`server/detectionCoverage.ts`).
+
+  `computeDataSourceCoverage` returns a telemetry-posture object (`reliable`, `degraded`, `truncated`, `stale`) and up to ten caveat strings. The JSON endpoints return them. The CSV export emitted `report.techniques` and nothing else.
+
+  Several of the dropped caveats qualify that table's own columns:
+
+  | Caveat | Column it qualifies |
+  |---|---|
+  | "Every BLIND verdict below is therefore 'probable' rather than 'confirmed'" | Confidence |
+  | "A rule pinned to one of those sources will be shown BLIND even though its telemetry may be arriving" | Status |
+  | "N rule(s) carry no MITRE technique mapping and are invisible to this report" | rows are MISSING, not merely uncertain |
+  | "Per-source event counts are unavailable on this path and are reported as -1" | the counts themselves |
+
+  So a matrix the report itself calls unreliable exported as a finding of fact. `reliable` in particular gates this module's one claim stated as PROOF rather than inference — "this rule is pinned to a source that sent nothing, so it CANNOT fire" — and that is exactly the Status column the CSV presents unqualified.
+
+  A CSV is also the artifact that LEAVES the system: into a compliance packet, a board deck, a customer report. Nobody goes back to the JSON to check whether the number they pasted was qualified. That makes it the worst surface in the product to drop a caveat on, not the most forgiving.
+
+  The caveats now ride **in the file** as `#`-prefixed lines above the header row — `pandas` (`comment="#"`), `csvkit` and R's `read.csv` skip them, Excel shows them as text above the table, and a human opening the attachment cannot miss them. An unreliable report additionally carries an explicit `# WARNING: … Treat every BLIND verdict below as unproven.` in words, rather than a boolean the reader has to interpret. A report with nothing to qualify says *that* explicitly too, so a silent preamble reads as a bug rather than as good news.
+
+  `X-Coverage-Reliable/-Degraded/-Truncated/-Stale/-Caveat-Count` response headers carry the machine-readable twin, matching the `X-Export-*` convention the log and backup exports already use. Both channels deliberately: a header does not survive the file being saved and emailed, which is this artifact's entire failure mode.
+
+- **`buildCoverageCsv` extracted as a pure exported function.**
+  Same reason `logExportResponse.ts` was extracted — a truncation/caveat signal reachable only through an authenticated HTTP round-trip is one nobody writes a test for, which is how this one stayed absent. The tests now assert on the emitted bytes.
+
+- **A caveat carrying a newline can no longer forge a data row.**
+  Caveats interpolate ingesting source *names*, which come from log data. An embedded newline would have ended the comment line and let the remainder parse as a CSV record — injected content in an exported audit artifact. Newlines are flattened; the text is still shown in full.
+
+### Verification
+
+`tests/coverage-export-caveats.test.ts` — 30 assertions, all passing; negative control (fix reverted) 2 passed / 28 failed, with no crash. It checks that all ten caveats survive rather than a sample, that the data table is byte-identical once `#` lines are stripped (including a comma-and-quote technique name that must stay escaped), and that the route actually calls the builder — a builder the route ignores would make every other assertion vacuous. `npm run test:gate` 2769 passed, 0 failed; `tsc --noEmit` clean.
+
+Found with the repo's own `tools/audit-unread-flags.ts`, which flags qualifiers nothing downstream reads. Three of its five candidates were true negatives — API-only endpoints with no UI, exactly as the tool warns — and this was the one that mattered.
+
+## [2.944.0] - 2026-08-10
+
+### Fixed — a passing test hung for 7 minutes instead of exiting
+
+`tests/normalizer-parser-chain-fallback.test.ts` ran all 10 assertions,
+printed `10 passed, 0 failed`, and then **never exited** — the harness killed
+it at the 7-minute timeout. Its `main()` called `process.exit(1)` on failure
+but had no exit on success, and `detectAndNormalize` pulls in `server/db`
+(a pg `Pool` with idle keep-alive connections) and the `aiModelProvider`
+singleton, both of which keep the event loop alive forever. So a green run
+looked like a hang. Surfaced by the full standalone sweep, where this was one
+of two apparent timeouts — the other (`audit-seal-live-wiring`) is a
+genuinely slow live-server test that exits correctly. Now ends
+`main().then(() => process.exit(0))` like the other 300+ standalone tests:
+7 minutes (killed) → **3.6 seconds** clean exit, 10/0.
+
+## [2.943.0] - 2026-08-10
+
+- **vSphere: a failed vCenter login is now an error with an origin.** Managed objects (`{name, moref}`) are unwrapped instead of stringifying to `[object Object]`, `ipAddress` is captured, and the failure test knows vCenter's own refusal vocabulary (`BadUsernameSessionEvent`, `NoAccessUserEvent`) rather than a spelling vCenter never writes.
+- **AWS VPC Lattice access logs parse.** Identified by the service-network ARN; `sourceIpPort`/`destinationIpPort` are split into endpoints and port, and `authDeniedReason` — a service mesh refusing a call — carries a denial verdict instead of arriving as raw JSON at `info`.
+- **AWS Nitro Enclaves reads nitro-cli's PascalCase.** A TERMINATED enclave with `reason=AttestationFailed` is an error, not an info line.
+- **CT_EVASION covers guardrail removals**: both permissions-boundary deletes, `DeleteAccountPublicAccessBlock`, the Config recorder/rule deletes, `DisableSecurityHub`, the CloudWatch log-group/stream deletes, and `ScheduleKeyDeletion`/`DisableKey`. A benign read-only IAM call is verified to stay `info`.
+- Two new gate invariants (794, 795). Gate 2,778.
+
 ## [2.942.0] - 2026-08-10
 
 Tenth parser sweep: ten common proxy/mail/load-balancer/WAF formats probed as an attacker-relevant slice — Squid, Postfix, HAProxy, F5 ASM, Imperva SecureSphere CEF, WatchGuard, Sophos XG, UniFi/iptables, MySQL audit, Envoy. Eight of ten routed correctly with sound verdicts. Two did not.

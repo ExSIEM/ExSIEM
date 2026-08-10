@@ -15237,6 +15237,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 
 
+// ── 796. IOC `severity` is an alias for `threatLevel` on read AND write ──────
+// The schema column is `threatLevel`; the API documents `severity` as its alias.
+// PATCH already honored the alias, but two paths silently didn't: (a) POST /api/iocs
+// dropped `severity` (not a column, stripped by zod) so a critical IOC was stored as
+// the "medium" default — under-triaged; (b) the list handler read only `?threatLevel=`,
+// so `?severity=critical` was ignored and returned everything. Separately, the `type`
+// filter compared the raw lowercase query value against the canonical stored form
+// (create canonicalizes ip→IP), so `?type=ip` — the documented value — matched zero
+// rows. All three keyed on the same normalize-both-sides discipline.
+{
+  const r = stripComments(read("server/routes.ts"));
+  ok(/const aliasedThreatLevel = req\.body\.threatLevel \?\? req\.body\.severity;/.test(r),
+    "routes iocs POST: severity is folded into threatLevel on create");
+  ok(/aliasedThreatLevel !== undefined \? \{ threatLevel: aliasedThreatLevel \}/.test(r),
+    "routes iocs POST: the aliased threatLevel is actually written into iocData");
+  ok(/const type = typeof req\.query\.type === "string" && req\.query\.type !== "all" \? normalizeIocType\(req\.query\.type\)/.test(r),
+    "routes iocs list: the type filter is canonicalized so ?type=ip matches the stored IP");
+  ok(/typeof req\.query\.severity === "string" && req\.query\.severity !== "all"\) \? req\.query\.severity/.test(r),
+    "routes iocs list: ?severity= is honored as the threatLevel filter alias");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their
@@ -15258,6 +15279,40 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "793: no numbered invariant block appears after the summary print");
   ok(/if \(failed > 0\) \{[\s\S]{0,120}process\.exit\(1\); \}\s*\nconsole\.log\("\\n✅/.test(self),
     "793: the success banner prints only after the failure check, never before it");
+}
+
+// ── 794. vCenter's managed objects must be unwrapped, never stringified ──────
+// The event API hands you `{ name, <moref> }`, never a bare string. Read raw,
+// the message rendered "host=[object Object]" and an OBJECT landed in
+// `hostname`, so the ESXi host a login was aimed at could not be read or grouped
+// on. vCenter also does not spell failure "LoginFail" — a refused logon is
+// BadUsernameSessionEvent — so a failed root login from an external address was
+// filed as `info` with no source IP, leaving the brute-force threshold rule with
+// no group key to accumulate against.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const _name = \(v: unknown\): string =>/.test(lp),
+    "logParsers vsphere: managed objects are unwrapped to their name");
+  ok(/BadUsername\|NoAccess\|NoPermission\|InvalidLogin\|AccountLocked/.test(lp),
+    "logParsers vsphere: the failure test knows vCenter's own refusal vocabulary");
+  ok(/3af: no managed object stringifies into the message/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving the host resolves and the origin IP survives");
+}
+
+// ── 795. Guardrail removals join the defense-evasion severity list ───────────
+// CT_EVASION exists because audit-tampering verbs SUCCEED — no errorCode, so the
+// isError path filed them at "info". Deleting a permissions boundary is the same
+// shape: it takes the cap off what a role may do, succeeds quietly, and was the
+// quietest possible entry for the step that makes the next step invisible.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  for (const verb of ["DeleteRolePermissionsBoundary", "DeleteUserPermissionsBoundary",
+                      "StopConfigurationRecorder", "DeleteLogGroup", "ScheduleKeyDeletion"]) {
+    ok(new RegExp(`CT_EVASION[\\s\\S]{0,900}${verb}`).test(lp),
+      `logParsers cloudtrail: ${verb} is treated as defense evasion`);
+  }
+  ok(/3ah: an ordinary read-only IAM call stays info/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving a benign IAM read is not promoted with them");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
