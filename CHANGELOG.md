@@ -3,6 +3,127 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.937.0] - 2026-08-10
+
+- **A decimal `TicketEncryptionType` no longer discards the record.** `.toLowerCase()` on a number threw, sending every Kerberos 4768/4769/4771 from such an exporter to `raw`. Encryption type and status are coerced first and a decimal 23 renders as `0x17`; Kerberos records also now carry an `action`, so a granted service ticket differs from a refused pre-auth.
+- **CyberArk EPM reads the verdict from the verdict fields.** A blocked elevation scored `info` with no `action`; the reason and the binary's hash are now captured.
+- **Claroty OT alerts name both ends** — target asset and destination IP, plus protocol in its own field and the site.
+- **Gate repair (self-inflicted):** invariants 789-792 sat past the summary print, so they ran uncounted and could not fail the build. New invariant 793 forbids anything after the summary and is verified to fire. Gate 2,769.
+
+## [2.936.0] - 2026-08-10
+
+Starts paying down the verification debt the external review called its largest finding — with real wire lines, not regex-derived ones.
+
+### Added — 14 attack scenarios for high/critical rules the ledger listed UNTESTED
+
+EX30-002 in the v2.885 review was the one finding it rated above the parser defect: 85% of the canonical rule library had never been reached by any scenario, so the release could not demonstrate detection behaviour for most of what it ships. That is verification debt, not brokenness — but it is the kind that lets a regression ship unseen. The review asked specifically for **high/critical** coverage in credential access, lateral movement, cloud privilege escalation and exfiltration, and warned in the same breath (EX30-003) that regex-to-example synthetic generation cannot prove semantic correctness.
+
+So these are real vendor wire lines for real techniques, not strings reverse-engineered from each rule's pattern: Kerberoasting via Rubeus (T1558.003), UAC bypass via fodhelper (T1548.002), SMB admin-share mount (T1021.002), SharpHound AD enumeration (T1087.002), msiexec remote-package install (T1218.007), scheduled task in a user-writable path (T1053.005), service installed from `C:\Windows\Temp` via 7045 (T1543.003), timestomping with `touch -t` (T1070.006), CloudTrail `AttachRolePolicy` granting `AdministratorAccess` (T1078.004), container escape via cgroup `release_agent` (T1611), Tor exit-node egress at the proxy (T1090.003), `DROP TABLE customers_pii` on a production database (T1485), an O365 `New-InboxRule` forwarding to an external domain (T1114.003), and XXE in a SOAP body (T1190).
+
+**Measured, not asserted.** Each line was run through the real parser + engine path and kept only if it actually raised its rule: **PROVEN 299 → 330** (+31 rules) and **UNTESTED 1,472 → 1,439** from 14 lines, because rules overlap on technique. Detection efficacy is **256/256** and its floor rises **242 → 256**; the checked-in ledger is itself the ratchet baseline, so `tests/rule-verification.test.ts` (7/7) now fails if PROVEN ever falls below 330 or UNTESTED climbs above 1,439. Remaining honestly: **1,439 rules still untested — 515 critical, 699 high.** This is one batch against a long backlog, and the ledger keeps printing the real number rather than a flattering one.
+
+### Fixed — an array hole in the scenario corpus, found by the crash it caused
+
+Adding the batch initially produced `},,` in the `SCENARIOS` literal. In JavaScript that is an **elided element**, so the array carried an `undefined`, and `buildLowerCache` crashed on `Cannot read properties of undefined (reading 'source')` — from the ledger tool, several frames away from the cause. TypeScript accepts array holes, so `tsc` was clean throughout. Worth recording because the failure surfaced nowhere near the mistake, and the corpus is appended to by hand every round.
+
+## [2.935.0] - 2026-08-10
+
+### Fixed — a hot-path test produced 4 false failures when a ClickHouse tier was attached
+
+`tests/batch-writer-nested-nul-and-requeue-depth.test.ts` reads `raw_payload`
+back from PostgreSQL to prove nested-NUL stripping reached the jsonb column.
+It already unsets `INGEST_SPOOL_ENABLED` and `SYSLOG_FAST_LANE` to pin the
+writer to its plain path, but not `CLICKHOUSE_URL` — and with a ClickHouse
+tier attached the dual-write path deliberately nulls `raw_payload` in PG once
+the raw line is safely in ClickHouse (CH becomes the store of record). So the
+four `raw_payload` assertions read null and failed, for a reason that is
+correct behaviour rather than a regression. Surfaced by running the full
+standalone suite against a live PG + ClickHouse stack, where this was one of
+the apparent failures — all of which proved to be environment artifacts, not
+product defects. The test now unsets `CLICKHOUSE_URL` alongside the others so
+it proves what it claims regardless of an ambient tier. Verified: 23/0 both
+with and without `CLICKHOUSE_URL` set.
+
+## [2.934.0] - 2026-08-10
+
+An event stamped with **ingest time** is not merely imprecise, it is unusable. Every time-windowed rule ("5 failures in 60 seconds"), every ordering in the investigation timeline and every retro-hunt over a date range reads `NormalizedLog.timestamp`. When a parser silently falls back to `new Date()` the record still looks perfect — plausible, recent, well-formed. It is simply the wrong time, and nothing downstream can tell.
+
+These were found by a **general invariant sweep**, not by reading parsers: run all 3,020 corpus lines through `parseLogLine` and flag any result whose timestamp lands within five seconds of the wall clock while the raw record demonstrably carried a time of its own. That check knows nothing about any vendor's schema, which is exactly why it found cases no gate-shaped fixture ever would.
+
+### Fixed — one shared cause
+
+`extractTimestamp` had no branch for **`Mon DD YYYY HH:MM:SS`** — RFC3164 *with* the year. Cisco ASA emits this whenever `logging timestamp` is configured, which it usually is, and ESET Endpoint does too. Neither the ISO branch nor the yearless RFC3164 branch matched it, and it carries no epoch digits, so it fell all the way through to `new Date()`. **Cisco ASA is one of the highest-volume sources any SIEM carries, and every event on it was stamped at ingest** — which silently destroys ordering on a firewall feed and defeats every time-windowed rule written against it.
+
+Two further gaps in the same function:
+
+- the yearless RFC3164 branch was anchored to `^`, so a PRI prefix (`<133>Jun 30 …`) alone was enough to defeat it;
+- Fortinet splits the two halves across separate KV fields (`date=2026-07-02 time=14:23:11`), which no single-token pattern can see. FortiGate, FortiWeb and FortiAnalyzer all emit this shape.
+
+The dated-header branch is deliberately confined to the first 48 characters. A date quoted in prose — "policy last edited Jan 01 1999" — must not become the event time, and 1999 clears `parseLogLine`'s existing 50-year clamp unnoticed.
+
+### Fixed — three vendors, three versions of the same mistake
+
+Each had its own time field in a unit or shape nothing handled:
+
+- **Tracee** stamps in **nanoseconds**. Passed through raw, every syscall event landed around the year 57,000 — which sorts after everything else, forever.
+- **Akamai** sends epoch seconds as a **string**; `new Date("1751465000")` reads that as a date-string and returns Invalid Date, so a Kona WAF block carried no usable time at all.
+- **Salesforce** EventLogFile exports carry either `TIMESTAMP_DERIVED` (ISO) or the compact `TIMESTAMP` (`yyyyMMddHHmmss.SSS`); only the first was read.
+
+One shared coercion now handles all three, disambiguating numeric epochs by **magnitude** rather than by trusting the vendor: 10 digits is seconds, 13 milliseconds, 16 microseconds, 19 nanoseconds. A value outside a plausible window is declined rather than coerced, so the caller's own fallback runs instead of a bogus Date being manufactured and left for a downstream guard to notice.
+
+### Verification
+
+`tests/event-time-fidelity.test.ts` — 14 assertions, including a **corpus-wide sweep** asserting that no line carrying a time yields the wall clock instead. Six mutations attempted against the fixes, six caught after two rounds.
+
+Both escapes on the first round were weaknesses in the test, not the code, and both are worth recording:
+
+- Removing the 48-character bound on the dated-header branch passed, because the case put a real header *before* the prose date and the regex found it first. Rewritten with a line that has **no** header, where the bound is the only thing standing between the event and a 27-year backdate.
+- Removing the plausibility window passed, because `parseLogLine` already clamps anything more than 50 years in the past. The assertion claimed the window was what stopped an id becoming an event time; it is not uniquely so, and the claim has been corrected rather than the test strengthened to force it.
+
+Gate 2752/0, parser-universe 275/0, `test:health` 7/7 suites, `tsc` clean.
+
+## [2.933.0] - 2026-08-10
+
+A privilege-escalation / mass-assignment audit — a live 10-check probe (analyst and non-super admin actors attempting to elevate role, mint superadmins, create tenants, self-raise quota, exceed key scopes) plus a systematic static sweep of every privilege-relevant write handler — confirmed **no exploitable escalation exists**. Every write that touches `role`/`roleId`/`isActive`/`isSystemRole`/`tenantId`/`permissions`/`scopes` strips it, caps it against the caller's privilege, or resolves it server-side. The sweep surfaced one latent (non-exploitable) footgun, now closed defensively.
+
+### Hardened — custom roles can no longer carry the global grant-all wildcard permission
+
+Effective permissions resolve by role **name** (`rbac.resolvePermissions` → `permissionSetGrants`, which honors `"*"` / `"*:*"` as all-access, superadmin-equivalent and cross-tenant). A tenant admin could author a custom role with `permissions: ["*"]`. This is **not exploitable today** — no API path assigns a custom role name (or `roleId`) to a user: `POST`/`PATCH /api/users` cap `role` to the built-in ladder via `roleAtLeast` (an unknown/custom name fails the check) and strip `roleId`, so a custom role's permissions are inert. But the code already documented that it "becomes a real escalation the moment any roleId-assignment path is added."
+
+`POST` and `PATCH /api/roles` now reject the **global** wildcards `"*"` / `"*:*"` on a custom role (`400`), making that footgun structurally impossible regardless of future assignment paths. The guard is surgical: granular grants (`"cases:read"`) and resource-scoped wildcards (`"cases:*"`) remain allowed — only the grant-everything primitive is refused.
+
+### Verified
+
+- Live: the 10-check escalation probe found **0** escalations — analyst self-PATCH to superadmin `403`, analyst/admin promoting anyone to superadmin `403`, non-super admin creating a tenant / setting `apiQuotaPerMinute` / a platform-default retention policy `403`, an analyst-owned key with `admin` scope capped at the owner's role (`403` on `/api/users`), analyst creating a reserved-name role `401`. Wildcard guard: `["*"]`/`["*:*"]`/`["cases:read","*"]` → `400` on create and PATCH; `["cases:read"]`/`["cases:*"]` → `201` (still allowed).
+- Security-regression invariant **792** (gate **2752/0**): both handlers must call the wildcard guard and reject only the global forms — fails by name when reverted. `tsc` clean; doc-verification 158/158.
+
+## [2.932.0] - 2026-08-10
+
+A correlation rule can stop firing forever, and nothing anywhere says so.
+
+### Fixed
+
+- **The threshold candidate cap failed closed in silence** (`server/realtimePipeline.ts`).
+  `fireIfThresholdMet` re-counts a rule's window from the database rather than trusting the in-memory tally, and it fetches that window with a bound — `THRESHOLD_CANDIDATE_CAP`, 20000 rows. When the fetch comes back truncated *and* the threshold was not already met on the untruncated prefix, the function returns without firing. That decision is right: an approximate count must never raise an offense. What was wrong is that the branch was a bare `plog.warn` with no counter and no metric, so a rule whose candidate window sits above the cap never fires, never will, and is indistinguishable from a rule that simply has nothing to say.
+
+  The busiest rules on the busiest tenants are the ones that overflow the cap, and "busiest" is the definition of an incident. The failure mode is therefore precisely inverted: the system goes quiet exactly when it is supposed to be loudest.
+
+  Now the branch increments `_candidateCapSuppressions`, records the offending rule id, and emits a 30-second rate-limited `plog.error` that says **DID NOT FIRE** in those words rather than describing a truncated fetch. `getCandidateCapSuppressions()` exports the count and last rule id, and `/metrics` publishes `exsiem_correlation_candidate_cap_suppressions_total`.
+
+  It is a **separate series** from `exsiem_correlation_checks_dropped_total`: backpressure drops mean the worker is behind and the remedy is capacity, whereas a cap suppression means a rule's window is structurally too wide and the remedy is to narrow the rule. Folding them into one counter would average two unrelated diagnoses into one uninterpretable number.
+
+- **The cap is now env-tunable with a floor** (`THRESHOLD_CANDIDATE_CAP`, default 20000, minimum 1000).
+  A deployment that legitimately needs a wider window can raise it; the 1000 floor exists because a misparsed or zeroed value would otherwise fail closed on essentially every rule at once.
+
+### Verification
+
+`tests/candidate-cap-suppression-visibility.test.ts` — 11 assertions, all passing. The negative control (fix reverted) gives 3 passed / 8 failed, so the file measures the fix rather than the surrounding code. The metric was confirmed to actually render through the `/metrics` handler, not merely to be defined; the exporter uses a static import, because a `require()` inside a `try` in an ESM module swallows its own `ReferenceError` and emits nothing.
+
+### Not touched
+
+`tests/rule-verification.test.ts` fails identically on pristine `main` (UNTESTED 1472 -> 1607, and the numbers are still moving between fetches). That is a parallel workstream's in-flight rule-coverage programme, deliberately left alone.
+
+
 ## [2.931.0] - 2026-08-10
 
 AWS format sweep: DNS telemetry had no parser, and CloudTrail never said which resource.

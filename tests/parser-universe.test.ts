@@ -3382,6 +3382,101 @@ const covered = new Set<string>();
 }
 
 
+// ── 3ac. A decimal encryption type must not discard the record ────────────
+// Shippers write TicketEncryptionType three ways: hex string ("0x17"), decimal
+// number (23), decimal string ("23"). `.toLowerCase()` on the NUMBER threw, and
+// the throw did not merely lose a field — it discarded the whole record to
+// `raw`. A 4769 TGS request for a service account with RC4 IS what Kerberoasting
+// looks like, so any estate whose exporter writes decimals lost the evidence for
+// the detection outright, silently.
+{
+  const krb = (enc: any, status: any) => JSON.stringify({
+    EventID: 4769, Computer: "DC01.acme.local", EventTime: "2026-08-09T09:11:02Z",
+    event_data: { TargetUserName: "svc_sql@ACME.LOCAL", ServiceName: "MSSQLSvc/db01.acme.local",
+      IpAddress: "10.4.2.19", TicketEncryptionType: enc, Status: status, TicketOptions: "0x40810000" },
+  });
+  const hex: any = parseLogLine(krb("0x17", "0x0"));
+  const dec: any = parseLogLine(krb(23, 0));
+  ok(hex?.parserUsed === "parseWindowsKerberosJson",
+    `3ac: the hex spelling parses (got ${hex?.parserUsed})`);
+  ok(dec?.parserUsed === "parseWindowsKerberosJson",
+    `3ac: a DECIMAL encryption type does not discard the record (got ${dec?.parserUsed})`);
+  ok(dec?.user === "svc_sql@ACME.LOCAL",
+    `3ac: the requesting account survives — Kerberoasting is a per-account behaviour (got ${dec?.user})`);
+  ok(/0x17/.test(String(dec?.message)),
+    `3ac: decimal 23 is reported as 0x17, the spelling every Sigma rule matches (got ${String(dec?.message).slice(0, 110)})`);
+  ok(dec?.action === hex?.action,
+    `3ac: the two spellings of one event agree on the verdict (dec=${dec?.action} hex=${hex?.action})`);
+
+  const failed: any = parseLogLine(JSON.stringify({
+    EventID: 4771, Computer: "DC01.acme.local", EventTime: "2026-08-09T09:12:00Z",
+    event_data: { TargetUserName: "jrivera", ServiceName: "krbtgt/ACME.LOCAL",
+      IpAddress: "203.0.113.9", TicketEncryptionType: "0x18", Status: "0x18", PreAuthType: "0" },
+  }));
+  ok(failed?.action != null && String(failed.action) !== String(hex?.action),
+    `3ac: a refused pre-auth does not present the same verdict as a granted ticket ` +
+    `(failed=${failed?.action} granted=${hex?.action})`);
+}
+
+// ── 3ad. A blocked elevation is not routine info ──────────────────────────
+// The verdict is not in `event`. `event` names the request ("Elevation
+// Request"); whether EPM allowed or refused it lives in `action` / `result`.
+// Testing only `event` meant a BLOCKED elevation of an executable out of a
+// Downloads folder scored `info` and carried no `action` at all — invisible to
+// every outcome filter, which is the one question anyone asks of a
+// privilege-management product.
+{
+  const epm = (over: any) => JSON.stringify({
+    event: "Elevation Request", eventType: "ElevationRequest",
+    app: "C:\\Users\\jrivera\\Downloads\\setup.exe", application: "setup.exe",
+    user: "ACME\\jrivera", policy: "Developer Elevation", machine: "WIN-WKS-0442",
+    agent_id: "EPM-3f9b2c", action: "Denied", result: "Blocked",
+    reason: "Application not in allowlist", publisher: "Unknown",
+    hash: "a3f1b2c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2",
+    timestamp: "2026-08-09T15:22:04Z", ...over,
+  });
+  const denied: any = parseLogLine(epm({}));
+  ok(denied?.source === "cyberark-epm", `3ad: an EPM record routes to EPM (got ${denied?.source})`);
+  ok(denied?.action != null && /deny|block/i.test(String(denied.action)),
+    `3ad: a refused elevation reads as a denial (got ${denied?.action})`);
+  ok(denied?.level === "warn",
+    `3ad: a blocked elevation is not routine info (got ${denied?.level})`);
+  ok(String(denied?.fields?.fileHash ?? "").startsWith("a3f1b2c4"),
+    "3ad: the binary's hash survives so a blocked file can be pivoted against threat intel");
+  ok(/allowlist/i.test(String(denied?.message)) || /allowlist/i.test(String(denied?.fields?.epmReason ?? "")),
+    "3ad: WHY it was refused survives");
+
+  const allowed: any = parseLogLine(epm({ action: "Allowed", result: "Elevated", reason: "" }));
+  ok(String(allowed?.action) !== String(denied?.action),
+    `3ad: an allowed elevation does not present the denial's verdict ` +
+    `(allowed=${allowed?.action} denied=${denied?.action})`);
+}
+
+// ── 3ae. An OT alert names both ends ──────────────────────────────────────
+// An OT alert is about one asset reaching another — an engineering workstation
+// writing to a PLC, an HMI issuing a stop. Only the SOURCE side was kept, so
+// "Unauthorized PLC Write" named who did it and never what they did it to: the
+// controller that actually moves the plant.
+{
+  const ot: any = parseLogLine(JSON.stringify({
+    AlertType: "Unauthorized PLC Write", asset: "PLC-LINE3-A", ip: "192.168.100.51",
+    zone: "Production Cell 3", protocol: "Modbus", severity: "critical",
+    session_id: "s-8812", timestamp: "2026-08-09T11:04:00Z",
+    destination_asset: "HMI-LINE3", dst_ip: "192.168.100.10",
+    category: "Unauthorized Activity", site: "Plant-A",
+  }));
+  ok(ot?.source === "claroty", `3ae: a Claroty alert routes to Claroty (got ${ot?.source})`);
+  ok(ot?.destinationIp === "192.168.100.10",
+    `3ae: the other end of the OT conversation survives (got ${ot?.destinationIp})`);
+  ok(/HMI-LINE3/.test(String(ot?.message)) || ot?.fields?.otTargetAsset === "HMI-LINE3",
+    "3ae: the TARGET asset is named, not just the source");
+  ok(ot?.protocol === "modbus",
+    `3ae: the industrial protocol lands in its own field (got ${ot?.protocol})`);
+  ok(ot?.level === "error",
+    `3ae: a critical unauthorized PLC write is an error (got ${ot?.level})`);
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -3415,8 +3510,8 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  const OPEN_CEILING = 19;   // may only shrink
-  const FIXED_FLOOR = 29;    // may only grow
+  const OPEN_CEILING = 16;   // may only shrink
+  const FIXED_FLOOR = 32;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
