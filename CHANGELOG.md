@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.943.0] - 2026-08-10
+
+- **vSphere: a failed vCenter login is now an error with an origin.** Managed objects (`{name, moref}`) are unwrapped instead of stringifying to `[object Object]`, `ipAddress` is captured, and the failure test knows vCenter's own refusal vocabulary (`BadUsernameSessionEvent`, `NoAccessUserEvent`) rather than a spelling vCenter never writes.
+- **AWS VPC Lattice access logs parse.** Identified by the service-network ARN; `sourceIpPort`/`destinationIpPort` are split into endpoints and port, and `authDeniedReason` — a service mesh refusing a call — carries a denial verdict instead of arriving as raw JSON at `info`.
+- **AWS Nitro Enclaves reads nitro-cli's PascalCase.** A TERMINATED enclave with `reason=AttestationFailed` is an error, not an info line.
+- **CT_EVASION covers guardrail removals**: both permissions-boundary deletes, `DeleteAccountPublicAccessBlock`, the Config recorder/rule deletes, `DisableSecurityHub`, the CloudWatch log-group/stream deletes, and `ScheduleKeyDeletion`/`DisableKey`. A benign read-only IAM call is verified to stay `info`.
+- Two new gate invariants (794, 795). Gate 2,778.
+
 ## [2.942.0] - 2026-08-10
 
 Tenth parser sweep: ten common proxy/mail/load-balancer/WAF formats probed as an attacker-relevant slice — Squid, Postfix, HAProxy, F5 ASM, Imperva SecureSphere CEF, WatchGuard, Sophos XG, UniFi/iptables, MySQL audit, Envoy. Eight of ten routed correctly with sound verdicts. Two did not.
