@@ -2231,6 +2231,10 @@ const covered = new Set<string>();
   // the coverage with it. Coverage bought by a mis-attribution is not coverage,
   // so the honest number is one lower — and parseSentinelOneJson now appears
   // shadowed by `sentinelone` for realistic records, which is tracked separately.
+  // 2026-08-10: the eight Wazuh/OSSEC parsers were deleted along with their five
+  // corpus fixtures (a0ef929). Three of them were headline-covered, so both the
+  // numerator and the denominator fell. Lowering a ratchet is only ever legitimate
+  // when the covered thing no longer exists — never to accommodate a regression.
   const FLOOR = 2557;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
@@ -2870,6 +2874,7 @@ const covered = new Set<string>();
   console.log(`  exercised ONLY by a guard-derived line      : ${onlyPlaceholder.length}`);
 
   // Realistic coverage may only grow.
+  // 2026-08-10: -2, the Wazuh parsers that had realistic fixtures (see FLOOR above).
   const REAL_FLOOR = 1250;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
@@ -3019,6 +3024,61 @@ const covered = new Set<string>();
     short_description: "Malware detected", sys_created_on: "2026-08-08 09:14:02" }));
   ok(LEGAL.has(String(snow?.level)),
     `3s: a ServiceNow priority-1 incident has a legal level (got ${snow?.level})`);
+}
+
+
+// ── 3t. The parser defect ledger is a live count, not a remembered one ─────
+// Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
+// counts are DERIVED here rather than written down anywhere, because a hand-
+// maintained tally drifts the moment two people fix things in parallel — and a
+// drifting tally is worse than none: it reports progress that did not happen.
+// OPEN_CEILING is a one-way ratchet. Fixing a defect means flipping its status
+// and lowering the ceiling in the same commit; nothing else can lower it, and
+// adding a newly-confirmed defect legitimately fails this until the ceiling is
+// raised deliberately, which is the point — new debt should be a decision.
+{
+  const ledgerPath = path.join(process.cwd(), "docs/PARSER_DEFECT_LEDGER.json");
+  ok(fs.existsSync(ledgerPath), "3t: the parser defect ledger is committed to the repo");
+  const ledger = JSON.parse(fs.readFileSync(ledgerPath, "utf8"));
+  const defects: any[] = ledger.defects ?? [];
+  ok(Array.isArray(defects) && defects.length > 0, "3t: the ledger holds defect records");
+
+  const LEGAL_STATUS = new Set(["fixed", "open", "dismissed"]);
+  const LEGAL_SEVERITY = new Set(["high", "medium", "low"]);
+  const malformed = defects.filter(d =>
+    typeof d?.id !== "string" || !d.id ||
+    !LEGAL_STATUS.has(d?.status) || !LEGAL_SEVERITY.has(d?.severity));
+  ok(malformed.length === 0,
+    `3t: every ledger record is well-formed (${malformed.length} malformed: ${malformed.slice(0, 3).map(d => d?.id).join(",")})`);
+
+  const ids = defects.map(d => d.id);
+  ok(new Set(ids).size === ids.length,
+    `3t: no defect is recorded twice (${ids.length - new Set(ids).size} duplicate id(s))`);
+
+  const count = (s: string) => defects.filter(d => d.status === s).length;
+  const fixed = count("fixed"), open = count("open"), dismissed = count("dismissed");
+  ok(fixed + open + dismissed === defects.length,
+    "3t: every defect carries exactly one of the three statuses");
+
+  const OPEN_CEILING = 28;   // may only shrink
+  const FIXED_FLOOR = 20;    // may only grow
+  ok(open <= OPEN_CEILING,
+    `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
+  ok(fixed >= FIXED_FLOOR,
+    `3t: fixed defects ${fixed} >= floor ${FIXED_FLOOR} (a fix may never be un-fixed)`);
+  if (open < OPEN_CEILING) {
+    fails.push(`3t: LOWER THE RATCHET — open is ${open}, ceiling still ${OPEN_CEILING}`);
+    failed++;
+  }
+
+  // A dismissal must say why it is not a defect; a bare "dismissed" is how a
+  // real bug gets filed away.
+  const mute = defects.filter(d => d.status === "dismissed" && !d.note);
+  ok(mute.length === 0,
+    `3t: every dismissed defect records why (${mute.map(d => d.id).join(",")})`);
+
+  console.log(`\n  defect ledger: ${fixed} fixed, ${open} open, ${dismissed} dismissed ` +
+    `(${defects.length} confirmed; ${Math.round((fixed / (fixed + open)) * 100)}% of live defects closed)`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
