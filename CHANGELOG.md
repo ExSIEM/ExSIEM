@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.901.0] - 2026-08-10
+
+Three more create/update validation asymmetries, found by a systematic field-by-field audit of every resource with both handlers — the same root pattern as the gate-rules / retention / tenant / MISP fixes: a field the update path validates that the create path (or vice versa) does not, backed by a TS-only column with no database constraint.
+
+### Fixed — `POST /api/storage/buckets` accepted an out-of-enum `storageBackend` (data-durability)
+
+The create handler checked `storageBackend` was *present* but not that it was valid; `PATCH` already validated it against `local|gcs|s3|azure_blob|minio`. The column is a TypeScript-only `text` enum (no Postgres CHECK), and every backend dispatch is a `switch(backend){ case "gcs"/"s3"/"minio": … default: <local disk> }` (`logStorageService`, `storageTieringEngine`). So a bucket created with a typo'd or mis-cased backend (`"aws"`, `"S3"`, `"google"`) was stored and then silently routed cold-tiered logs to the **node's local disk** instead of the object store the operator configured — lost on node replacement, unreadable cross-node. Create now rejects an out-of-enum backend with `400`, matching the update path.
+
+### Fixed — `PATCH /api/ai-models/:id` didn't validate `modelType` / `deploymentType` (provider mis-routing)
+
+`POST` runs `insertAiModelSchema` (which enforces both enums); the `PATCH` handler SSRF-guards the endpoint but then whitelist-copies the body with no schema, so `modelType`/`deploymentType` were written through unchecked. `getBaseUrl`/`getDefaultModel` (`aiModelProvider`) treat an off-enum `modelType` via a `default:` branch that silently routes to `https://api.openai.com/v1` + `gpt-4o`, and `clampTemperature` keys its ceiling on `modelType === "anthropic"` — so a typo'd `PATCH` silently re-provisioned provider routing and the temperature clamp. `PATCH` now rejects an out-of-enum `modelType`/`deploymentType` with `400`.
+
+### Fixed — `PATCH /api/ueba/risk-rules/:id` ran no validation (defense-in-depth)
+
+`POST` runs `insertUebaRiskRuleSchema`; the `PATCH` handler passed `req.body` straight to `.set()`. The consumer (`uebaEngine`) clamps/normalizes at read time so a bad value was bounded, but a non-numeric `riskScoreImpact` (a `real NOT NULL` column) reached the DB as a `500`. `PATCH` now validates with `insertUebaRiskRuleSchema.partial()`, turning that into a clean `400` and keeping create/update symmetric.
+
+### Verified
+
+- Live: storage bucket bad/mis-cased backend → `400`, valid `s3`/`local` → `201`; ai-model `PATCH` bad `modelType`/`deploymentType` → `400`, valid → `200`, non-enum field → `200`; ueba `PATCH` non-numeric `riskScoreImpact` → `400` (was `500`), valid → `200`.
+- Security-regression invariant **778** (gate **2695/0**): each fix pinned; the ai-models one fails by name when reverted. `tsc` clean; doc-verification 158/158.
+- The audit also cleared the field: webhooks, OTLP, HEC, EDR, detection-rules, threat-rules, IOCs, offenses, cases, report-templates, credential-monitoring, IP-access-rules, pipeline-rules, agent-detection-rules all validate symmetrically. `themes` `PATCH` has the same gap but is purely presentational (no security/data consumer) and was left unchanged.
+
 ## [2.900.0] - 2026-08-10
 
 A comment promised a safety net that does not exist, and detection silently stopped under load.
@@ -43,6 +65,7 @@ The metrics wiring first used `require("../realtimePipeline")` inside a `try/cat
 ### Environment note
 
 `tests/rule-verification.test.ts` fails identically on a pristine checkout of main (`6 passed, 1 failed` — an UNTESTED-rule ledger drift from a parallel workstream), verified by stashing. Not a regression from this change. `VERSION` and `package.json` also disagreed on main again (2.899.0 vs 2.898.0); both are consistent at 2.900.0 here.
+
 
 ## [2.899.0] - 2026-08-10
 

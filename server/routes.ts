@@ -7385,6 +7385,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "Name, storage backend, and bucket name are required" });
       }
 
+      // Enforce the storageBackend enum HERE, not just on PATCH. The column is a
+      // TS-only `text` enum (no Postgres CHECK), and every backend dispatch is a
+      // `switch(backend){ case "gcs"/"s3"/"minio": … default: <local disk> }`
+      // (logStorageService, storageTieringEngine). So a create with a typo'd or
+      // mis-cased backend ("aws", "S3", "google") was stored and then silently
+      // routed cold-tiered logs to the node's LOCAL disk instead of the object
+      // store the operator asked for — lost on node replacement, unreadable
+      // cross-node. PATCH already rejects an out-of-enum backend; create must too.
+      if (!new Set(["local", "gcs", "s3", "azure_blob", "minio"]).has(storageBackend)) {
+        return res.status(400).json({ message: "storageBackend must be one of local|gcs|s3|azure_blob|minio" });
+      }
+
       // SSRF: customEndpoint becomes the object-store fetch host in the tiering
       // job; reject a private/loopback/metadata endpoint at config time.
       if (customEndpoint && !(await isPublicFetchUrlSafe(customEndpoint))) {
@@ -8010,6 +8022,19 @@ Be specific, actionable, and concise. Use security terminology.`;
         oriInstanceType, oriGpuCount, oriRegion, oriProjectId, oriInstanceId, oriInstanceStatus,
         oriEstimatedCost, healthCheckUrl, artifactStoragePath
       } = req.body;
+      // Validate the enum fields the create path enforces via insertAiModelSchema
+      // but this whitelist-copy PATCH did not. modelType and deploymentType are
+      // TS-only `text` enums (no Postgres CHECK); getBaseUrl/getDefaultModel
+      // (aiModelProvider) treat an off-enum modelType via a `default:` branch that
+      // silently routes to https://api.openai.com/v1 + gpt-4o, and clampTemperature
+      // keys its ceiling on modelType==="anthropic" — so a typo'd PATCH silently
+      // re-provisions provider routing. Reject out-of-enum values, matching create.
+      if (modelType !== undefined && !new Set(["custom_api", "openai", "anthropic", "google", "local", "ollama", "huggingface", "vllm", "llamafile", "gguf", "transformers", "onnx", "tensorrt"]).has(modelType)) {
+        return res.status(400).json({ message: "modelType is not a recognized value" });
+      }
+      if (deploymentType !== undefined && !new Set(["cloud_api", "local_server", "docker", "native", "serverless", "ori_gpu"]).has(deploymentType)) {
+        return res.status(400).json({ message: "deploymentType must be one of cloud_api|local_server|docker|native|serverless|ori_gpu" });
+      }
       const updateData: Record<string, any> = {};
       const safe = { name, displayName, modelType, endpoint, apiKey, headers, maxTokens,
         temperature, isEnabled, priority, capabilities, costPerToken, description, modelPath,
@@ -18662,8 +18687,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         .from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
       if (!existing) return res.status(404).json({ message: "Risk rule not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
-      const { tenantId: _, ...updateData } = req.body;
-      const rule = await storage.updateUebaRiskRule(req.params.id, updateData);
+      // Validate the update the same way create does. Create runs
+      // insertUebaRiskRuleSchema; this PATCH passed req.body straight to .set()
+      // with zero validation, so a non-numeric riskScoreImpact (a `real NOT NULL`
+      // column) or an off-enum anomalySeverity could reach the DB. The uebaEngine
+      // consumer clamps/normalizes at read time, so impact is low — but validating
+      // here keeps create and update symmetric and turns a would-be 500 into a 400.
+      const { tenantId: _, createdBy: _cb, ...rawUpdate } = req.body;
+      const _updateParsed = insertUebaRiskRuleSchema.partial().safeParse(rawUpdate);
+      if (!_updateParsed.success) return res.status(400).json({ message: "Validation failed", details: _updateParsed.error.errors });
+      const rule = await storage.updateUebaRiskRule(req.params.id, _updateParsed.data);
       res.json(rule);
     } catch (error: any) {
       routeLog.error(`Error updating UEBA risk rule: ${error?.message ?? String(error)}`, { stack: error?.stack });

@@ -14757,6 +14757,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "crowdstrike-device-control: a zero-trust network event is no longer a USB insertion");
 }
 
+// ── 778. Create/update validation asymmetries: enum enforced on one path only ──
+{
+  const rt = stripLineComments(read("server/routes.ts"));
+  // storage-buckets: PATCH validated storageBackend against the enum; POST only
+  // checked presence. The backend drives a runtime switch that defaults an
+  // unknown value to LOCAL disk — so a typo'd backend at create silently routed
+  // cold-tiered logs off the intended object store onto the node's disk. Both
+  // paths must now enforce the enum.
+  const bucketGuards = (rt.match(/new Set\(\[\s*"local",\s*"gcs",\s*"s3",\s*"azure_blob",\s*"minio"\s*\]\)\.has/g) || []).length;
+  ok(bucketGuards >= 2,
+    `routes.ts: both POST and PATCH /api/storage/buckets must screen storageBackend against the enum (found ${bucketGuards}, need >=2)`);
+  ok(/storageBackend must be one of local\|gcs\|s3\|azure_blob\|minio/.test(rt),
+    "routes.ts: POST /api/storage/buckets rejects an out-of-enum storageBackend at create");
+
+  // ai-models: POST ran insertAiModelSchema (enforcing the modelType/deploymentType
+  // enums); the whitelist-copy PATCH did not — an off-enum modelType silently
+  // re-routed the provider (getBaseUrl/getDefaultModel default branch → OpenAI).
+  ok(/modelType is not a recognized value/.test(rt),
+    "routes.ts: PATCH /api/ai-models validates modelType against its enum");
+  ok(/deploymentType must be one of cloud_api\|local_server\|docker\|native\|serverless\|ori_gpu/.test(rt),
+    "routes.ts: PATCH /api/ai-models validates deploymentType against its enum");
+
+  // ueba/risk-rules: POST ran insertUebaRiskRuleSchema; PATCH passed req.body
+  // straight to .set() — a non-numeric riskScoreImpact (real NOT NULL) would 500.
+  ok(/insertUebaRiskRuleSchema\.partial\(\)\.safeParse\(rawUpdate\)/.test(rt),
+    "routes.ts: PATCH /api/ueba/risk-rules validates via insertUebaRiskRuleSchema.partial(), matching create");
+}
+
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
