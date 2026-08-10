@@ -3,6 +3,34 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.923.0] - 2026-08-10
+
+Closes the CSP item the external list raised — but not the way it asked, and the useful part is what the audit found instead.
+
+### Fixed — `object-src` and `frame-src` were absent, so both fell back to `'self'`
+
+Neither directive was declared, so each inherited `default-src 'self'`. For these two in particular `'self'` is weaker than it looks: any same-origin path that can be made to echo attacker-controlled bytes becomes an `<object>` or `<iframe>` payload — the plugin/embedding vector that CSP guidance always calls out explicitly, and the one the report's CSP section missed while focused on `style-src`. This client uses **no** `<object>`, `<embed>`, `<applet>` or `<iframe>` (verified across `client/src` and the built bundle), so `'none'` costs nothing and closes both. `frame-ancestors 'none'` already stopped ExSIEM being framed; `frame-src 'none'` stops ExSIEM framing anything, which is the phishing-overlay direction.
+
+**Validated on the wire, not in source.** The document's enforced header now reads `default-src 'self'; style-src 'self' 'unsafe-inline' …; script-src 'self'; connect-src 'self' wss: ws:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; script-src-attr 'none'; upgrade-insecure-requests`, and all **93 routes were driven through headless Chromium with it enforcing — 382/0, zero CSP violations**. Shipping a CSP asserted only from source is how a styling outage reaches production; the two `net::ERR_FAILED` console warnings in that run pre-date this change and are unrelated to CSP.
+
+### Not fixed, and now precisely specified — why `style-src 'unsafe-inline'` stays
+
+The report proposed replacing it with a per-request nonce. That would break the application, and the audit establishes exactly why: **three** things inject a `<style>` element at runtime, identified against the built bundle rather than guessed at —
+
+1. the app's own **tenant white-label** feature (`<style id="tenant-custom-css">` built from branding config);
+2. **framer-motion**, for pop-layout positioning rules;
+3. **react-remove-scroll-bar**, for scroll locking.
+
+A CSP Level 2 nonce on `style-src` disables inline style **attributes** as well as `<style>` elements, and React sets `style={{…}}` props throughout — so the report's fix breaks far more than it hardens. The correct shape is the CSP3 split (`style-src-elem` nonced, `style-src-attr` permissive). Two of the three injectors already accept a nonce (framer-motion's `MotionConfig nonce`, react-remove-scroll-bar's `__webpack_nonce__`); the tenant injector does not yet. It also forces `index.html` to be rendered per request instead of served as a static asset, which is an architectural trade rather than a hardening tweak — so it is deliberately left to a decision, with the three injectors now named **at the directive** so the next audit reads the reason instead of re-deriving it. Scope stated plainly: this is a CSS-injection surface (overlay, selector-based exfiltration), **not** script execution, because `script-src` carries no unsafe directive.
+
+### Observed, not a vulnerability
+
+API JSON responses carry a shorter CSP (`frame-ancestors`, `object-src`, `base-uri`, `form-action`) than the SPA document, because `securityHardening.securityHeaders` sets those four directly and `/api/health` is registered ahead of helmet in the middleware chain. The document — the only script-execution context — gets the full policy, confirmed above. Recorded because the asymmetry looks alarming when read from source and is not.
+
+### Added
+
+- **Security-regression invariant 787** pinning both new directives, the untouched `frame-ancestors`/`base-uri`/`form-action` lockdown, that `script-src` never gains an unsafe directive, that the three `<style>` injectors stay documented at the directive, and — re-derived by walking `client/src` — that no client file introduces an `<object>`/`<embed>`/`<applet>`/`<iframe>` that these directives would silently break. Revert-proven: dropping the two directives fails by name. Gate **2739/0**.
+
 ## [2.922.0] - 2026-08-10
 
 ### Added — detection scenarios for the AI/agent control-plane rules

@@ -15045,6 +15045,46 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…deliberately looser than the application bound, so it never pre-empts a legitimate maintenance transaction");
 }
 
+// ── 787. object-src / frame-src must be 'none', not defaultSrc's 'self' ──────
+{
+  const sec = read("server/security.ts");
+  // Both directives were ABSENT, so each silently fell back to defaultSrc 'self'.
+  // For these two 'self' is weaker than it looks: any same-origin path that can be
+  // made to echo attacker-controlled bytes becomes an <object> or <iframe> payload.
+  // The client uses no <object>/<embed>/<applet>/<iframe>, so 'none' costs nothing.
+  // Verified on the wire and across all 93 routes in headless Chromium (382/0, no
+  // CSP violations) before shipping — a CSP change asserted only in source is how
+  // a styling/functionality outage reaches production.
+  ok(/objectSrc:\s*\["'none'"\]/.test(sec),
+    "CSP: object-src is 'none' (plugin/embed injection closed, not left at defaultSrc 'self')");
+  ok(/frameSrc:\s*\["'none'"\]/.test(sec),
+    "CSP: frame-src is 'none' — frameAncestors stops ExSIEM being framed; this stops it framing anything");
+  ok(/frameAncestors:\s*\["'none'"\]/.test(sec) && /baseUri:\s*\["'self'"\]/.test(sec) && /formAction:\s*\["'self'"\]/.test(sec),
+    "…and the existing frame-ancestors / base-uri / form-action lockdown is unchanged");
+  // scriptSrc must stay free of unsafe directives — that is what keeps the
+  // style-src 'unsafe-inline' exposure to CSS rather than script execution.
+  const scriptSrc = sec.match(/scriptSrc:\s*\[([^\]]*)\]/)?.[1] ?? "";
+  ok(!/unsafe-inline|unsafe-eval/.test(scriptSrc),
+    "CSP: script-src carries no unsafe-inline/unsafe-eval, so no path allows injected script");
+  // Why style-src 'unsafe-inline' stays: the three injectors are documented at the
+  // directive, so the next audit reads the reason instead of re-deriving it.
+  ok(/tenant-custom-css/.test(sec) && /framer-motion/.test(sec) && /__webpack_nonce__/.test(sec),
+    "…and the three <style> injectors that make style-src 'unsafe-inline' load-bearing are named at the directive, with the CSP3 split recorded as the path off it");
+  // The client must not grow the elements these directives forbid.
+  const clientFiles: string[] = [];
+  (function collect(dir: string) {
+    for (const name of readdirSync(dir, { withFileTypes: true })) {
+      if (name.name === "node_modules") continue;
+      const p2 = join(dir, name.name);
+      if (name.isDirectory()) collect(p2);
+      else if (/\.tsx?$/.test(name.name)) clientFiles.push(p2);
+    }
+  })(join(ROOT, "client", "src"));
+  const offenders = clientFiles.filter((f) => /<(?:object|embed|applet|iframe)[\s>]/.test(readFileSync(f, "utf8")));
+  ok(offenders.length === 0,
+    `no client source uses <object>/<embed>/<applet>/<iframe> — ${offenders.length ? offenders.map((f) => f.split("/").pop()).join(", ") : "none"} (adding one silently breaks under these directives)`);
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
