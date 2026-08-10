@@ -1345,6 +1345,17 @@ main() {
     log_message "INIT" "ExSIEM uninstaller started with PID $$"
 
     parse_uninstall_args "$@"
+
+    # Validate the service-user name before it reaches sed/pkill/userdel. Same
+    # rule the installer enforces (create_system_user). Without this, a bad
+    # --service-user or EXSIEM_SERVICE_USER — empty, or something like '.*' —
+    # turns the limits.conf cleanup `sed "/^${SERVICE_USER} /d"` into
+    # `sed "/^.* /d"`, deleting every spaced line in /etc/security/limits.conf.
+    if ! [[ "$SERVICE_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+        print_error "Invalid service user '${SERVICE_USER}': use lowercase letters, digits, _ or - (start with a letter or _)"
+        exit 1
+    fi
+
     detect_installed_config
     confirm_uninstall
     
