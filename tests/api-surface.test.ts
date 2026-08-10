@@ -229,6 +229,14 @@ const CANONICAL: Array<[guess: string, real: string]> = [
   ["/api/deception",            "/api/deception/stats"],
   ["/api/ai-agent",             "/api/ai-agent/instances"],
   ["/api/ai-analyst",           "/api/ai-analyst/actions"],
+  // An external defect list filed "agent registration rejects the `version` field,
+  // the schema calls it agentVersion" as a breaking inconsistency between the agent
+  // binary and the API. Two different endpoints with two different callers were
+  // being conflated: an AGENT self-registers at /api/agents/register, which reads
+  // `version` straight off the body — exactly what exsiem-agent.js sends — while
+  // POST /api/agents is the admin create-agent form with its own strict schema.
+  // Pinned so the distinction is not re-raised.
+  ["/api/agents (for agent self-registration)", "/api/agents/register"],
   // Not listed, and deliberately not aliased: /api/system/settings has no target
   // at all — "/api/settings" appears only as an API-key SCOPE prefix in
   // apiKeyService, never as a registered route, so aliasing to it would rewrite
@@ -236,6 +244,17 @@ const CANONICAL: Array<[guess: string, real: string]> = [
 ];
 for (const [guess, real] of CANONICAL) {
   ok(isRouted(real), `the real path for this domain is ${real} (a checklist guessing ${guess} gets a truthful 404)`);
+}
+
+// The agent's own registration contract, asserted against both sides rather than
+// assumed: the binary sends `version`, and the endpoint it posts to reads it.
+{
+  const agentSrc = readFileSync(join(root, "agent", "exsiem-agent.js"), "utf8");
+  ok(/version:\s*AGENT_VERSION/.test(agentSrc),
+    "the agent binary reports its version as `version` (not `agentVersion`)");
+  const regHandler = serverSrc.slice(serverSrc.indexOf('app.post("/api/agents/register"'));
+  ok(/const \{[^}]*\bversion\b[^}]*\} = req\.body/.test(regHandler.slice(0, 1200)),
+    "…and /api/agents/register destructures `version` from the body, so the two agree");
 }
 
 // ── 3. /api/health tells a probe nothing, and an operator everything ─────────

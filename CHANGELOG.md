@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.909.0] - 2026-08-10
+
+Closes the external open-defects list. The remaining items were checked against source and the running server; two are refuted with evidence and pinned, one is confirmed but deliberately not shipped blind.
+
+### Added
+
+- **Pins for the two refuted items** (`tests/api-surface.test.ts`, now 94 assertions). The list filed *"agent registration rejects the `version` field; the schema calls it `agentVersion`"* as a breaking inconsistency between the agent binary and the API. Two endpoints with two different callers were being conflated: an **agent** self-registers at `POST /api/agents/register`, which destructures `version` straight off the body — exactly what `exsiem-agent.js` sends — while `POST /api/agents` is the admin create-agent form with its own strict schema. Rather than assert this from one side, the suite now checks **both**: that the binary reports `version: AGENT_VERSION`, and that the endpoint it posts to reads `version`. A future rename on either side fails the build.
+
+### Not defects — checked, with the evidence
+
+- **"AI XDR agent policy update returns 400 with undocumented required fields, and no error message describes them."** The handler returns `{"error": "rules must be an array"}` for the reported payload, and a structured `{"error": "Policy refused — no rule was applied", "problems": [...]}` when rules are present but unusable. The error names the missing field precisely; the report's payload (`autonomyLevel`, `maxActionsPerHour`) invents fields this endpoint does not take. The requested remediation — "return structured Zod errors instead of a generic 400" — is already the behaviour.
+- **"Soft-deleted offence not found in the recycle bin."** `deleteOffense` archives a full `to_jsonb` snapshot of the row (plus its alert/anomaly/case links and evidence mappings) into `offense_deletions` inside one transaction before the hard delete, and `listDeletedOffenses` reads it back tenant-scoped. The endpoint returns **archive rows** — `{ id, offenseId, snapshot, deletedAt }` — where `id` is the archive record's own id and the offence id is under `offenseId`, so a harness matching on `id === <deleted offence id>` reports "not found" against a working recycle bin. Restore is exercised by the existing suite.
+
+### Confirmed but not shipped — `style-src 'unsafe-inline'`
+
+The CSP really does carry `'unsafe-inline'` in `styleSrc`. Recording the scope honestly: `scriptSrc` is `'self'` with no unsafe directive, and `frameAncestors 'none'` / `baseUri 'self'` / `formAction 'self'` are all set, so this is a CSS-injection surface (overlay, selector-based exfiltration), not script execution. The report's proposed fix — a per-request nonce on `styleSrc` — would break the application: React sets `style={{…}}` props throughout, and in CSP Level 2 a nonce on `style-src` disables inline style **attributes** as well as `<style>` elements. The correct shape is the CSP3 split — `styleSrcElem` nonced, `styleSrcAttr` left permissive — which removes the injected-`<style>`-element vector while keeping React working. That change cannot be validated without loading every page in a browser and watching for violations, and shipping an unverified CSP is how a styling outage happens. Left open with the specific safe path recorded rather than guessed at.
+
+**List status: 11 items — 3 fixed with tests and live proof (ExQL rate limiter, normalize-auto path divergence, detection-rule operator contract), 1 already fixed before the report, 5 refuted on evidence, 2 open and specified (CSP split, SOAR step-schema docs).**
+
 ## [2.908.0] - 2026-08-10
 
 Round two of the list the previous release made visible: parsers graded RICH that still drop a field the raw line carries. **72 → 67.**
