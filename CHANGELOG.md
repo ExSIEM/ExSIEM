@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.897.0] - 2026-08-10
+
+Parser sweep round four: eight more zero-coverage identities got realistic vendor records, and the round's defect was a dead gate — killed by operator precedence.
+
+### Fixed
+
+- **The AlienVault OTX parser's evidence gate was dead code, so it claimed any threat-intel indicator — including Cisco Talos's** (`parseAlienVaultOTX`).
+  The guard read `!obj?.pulse_info?.count === undefined` — the `!` binds first, so a BOOLEAN was compared to `undefined`, which is always false, and the "must carry OTX evidence" check never declined anything. A Cisco Talos indicator (confidence 90, threat_type Malware) rendered as `[OTX] pulses=0 reputation=0`, level **info**, action **allow** — a high-confidence malware domain filed as benign, with invented OTX fields. The gate now demands a real pulse count or reputation score; the Talos record routes to `parseCiscoTalos` (level error, action block). Same operator-precedence class as the `ev.Severity` and `obj.level` bugs pinned in earlier releases.
+
+### Added
+
+- **14 realistic vendor records** (`tests/fixtures/parser-corpus/coverage_realistic_7.json`): eight previously-uncovered identities (cisco-talos, cisco-threat-grid-json, cisco-wlc-json, clickhouse-json, defender-iot-json, dragos, gosec-json, harfanglab-json) plus pins for the generic CEF parser (PAN-OS THREAT via CEF), DataDome, DTEX, ExtraHop, Fastly NGWAF and Checkov through their owning parsers.
+- Ratchets: any-line 2541 → **2549**/3840, realistic 1227 → **1237**/3840, placeholder-only ceiling 1314 → **1312**; corpus 2977 lines.
+
+### Verified
+
+- parser-universe 214/0; parser-corpus routing/fields green; ReDoS gate green; security gate green; `tsc` clean.
+
+
 ## [2.896.0] - 2026-08-10
 
 Parser sweep round three: ten more zero-coverage identities got realistic vendor records, and one of the bugs it surfaced was not a parser bug at all — it was a lane-killer.

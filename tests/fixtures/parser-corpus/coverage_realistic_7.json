@@ -1,0 +1,122 @@
+[
+  {
+    "label": "arcsight-cef",
+    "line": "CEF:0|Palo Alto Networks|PAN-OS|11.1.2|THREAT|vulnerability|8|rt=1786198951000 src=203.0.113.45 dst=10.20.4.17 dpt=443 suser=amcguire act=alert msg=Apache Log4j Remote Code Execution Vulnerability cs1=CVE-2021-44228",
+    "wantSourceIp": "203.0.113.45",
+    "wantFields": {
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "cisco-talos",
+    "line": "{\"indicator\":\"invoice-payments-secure.example\",\"type\":\"domain\",\"threat_type\":\"Malware\",\"confidence\":90,\"tags\":[\"banking-trojan\",\"qakbot\"],\"last_updated\":\"2026-08-08T14:22:31Z\",\"description\":\"Qakbot C2 domain observed in AP invoice-lure campaign\"}",
+    "wantFields": {
+      "parserUsed": "cisco-talos",
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "cisco-threat-grid",
+    "line": "{\"sha256\":\"7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069\",\"score\":95,\"verdict\":\"malicious\",\"threat_indicators\":[{\"title\":\"Process injects into another process\"},{\"title\":\"Contacts known C2 infrastructure\"}],\"filename\":\"invoice_scan.exe\",\"analysis_id\":\"9f3c1b2d8e7a\",\"completed_at\":\"2026-08-08T14:22:31Z\"}",
+    "wantFields": {
+      "parserUsed": "cisco-threat-grid-json",
+      "category": "*"
+    }
+  },
+  {
+    "label": "cisco-wlc",
+    "line": "{\"timestamp\":\"2026-08-08T14:22:31Z\",\"ap\":\"AP-FL4-NW-07\",\"wlc_version\":\"8.10.185.0\",\"client_mac\":\"38:f9:d3:4b:a2:11\",\"ssid\":\"ACME-CORP\",\"src_ip\":\"10.44.9.71\",\"result\":\"deauthenticated\",\"level\":\"warn\",\"message\":\"Client 38:f9:d3:4b:a2:11 deauthenticated from AP-FL4-NW-07 SSID ACME-CORP: 4-way handshake timeout\"}",
+    "wantSourceIp": "10.44.9.71",
+    "wantFields": {
+      "parserUsed": "cisco-wlc-json",
+      "category": "*"
+    }
+  },
+  {
+    "label": "clickhouse",
+    "line": "{\"timestamp\":\"2026-08-08T14:22:31Z\",\"query_kind\":\"SELECT\",\"rows_read\":48211992,\"memory_usage\":2147483648,\"query_duration_ms\":8412,\"ch_version\":\"24.8.4.13\",\"user\":\"exsiem_reader\",\"client_address\":\"10.44.6.12\",\"host\":\"ch-prod-02\",\"query_id\":\"9f3c1b2d-8e7a-4c0e-9a2d-5f81c6b0d213\"}",
+    "wantSourceIp": "10.44.6.12",
+    "wantFields": {
+      "parserUsed": "clickhouse-json",
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "datadome",
+    "line": "datadome-server: 2026-08-08T14:22:31Z endpoint=DDM-/api/v1/login src_ip=203.0.113.99 bot_score=97 bot_type=credential_stuffing action=block datadome_version=4.12",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "defender-iot",
+    "line": "{\"alert\":{\"title\":\"Unauthorized PLC programming attempt\",\"alertType\":\"ICS_UNAUTHORIZED_PLC_PROGRAMMING\",\"severity\":\"Major\",\"deviceId\":\"plc-line4-07\",\"engine\":\"Policy Violation\",\"sourceDevice\":\"10.80.4.19\",\"destDevice\":\"10.80.4.51\",\"protocol\":\"S7\"},\"sensorId\":\"ot-sensor-fl4\",\"timestamp\":\"2026-08-08T14:22:31Z\"}",
+    "wantFields": {
+      "parserUsed": "defender-iot-json",
+      "category": "*"
+    }
+  },
+  {
+    "label": "dragos",
+    "line": "{\"asset\":{\"ip\":\"10.80.4.51\",\"name\":\"PLC-LINE4-07\"},\"alert\":{\"type\":\"Modbus Write to Coil from New Source\",\"severity\":\"high\",\"summary\":\"First-seen Modbus write to PLC-LINE4-07 from engineering workstation 10.80.4.19\"},\"detected_at\":\"2026-08-08T14:22:31Z\"}",
+    "wantSourceIp": "10.80.4.51",
+    "wantFields": {
+      "parserUsed": "dragos",
+      "category": "*"
+    }
+  },
+  {
+    "label": "dtex",
+    "line": "dtex-systems: event_type=data_exfiltration user=jmalik endpoint=FIN-WS-2214 risk_level=HIGH bytes_transferred=524288000 dtex_policy=usb-mass-storage destination=usb-mass-storage-sandisk",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "extrahop",
+    "line": "{\"id\":\"9f3c1b2d\",\"risk_score\":85,\"categories\":[\"sec.exploit\",\"sec.lateral\"],\"participants\":[{\"role\":\"offender\",\"object_type\":\"device\",\"object_value\":\"10.44.2.117\"},{\"role\":\"victim\",\"object_type\":\"device\",\"object_value\":\"10.20.8.44\"}],\"title\":\"SMB/CIFS Brute Force\",\"update_time\":1786198951000,\"detection_type\":\"smb_brute_force\"}",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "fastly-ngwaf",
+    "line": "fastly-ngwaf: rule_id=2100 type=sqli client_ip=203.0.113.99 host=shop.acme.example path=/api/v1/orders anomaly_score=91 response=406 fastly_waf=blocked",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "gosec",
+    "line": "{\"repo\":\"acme/payments-api\",\"package\":\"./internal/crypto\",\"rule_id\":\"G401\",\"severity\":\"HIGH\",\"confidence\":\"HIGH\",\"issue\":\"Use of weak cryptographic primitive (MD5)\",\"file\":\"internal/crypto/hash.go\",\"line\":\"47\",\"gosec_version\":\"2.20.0\",\"timestamp\":\"2026-08-08T14:22:31Z\"}",
+    "wantFields": {
+      "parserUsed": "gosec-json",
+      "category": "*"
+    }
+  },
+  {
+    "label": "harfanglab",
+    "line": "{\"agent_id\":\"8f0e39cc-5a12-4a9e-b6ef-7c31c22f5d2a\",\"hostname\":\"FIN-WS-2214\",\"rule\":{\"name\":\"LSASS memory access from non-system process\",\"score\":92},\"process\":{\"name\":\"procdump64.exe\"},\"status\":\"detected\",\"username\":\"amcguire\",\"local_ip\":\"10.44.2.117\",\"timestamp\":\"2026-08-08T14:22:31Z\"}",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "harfanglab-json",
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "iac-scan",
+    "line": "{\"check_id\":\"CKV_AWS_20\",\"check_result\":{\"result\":\"FAILED\"},\"resource\":\"aws_s3_bucket.payments_exports\",\"file_path\":\"terraform/prod/s3.tf\",\"file_line_range\":[12,29],\"guideline\":\"https://docs.prismacloud.io/policy/s3-public-read\"}",
+    "wantFields": {
+      "category": "*"
+    }
+  }
+]

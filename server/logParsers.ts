@@ -54159,7 +54159,12 @@ function parseVirusTotal(obj: any): NormalizedLog | null {
 //     "indicator": "...", "type": "IPv4|domain|URL|FileHash-SHA256", "reputation": N }
 function parseAlienVaultOTX(obj: any): NormalizedLog | null {
   if (!obj?.indicator || !obj?.type) return null;
-  if (!obj?.pulse_info?.count === undefined && !obj?.reputation) return null;
+  // Operator precedence made this guard dead code: `!obj?.pulse_info?.count
+  // === undefined` compares a BOOLEAN to undefined (always false), so any
+  // indicator+type record passed — a Cisco Talos indicator (confidence 90,
+  // Malware) rendered as "[OTX] pulses=0 reputation=0", level info, action
+  // ALLOW. Demand actual OTX evidence: a pulse count or a reputation score.
+  if (obj?.pulse_info?.count === undefined && obj?.reputation === undefined) return null;
   if (!/IPv4|IPv6|domain|hostname|URL|FileHash/i.test(obj.type)) return null;
   const pulseCount = obj.pulse_info?.count || 0;
   const reputation = Number(obj.reputation || 0);
