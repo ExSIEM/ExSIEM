@@ -1,0 +1,273 @@
+/**
+ * A parser that renders a field into `message` and sets no COLUMN is invisible
+ * to every threshold, groupBy and uniqueField rule keyed on it.
+ *
+ * The parser verification ledger (`npm run parsers:ledger`) grades a parser
+ * THIN when it parses a corpus line and yields nothing a field-keyed rule can
+ * use, and separately reports which fields were present in the raw line and
+ * dropped. That report is a lead, not a verdict — some lines really do carry
+ * only text. This file pins the ones that were CONFIRMED against the vendor's
+ * actual schema and fixed, so the fix cannot silently regress.
+ *
+ * These were not one bug repeated. The distinct shapes:
+ *
+ *   • WRONG FIELD NAME — the parser read a generic `src_ip` the vendor never
+ *     emits. Shodan calls it `ip_str`, Censys `censys_ip`, GreyNoise `ip`,
+ *     Signal Sciences `remoteIP`, Fastly `client_ip`, Doppler `ip`, Dragos
+ *     `src_ip` (vs the `ip` that was read), Varonis camelCases everything.
+ *   • READ, THEN DISCARDED — the value is computed into a local, used to pick
+ *     `level` or built into the message, and then set as no field: OpsGenie's
+ *     `action`, Checkov's `result`, Avast's `action`, Prisma Access's `action`,
+ *     GHAS's `alertType`. Area1 and Vade go further and compute `sender` into a
+ *     local that is never referenced at all.
+ *   • WRONG NESTING LEVEL — Macie arrives in an EventBridge envelope and the
+ *     parser read the top level, so `message` was the empty string on every
+ *     finding. Censys ASM hides the port under `data`, the address under
+ *     `entity`. Chronicle's `principal.ip` is a REPEATED field (`["10.4.0.21"]`)
+ *     so safeIp() got an array and returned undefined.
+ *   • RENDERED-ONLY INDICATORS — MISP, Anomali and X-Force each print the
+ *     indicator into the message and key it nowhere, so an imported feed could
+ *     not be joined against a single observed connection.
+ *
+ * The negative half of this file matters as much as the positive half: several
+ * fields were deliberately left unset because setting them would be wrong, and
+ * those decisions are pinned too.
+ *
+ * Run:  npx tsx tests/parser-field-keying.test.ts
+ *
+ * Stump Industries, LLC
+ */
+process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://t:t@localhost:5432/t";
+process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-at-least-16-chars-long";
+
+import { readFileSync, readdirSync } from "fs";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
+
+let passed = 0, failed = 0;
+const failures: string[] = [];
+function ok(cond: any, msg: string) {
+  if (cond) { passed++; console.log(`  ✓ ${msg}`); }
+  else { failed++; failures.push(msg); console.log(`  ✗ FAIL: ${msg}`); }
+}
+const here = dirname(fileURLToPath(import.meta.url));
+
+/** Assertions are on the TYPED COLUMN, never on message text — the whole point
+ *  is that a rule can key on it, and `message` is exactly what it could not. */
+type Expect = Record<string, string | number>;
+
+async function main() {
+  const { parseLogLine } = await import("../server/logParsers.ts");
+
+  const dir = join(here, "fixtures", "parser-corpus");
+  const byLabel = new Map<string, string>();
+  const allByLabel = new Map<string, string[]>();
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".json"))) {
+    let entries: any[];
+    try { entries = JSON.parse(readFileSync(join(dir, f), "utf8")); } catch { continue; }
+    if (!Array.isArray(entries)) continue;
+    for (const e of entries) {
+      if (!e?.label || !e?.line) continue;
+      if (!byLabel.has(e.label)) byLabel.set(e.label, e.line);
+      allByLabel.set(e.label, [...(allByLabel.get(e.label) ?? []), e.line]);
+    }
+  }
+  const pick = (label: string, contains?: string) =>
+    contains ? (allByLabel.get(label) ?? []).find((l) => l.includes(contains)) : byLabel.get(label);
+
+  // ── Cases driven by the REAL corpus line, by label ───────────────────────
+  // Corpus labels are NOT unique across fixture files — "fastly-waf-block"
+  // names both a syslog line and a JSON one — so a case may pin the variant it
+  // means with `contains`. Note also that `action` is NORMALISED downstream
+  // ("reject"/"blocked"/406 → "block", "PASSED" → "allow"); the expectations
+  // below are the post-normalisation values, which is what a rule sees.
+  const CORPUS_CASES: Array<{ label: string; contains?: string; parser: string; expect: Expect; why: string }> = [
+    { label: "shodan-monitor", parser: "parseShodanMonitorJson",
+      expect: { sourceIp: "203.0.113.9", port: 9200 },
+      why: "Shodan Monitor keys the exposed host and port — the parser read a `src_ip` that is not in Shodan's schema, so an open-Elasticsearch alert named no host" },
+    { label: "censys-exposure", parser: "parseCensysJson",
+      expect: { sourceIp: "203.0.113.9", port: 3389 },
+      why: "Censys keys the exposed host and port — the gate admitted the line ON `censys_ip` and the body then dropped that very field" },
+    { label: "greynoise-context", parser: "parseGreyNoiseIntelligenceJson",
+      expect: { sourceIp: "203.0.113.9" },
+      why: "GreyNoise keys the scanned address, which it names `ip`" },
+    { label: "parseCensysAsmB240Json", parser: "parseCensysAsmB240Json",
+      expect: { sourceIp: "203.0.113.77", port: 3389, protocol: "rdp", action: "RISK_OPENED" },
+      why: "Censys ASM keys the exposed asset, port and protocol — all nested under entity/data, none of which was read" },
+    { label: "doppler-secret-read", parser: "parseDopplerSecretsJson",
+      expect: { sourceIp: "203.0.113.9", user: "mallory@corp.com", action: "secret.read" },
+      why: "a production secret read by a non-deploy principal keys the actor and the IP — Doppler names them `actor` and `ip`, neither of which the parser looked for" },
+    { label: "parseTrellixATDJson", parser: "parseTrellixATDJson",
+      expect: { destinationIp: "203.0.113.190", port: 443 },
+      why: "the sandbox's C2 observation survives as a DESTINATION — the detonation reached out to it, so filing it as sourceIp would invert the direction" },
+    { label: "gen-kyverno-json", parser: "parseKubeArmorJson",
+      expect: { action: "block", user: "system:serviceaccount:kube-system:attacker" },
+      why: "an admission BLOCK keys the verdict and the requesting service account — action was rendered into the message and set as no field" },
+    { label: "gen-parseTraceeB167Json", parser: "parseTraceeB167Json",
+      expect: { hostname: "node-1" },
+      why: "Tracee spells it `hostName`; the gate already tested for that exact key while the body looked only for `hostname`, so no syscall event named its node" },
+    { label: "parseWindowsPowerShellJson", parser: "parseWindowsPowerShellJson",
+      expect: { user: "jdoe", hostname: "WKS-4412.corp.example.com", destinationIp: "203.0.113.66" },
+      why: "NXLog emits AccountName/Hostname, not UserName/Computer — so a 4104 downloader named no user, and every host in the estate collapsed into the literal source \"powershell\"" },
+    { label: "misp-event-emotet", parser: "misp",
+      expect: { destinationIp: "91.240.118.168" },
+      why: "MISP's own attribute type says `ip-dst`, so the indicator lands as a destination rather than being flattened into sourceIp" },
+    { label: "anomali-threatstream-ip", parser: "anomali-json",
+      expect: { sourceIp: "193.42.33.19" },
+      why: "an itype of `mal_ip` means the observable IS an address; it was printed into the message and keyed nowhere" },
+    { label: "signalsciences-waf", parser: "parseSignalSciencesB218Json",
+      expect: { sourceIp: "203.0.113.9", action: "block", hostname: "www-prod" },
+      why: "Signal Sciences names the client `remoteIP` and signals enforcement with agentResponseCode 406 — a WAF feed with no attacker IP is the one thing a WAF feed must not be" },
+    { label: "fastly-waf-block", contains: "fastly_waf_rule_id", parser: "parseFastlyWafB218Json",
+      expect: { sourceIp: "203.0.113.9", action: "block" },
+      why: "Fastly names the client `client_ip`, and the gate admitted the line on the very `fastly_waf_action` the body dropped" },
+    { label: "varonis-dfir", parser: "parseVaronisB227Json",
+      expect: { user: "CORP\\mallory", hostname: "FIN-WS-014", action: "Read" },
+      why: "Varonis' alert API is camelCase; reading only snake_case left an insider-threat alert with an EMPTY message, no user and no device" },
+    { label: "dragos-ot-threat", parser: "parseDragosJson",
+      expect: { sourceIp: "10.30.1.5", destinationIp: "10.30.4.11", protocol: "ethernet/ip", hostname: "PLC-Line-3" },
+      why: "Dragos emits src_ip/dst_ip while the parser read `ip`/`source_ip`, so an ICS detection naming both ends of a PLC conversation carried neither" },
+    { label: "opsgenie-webhook-legit (tightened gate: alert wrapper still routes)", parser: "opsgenie-json",
+      expect: { action: "Create" },
+      why: "the alert lifecycle (Create/Acknowledge/Close) is read into a local and discarded — without it time-to-acknowledge cannot be measured at all" },
+    { label: "github-advanced-security", parser: "github-advanced-security-json",
+      expect: { action: "created", application: "acme/payments-api" },
+      why: "a NEW critical code-scanning finding and one being closed out differed only in message text" },
+    { label: "agari-dmarc-reject-json", parser: "parseAgariEmailJson",
+      expect: { action: "block" },   // normalised downstream from "reject"
+      why: "policy_action is the outcome of a DMARC evaluation — \"how many did we reject for this domain\" could not be asked" },
+    { label: "area1-malicious-json", parser: "parseArea1EmailJson",
+      expect: { action: "MALICIOUS", user: "attacker@evil.io" },
+      why: "`sender` was computed into a local that is never referenced — the giveaway that this parser's field plumbing was never finished" },
+    { label: "vade-phishing-json", parser: "parseVadeSecureJson",
+      expect: { action: "block", user: "attacker@evil.io" },
+      why: "same unfinished plumbing as Area1: dead `sender` local, verdict set as no field" },
+    { label: "stackrox-acs-json", parser: "stackrox-acs-json",
+      expect: { application: "prod-payments/payments-api", hostname: "prod-east-1" },
+      why: "\"which cluster is violating this policy, and how often\" needed a substring search of the message" },
+    { label: "terrascan-json", parser: "terrascan-json",
+      expect: { application: "customer_exports" },
+      why: "the violated resource is the only thing you can remediate" },
+    { label: "parseAwsMacieExtJson", parser: "parseAwsMacieExtJson",
+      expect: { application: "exampleco-customer-exports", action: "SensitiveData:S3Object/Personal" },
+      why: "Macie arrives in an EventBridge envelope; reading the top level made `message` the EMPTY STRING on every finding" },
+    { label: "aws-devops-guru-json", parser: "aws-devops-guru-json",
+      expect: { action: "NEW_INSIGHT" },
+      why: "messageType separates an opening incident from a resolving one and was not read at all, so the feed could never be closed out" },
+    { label: "gen-checkov-json", parser: "checkov-json",
+      expect: { action: "allow", application: "aws_s3_bucket.logs" },   // normalised downstream from "PASSED"
+      why: "`result` drives `level` and was set as no field, so an IaC feed could not be filtered to just the failures" },
+    { label: "chef-inspec-json", parser: "chef-inspec-json",
+      expect: { application: "cis-ubuntu2204-level1-server" },
+      why: "compliance drift is only actionable per profile" },
+    { label: "parseBrakemanJson", parser: "parseBrakemanJson",
+      expect: { application: "/srv/apps/storefront" },
+      why: "the scanned application is the dimension every AppSec report groups by" },
+    { label: "gen-checkly-json", parser: "checkly-json",
+      expect: { action: "passing" },
+      why: "Checkly reports the outcome as `result`; reading only `status` meant every result was \"unknown\" and a FAILING monitor was logged as info" },
+  ];
+
+  console.log("\n=== the field a rule keys on reaches a typed column ===");
+  for (const c of CORPUS_CASES) {
+    const line = pick(c.label, c.contains);
+    if (!line) { ok(false, `corpus line "${c.label}" is present (it is what makes this a test rather than an assertion)`); continue; }
+    let p: any = null;
+    try { p = (parseLogLine as any)(line); } catch { /* fall through */ }
+    if (!p) { ok(false, `${c.label} still parses`); continue; }
+    if (p.parserUsed !== c.parser) {
+      ok(false, `${c.label} still routes to ${c.parser} (got ${p.parserUsed}) — a routing change invalidates the rest of this case`);
+      continue;
+    }
+    const wrong = Object.entries(c.expect).filter(([k, v]) =>
+      typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
+    ok(wrong.length === 0,
+      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
+  }
+
+  // ── Chronicle: the repeated-field trap, one level deeper than documented ──
+  console.log("\n=== Chronicle's principal is a UDM noun, and `ip` inside it is REPEATED ===");
+  {
+    const chronicle = JSON.stringify({
+      type: "RULE_DETECTION",
+      detectionTime: "2026-08-08T14:22:11.000Z",
+      detection: [{ ruleName: "Suspicious Service Account Use", severity: "HIGH", alertState: "ALERTING" }],
+      collectionElements: [{ label: "src", references: [{ event: { principal: {
+        ip: ["10.4.0.21"], hostname: "FIN-WS-014", user: { userid: "svc_backup" },
+      } } }] }],
+    });
+    const p: any = (parseLogLine as any)(chronicle);
+    ok(p?.parserUsed === "google-chronicle", "the Chronicle detection still routes to google-chronicle");
+    ok(p?.sourceIp === "10.4.0.21",
+      "principal.ip is a REPEATED UDM field (`[\"10.4.0.21\"]`) — safeIp() received the array and returned undefined, so every Google SecOps detection arrived with no source IP. This is the same trap the function's own comment already documents for `detection`, one level deeper");
+    ok(p?.hostname === "FIN-WS-014" && p?.user === "svc_backup",
+      "hostname and user.userid sit beside it in the same principal noun and were never read at all");
+    ok(p?.timestamp && new Date(p.timestamp).toISOString() === "2026-08-08T14:22:11.000Z",
+      "Google's Detection resource field is `detectionTime`; `detectionTimestamp` is not a UDM field name, so every record silently fell back to Date.now() and carried the INGEST time instead of the detection time");
+
+    // The scalar form must keep working — the fix widens, it does not replace.
+    const scalar = JSON.parse(chronicle);
+    scalar.collectionElements[0].references[0].event.principal.ip = "10.4.0.99";
+    const q: any = (parseLogLine as any)(JSON.stringify(scalar));
+    ok(q?.sourceIp === "10.4.0.99", "…and a scalar `ip` still parses — the array handling is additive");
+  }
+
+  // ── MISP composite attribute types ───────────────────────────────────────
+  console.log("\n=== MISP's `ip-src|port` composite encodes two values in one string ===");
+  {
+    const p: any = (parseLogLine as any)(JSON.stringify({ Event: {
+      id: "4522", info: "C2 infrastructure", threat_level_id: "1", date: "2026-07-20",
+      Attribute: [{ type: "ip-src|port", value: "198.51.100.7|8443" }],
+    } }));
+    ok(p?.sourceIp === "198.51.100.7" && p?.port === 8443,
+      "the value is \"ip|port\" — handing the whole string to safeIp() would reject it and lose the address too, so it is split first");
+  }
+
+  // ── Negative controls: fields deliberately left unset ────────────────────
+  console.log("\n=== a value that would be WRONG is not invented to satisfy the ledger ===");
+  {
+    const gn: any = (parseLogLine as any)(byLabel.get("greynoise-context") ?? "{}");
+    ok(gn && !gn.user,
+      "GreyNoise's `actor` (\"Mirai\") names a THREAT ACTOR, not an account — feeding it to `user` would fabricate an identity that does not exist, so it is exposed as a field instead");
+    ok(String(JSON.stringify(gn?.fields ?? {})).includes("Mirai"),
+      "…and it is still reachable, under fields.threat_actor");
+
+    const anomaliDomain: any = (parseLogLine as any)(JSON.stringify({
+      itype: "mal_domain", value: "bad.example.com", confidence: 92, severity: "high",
+      tlp: "amber", source: "Anomali Labs", modified_ts: "2026-07-21T09:00:00Z",
+    }));
+    ok(anomaliDomain?.parserUsed === "anomali-json" && !anomaliDomain.sourceIp,
+      "an Anomali itype of `mal_domain` carries a hostname, not an address — only the *_ip family is promoted to sourceIp");
+
+    const extreme: any = (parseLogLine as any)(JSON.stringify({ exos_version: "3.2.1", port: 443, vlan_name: "core" }));
+    ok(extreme?.parserUsed === "parseExtremeNetworksJson" && extreme.port === undefined,
+      "an EXOS `port` is a SWITCH INTERFACE, not a transport port — filing it in NormalizedLog.port would silently match interface 443 against HTTPS rules");
+    ok(String(JSON.stringify(extreme?.fields ?? {})).includes("443"),
+      "…it is exposed as fields.switch_interface, where a query can ask for it by its real meaning");
+
+    const actimize: any = (parseLogLine as any)(JSON.stringify({
+      account: "ACT-9001", actimize_version: "9.3.0", alert_type: "AML_suspicious", amount: 50000,
+    }));
+    ok(actimize?.parserUsed === "actimize-json" && !actimize.user,
+      "Actimize's `account` is a BANK ACCOUNT NUMBER — unlike ARCON's privileged account it is not a principal, and filing it under `user` would make user-keyed rules count account numbers as identities");
+
+    const arcon: any = (parseLogLine as any)(JSON.stringify({ account: "admin@dbserver02", arcon_version: "5.2.0" }));
+    ok(arcon?.parserUsed === "arcon-pam-json" && arcon.user === "admin@dbserver02",
+      "…whereas ARCON's `account` IS the privileged principal, and is often the only one a vault-mediated session names");
+
+    // A PowerShell script block that references a dotted quad OUTSIDE a URL
+    // must not manufacture a network indicator.
+    const psNoUrl: any = (parseLogLine as any)(JSON.stringify({
+      EventID: 4104, Hostname: "WKS-1", AccountName: "jdoe",
+      ScriptBlockText: "$mask = '255.255.255.0'; Set-NetIPAddress -PrefixLength 24",
+    }));
+    ok(psNoUrl?.parserUsed === "parseWindowsPowerShellJson" && !psNoUrl.destinationIp,
+      "a subnet mask in a script block is not a callback — only an http(s):// IP literal becomes destinationIp");
+  }
+
+  console.log(`\nparser-field-keying: ${passed} passed, ${failed} failed`);
+  if (failed) { console.log("FAILURES:\n - " + failures.join("\n - ")); process.exit(1); }
+  console.log("Every confirmed field-dropper now reaches a column a rule can key on.");
+  process.exit(0);
+}
+main().catch((e) => { console.error(e); process.exit(1); });
