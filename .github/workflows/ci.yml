@@ -201,6 +201,8 @@ jobs:
         run: npx tsx tests/parser-discriminator-fidelity.test.ts
       - name: 'Parser field keying (confirmed field-droppers reach a typed column, and values that would be WRONG stay unset)'
         run: npx tsx tests/parser-field-keying.test.ts
+      - name: 'Detection-field extraction (shared extractor: no nested object as a scalar, no doubled JSON escaping, bare KV stops at the next key)'
+        run: npx tsx tests/detection-field-extraction.test.ts
       - name: Parser affinity (per-source sticky parser cache — hit/miss/verify contract)
         run: npx tsx tests/parser-affinity.test.ts
       - name: Universal normalization (ECS tree on every ingest path + OCSF bridge)

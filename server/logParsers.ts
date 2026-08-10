@@ -630,17 +630,107 @@ function _extractIOCsFromMessage(text: string): string[] | undefined {
 // these without each of 100+ vendor parsers having to expose them. ~3-8us
 // per call; gated by a cheap pre-check so plain auth-style lines skip.
 // Trigger gate — must catch KV form, JSON form, and Apache access-log shape.
-const _FIELD_TRIGGER = /\bEvent\s*ID|process|Image|CommandLine|cmd|FileName|FilePath|status[=:\s"]|method|UserAgent|user[_-]?agent|URL|url|URI|uri|TargetUserName|target_user|parent|T\d{4}|RemoteAddress|ClientIP|sourceIP|outcome|HTTP\/[12]|"GET |"POST |"PUT |"DELETE |"PATCH |EdgeResponseStatus|ClientRequest|LogonType/i;
+//
+// This gate is a PERFORMANCE pre-check, so it must never be narrower than the
+// extractor it guards — and it was. It listed `FileName`, `FilePath` and
+// `LogonType` in camelCase only, which do not match the snake_case spellings
+// `file_name`, `file_path`, `full_path` and `logon_type` that the extractor
+// itself goes looking for three hundred lines below. A syslog line reading
+// `alert=malware file_path=C:\Temp\dropper.exe` therefore returned from this
+// gate before a single field was extracted: no filePath, and no eventId,
+// processName or commandLine either, because one missing spelling skips the
+// whole pass. `target_filename=` worked only by accident — "FileName" happens
+// to appear inside it — which is exactly the kind of coincidence that makes a
+// gap like this survive a green test suite.
+// Stump Industries, LLC
+const _FIELD_TRIGGER = /\bEvent\s*ID|process|Image|CommandLine|cmd|file[_-]?name|file[_-]?path|full[_-]?path|status[=:\s"]|method|UserAgent|user[_-]?agent|URL|url|URI|uri|TargetUserName|target_user|parent|T\d{4}|RemoteAddress|ClientIP|sourceIP|outcome|HTTP\/[12]|"GET |"POST |"PUT |"DELETE |"PATCH |EdgeResponseStatus|ClientRequest|logon[_-]?type/i;
 // Match either KV (`key=val`, `key: val`) or JSON (`"key":"val"` or
 // `"key":N`) shape for a list of alternate field names. Returns the
 // captured value, or undefined if no match.
+/** Undo JSON string escaping on a value lifted out of raw JSON text by regex.
+ *  Only the escapes JSON itself defines are recognised; a stray backslash that
+ *  begins no valid escape is left exactly as it is, so a malformed record is
+ *  never silently rewritten. Stump Industries, LLC */
+function _unescapeJsonString(v: string): string {
+  if (!v.includes("\\")) return v;
+  // A capture that stops at the first `"` splits `\"` in half and leaves the
+  // backslash dangling at the end, so `C:\Temp\a"b` came back as `C:\Temp\a\`
+  // — a path that never existed. A trailing RUN of backslashes is genuine only
+  // when its length is even (each pair is one real backslash); an odd run means
+  // the last one is the orphaned first half of an escape the truncation cut, so
+  // it is dropped. Stump Industries, LLC
+  const trailing = /\\+$/.exec(v)?.[0].length ?? 0;
+  const body = trailing % 2 === 1 ? v.slice(0, -1) : v;
+  return body.replace(/\\(u[0-9a-fA-F]{4}|["\\/bfnrt])/g, (whole, esc: string) => {
+    switch (esc[0]) {
+      case "u": return String.fromCharCode(parseInt(esc.slice(1), 16));
+      case "b": return "\b";
+      case "f": return "\f";
+      case "n": return "\n";
+      case "r": return "\r";
+      case "t": return "\t";
+      default: return esc; // " \ /
+    }
+  });
+}
+
 function _kvMatch(text: string, keys: string[], valuePattern: string): string | undefined {
   const keyAlt = keys.join("|");
   // Form 1: KV — `key="val"` or `key=val` or `key: val`.
   // Form 2: JSON — `"key":"val"` or `"key":val`.
   // The leading `(?:\b|")` and trailing `(?:"\s*[:=]|\s*[:=])` handle both.
-  const re = new RegExp(`(?:\\b|")(?:${keyAlt})(?:"\\s*:|\\s*[=:])\\s*"?(${valuePattern})"?`, "i");
-  return text.match(re)?.[1];
+  //
+  // The `(?![[{])` is load-bearing. Callers pass permissive value patterns —
+  // userAgent uses `[^"]{1,300}` — and this runs against the RAW record text,
+  // so when a vendor nests the key as an OBJECT the capture began at the brace
+  // and stopped at the next quote, yielding the single character `{`. Okta
+  // (`client.userAgent: {rawUserAgent, os, browser}`) and Azure AD sign-in logs
+  // both do exactly that, so `fields.userAgent` was the literal "{" on two of
+  // the highest-volume identity sources any SIEM ingests — a value that is not
+  // merely useless but actively wrong, since it groups every record together.
+  // Declining here lets the engine keep scanning for a later, scalar
+  // occurrence of the same key rather than settling for the brace.
+  // Stump Industries, LLC
+  // The opening quote is captured (group 1) so the code below can tell a
+  // QUOTED value from a bare one. That distinction decides where a bare value
+  // is allowed to end.
+  const re = new RegExp(`(?:\\b|")(?:${keyAlt})(?:"\\s*:|\\s*[=:])\\s*(?![\\[{])(")?(${valuePattern})"?`, "i");
+  const m = text.match(re);
+  if (!m) return undefined;
+  const quoted = m[1] !== undefined;
+  let v = m[2];
+  if (v === undefined) return undefined;
+  // A bare KV value has no closing delimiter, and the permissive patterns
+  // callers pass (`[^"]{1,400}`) therefore ran to end of line on a syslog
+  // record with no quotes at all — so `filePath` on a CEF malware alert came
+  // back as `C:\Temp\dropper.exe fname=dropper.exe act=blocked`, three fields
+  // welded into one. A rule keyed on the path matched nothing, and the value
+  // shown to an analyst was wrong rather than merely long.
+  //
+  // The value is cut at the next ` key=` / ` key:` pair instead of at the first
+  // space, because Windows paths legitimately contain spaces ("C:\Program
+  // Files\...") and cutting there would truncate more records than it fixed.
+  // Quoted values are left alone: their delimiter is the quote.
+  // Stump Industries, LLC
+  if (!quoted) {
+    const nextKey = v.search(/\s+[A-Za-z_][\w.-]*\s*=/);
+    if (nextKey > 0) v = v.slice(0, nextKey);
+    v = v.replace(/[\s,;]+$/, "");
+  }
+  if (!v) return undefined;
+  // This matches against the RAW record, so a value taken out of a JSON
+  // document still carries JSON's own escaping: the text holds `C:\\Users` for
+  // the value `C:\Users`. Nothing undid it, so EVERY Windows path the central
+  // extractor pulled out of JSON was doubled —
+  // `C:\\Windows\\System32\\cmd.exe` in fields.processName on a 4688 Process
+  // Create, the single most rule-carrying process telemetry there is, and the
+  // same on SentinelOne, CrowdStrike and anything else shipping paths as JSON.
+  // A rule written against the real path matches none of them.
+  //
+  // Unescaping is gated on the record actually BEING a JSON document: in a
+  // plain KV syslog line (`path=C:\Users\x`) a lone backslash is literal and
+  // must survive untouched. Stump Industries, LLC
+  return _isJsonDoc(text) ? _unescapeJsonString(v) : v;
 }
 // ── Message-of-last-resort ───────────────────────────────────────────────────
 // ~850 parsers shared the literal `obj.message || obj.msg || obj.description || ""`.
@@ -1133,7 +1223,10 @@ function _extractDetectionFields(raw: string, msg: string): Record<string, strin
   if (url) out.requestUrl = url.slice(0, 500);
   // User agent — IIS `cs(User-Agent)` / Apache combined-log (final quoted
   // token) / KV variants.
-  const ua = _kvMatch(text, ["User-Agent", "User_Agent", "UserAgent", "user_agent"], "[^\"]{1,300}")
+  // `rawUserAgent` is Okta's own name for the scalar inside the object that
+  // used to yield "{"; naming it here recovers the real value rather than
+  // merely declining to invent one.
+  const ua = _kvMatch(text, ["User-Agent", "User_Agent", "UserAgent", "user_agent", "rawUserAgent"], "[^\"]{1,300}")
           ?? text.match(/cs\(User-Agent\)\s*[=:]\s*"([^"]{1,300})"/i)?.[1]
           ?? text.match(/"([^"]*(?:Mozilla|curl|wget|python|Go-http|okhttp|axios|PostmanRuntime)[^"]{0,250})"\s*$/i)?.[1];
   if (ua) out.userAgent = ua.trim().slice(0, 300);
