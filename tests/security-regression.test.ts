@@ -15112,4 +15112,40 @@ console.log("\n═════════════════════�
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
 if (failed > 0) { console.log("\nRegressions:\n  - " + fails.join("\n  - ")); process.exit(1); }
+// ── 789. Edge normalisation must not eat a bracket that belongs to the name ──
+// `user` is a GROUPING entity, so the trailing-junk strip exists to stop `bob`
+// and `bob)` splitting a threshold window. Applied as a blanket regex it did the
+// same damage it was written to prevent: GitHub principals are literally
+// `dependabot[bot]` / `github-actions[bot]` / `renovate[bot]`, and removing the
+// closing bracket produced `dependabot[bot` — a key no other system uses. A
+// closer that BALANCES an opener still inside the value is part of the name.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(!/\.replace\(\/\[\\s'"`\)\\\]\}>,;:\.\]\+\$\/, ""\)/.test(lp),
+    "logParsers stripEdges: the blanket trailing-bracket regex is gone");
+  ok(/const OPENER: Record<string, string> = \{ "\)": "\("/.test(lp),
+    "logParsers stripEdges: trailing closers are checked against their opener before being stripped");
+  ok(/if \(out\.includes\(opener\)\) break;/.test(lp),
+    "logParsers stripEdges: a balanced closer is kept as part of the principal");
+  ok(/3aa: a GitHub bot principal keeps its closing bracket/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving dependabot[bot] survives and svc_backup) still does not");
+}
+
+// ── 790. CodeQL's security rating outranks its analysis level ───────────────
+// GHAS emits `rule.severity` (error | warning | note — linter vocabulary) and
+// `rule.security_severity_level` (critical | high | medium | low). Reading the
+// analysis level first made a CRITICAL SQL injection report "[ERROR]", which was
+// not a key in the severity map, so it fell through to the open-alert default
+// and a critical injection finding was filed as a warning.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const secSeverity = String\(alert\.rule\?\.security_severity_level/.test(lp),
+    "logParsers ghas: the security rating is read first");
+  ok(/const ruleSeverity = secSeverity \|\| analysisSeverity;/.test(lp),
+    "logParsers ghas: the analysis level is only a fallback");
+  ok(/3z: a CRITICAL SQL-injection finding is an error, not a warning/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving a critical finding is an error and a note stays info");
+}
+
+
 console.log("\n✅ All security-regression invariants hold!");

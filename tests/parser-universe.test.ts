@@ -3276,6 +3276,104 @@ const covered = new Set<string>();
 }
 
 
+// ── 3z. A critical code-scanning finding is not a warning ─────────────────
+// CodeQL emits two severities that answer different questions: `rule.severity`
+// is the ANALYSIS level (error | warning | note — linter vocabulary) and
+// `rule.security_severity_level` is the security rating (critical | high | …).
+// The parser read the analysis level first, so a CRITICAL SQL injection reported
+// "[ERROR]" — not a key in the severity map at all — and fell through to the
+// open-alert default of `warn`. It also dropped the file and line, so every
+// alert on a repository read identically and none of them was actionable.
+{
+  const ghas = (over: any) => JSON.stringify({
+    action: "created",
+    alert: {
+      number: 42, created_at: "2026-08-09T10:00:00Z", state: "open",
+      rule: { id: "js/sql-injection", severity: "error", security_severity_level: "critical",
+        name: "js/sql-injection", tags: ["security", "external/cwe/cwe-089"] },
+      tool: { name: "CodeQL", version: "2.16.1" },
+      most_recent_instance: { ref: "refs/heads/main", state: "open", commit_sha: "9f2b1d",
+        location: { path: "src/db/queries.js", start_line: 88, end_line: 88 } },
+      ...over,
+    },
+    repository: { id: 771, name: "payments-api", full_name: "acme/payments-api", private: true },
+    sender: { login: "dependabot[bot]", type: "Bot" },
+  });
+  const crit: any = parseLogLine(ghas({}));
+  ok(crit?.source === "github-advanced-security",
+    `3z: a code-scanning webhook routes to GHAS (got ${crit?.source})`);
+  ok(crit?.level === "error",
+    `3z: a CRITICAL SQL-injection finding is an error, not a warning (got ${crit?.level})`);
+  ok(/CRITICAL/.test(String(crit?.message)),
+    `3z: the SECURITY severity is reported, not the linter level (got ${String(crit?.message).slice(0, 80)})`);
+  ok(/queries\.js/.test(String(crit?.message)) || /queries\.js/.test(String(crit?.fields?.findingLocation)),
+    "3z: WHERE the vulnerability is survives — a finding you cannot locate is not actionable");
+  ok(/CWE-089/i.test(String(crit?.message)) || /CWE-089/i.test(String(crit?.fields?.cwe ?? "")),
+    "3z: the CWE survives so the finding joins everything else about that weakness class");
+
+  // A low-severity note must not be promoted by the same change.
+  const note: any = parseLogLine(ghas({
+    rule: { id: "js/unused-local", severity: "note", security_severity_level: "low", tags: ["maintainability"] },
+  }));
+  ok(note?.level === "info",
+    `3z: a low-severity note stays info (got ${note?.level})`);
+}
+
+// ── 3aa. GitHub's bot principals survive edge normalisation ───────────────
+// `user` is a GROUPING entity, and edge-stripping exists so `bob` and `bob)` do
+// not split a threshold window. But GitHub principals are literally
+// `dependabot[bot]` / `github-actions[bot]` / `renovate[bot]`, so blindly
+// removing the trailing bracket produced `dependabot[bot` — a different key from
+// the one every other system uses, reintroducing the exact split the
+// normalisation exists to prevent. A closer that BALANCES an opener inside the
+// value is part of the name.
+{
+  const bot: any = parseLogLine(JSON.stringify({
+    action: "created",
+    alert: { number: 7, state: "open", created_at: "2026-08-09T10:00:00Z",
+      rule: { id: "js/xss", security_severity_level: "high" }, tool: { name: "CodeQL" } },
+    repository: { full_name: "acme/web" }, sender: { login: "github-actions[bot]" },
+  }));
+  ok(bot?.user === "github-actions[bot]",
+    `3aa: a GitHub bot principal keeps its closing bracket (got ${JSON.stringify(bot?.user)})`);
+
+  // …and the original defect this normalisation was written for still holds.
+  const trailing: any = parseLogLine("2026-08-09T10:00:00Z host sshd[1234]: Accepted password for user svc_backup) from 10.0.0.5 port 22");
+  ok(trailing?.user !== "svc_backup)",
+    `3aa: an unbalanced trailing paren is still stripped (got ${JSON.stringify(trailing?.user)})`);
+}
+
+// ── 3ab. A boot-persistent service is not a demand-start one ──────────────
+// 7045 puts the service type in param3 and the START type in param4. The start
+// type was dropped, so a service that survives reboot read identically to one
+// that runs once — the difference between persistence and a one-off. Worse,
+// `ServiceType` was a fallback for the FILE, so a record with a type and no
+// image path rendered "file=user mode service": a service type sitting in the
+// field an analyst reads as the binary on disk.
+{
+  const svc: any = parseLogLine(JSON.stringify({
+    EventID: 7045, Computer: "WIN-SRV-DC02", TimeCreated: "2026-08-09T13:02:44Z",
+    Channel: "System", Provider: "Service Control Manager",
+    param1: "UpdateSvc", param2: "C:\\Users\\Public\\svc.exe",
+    param3: "user mode service", param4: "auto start", SubjectUserName: "SYSTEM",
+  }));
+  ok(/svc\.exe/.test(String(svc?.message)),
+    `3ab: the service binary survives (got ${String(svc?.message).slice(0, 90)})`);
+  ok(/auto start/i.test(String(svc?.message)) || /auto start/i.test(String(svc?.fields?.serviceStartType ?? "")),
+    "3ab: the start type survives — persistence is the whole point of a 7045");
+  ok(!/file=user mode service/.test(String(svc?.message)),
+    "3ab: a service TYPE never lands in the field that names the binary on disk");
+
+  const typeOnly: any = parseLogLine(JSON.stringify({
+    EventID: 4697, Computer: "WIN-SRV-DC02", ServiceName: "UpdateSvc",
+    ServiceType: "user mode service", SubjectUserName: "SYSTEM",
+    TimeCreated: "2026-08-09T13:02:44Z",
+  }));
+  ok(!/file=/.test(String(typeOnly?.message)),
+    `3ab: with no image path, no file is claimed at all (got ${String(typeOnly?.message).slice(0, 90)})`);
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -3309,8 +3407,8 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  const OPEN_CEILING = 21;   // may only shrink
-  const FIXED_FLOOR = 27;    // may only grow
+  const OPEN_CEILING = 19;   // may only shrink
+  const FIXED_FLOOR = 29;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

@@ -36,7 +36,7 @@
     {
       "id": "github-advanced-security-json",
       "severity": "high",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": false
     },
     {
@@ -217,7 +217,7 @@
     {
       "id": "windows-service-event",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": true
     },
     {

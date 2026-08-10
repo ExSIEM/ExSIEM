@@ -52227,20 +52227,52 @@ function parseGitHubAdvancedSecurity(obj: any): NormalizedLog | null {
   if (!alert?.state && !alert?.tool) return null;
   if (!obj?.repository && !alert?.html_url) return null;
   const ruleId = String(alert.rule?.id ?? "");
-  const ruleSeverity = String(alert.rule?.severity ?? alert.rule?.security_severity_level ?? "").toUpperCase();
+  // CodeQL emits TWO severities and they answer different questions.
+  // `rule.severity` is the ANALYSIS level — error | warning | note, the same
+  // vocabulary a linter uses — while `rule.security_severity_level` is the
+  // security rating (critical | high | medium | low). Reading the analysis level
+  // first meant a CRITICAL SQL-injection alert reported `[ERROR]`, which is not
+  // a key in the severity map at all, so it fell through to "open ? warn" and a
+  // critical injection finding was filed as a warning. The security rating leads.
+  const secSeverity = String(alert.rule?.security_severity_level ?? "").toUpperCase();
+  const analysisSeverity = String(alert.rule?.severity ?? "").toUpperCase();
+  const ruleSeverity = secSeverity || analysisSeverity;
   const state = String(alert.state ?? "");
   const tool = String(alert.tool?.name ?? "CodeQL");
   const repo = String(obj.repository?.full_name ?? obj.repository?.name ?? "");
   const alertType = String(obj.action ?? "scanning_alert");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", WARNING: "warn", NOTE: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+    ERROR: "error", WARNING: "warn", NOTE: "info",
   };
+  // WHERE the vulnerability is. A finding you cannot locate is not actionable,
+  // and every alert on a repository read identically without it.
+  const inst = alert.most_recent_instance ?? {};
+  const path = String(inst.location?.path ?? "");
+  const startLine = inst.location?.start_line;
+  const where = path ? `${path}${startLine ? `:${startLine}` : ""}` : "";
+  const extras: Record<string, string> = {};
+  if (where) extras.findingLocation = where;
+  if (alert.number !== undefined) extras.alertNumber = String(alert.number);
+  if (analysisSeverity) extras.analysisSeverity = analysisSeverity;
+  if (secSeverity) extras.securitySeverity = secSeverity;
+  if (inst.ref) extras.gitRef = String(inst.ref);
+  if (alert.dismissed_reason) extras.dismissedReason = String(alert.dismissed_reason);
+  // The CWE lives in the rule tags and is how an appsec finding joins to
+  // everything else that talks about the same weakness class.
+  const cwe = Array.isArray(alert.rule?.tags)
+    ? alert.rule.tags.filter((t: any) => typeof t === "string" && /cwe-\d+/i.test(t))
+        .map((t: string) => (t.match(/cwe-\d+/i) ?? [""])[0].toUpperCase())
+    : [];
+  if (cwe.length) extras.cwe = cwe.join(",");
   return {
     timestamp: new Date(alert.created_at ?? alert.updated_at ?? Date.now()),
     source: "github-advanced-security",
     level: sevMap[ruleSeverity] ?? (state === "open" ? "warn" : "info"),
     category: "application_security",
-    message: `GitHub Advanced Security: ${tool} [${ruleSeverity || state}] ${ruleId}${repo ? ` in ${repo}` : ""} — ${state}`,
+    message: `GitHub Advanced Security: ${tool} [${ruleSeverity || state}] ${ruleId}${repo ? ` in ${repo}` : ""}`
+      + `${where ? ` at ${where}` : ""}${cwe.length ? ` ${cwe.join(",")}` : ""} — ${state}`,
+    fields: Object.keys(extras).length ? extras : undefined,
     // `alertType` is computed above from obj.action ("created" | "reopened" |
     // "fixed" | "closed_by_user") and was then discarded, so no rule could tell
     // a NEW critical finding from one being closed out — the single most
@@ -53736,8 +53768,15 @@ function parseWindowsServiceEvent(obj: any): NormalizedLog | null {
   if (!obj?.ServiceName && !obj?.param1) return null;
   const computer = obj.Computer ?? obj.ComputerName ?? obj.hostname;
   const serviceName = obj.ServiceName ?? obj.param1;
-  const serviceFile = obj.ServiceFileName ?? obj.ServiceType ?? obj.param2;
-  const serviceType = obj.ServiceType ?? obj.ServiceStartType;
+  // `ServiceType` was a fallback for the FILE, so a record carrying a type but no
+  // image path rendered "file=user mode service" — a service type in the field an
+  // analyst reads as the binary on disk. param2 is the image path for 7045.
+  const serviceFile = obj.ServiceFileName ?? obj.ImagePath ?? obj.param2;
+  const serviceType = obj.ServiceType ?? obj.param3;
+  // The start type is what makes a service PERSISTENCE rather than a one-off:
+  // "auto start" survives reboot. 7045 puts it in param4 and it was dropped, so
+  // a demand-start service and a boot-persistent one read identically.
+  const startType = obj.ServiceStartType ?? obj.StartType ?? obj.param4;
   const user = obj.SubjectUserName ?? obj.AccountName;
   const eidStr = String(eid);
   const evt = WIN_EVENT_MAP[eidStr] ?? { level: "warn" as const, category: "persistence", desc: `Windows Service Event ${eidStr}` };
@@ -53746,9 +53785,14 @@ function parseWindowsServiceEvent(obj: any): NormalizedLog | null {
     source: computer ?? "windows",
     level: evt.level,
     category: evt.category,
-    message: `[EventID ${eid}] ${evt.desc} — service=${serviceName}${serviceFile ? ` file=${serviceFile}` : ""}${serviceType ? ` type=${serviceType}` : ""}${user ? ` by=${user}` : ""}`,
+    message: `[EventID ${eid}] ${evt.desc} — service=${serviceName}${serviceFile ? ` file=${serviceFile}` : ""}${serviceType ? ` type=${serviceType}` : ""}${startType ? ` start=${startType}` : ""}${user ? ` by=${user}` : ""}`,
     user: safeUser(user),
     hostname: computer,
+    fields: (serviceFile || startType || serviceName) ? {
+      ...(serviceName ? { serviceName: String(serviceName) } : {}),
+      ...(serviceFile ? { serviceImagePath: String(serviceFile) } : {}),
+      ...(startType ? { serviceStartType: String(startType) } : {}),
+    } : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "windows-service-event",
   };
@@ -106876,7 +106920,26 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     // Leading/trailing quotes, brackets and separators only. Interior characters
     // are never touched: "CORP\\bob", "bob@corp.com" and "s-1-5-21-…" are all
     // legitimate principals and must survive intact.
-    const out = v.replace(/^[\s'"`(\[{<]+/, "").replace(/[\s'"`)\]}>,;:.]+$/, "");
+    let out = v.replace(/^[\s'"`(\[{<]+/, "");
+    // Trailing junk comes off one character at a time so a closer that BALANCES
+    // an opener still inside the value survives. GitHub principals are literally
+    // `dependabot[bot]`, `github-actions[bot]`, `renovate[bot]`, and blindly
+    // stripping the `]` produced `dependabot[bot` — a different grouping key
+    // from the one every other system uses, which is precisely the threshold-
+    // splitting failure this normalisation exists to prevent.
+    const OPENER: Record<string, string> = { ")": "(", "]": "[", "}": "{", ">": "<" };
+    for (;;) {
+      const last = out[out.length - 1];
+      if (last === undefined) break;
+      const opener = OPENER[last];
+      if (opener !== undefined) {
+        if (out.includes(opener)) break;   // balanced — part of the name
+        out = out.slice(0, -1);
+        continue;
+      }
+      if (/[\s'"`,;:.]/.test(last)) { out = out.slice(0, -1); continue; }
+      break;
+    }
     return out.length ? out : undefined;
   };
   for (const k of ["user", "targetUser", "hostname"] as const) {
