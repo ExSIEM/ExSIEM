@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.936.0] - 2026-08-10
+
+Starts paying down the verification debt the external review called its largest finding — with real wire lines, not regex-derived ones.
+
+### Added — 14 attack scenarios for high/critical rules the ledger listed UNTESTED
+
+EX30-002 in the v2.885 review was the one finding it rated above the parser defect: 85% of the canonical rule library had never been reached by any scenario, so the release could not demonstrate detection behaviour for most of what it ships. That is verification debt, not brokenness — but it is the kind that lets a regression ship unseen. The review asked specifically for **high/critical** coverage in credential access, lateral movement, cloud privilege escalation and exfiltration, and warned in the same breath (EX30-003) that regex-to-example synthetic generation cannot prove semantic correctness.
+
+So these are real vendor wire lines for real techniques, not strings reverse-engineered from each rule's pattern: Kerberoasting via Rubeus (T1558.003), UAC bypass via fodhelper (T1548.002), SMB admin-share mount (T1021.002), SharpHound AD enumeration (T1087.002), msiexec remote-package install (T1218.007), scheduled task in a user-writable path (T1053.005), service installed from `C:\Windows\Temp` via 7045 (T1543.003), timestomping with `touch -t` (T1070.006), CloudTrail `AttachRolePolicy` granting `AdministratorAccess` (T1078.004), container escape via cgroup `release_agent` (T1611), Tor exit-node egress at the proxy (T1090.003), `DROP TABLE customers_pii` on a production database (T1485), an O365 `New-InboxRule` forwarding to an external domain (T1114.003), and XXE in a SOAP body (T1190).
+
+**Measured, not asserted.** Each line was run through the real parser + engine path and kept only if it actually raised its rule: **PROVEN 299 → 330** (+31 rules) and **UNTESTED 1,472 → 1,439** from 14 lines, because rules overlap on technique. Detection efficacy is **256/256** and its floor rises **242 → 256**; the checked-in ledger is itself the ratchet baseline, so `tests/rule-verification.test.ts` (7/7) now fails if PROVEN ever falls below 330 or UNTESTED climbs above 1,439. Remaining honestly: **1,439 rules still untested — 515 critical, 699 high.** This is one batch against a long backlog, and the ledger keeps printing the real number rather than a flattering one.
+
+### Fixed — an array hole in the scenario corpus, found by the crash it caused
+
+Adding the batch initially produced `},,` in the `SCENARIOS` literal. In JavaScript that is an **elided element**, so the array carried an `undefined`, and `buildLowerCache` crashed on `Cannot read properties of undefined (reading 'source')` — from the ledger tool, several frames away from the cause. TypeScript accepts array holes, so `tsc` was clean throughout. Worth recording because the failure surfaced nowhere near the mistake, and the corpus is appended to by hand every round.
+
 ## [2.935.0] - 2026-08-10
 
 ### Fixed — a hot-path test produced 4 false failures when a ClickHouse tier was attached

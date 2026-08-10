@@ -13853,8 +13853,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "242"/.test(read("tests/detection-efficacy.test.ts")),
-    "…with the efficacy floor raised to match");
+  // Floor-aware rather than a literal: the corpus grows every round, and pinning
+  // the exact number meant each growth had to edit this line too. Assert it can
+  // only go UP — a lowered floor still fails here, which is the property that
+  // matters (raised 242 → 256 when the high/critical batch landed).
+  {
+    const eff = read("tests/detection-efficacy.test.ts");
+    const floor = Number(eff.match(/EFFICACY_FLOOR \?\? "(\d+)"/)?.[1] ?? 0);
+    ok(floor >= 256, `…with the efficacy floor at or above the ratcheted 256 (found ${floor})`);
+  }
 }
 
 
