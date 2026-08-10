@@ -1053,6 +1053,30 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTactics: ["TA0007"],
     mitreTechniqueIds: ["T1049"],
   },
+  {
+    // Nothing in the library saw a host sweep. Port-scan rules key on the
+    // FIREWALL's view (many denies from one source), which never sees a sweep
+    // run from a machine we already own, and the nmap rule wants the word
+    // "scan" next to the tool name. So `for /L %i in (1,1,254) do @ping` — the
+    // first thing a foothold does — was silent on the endpoint that ran it.
+    //
+    // The discriminator is ITERATION, not ICMP. A ping is a help-desk keystroke;
+    // a ping in a counted loop, an fping -g range, nmap -sn, or 1..254 piped
+    // into Test-Connection is a sweep. Every branch requires the loop.
+    name: "Host Discovery Sweep from an Endpoint",
+    description: "Detects subnet-wide host discovery run from a managed endpoint — a counted ping loop, fping -g, nmap -sn, netdiscover or a PowerShell Test-Connection range.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(for\\s+/L\\s+%+\\w+\\s+in\\s*\\([^)]{0,30}\\)[^\\n]{0,80}ping|ping[^\\n]{0,40}(10|172|192)\\.[0-9.]{1,12}%+\\w|fping\\s+(-g|-f)|nmap[^\\n]{0,20}-sn|netdiscover|(Test-Connection[^\\n]{0,60}(1\\.\\.[0-9]{2,}|ForEach)|1\\.\\.[0-9]{2,}[^\\n]{0,80}Test-Connection)|arp\\s+-a[^\\n]{0,40}(\\||>)[^\\n]{0,40}(findstr|grep|Out-File)|(nbtstat|nbtscan)\\s+-[Aa]\\b[^\\n]{0,60}(for|\\bfor\\b|%%|\\$i)|\\b(ping|icmp)\\s+sweep\\b|sweep[^\\n]{0,10}(scan|of[^\\n]{0,6}subnet))" },
+    ],
+    ruleLogic: { threshold: 1, groupBy: "hostname" },
+    timeWindowMinutes: 10,
+    outputSeverity: "medium",
+    outputCategory: "Reconnaissance",
+    alertTitle: "Subnet Host Discovery Sweep",
+    mitreTactics: ["TA0007"],
+    mitreTechniqueIds: ["T1018"],
+  },
 
   // ── Insider Threat / Behavioral ────────────────────────────────────────
   {
@@ -1782,9 +1806,14 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "OAuth refresh token reused from multiple IPs or geographic locations",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(refresh.token.*reuse|token.*replay|oauth.*invalid_grant|token.*revoked.*reuse|access.token.*multiple.ip)" },
+      // Every branch here is already the IdP's own conclusion that a token was
+      // abused, so three of them in half an hour was the wrong bar — one is the
+      // finding. The added branches are what Entra actually writes: risk lives in
+      // `riskDetail`/`riskEventType` as tokenIssuerAnomaly or anomalousToken, and
+      // the old pattern read neither, so a replayed token logged us nothing.
+      { field: "message", operator: "regex", value: "(?i)(refresh.token[^\\n]{0,20}reuse|token[^\\n]{0,10}replay|oauth[^\\n]{0,20}invalid_grant|token[^\\n]{0,20}revoked[^\\n]{0,20}reuse|access.token[^\\n]{0,20}multiple.ip|tokenIssuerAnomaly|riskEventType[^\\n]{0,30}(anomalousToken|tokenIssuerAnomaly)|anomalous[^\\n]{0,10}token)" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "userId" },
+    ruleLogic: { threshold: 1, groupBy: "userId" },
     timeWindowMinutes: 30,
     outputSeverity: "high",
     outputCategory: "Credential Access",
@@ -1946,7 +1975,12 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Host-based firewall disabled or all rules removed",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(netsh.{0,30}firewall.{0,40}(state\\s*off|opmode.{0,10}disable|/disable)|Set-NetFirewallProfile.{0,40}(false|disabled)|ufw\\s+disable|iptables\\s+(-F|--flush)|nft\\s+flush\\s+ruleset|(stop|disabl|mask)\\w*\\s+firewalld|firewalld?\\.service.{0,30}(stop|deactivat)|Windows Firewall.{0,20}off)" },
+      // Turning the firewall off from the GUI or by Group Policy never runs netsh:
+      // Windows logs EventID 2003/2009 with "New Setting: EnableFirewall Value: No".
+      // The rule read only the command lines, so the quietest way to disable a
+      // host firewall was the one way we could not see. EventID 2004 (a rule was
+      // ADDED) stays out — that is routine admin, not evasion.
+      { field: "message", operator: "regex", value: "(?i)(netsh.{0,30}firewall.{0,40}(state\\s*off|opmode.{0,10}disable|/disable)|Set-NetFirewallProfile.{0,40}(false|disabled)|ufw\\s+disable|iptables\\s+(-F|--flush)|nft\\s+flush\\s+ruleset|(stop|disabl|mask)\\w*\\s+firewalld|firewalld?\\.service.{0,30}(stop|deactivat)|Windows Firewall.{0,20}off|EventID=200[39][^\\n]{0,200}EnableFirewall[^\\n]{0,20}(No|0)|Firewall[^\\n]{0,60}setting[^\\n]{0,40}changed[^\\n]{0,80}EnableFirewall[^\\n]{0,20}(No|0))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -7792,7 +7826,13 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects use of collaboration platform webhooks (Slack, Teams) to exfiltrate data out of the organization.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(slack.*webhook.*data.*exfil|teams.*webhook.*bulk.*post|hooks\\.slack\\.com.*large.*payload|outlook\\.office\\.com.*webhook.*sensitive)" },
+      // A proxy log records a URL, a byte count and a user-agent. It does not
+      // record the word "exfil" — that was the analyst's conclusion, and waiting
+      // for the device to write it meant this rule could not fire on any real
+      // proxy line. Now it keys on the webhook host plus evidence of scale (a
+      // six-digit body) or of automation (requests/curl/Go/PowerShell), so the
+      // browser tab talking to Teams stays quiet and the scripted dump does not.
+      { field: "message", operator: "regex", value: "(?i)((hooks\\.slack\\.com|discord(app)?\\.com/api/webhooks|outlook\\.office\\.com/webhook|[a-z0-9-]+\\.webhook\\.office\\.com|api\\.telegram\\.org/bot|hooks\\.zapier\\.com)[^\\n]{0,200}\\b\\d{6,}\\b|(hooks\\.slack\\.com|discord(app)?\\.com/api/webhooks|api\\.telegram\\.org/bot)[^\\n]{0,200}(python-requests|curl/|Go-http-client|powershell|WinHttp)|webhook[^\\n]{0,20}(exfil|bulk[^\\n]{0,10}post))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -15425,6 +15465,28 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTechniqueIds: ["T1499.003"],
   },
   {
+    // T1499.004 had no rule at all, and the surrounding DoS rules all wait for a
+    // security device to say "DDoS" or "flood". The host says it first and says
+    // it plainly: systemd counts the restarts itself. One SEGV is a bug; a
+    // restart counter in double figures, or start-limit-hit, is a service being
+    // driven into the ground — which is what an exploit that half-works looks
+    // like from the outside. The counter is the detection, so the threshold sits
+    // in the pattern (>= 5) and a single post-deploy restart stays quiet.
+    name: "Service Crash Loop Under systemd Start Limit",
+    description: "Detects a service repeatedly crashing and being restarted — systemd's own restart counter in double figures, start-limit-hit, or 'Start request repeated too quickly'.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(restart\\s+counter\\s+is\\s+at\\s+([5-9]|[1-9][0-9]+)\\b|start-limit-hit|Start\\s+request\\s+repeated\\s+too\\s+quickly|(signal=(SEGV|ABRT|BUS|ILL)|code=dumped)[^\\n]{0,120}restart\\s+counter|Faulting\\s+application\\s+name[^\\n]{0,200}(crash|fault)[^\\n]{0,60}(repeat|loop)|EventID=100[01][^\\n]{0,200}Faulting[^\\n]{0,200}(repeated|loop|[5-9]\\d*\\s*times))" },
+    ],
+    ruleLogic: { threshold: 1, groupBy: "hostname" },
+    timeWindowMinutes: 15,
+    outputSeverity: "medium",
+    outputCategory: "Impact",
+    alertTitle: "Service Crash Loop Detected",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1499.004"],
+  },
+  {
     name: "Slowloris/Slow HTTP Attack",
     description: "Detects slow HTTP denial-of-service attacks keeping connections open with partial requests.",
     ruleType: "pattern_match",
@@ -16794,9 +16856,24 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects systematic bulk access to SharePoint or Confluence document repositories.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SharePoint.*bulk.*access.*docs|Confluence.*mass.*page.*read|SharePoint.*crawl.*documents|Confluence.*space.*bulk.*download|SharePoint.*API.*mass.*doc.*access)" },
+      // Two defects, both fatal. The pattern waited for prose ("bulk access docs")
+      // that Office 365 audit never emits; the real event is
+      // FileSyncDownloadedFull carrying ItemCount. And the distinct-count keyed on
+      // `document_id`, a field no parser and no vendor sets, so the unique set
+      // stayed empty and the threshold could never be reached however many
+      // documents were taken. The bulk marker is now IN the pattern — an ItemCount
+      // in the hundreds, or "1240 files downloaded" — which makes one event the
+      // finding, so the rule no longer depends on a count it cannot take.
+      //
+      // The first attempt at that count was itself too loose — "a 3-digit number,
+      // then a word like file, then a word like sync" also describes a Postgres
+      // checkpoint line and an auditd PATH record, and the false-positive bench
+      // caught all three (including this rule's own decoy) before it shipped. The
+      // count is now BOUND to the noun it counts: "1240 files", not a number
+      // somewhere upstream of the word "file".
+      { field: "message", operator: "regex", value: "(?i)((FileSyncDownloadedFull|FileDownloaded|GetObject|BlobDownload)[^\\n]{0,300}(ItemCount|object_count|file_count)[^\\n]{0,10}\\b\\d{3,}\\b|\\b\\d{3,}\\s{0,3}(files?|objects?|items?|documents?|records?)\\b[^\\n]{0,40}(download|sync|export|copied|retriev)|(download|export|sync)\\w{0,4}\\s{0,3}\\b\\d{3,}\\s{0,3}(files?|objects?|items?|documents?)\\b|(S3|GCS|SharePoint|Confluence|Azure[^\\n]{0,10}Blob|cloud[^\\n]{0,10}storage|object[^\\n]{0,10}storage)[^\\n]{0,40}(bulk|mass)[^\\n]{0,20}(download|export))" },
     ],
-    ruleLogic: { threshold: 50, groupBy: "user", uniqueField: "document_id" },
+    ruleLogic: { threshold: 1, groupBy: "user" },
     timeWindowMinutes: 30,
     outputSeverity: "high",
     outputCategory: "Collection",
