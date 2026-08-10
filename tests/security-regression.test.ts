@@ -14975,6 +14975,41 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…asserting bucket COUNT by shape (at least one, never more than the raw rows), not a boundary-dependent exact value");
 }
 
+// ── 784. Hunt DELETEs must 404 on a cross-tenant/missing id, not a blind 204 ──
+{
+  // A cross-tenant IDOR probe verified the deletes ARE tenant-scoped (no
+  // cross-tenant deletion is possible), but both returned 204 unconditionally —
+  // falsely reporting "deleted" for a hunt the caller can't see, where the GET
+  // and every sibling DELETE return 404. Both now check the delete result.
+  const hw = stripComments(read("server/huntWorkbenchRoutes.ts"));
+  const th = stripComments(read("server/threatHuntingRoutes.ts"));
+  ok(/\.delete\(savedHunts\)[\s\S]{0,200}\.returning\(\{ id: savedHunts\.id \}\);[\s\S]{0,120}if \(!deleted\.length\) return res\.status\(404\)/.test(hw),
+    "huntWorkbenchRoutes: DELETE /api/hunts/:id returns 404 when no tenant-scoped row was deleted");
+  ok(/\.delete\(threatHunts\)[\s\S]{0,200}\.returning\(\{ id: threatHunts\.id \}\);[\s\S]{0,120}if \(!deleted\.length\) return res\.status\(404\)/.test(th),
+    "threatHuntingRoutes: DELETE /api/threat-hunts/:id returns 404 when no tenant-scoped row was deleted");
+  // Both deletes must stay tenant-scoped (the WHERE keeps cross-tenant deletion
+  // impossible regardless of the status code).
+  ok(/\.delete\(savedHunts\)\s*\n?\s*\.where\(and\(eq\(savedHunts\.id, id\), eq\(savedHunts\.tenantId, tenantId\)\)\)/.test(hw),
+    "huntWorkbenchRoutes: DELETE stays tenant-scoped (id + tenantId in the WHERE)");
+  ok(/\.delete\(threatHunts\)\s*\n?\s*\.where\(and\(eq\(threatHunts\.id, id\), eq\(threatHunts\.tenantId, tenantId\)\)\)/.test(th),
+    "threatHuntingRoutes: DELETE stays tenant-scoped (id + tenantId in the WHERE)");
+}
+
+// ── 785. roles PATCH/DELETE tenant boundary must match the hardened GET ────────
+{
+  const mr = stripComments(read("server/routes/missingRoutes.ts"));
+  // GET /roles/:id was hardened so a NULL/empty-tenant NON-system role is not
+  // cross-tenant accessible. PATCH/DELETE used the looser `existing.tenantId &&`
+  // guard, which short-circuited to "allowed" for an untenanted row (the
+  // tenant-scoped storage methods still blocked the write, so not exploitable —
+  // but inconsistent). Both now use the same isBuiltIn-based check as the GET.
+  const guardCount = (mr.match(/if \(!existing \|\| \(!isBuiltIn && existing\.tenantId !== tenantId\)\)/g) || []).length;
+  ok(guardCount >= 2,
+    `missingRoutes: roles PATCH and DELETE must use the GET's isBuiltIn tenant boundary (found ${guardCount}, need >=2)`);
+  ok(!/if \(!existing \|\| \(existing\.tenantId && existing\.tenantId !== tenantId\)\)/.test(mr),
+    "missingRoutes: the looser `existing.tenantId &&` role guard is gone from PATCH/DELETE");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

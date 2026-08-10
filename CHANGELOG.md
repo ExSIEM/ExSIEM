@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.915.0] - 2026-08-10
+## [2.916.0] - 2026-08-10
 
 Six techniques that fired nothing, and the count that was never taken. Twelve probed against the shipped library; five were silent, and the fifth is still silent on purpose.
 
@@ -32,6 +32,26 @@ Six techniques that fired nothing, and the count that was never taken. Twelve pr
 - false positives **0.00%** held while the benign corpus grew 158 → **166**
 - alert multiplicity mean **1.75** held; detected coverage 171 → **181**
 - security-regression gate **2691** invariants pass; tsc clean
+
+
+## [2.915.0] - 2026-08-10
+
+A cross-tenant IDOR sweep against two live tenants confirmed tenant isolation holds across ~20 core and secondary resources (offenses, IOCs, cases, saved-searches, correlation rules, dashboards, gate-rules, retention, MISP, storage buckets, notification channels, webhooks, reference-sets, detection rules, AI models, API keys) — a tenant-B admin gets 404/403 on every one of tenant A's rows. The sweep surfaced one consistency defect on the hunt DELETEs.
+
+### Fixed — `DELETE /api/hunts/:id` and `DELETE /api/threat-hunts/:id` returned 204 for a cross-tenant/missing id
+
+Both deletes are correctly tenant-scoped (`WHERE id = :id AND tenant_id = :tenant`), so **no cross-tenant deletion was ever possible** — a tenant-B admin deleting tenant-A's hunt left A's data fully intact (verified live). But both returned `204 No Content` unconditionally, without checking whether a row actually matched. So deleting a hunt that isn't in your tenant (or doesn't exist) reported **success**, where the `GET`/`PATCH` on the same resource — and every sibling DELETE in the codebase (gate-rules, IOCs, retention, …) — return `404`. The `huntWorkbenchRoutes` handler's own comment even promised "the same boundary as the PUT/DELETE below" (404), which the DELETE didn't honor.
+
+Both now check the delete result (`.returning({id})`) and return `404` when no tenant-scoped row was deleted; an actual own-tenant delete still returns `204`, and a double-delete now returns `404`. The tenant-scoped WHERE is unchanged (cross-tenant deletion remains impossible regardless of status code).
+
+### Fixed — `PATCH`/`DELETE /api/roles/:id` used a looser tenant boundary than the hardened `GET`
+
+`GET /roles/:id` was previously hardened so a role with a NULL/empty `tenantId` (a non-system role that "lost its stamp") is **not** treated as cross-tenant readable. But `PATCH`/`DELETE` still used `if (existing.tenantId && existing.tenantId !== tenantId)`, which short-circuits to "allowed" for an untenanted row. This was **not exploitable** — both delegate to tenant-scoped `storage.updateRole(id, data, tenantId)` / `deleteRole(id, tenantId)` and block `isSystemRole` rows, so the mutation itself was always scoped — but the guard disagreed with the `GET`. Both now use the same `isBuiltIn`-based check, so all three role handlers share one tenant boundary. (Found by the same cross-tenant audit.)
+
+### Verified
+
+- Live, two real tenants: tenant-B admin `DELETE` of tenant-A's hunt/threat-hunt → `404` (was `204`); A's rows survive (`GET` → `200`); A's own delete → `204`; double-delete → `404`. Roles create/edit/delete/double-delete flow intact (`201`/`200`/`200`/`404`). Full IDOR sweep across ~20 resources → 0 cross-tenant access, and a systematic static audit of every `:id` handler confirmed no missing-tenant-scope gaps exist.
+- Security-regression invariants **784** (hunt DELETEs 404 on no-match + stay tenant-scoped) and **785** (roles PATCH/DELETE share the GET's boundary), gate **2721/0** — both fail by name when reverted. `tsc` clean; doc-verification 158/158; `docs/API.md` updated.
 
 ## [2.914.0] - 2026-08-10
 
@@ -153,6 +173,7 @@ Recorded because a negative result is worth as much as a fix when the question i
 - **Every other handoff claim in the repository is real.** The sweep that found `processLogBatch` surfaced two other project-specific candidates; both check out. `checkGuardrails()` genuinely exists in `agent/exsiem-actions.js` (the comment cites cross-tree code correctly), and `seedDemoAnalysts()` is a historical note explaining code that was deliberately removed.
 - **The firewall guardrails hold.** No path reaches a device with an unchecked IP, as above. `applyFirewallAction` is exported for operator/test use and currently has no callers.
 - **The module-scope notification-suppression timer is fine.** It only logs and clears an in-memory map, touches no database, and `.unref()`s — so per-worker is correct and it cannot hold a process open.
+
 
 ## [2.910.0] - 2026-08-10
 

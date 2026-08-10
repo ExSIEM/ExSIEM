@@ -1165,7 +1165,7 @@ GET    /api/threat-hunts                          — list (?status=&priority=&a
 POST   /api/threat-hunts                          — create: { "title" (required), "hypothesis"?, "huntType"?, "priority"?, "assignedTo"?, "tags"? }
 GET    /api/threat-hunts/:id                      — one hunt
 PATCH  /api/threat-hunts/:id                      — update (status "active" stamps startedAt)
-DELETE /api/threat-hunts/:id                      — delete (204)
+DELETE /api/threat-hunts/:id                      — delete (204; 404 if not in your tenant)
 POST   /api/threat-hunts/:id/queries              — run a query & append: { "query" (required), "queryType"?: "exql|regex|ioc", "description"? }
 GET    /api/threat-hunts/:id/queries              — stored queries
 POST   /api/threat-hunts/:id/evidence             — attach: { "logId"?, "summary"?, "relevance"?: 1–10 }
@@ -1187,7 +1187,7 @@ GET    /api/hunts               — list
 POST   /api/hunts               — create: { "name" (required), "query" (required, ExQL), "description"?, "tags"?, "schedule"?: "hourly|daily|weekly", "alertOnResults"?, "alertThreshold"? }
 GET    /api/hunts/:id           — one hunt
 PUT    /api/hunts/:id           — update
-DELETE /api/hunts/:id           — delete (204)
+DELETE /api/hunts/:id           — delete (204; 404 if not in your tenant)
 POST   /api/hunts/:id/run       — run now; records a result row
 GET    /api/hunts/:id/results   — last 10 runs
 ```

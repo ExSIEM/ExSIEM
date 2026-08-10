@@ -136,7 +136,13 @@ router.patch("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolation
   try {
     const tenantId = (req as any).tenantId;
     const existing = await storage.getRole(req.params.id);
-    if (!existing || (existing.tenantId && existing.tenantId !== tenantId)) {
+    // Match the hardened GET /roles/:id boundary: a NULL/empty-tenant non-system
+    // role is NOT cross-tenant accessible. The old `existing.tenantId &&` guard
+    // short-circuited to "allowed" for an untenanted row (the storage layer's
+    // tenant-scoped updateRole still blocked the write, so this was defense-in-
+    // depth, not a hole) — but it disagreed with the GET, which 404s such a row.
+    const isBuiltIn = (existing as any)?.isSystemRole === true;
+    if (!existing || (!isBuiltIn && existing.tenantId !== tenantId)) {
       return res.status(404).json({ message: "Role not found" });
     }
     if (existing.isSystemRole) {
@@ -171,7 +177,11 @@ router.delete("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolatio
   try {
     const tenantId = (req as any).tenantId;
     const existing = await storage.getRole(req.params.id);
-    if (!existing || (existing.tenantId && existing.tenantId !== tenantId)) {
+    // Same hardened boundary as GET/PATCH: an untenanted non-system role is not
+    // cross-tenant accessible (see the PATCH note; deleteRole is tenant-scoped so
+    // this is a consistency alignment, not a fix for an exploitable path).
+    const isBuiltIn = (existing as any)?.isSystemRole === true;
+    if (!existing || (!isBuiltIn && existing.tenantId !== tenantId)) {
       return res.status(404).json({ message: "Role not found" });
     }
     if (existing.isSystemRole) {

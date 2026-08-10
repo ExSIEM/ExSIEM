@@ -424,9 +424,16 @@ export function registerThreatHuntingRoutes(app: any) {
       const tenantId: string = req.tenantId;
       const { id } = req.params;
 
-      await db
+      // Return 404 when the id isn't in the caller's tenant (or doesn't exist),
+      // matching GET/PATCH /api/threat-hunts/:id and every sibling DELETE. The
+      // delete is already tenant-scoped (no cross-tenant deletion is possible),
+      // but the old unconditional 204 falsely reported "deleted" for a hunt the
+      // caller can't see, where the read/update paths return 404.
+      const deleted = await db
         .delete(threatHunts)
-        .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)));
+        .where(and(eq(threatHunts.id, id), eq(threatHunts.tenantId, tenantId)))
+        .returning({ id: threatHunts.id });
+      if (!deleted.length) return res.status(404).json({ error: "Threat hunt not found" });
 
       return res.status(204).send();
     } catch (err) {
