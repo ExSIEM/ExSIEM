@@ -13095,8 +13095,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/\/\^CKV\\d\?_\/\.test\(obj\.check_id\)/.test(lp),
     "checkov: a Pingdom uptime result is no longer an infrastructure-as-code finding");
   ok(/`applicationName` names an application, not a vendor/.test(raw)
-     && /obj\.applicationId \|\| obj\.tierName \|\| obj\.nodeName/.test(lp),
-    "appdynamics: application/tier/node is required, not merely the word applicationName");
+     && /obj\.tierName \|\| obj\.nodeName/.test(lp)
+     && !/obj\.applicationName && \(obj\.applicationId/.test(lp),
+    "appdynamics: the tier/node/transaction vocabulary is required — applicationId is not distinctive either, Sonatype IQ names its app the same way");
   ok(/most universal word in security telemetry/.test(raw)
      && /obj\.deployment_namespace \|\| obj\.policy_severity \|\| obj\.lifecycle_stage/.test(lp),
     "stackrox: a managed Mac and an encryption appliance stay out of the Kubernetes inventory");
@@ -14892,6 +14893,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // resolving without it compares against a different library entirely.
   ok(/resolveRuleLibrary\(OUT_OF_BOX_RULES as any, isSafeRegexShape\)/.test(eff),
     "…and resolves the library with isSafeRegexShape, the same predicate the seeder uses");
+}
+
+
+// ── 781. A SAST finding reported as an EDR threat detection ────────────────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // parseSentinelOneJson accepted id + name + confidence. That is universal
+  // VULNERABILITY vocabulary: a GitLab SAST report-schema object carries all
+  // three (GitLab's `confidence` is "High"/"Medium"), so a static-analysis
+  // finding was reported as an EDR threat detection — wrong product, wrong
+  // category, and the file, line and CWE all dropped.
+  ok(/universal VULNERABILITY vocabulary, not\s*\n?\s*\/\/ SentinelOne's/.test(raw)
+     && /const s1Shape = obj\.threatInfo != null \|\| obj\.agentDetectionInfo != null/.test(lp),
+    "sentinelone: SentinelOne's own envelope is required, not a bare id+name+confidence");
+
+  // A bare policyId is every policy engine's.
+  ok(/A bare `policyId` is not a StackRox marker/.test(raw)
+     && /obj\.policyId && \(obj\.deployment \|\| obj\.deployment_id/.test(lp),
+    "stackrox: a Sonatype Nexus IQ violation is no longer a Kubernetes policy event");
+
+  // Fixing one claimant exposes the next. Recorded because it happened twice
+  // in this batch alone: the IQ record moved from StackRox to AppDynamics,
+  // whose companion list still included `applicationId` — which is exactly how
+  // Sonatype IQ names its application.
+  ok(/Sonatype Nexus IQ names its application with exactly/.test(raw),
+    "appdynamics: applicationId is recorded as non-distinctive, with the record that proved it");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

@@ -2225,7 +2225,13 @@ const covered = new Set<string>();
 
   // The measured floor. Raising it requires adding corpus lines; lowering it
   // requires deleting this line in review — never silent.
-  const FLOOR = 2555;
+    // LOWERED BY ONE, deliberately: parseSentinelOneJson's only corpus coverage
+  // came from a GitLab SAST record it was MIS-CLAIMING (id+name+confidence is
+  // vulnerability vocabulary, not SentinelOne's). Removing that theft removed
+  // the coverage with it. Coverage bought by a mis-attribution is not coverage,
+  // so the honest number is one lower — and parseSentinelOneJson now appears
+  // shadowed by `sentinelone` for realistic records, which is tracked separately.
+  const FLOOR = 2554;;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);

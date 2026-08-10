@@ -31428,7 +31428,12 @@ function parseAppDynamicsJson(line: string): NormalizedLog | null {
     // and re-sourced to AppDynamics. AppDynamics models an app as
     // application/tier/node, so require one of those alongside.
     if (!obj.appdynamics && obj.vendor !== 'appdynamics'
-        && !(obj.applicationName && (obj.applicationId || obj.tierName || obj.nodeName
+        // `applicationId` was listed here as a companion and is NOT distinctive
+        // either — Sonatype Nexus IQ names its application with exactly
+        // {applicationId, applicationName}, so an IQ policy violation was
+        // re-sourced to AppDynamics the moment an earlier claimant was fixed.
+        // Only the tier/node/transaction vocabulary is actually AppDynamics'.
+        && !(obj.applicationName && (obj.tierName || obj.nodeName
                                      || obj.businessTransactionName || obj.healthRuleName
                                      || obj.controllerUrl || obj.agentType))) return null;
     return {
@@ -39302,7 +39307,17 @@ function parseSentinelOneJson(obj: any): NormalizedLog | null {
   const mitigation = threatInfo.mitigationStatus ?? obj.mitigation_status ?? "";
   const deviceName = obj.agentDetectionInfo?.computerName ?? obj.computerName ?? obj.device ?? "";
   if (!threatId || !threatName) return null;
-  if (!/^S1-THREAT-/i.test(String(threatId)) && !confidence && !mitigation) return null;
+  // `id` + `name` + `confidence` is universal VULNERABILITY vocabulary, not
+  // SentinelOne's: a GitLab SAST report-schema vulnerability object carries all
+  // three (GitLab's `confidence` is "High"/"Medium"), so a static-analysis
+  // finding was reported as an EDR threat detection — wrong product, wrong
+  // category, and the file, line and CWE all dropped. Require SentinelOne's own
+  // envelope: the nested threatInfo/agentDetectionInfo objects, its threat-id
+  // prefix, or a mitigation status.
+  const s1Shape = obj.threatInfo != null || obj.agentDetectionInfo != null
+    || obj.sentinelone != null || obj.agentRealtimeInfo != null
+    || /^S1-THREAT-/i.test(String(threatId)) || !!mitigation;
+  if (!s1Shape) return null;
   const isMalicious = /\b(malicious|suspicious)\b/i.test(String(confidence));
   return {
     timestamp: obj.createdAt ? new Date(obj.createdAt) : new Date(),
@@ -81594,7 +81609,14 @@ function parseStackroxSyslog(line: string): NormalizedLog | null {
 function parseStackroxJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.stackrox_event && obj.product !== "stackrox" && obj.product !== "rhacs" && !obj.policyId) return null;
+    // A bare `policyId` is not a StackRox marker — every policy engine emits
+    // one. It claimed a Sonatype Nexus IQ policy-violation record and rendered
+    // it as a bare key=value dump under "StackRox / RHACS", which also made
+    // parseSonatypeNexusJson unreachable for its own documented shape.
+    if (!obj.stackrox_event && obj.product !== "stackrox" && obj.product !== "rhacs"
+        && !obj.stackrox
+        && !(obj.policyId && (obj.deployment || obj.deployment_id || obj.cluster
+                              || obj.namespace || obj.lifecycleStage || obj.image))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "StackRox / RHACS",
