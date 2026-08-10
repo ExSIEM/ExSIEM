@@ -253,6 +253,69 @@ async function main() {
     ok(wrong.length === 0,
       `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
   }
+  const PARTIAL_CASES_3: Array<{ label: string; parser: string; expect: Expect; why: string }> = [
+    { label: "nessus-scan", parser: "nessus",
+      expect: { port: 1521, protocol: "tcp", sourceIp: "10.20.8.44", hostname: "db-ora-03.corp.example" },
+      why: "the affected service was in the line and dropped, so a finding could not be joined to the listener it is about — the same gap already fixed in parseTenableCloud, in the other Nessus shape" },
+    { label: "google-cloud-ids", parser: "google-cloud-ids-json",
+      expect: { port: 443, protocol: "tcp", sourceIp: "10.44.2.117", destinationIp: "203.0.113.45" },
+      why: "a CRITICAL command-and-control finding named both endpoints and neither the port nor the transport — the two things needed to pivot to the firewall record for the same flow" },
+    { label: "kms-aws-key-audit", parser: "parseAWSKMSJson",
+      expect: { user: "arn:aws:iam::111:user/mallory", action: "Decrypt" },
+      why: "KMS audit records name the caller in `principal`; none of user/username/userIdentity.userName appears, so a Decrypt against a restricted CMK identified nobody" },
+    { label: "cisco-securex", parser: "cisco-securex",
+      expect: { action: "malicious", sourceIp: "203.0.113.45", application: "Talos Intelligence" },
+      why: "the disposition IS the judgement — \"malicious\" vs \"clean\" is the entire content of a SecureX verdict — and an intel feed could not be filtered to the malicious half" },
+    { label: "manageengine-adaudit-lockout", parser: "manageengine",
+      expect: { sourceIp: "10.77.3.2", hostname: "DC02", user: "jdoe", action: "fail" },
+      why: "ADAudit Plus writes Status=/From=/On=, not action=/src_ip=/computer= — so an ACCOUNT LOCKOUT arrived with no outcome, no origin address and no domain controller" },
+    { label: "grafana-loki-json", parser: "grafana-loki-json",
+      expect: { sourceIp: "203.0.113.77", destinationIp: "10.4.2.19", port: 8080 },
+      why: "Loki labels describe the SHIPPER; the request lives inside the entry text, so the most common real use of Loki — shipping nginx logs — produced records with no client and no upstream at all" },
+
+  ];
+  console.log("\n=== partial droppers, round three ===");
+  for (const c of PARTIAL_CASES_3) {
+    const line = pick(c.label);
+    if (!line) { ok(false, `corpus line "${c.label}" is present`); continue; }
+    let p: any = null;
+    try { p = (parseLogLine as any)(line); } catch { /* fall through */ }
+    if (!p) { ok(false, `${c.label} still parses`); continue; }
+    if (p.parserUsed !== c.parser) { ok(false, `${c.label} still routes to ${c.parser} (got ${p.parserUsed})`); continue; }
+    const wrong = Object.entries(c.expect).filter(([k, v]) =>
+      typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
+    ok(wrong.length === 0,
+      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
+  }
+  {
+    // NormalizedLog has no `process` column, so a Carbon Black watchlist hit's
+    // binary and command line have to reach the queryable fields bag or they
+    // are only findable by substring-matching the message.
+    const cb: any = (parseLogLine as any)(JSON.stringify({ docs: [{
+      process_name: "rundll32.exe", cmdline: "rundll32.exe shell32.dll,ShellExec_RunDLL",
+      hostname: "DEV-BUILD-03", username: "svc_build", watchlist_name: "Suspicious LOLBins",
+    }] }));
+    ok(cb?.parserUsed === "carbonblack" && String(JSON.stringify(cb?.fields ?? {})).includes("ShellExec_RunDLL"),
+      "carbonblack: the watchlist hit's command line reaches fields.commandLine — there is no `process` column to put it in, so a hunt would otherwise have to substring-match the message");
+
+    // Censys and nmap both report MANY ports. Neither elects one.
+    const cen: any = (parseLogLine as any)(pick("censys") ?? "{}");
+    ok(cen?.parserUsed === "censys" && cen.port === undefined
+       && String(JSON.stringify(cen?.fields ?? {})).includes("3306"),
+      "censys: a host exposing 22, 443 and 3306 leaves NormalizedLog.port empty — electing one would assert something untrue about the other two — and the exposed surface, which was computed for the message and set as no field, is queryable as fields.openPorts");
+
+    // AWS Security Lake reads the OCSF principal, which the corpus line lacks.
+    const lake: any = (parseLogLine as any)(JSON.stringify({
+      activity_name: "Create", class_name: "Account Change", severity: "High", severity_id: 4,
+      cloud: { account: { uid: "123456789012" }, region: "us-east-1" },
+      metadata: { product: { name: "CloudTrail" } },
+      actor: { user: { name: "mallory", uid: "AIDA1" } },
+      src_endpoint: { ip: "203.0.113.55" }, time: 1752998400000,
+    }));
+    ok(lake?.user === "mallory" && lake?.action === "Create",
+      "aws-security-lake: OCSF names the principal `actor.user.name`; only `actor.user.uid` was consulted, and only as an IP fallback, so \"who created this account\" could not be asked of a feed that exists to answer it");
+  }
+
   {
     // The point of deriving the action from the EventID: three shippers, one
     // event, one answer.

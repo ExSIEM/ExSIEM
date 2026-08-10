@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.910.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.911.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -114,6 +114,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > **v2.906.0 — RICH is a floor, not a clean bill of health.** The ledger only ever inspected THIN parsers for dropped fields, so a parser that set one field and dropped four was graded RICH and never looked at again. Extending the check to every parser surfaced 80 previously invisible findings; 10 of the worst are fixed, taking it to 72.
 
 > **v2.908.0 — the RICH-but-partial list, round two.** Six more parsers that extracted something and still dropped a field that was in the line, including the one that made every Windows brute-force rule shipper-dependent. 72 → 67.
+
+> **v2.911.0 — the RICH-but-partial list, round three.** Eleven more parsers that extracted something and still dropped a field the raw line carried, including the one that made Loki — where most people ship their nginx logs — produce records with no client IP. 67 → 59.
 
 > **Latest (2.910.0)** — **a mandatory Microsoft Sentinel column was treated as a Trend Micro marker.** `parseTrendMicro` short-circuited on the bare presence of `ProductName` — a **mandatory column of the Sentinel SecurityAlert table** — and it is dispatched roughly **2,100 lines ahead** of `parseMSSentinelJson`. So every Microsoft Sentinel alert was claimed as a Trend Micro event, and the Sentinel parser was unreachable. `ProductName` now counts only when it actually names Trend (Deep Security, Apex One, Vision One, TippingPoint), with a genuine Deep Security record used as a control throughout — it still routes to `trendmicro`. Both directions are now pinned in the corpus, a full `SecurityAlert` row and a Deep Security `AntiMalwareEvent`, so a regression names the vendor rather than a count. **Two reported claims were deliberately NOT acted on.** `digitalocean` was reported as falling to `raw` despite satisfying every guard — it does not reproduce: a realistic DO action record parses correctly with the actor, action and resource all populated. Without the reporter's exact record there is nothing to fix, and changing a parser to chase an unreproducible report is how defects get introduced rather than removed. And `parseMSSentinelJson`'s own gate declined the first Sentinel record I wrote — **the parser was right**: I had omitted `Type` and `WorkspaceResourceId`, which every Log Analytics export carries. That is the same false positive that has already cleared Ivanti Neurons, Sophos Central and Trellix ENS in this audit. Realistic coverage **1245 → 1247** of 3840; corpus 3021 lines. Gate **2715/0**; parser-universe 214/0; tsc clean. Invariant **782**. See [CHANGELOG.md](CHANGELOG.md).
 
