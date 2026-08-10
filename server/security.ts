@@ -444,11 +444,36 @@ export const setupSecurity = (app: Express) => {
       reportOnly: isDevelopment,
       directives: {
         defaultSrc: ["'self'"],
+        // `style-src 'unsafe-inline'` is load-bearing here, and the three things
+        // that need it are known rather than assumed (audited against the built
+        // bundle): the tenant white-label feature injects a <style id="tenant-custom-css">
+        // from branding config; framer-motion injects a <style> for pop-layout rules;
+        // and react-remove-scroll-bar injects one for scroll locking. Removing it
+        // needs the CSP3 style-src-elem/style-src-attr split plus a per-request
+        // nonce threaded to all three — the two vendors already accept one
+        // (framer-motion's MotionConfig nonce, react-remove-scroll-bar's
+        // __webpack_nonce__), the tenant injector does not yet. That also forces
+        // index.html to be rendered per request instead of served as a static
+        // asset, which is an architectural trade, so it is deliberately NOT done
+        // here. Scope, stated plainly: this is a CSS-injection surface (overlay,
+        // selector-based exfiltration) — NOT script execution, because scriptSrc
+        // below carries no unsafe directive.
         styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
         fontSrc: ["'self'", "https://fonts.gstatic.com"],
         imgSrc: ["'self'", "data:", "https:"],
         scriptSrc: ["'self'"],
         connectSrc: ["'self'", "wss:", "ws:"],
+        // objectSrc/frameSrc were absent, so both fell back to defaultSrc 'self'.
+        // 'self' is weaker than it looks for these two: any same-origin path that
+        // can be made to echo attacker-controlled bytes becomes an <object> or
+        // <iframe> payload — the classic plugin/embedding vector, and the one
+        // CSP hardening guidance always calls out explicitly. This client uses
+        // NO <object>, <embed>, <applet> or <iframe> (verified against
+        // client/src and the built bundle), so 'none' costs nothing and closes
+        // both. frameAncestors already stops ExSIEM being framed; frameSrc stops
+        // ExSIEM framing anything, which is the phishing-overlay direction.
+        objectSrc: ["'none'"],
+        frameSrc: ["'none'"],
         frameAncestors: ["'none'"],
         baseUri: ["'self'"],
         formAction: ["'self'"]

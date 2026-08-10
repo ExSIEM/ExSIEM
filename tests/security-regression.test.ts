@@ -13848,7 +13848,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/T1531 — Windows account deleted \(4726\)/.test(read("tests/detection-efficacy.scenarios.ts")) === false ||
      read("tests/detection-efficacy.scenarios.ts").includes('desc: "Windows account deleted (4726)"'),
     "…and the efficacy corpus pins all four forms so the coverage cannot regress");
-  ok(/EFFICACY_FLOOR \?\? "234"/.test(read("tests/detection-efficacy.test.ts")),
+  ok(/EFFICACY_FLOOR \?\? "242"/.test(read("tests/detection-efficacy.test.ts")),
     "…with the efficacy floor raised to match");
 }
 
@@ -15008,6 +15008,81 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `missingRoutes: roles PATCH and DELETE must use the GET's isBuiltIn tenant boundary (found ${guardCount}, need >=2)`);
   ok(!/if \(!existing \|\| \(existing\.tenantId && existing\.tenantId !== tenantId\)\)/.test(mr),
     "missingRoutes: the looser `existing.tenantId &&` role guard is gone from PATCH/DELETE");
+}
+
+// ── 786. statement_timeout cannot end a session that is idle IN a transaction ─
+{
+  const dbs = read("server/db.ts");
+  const tune = read("scripts/pg-tune.sh");
+
+  // A session that opens a transaction and then stops issuing statements is not
+  // covered by statement_timeout — nothing is running, so there is nothing to
+  // cancel. It keeps its snapshot, and a held snapshot blocks VACUUM from
+  // reclaiming ANY dead tuple newer than it, on every table. Measured on a
+  // 50,000-row probe: VACUUM reclaimed 0 of 50,000 dead tuples while one session
+  // sat idle in a transaction, and all 50,000 once released. The condition was
+  // already MONITORED (service-health-recorder) and REPORTED (support-bundle) but
+  // never BOUNDED, and the server default is 0.
+  ok(/const IDLE_TX_TIMEOUT_MS =/.test(dbs),
+    "db.ts bounds idle-in-transaction sessions (statement_timeout cannot: no statement is running)");
+  // Every pool, not just the main one — a forgotten transaction on ANY of them
+  // holds a snapshot that blocks vacuum database-wide.
+  const idleSites = (dbs.match(/idle_in_transaction_session_timeout:/g) ?? []).length;
+  const stmtSites = (dbs.match(/statement_timeout: \d/g) ?? []).length;
+  ok(idleSites >= stmtSites - 1,
+    `every pool that sets statement_timeout also bounds idle-in-transaction (${idleSites} vs ${stmtSites} statement_timeout sites; the probe Client is exempt)`);
+  // Postgres terminates the backend with SQLSTATE 25P03 and node-postgres raises
+  // that as an 'error' event on the pooled client. Without a handler this bound
+  // would convert bloat into an uncaught exception.
+  for (const p of ["pool", "copyPool", "interactivePool"]) {
+    ok(new RegExp(`${p}\\.on\\?\\.\\("error"`).test(dbs),
+      `${p} keeps its error handler — an idle-in-transaction termination (25P03) arrives as a client 'error' event`);
+  }
+  // Server-side floor for clients the application's pool settings cannot reach.
+  ok(/idle_in_transaction_session_timeout = 5min/.test(tune),
+    "pg-tune sets a server-side floor for sessions the app's pools do not own (forgotten psql, BI tools, migrations)");
+  ok(/far longer than the app's 60s/.test(tune),
+    "…deliberately looser than the application bound, so it never pre-empts a legitimate maintenance transaction");
+}
+
+// ── 787. object-src / frame-src must be 'none', not defaultSrc's 'self' ──────
+{
+  const sec = read("server/security.ts");
+  // Both directives were ABSENT, so each silently fell back to defaultSrc 'self'.
+  // For these two 'self' is weaker than it looks: any same-origin path that can be
+  // made to echo attacker-controlled bytes becomes an <object> or <iframe> payload.
+  // The client uses no <object>/<embed>/<applet>/<iframe>, so 'none' costs nothing.
+  // Verified on the wire and across all 93 routes in headless Chromium (382/0, no
+  // CSP violations) before shipping — a CSP change asserted only in source is how
+  // a styling/functionality outage reaches production.
+  ok(/objectSrc:\s*\["'none'"\]/.test(sec),
+    "CSP: object-src is 'none' (plugin/embed injection closed, not left at defaultSrc 'self')");
+  ok(/frameSrc:\s*\["'none'"\]/.test(sec),
+    "CSP: frame-src is 'none' — frameAncestors stops ExSIEM being framed; this stops it framing anything");
+  ok(/frameAncestors:\s*\["'none'"\]/.test(sec) && /baseUri:\s*\["'self'"\]/.test(sec) && /formAction:\s*\["'self'"\]/.test(sec),
+    "…and the existing frame-ancestors / base-uri / form-action lockdown is unchanged");
+  // scriptSrc must stay free of unsafe directives — that is what keeps the
+  // style-src 'unsafe-inline' exposure to CSS rather than script execution.
+  const scriptSrc = sec.match(/scriptSrc:\s*\[([^\]]*)\]/)?.[1] ?? "";
+  ok(!/unsafe-inline|unsafe-eval/.test(scriptSrc),
+    "CSP: script-src carries no unsafe-inline/unsafe-eval, so no path allows injected script");
+  // Why style-src 'unsafe-inline' stays: the three injectors are documented at the
+  // directive, so the next audit reads the reason instead of re-deriving it.
+  ok(/tenant-custom-css/.test(sec) && /framer-motion/.test(sec) && /__webpack_nonce__/.test(sec),
+    "…and the three <style> injectors that make style-src 'unsafe-inline' load-bearing are named at the directive, with the CSP3 split recorded as the path off it");
+  // The client must not grow the elements these directives forbid.
+  const clientFiles: string[] = [];
+  (function collect(dir: string) {
+    for (const name of readdirSync(dir, { withFileTypes: true })) {
+      if (name.name === "node_modules") continue;
+      const p2 = join(dir, name.name);
+      if (name.isDirectory()) collect(p2);
+      else if (/\.tsx?$/.test(name.name)) clientFiles.push(p2);
+    }
+  })(join(ROOT, "client", "src"));
+  const offenders = clientFiles.filter((f) => /<(?:object|embed|applet|iframe)[\s>]/.test(readFileSync(f, "utf8")));
+  ok(offenders.length === 0,
+    `no client source uses <object>/<embed>/<applet>/<iframe> — ${offenders.length ? offenders.map((f) => f.split("/").pop()).join(", ") : "none"} (adding one silently breaks under these directives)`);
 }
 
 console.log("\n═══════════════════════════════════════════════════");

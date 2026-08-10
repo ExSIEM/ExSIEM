@@ -519,6 +519,19 @@ function mapSeverity(s: string | undefined | null): "error" | "warn" | "info" | 
   return normalizeLevel(String(s));
 }
 
+// The ~1,100 vendor-Ext syslog parsers built on one template derive level ONLY
+// from a literal `severity=` token — which most of those vendors do not emit.
+// They emit their verdict as risk_score=90, risk_level=HIGH, bot_score=97,
+// statement_risk=High, action=block, response=406, status=FAIL, blocked=true —
+// so a credential-stuffing block, a 90-risk exfiltration and a failed
+// supply-chain verification all landed at "info", below every alerting
+// threshold. One shared fallback reads those verdict tokens when `severity=`
+// is absent; lines that do carry severity= are unchanged.
+function _extRiskLevel(line: string): "warn" | "info" {
+  return /\b(?:risk_score=(?:[7-9]\d|\d{3})|risk_level=(?:HIGH|CRITICAL)|statement_risk=(?:High|Critical)|bot_score=(?:[7-9]\d|\d{3})|action=(?:block|blocked|deny|denied|terminate)|response=(?:403|406)|status=FAIL|alert_name=|blocked=true)\b/i.test(line)
+    ? "warn" : "info";
+}
+
 // Rank of a normalized level (higher = more severe) so a parser can take the
 // WORST of two independent signals (e.g. an explicit severity field AND an
 // action keyword) instead of letting one silently mask the other.
@@ -2846,6 +2859,11 @@ function parseFortinet(line: string): NormalizedLog | null {
 
 function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
+  // McAfee/Trellix DAM lines carry the database verdict (statement_risk=,
+  // sql_verb= on a db_host=) that this ePO-shaped parser cannot read — it
+  // rendered "McAfee event " with an empty message and level info. Defer that
+  // shape to parseMcAfeeDamSyslog.
+  if (/\bstatement_risk=/i.test(line) || (/\bdb_host=/i.test(line) && /\bsql_verb=/i.test(line))) return null;
   // XML format from ePO syslog: <EPOEvent ...> or contains McAfee/Trellix identifiers
   const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|ENS |Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line);
   if (!isMcAfee) return null;
@@ -7608,7 +7626,7 @@ function parseBeyondTrust(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "beyondtrust",
-    level: /fail|error|deny|unauthorized/i.test(action + line) ? "warn" : "info",
+    level: /fail|error|den(?:y|ied)|unauthorized|reject/i.test(action + line) ? "warn" : "info",
     category: "iam",
     message: action ? `${action} user=${kv.user || kv.username || ""} target=${kv.target || kv.asset || ""}` : line.substring(0, 300),
     sourceIp: safeIp(kv.client_ip || kv.ClientIP || extractIPs(line)[0]),
@@ -8641,62 +8659,6 @@ function parseMacosASL(line: string): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// OSSEC / Wazuh alert text dump (the analyst-readable 'alerts.log' format)
-//   '** Alert <epoch>: <opts> - <groups>, <date> <host>-><logfile> '
-//   'Rule: <id> (level <n>) -> <description>'
-//   '[User: <u>] [Src IP: <ip>] ...'
-//   Multi-line alerts come in as a single line over syslog/UDP since the
-//   collector flattens them — our gate fires on the leading '** Alert '.
-// ══════════════════════════════════════════════════════════════════════════════
-function parseOSSECAlert(line: string): NormalizedLog | null {
-  if (_isJsonDoc(line)) return null;
-  // Wazuh archives / syslog-forwarded alert:
-  //   '2026 Jun 30 12:10:22 (endpoint-42) 10.0.9.5->/var/log/auth.log
-  //    Rule: 5710 (level 5) -> 'Attempt to login...' Src IP: 1.2.3.4 User: admin ...'
-  const wz = line.match(/^(\d{4}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\((\S+)\)\s+(\S+?)->(\S+)\s+Rule:\s+(\d+)\s+\(level\s+(\d+)\)\s+->\s+'([^']+)'\s*(.*)/);
-  if (wz) {
-    const [, ts, agent, , location, ruleId, level, desc, rest] = wz;
-    const srcIp = rest.match(/\bSrc IP:\s*([\d.]+|[a-f0-9:]+)/i)?.[1] ?? extractIPs(rest)[0];
-    const user = rest.match(/\bUser:\s*(\S+)/i)?.[1];
-    const sevNum = parseInt(level, 10);
-    const d = new Date(ts);
-    return {
-      timestamp: isNaN(d.getTime()) ? new Date() : d,
-      source: "wazuh",
-      level: sevNum >= 10 ? "error" : sevNum >= 5 ? "warn" : "info",
-      category: /auth|login|user/i.test(desc) ? "authentication" : "ids",
-      message: `[Rule ${ruleId} L${level}] ${desc}`.substring(0, 400),
-      sourceIp: safeIp(srcIp),
-      user: safeUser(user),
-      hostname: agent,
-      application: location,
-      rawLine: line,
-      parserUsed: "ossec-alert",
-    };
-  }
-  if (!/^\*\*\s*Alert\s+\d+(?:\.\d+)?:/i.test(line)) return null;
-  const ts   = line.match(/^\*\*\s*Alert\s+(\d+(?:\.\d+)?):/i)?.[1];
-  const ruleId = line.match(/Rule:\s+(\d+)/)?.[1];
-  const level  = line.match(/\(level\s+(\d+)\)/)?.[1];
-  const desc   = line.match(/->\s*([^[]+)/)?.[1]?.trim();
-  const srcIp  = line.match(/\bSrc IP:\s*([\d.]+|[a-f0-9:]+)/i)?.[1] ?? extractIPs(line)[0];
-  const user   = line.match(/\bUser:\s*(\S+)/i)?.[1];
-  const groupsM = line.match(/Alert\s+\d+(?:\.\d+)?:\s*\S+\s+-\s+([^,]+)/i);
-  const sevNum = level ? parseInt(level, 10) : 0;
-  return {
-    timestamp: ts ? new Date(parseFloat(ts) * 1000) : new Date(),
-    source: "ossec",
-    level: sevNum >= 10 ? "error" : sevNum >= 7 ? "warn" : "info",
-    category: groupsM ? groupsM[1].trim().split(",")[0] : "ids",
-    message: `[Rule ${ruleId ?? "?"} L${level ?? "?"}] ${desc ?? line}`.substring(0, 400),
-    sourceIp: safeIp(srcIp),
-    user: safeUser(user),
-    rawLine: line,
-    parserUsed: "ossec-alert",
-  };
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
 // Traefik text log (zerolog) — '<ts> <LVL> <msg> key=val key=val'
 //   '2026-06-02T22:00:00Z INF Anonymous usage statistics... version=v2.0.0'
 //   The JSON-shaped access log is handled by parseTraefik in the JSON path.
@@ -9329,10 +9291,13 @@ function parseXSOAR(line: string): NormalizedLog | null {
   const playbook = line.match(/playbook[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
   const status = line.match(/status[=:\s]+"?(\S+)"?/i)?.[1];
   const isError = /error|failed|FAILED|exception/i.test(line);
+  // XSOAR incident syslog carries severity=high|critical — it was never read,
+  // so a high-severity incident logged at "info".
+  const xsoarSev = line.match(/severity[=:\s]+"?(\w+)/i)?.[1];
   return {
     timestamp: new Date(),
     source: "xsoar",
-    level: isError ? "error" : "info",
+    level: isError ? "error" : /critical|high/i.test(xsoarSev || "") ? "warn" : "info",
     category: "soar",
     message: `${status || "event"} incident=${incident || ""} playbook=${playbook || ""}: ${line.substring(0, 200)}`,
     rawLine: line,
@@ -10577,61 +10542,6 @@ function parseSpark(line: string): NormalizedLog | null {
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
 
 // ══════════════════════════════════════════════════════════════════════════════
-// Wazuh / OSSEC Agent JSON
-//    { "rule": { "id": "...", "level": N, "description": "..." }, "agent": {}, "data": {} }
-// ══════════════════════════════════════════════════════════════════════════════
-function parseWazuh(obj: any): NormalizedLog | null {
-  if (!obj?.rule?.id || typeof obj.rule.description !== "string") return null;
-  const lvl = typeof obj.rule.level === "number" ? obj.rule.level : 0;
-  // ── Carry the syscheck (FIM) subject into the message ──────────────────────
-  // Wazuh's rule.description for a file-integrity alert is generic — "Integrity
-  // checksum changed." — and says nothing about WHICH file. The path lives in
-  // syscheck.path, which this parser read for `user`/`action` and then dropped.
-  //
-  // The cost was not cosmetic. An analyst saw "[550] Integrity checksum
-  // changed." with no subject, and four shipped detections could not fire at
-  // all, because every one of them keys on the path: "/etc/passwd or
-  // /etc/shadow Modified", "Linux /etc/passwd Modification", "Linux /etc/passwd
-  // or /etc/shadow Modification", and "Path Traversal Attack". So file-integrity
-  // monitoring of the most security-critical files on a Linux host was present
-  // in the rule list and incapable of detecting anything — coverage on paper
-  // only.
-  //
-  // Appended rather than substituted: the "[id] description" prefix is what
-  // existing rules, fixtures and saved searches already match on, so adding to
-  // the tail can only make more rules fire, never fewer.
-  const sc = obj.syscheck;
-  const scPath = typeof sc?.path === "string" ? sc.path : "";
-  let scSuffix = "";
-  if (scPath) {
-    const verb = typeof sc?.event === "string" ? sc.event : "changed";
-    scSuffix = ` file=${scPath} event=${verb}`;
-    const who = sc?.uname_after ?? sc?.uname_before;
-    if (typeof who === "string" && who) scSuffix += ` owner=${who}`;
-    const mode = sc?.perm_after ?? sc?.perm_before;
-    if (typeof mode === "string" && mode) scSuffix += ` perm=${mode}`;
-  }
-  return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
-    source: obj.manager?.name || obj.agent?.name || "wazuh",
-    level: lvl >= 12 ? "error" : lvl >= 7 ? "warn" : "info",
-    category: "edr",
-    message: `[${obj.rule.id}] ${obj.rule.description}${scSuffix}`,
-    // Fall back to the reporting agent's address when the alert data
-    // carries no client srcip of its own.
-    sourceIp: safeIp(obj.data?.srcip || obj.data?.src_ip || obj.agent?.ip),
-    user: safeUser(obj.data?.dstuser || obj.data?.user || obj.syscheck?.uname_after),
-    hostname: obj.agent?.name,
-    // syscheck FIM alerts state the change verb in syscheck.event
-    // (added / modified / deleted).
-    action: obj.data?.action || obj.syscheck?.event,
-    rawLine: JSON.stringify(obj).substring(0, 500),
-    iocs: extractHashIocs(JSON.stringify(obj)),
-    parserUsed: "wazuh",
-  };
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
 // HashiCorp Vault Audit Log
 //    { "time": "...", "type": "request|response", "auth": {}, "request": { "operation": "..." } }
 // ══════════════════════════════════════════════════════════════════════════════
@@ -11366,7 +11276,7 @@ function parseDataDomeSyslogB141(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DataDome",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11387,7 +11297,7 @@ function parseHumanSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HUMAN Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11409,7 +11319,7 @@ function parsePerimeterXSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "PerimeterX",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11431,7 +11341,7 @@ function parseKountSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Kount",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11453,7 +11363,7 @@ function parseRiskifiedSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Riskified",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11477,7 +11387,7 @@ function parseForcepointDlpSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Forcepoint DLP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11498,7 +11408,7 @@ function parseDigitalGuardianSyslogB142(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Digital Guardian",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11520,7 +11430,7 @@ function parseNightfallSyslogB142(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Nightfall",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11542,7 +11452,7 @@ function parseCybehavenSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cyberhaven",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11564,7 +11474,7 @@ function parseBigIdSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BigID",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11587,7 +11497,7 @@ function parseViptelaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cisco Viptela",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11608,7 +11518,7 @@ function parseVeloCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "VMware VeloCloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11629,7 +11539,7 @@ function parsePrismaSdwanSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Palo Alto Prisma SD-WAN",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11650,7 +11560,7 @@ function parseFortisdwanSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fortinet SD-WAN",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11672,7 +11582,7 @@ function parseCatoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cato Networks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11696,7 +11606,7 @@ function parseVenafiSyslogB144(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Venafi",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11718,7 +11628,7 @@ function parseDigiCertSyslogB144(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DigiCert",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11740,7 +11650,7 @@ function parseSectigoSyslogB144(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sectigo",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11761,7 +11671,7 @@ function parseAppViewXSyslogB144(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AppViewX",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11783,7 +11693,7 @@ function parseCertManagerSyslogB144(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "cert-manager",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11806,7 +11716,7 @@ function parseAkamaiSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Akamai",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11828,7 +11738,7 @@ function parseFastlyWafSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fastly WAF",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11850,7 +11760,7 @@ function parseCloudFrontSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS CloudFront",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11871,7 +11781,7 @@ function parseAzureCdnSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure CDN",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11893,7 +11803,7 @@ function parseImpervaCdnSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Imperva CDN",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11916,7 +11826,7 @@ function parseSqreenSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sqreen",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11938,7 +11848,7 @@ function parseContrastSecSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Contrast Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11960,7 +11870,7 @@ function parseDatadogAsmSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Datadog ASM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -11981,7 +11891,7 @@ function parseSignalSciSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Signal Sciences",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12003,7 +11913,7 @@ function parseJscramblerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Jscrambler",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12026,7 +11936,7 @@ function parseMenloSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Menlo Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12047,7 +11957,7 @@ function parseAuthentic8Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Authentic8",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12069,7 +11979,7 @@ function parseGarrisonSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Garrison",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12091,7 +12001,7 @@ function parseEricomSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Ericom Shield",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12113,7 +12023,7 @@ function parseSymantecRbiSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Symantec RBI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12135,7 +12045,7 @@ function parseProtectAiSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Protect AI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12157,7 +12067,7 @@ function parseHiddenLayerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HiddenLayer",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12178,7 +12088,7 @@ function parseRobustIntelSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Robust Intelligence",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12200,7 +12110,7 @@ function parseCalypsoAiSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CalypsoAI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12222,7 +12132,7 @@ function parseModelScanSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ModelScan",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12244,7 +12154,7 @@ function parseSnykIacSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Snyk IaC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12264,7 +12174,7 @@ function parseCheckovSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Checkov",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12284,7 +12194,7 @@ function parseKicsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "KICS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12304,7 +12214,7 @@ function parseTerrascanSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Terrascan",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12324,7 +12234,7 @@ function parseTfsecB166Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "tfsec",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12346,7 +12256,7 @@ function parseTraceeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tracee",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12366,7 +12276,7 @@ function parseTetragonSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tetragon",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12386,7 +12296,7 @@ function parseKubeArmorExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "KubeArmor",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12406,7 +12316,7 @@ function parseSysdigSecureSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sysdig Secure",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12426,7 +12336,7 @@ function parseFalcosidekickSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Falcosidekick",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12448,7 +12358,7 @@ function parseCyberArkPsmSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CyberArk PSM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12468,7 +12378,7 @@ function parseBeyondTrustPsmSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BeyondTrust PSM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12488,7 +12398,7 @@ function parseWallixSessionSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wallix Session Manager",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12508,7 +12418,7 @@ function parseCentrifyB168Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Centrify",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12528,7 +12438,7 @@ function parseSshBastionSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SSH Bastion",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12550,7 +12460,7 @@ function parseCorelight2Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Corelight",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12570,7 +12480,7 @@ function parseExtraHopExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ExtraHop",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12590,7 +12500,7 @@ function parseGigamonSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Gigamon",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12610,7 +12520,7 @@ function parseScrutinizerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Plixer Scrutinizer",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12630,7 +12540,7 @@ function parseNetflowB169Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NetFlow",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12652,7 +12562,7 @@ function parseTinesExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tines",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12672,7 +12582,7 @@ function parseTorqExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Torq",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12692,7 +12602,7 @@ function parseSwimlaneSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Swimlane",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12712,7 +12622,7 @@ function parseShuffleSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Shuffle",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12732,7 +12642,7 @@ function parseD3SecurityB171Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "D3 Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12754,7 +12664,7 @@ function parseSymantecDlpExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Symantec DLP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12774,7 +12684,7 @@ function parseMcAfeeDlpExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "McAfee DLP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12794,7 +12704,7 @@ function parseZscalerDlpSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Zscaler DLP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12814,7 +12724,7 @@ function parseNetskopesDlpSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Netskope DLP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12834,7 +12744,7 @@ function parseBroadcomDlpSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Broadcom DLP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12856,7 +12766,7 @@ function parseRecordedFutureExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Recorded Future",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12876,7 +12786,7 @@ function parseMandiantAdvSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Mandiant Advantage",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12896,7 +12806,7 @@ function parseThreatQExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ThreatQ",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12916,7 +12826,7 @@ function parseAnomaliExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Anomali",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12936,7 +12846,7 @@ function parseCywareB173Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cyware",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12958,7 +12868,7 @@ function parseVerifoneSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Verifone",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12978,7 +12888,7 @@ function parseIngenicoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Ingenico",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -12998,7 +12908,7 @@ function parseNcrSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NCR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13018,7 +12928,7 @@ function parseToastPosSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Toast POS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13038,7 +12948,7 @@ function parseSquareSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Square",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13060,7 +12970,7 @@ function parseVeriatoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Veriato",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13080,7 +12990,7 @@ function parseTeramindSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Teramind",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13100,7 +13010,7 @@ function parseAwarenessTechSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AwarenessTechnologies",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13120,7 +13030,7 @@ function parseObserveItSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ObserveIT",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13140,7 +13050,7 @@ function parseDtexSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DtexSystems",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13162,7 +13072,7 @@ function parseCiscoIseExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CiscoISE",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13182,7 +13092,7 @@ function parseArubaClearPassExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ArubaClearPass",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13202,7 +13112,7 @@ function parseForescoutExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Forescout",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13222,7 +13132,7 @@ function parseBradfordNacSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BradfordNetworks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13242,7 +13152,7 @@ function parsePulsePolicySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "PulsePolicySecure",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13264,7 +13174,7 @@ function parseTaniumExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tanium",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13284,7 +13194,7 @@ function parseCarbonBlackExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CarbonBlack",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13304,7 +13214,7 @@ function parseCybereasonExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cybereason",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13324,7 +13234,7 @@ function parseReaQtaExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ReaQta",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13351,7 +13261,7 @@ function parseMorphisecExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Morphisec",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13377,7 +13287,7 @@ function parseTerraformCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "TerraformCloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13397,7 +13307,7 @@ function parsePulumiSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Pulumi",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13417,7 +13327,7 @@ function parseAwsCdkSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWSCDK",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13437,7 +13347,7 @@ function parseCrossplaneB189Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Crossplane",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13457,7 +13367,7 @@ function parseAnsibleTowerExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AnsibleTower",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13479,7 +13389,7 @@ function parseCyborgSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CyborgSecurity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13499,7 +13409,7 @@ function parseEclecticIqSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "EclecticIQ",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13519,7 +13429,7 @@ function parseRfHuntSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RecordedFutureHunt",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13539,7 +13449,7 @@ function parseTqHuntSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ThreatQuotientHunt",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13559,7 +13469,7 @@ function parseMitreNavSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MITRENavigator",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13581,7 +13491,7 @@ function parseBitSightSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BitSight",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13601,7 +13511,7 @@ function parseSecurityScorecardB192Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SecurityScorecard",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13621,7 +13531,7 @@ function parseRiskReconB192Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RiskRecon",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13641,7 +13551,7 @@ function parsePanoraysSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Panorays",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13661,7 +13571,7 @@ function parseUpGuardSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "UpGuard",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13683,7 +13593,7 @@ function parseProofpointTapExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ProofpointTAP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13703,7 +13613,7 @@ function parseMimecastExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Mimecast",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13723,7 +13633,7 @@ function parseBarracudaEmailExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BarracudaEmail",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13743,7 +13653,7 @@ function parseCiscoEmailExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CiscoEmail",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13763,7 +13673,7 @@ function parseAgariExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Agari",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13785,7 +13695,7 @@ function parseKubeBenchSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "KubeBench",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13805,7 +13715,7 @@ function parseKubeHunterB194Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "KubeHunter",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13825,7 +13735,7 @@ function parsePolarisSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Polaris",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13845,7 +13755,7 @@ function parseOpaGatekeeperSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OPAGatekeeper",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13865,7 +13775,7 @@ function parseKyvernoB194Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Kyverno",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13887,7 +13797,7 @@ function parseSysdigB196Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SysdigExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13907,7 +13817,7 @@ function parseLaceworkB196Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "LaceworkExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13927,7 +13837,7 @@ function parsePrismaComputeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "PrismaCloudCompute",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13947,7 +13857,7 @@ function parseAquaWaveB196Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AquaWaveExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13967,7 +13877,7 @@ function parseOrcaB196Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OrcaExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -13989,7 +13899,7 @@ function parseVeeamExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "VeeamExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14009,7 +13919,7 @@ function parseCohesityExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CohesityExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14029,7 +13939,7 @@ function parseRubrikExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RubrikExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14049,7 +13959,7 @@ function parseDruvaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Druva",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14069,7 +13979,7 @@ function parseAcronisB197Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Acronis",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14091,7 +14001,7 @@ function parseInfobloxExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "InfobloxExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14111,7 +14021,7 @@ function parseBlueCatSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BlueCat",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14131,7 +14041,7 @@ function parseMenAndMiceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MenAndMice",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14151,7 +14061,7 @@ function parseEfficientIpSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "EfficientIP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14171,7 +14081,7 @@ function parseUmbrellaExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CiscoUmbrellaExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14193,7 +14103,7 @@ function parseVulnersSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Vulners",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14213,7 +14123,7 @@ function parseVulnDbSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "VulnDB",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14233,7 +14143,7 @@ function parseNvdFeedSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NVDFeed",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14253,7 +14163,7 @@ function parseEpssSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "EPSS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14273,7 +14183,7 @@ function parseAttackerKbSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AttackerKB",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14295,7 +14205,7 @@ function parseAwsSecLakeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWSSecurityLake",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14315,7 +14225,7 @@ function parseAzureSentinelExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AzureSentinelExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14335,7 +14245,7 @@ function parseGcpChronicleSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCPChronicle",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14355,7 +14265,7 @@ function parseGoogleSecOpsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GoogleSecOps",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14375,7 +14285,7 @@ function parseElasticSecExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ElasticSecurityExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14397,7 +14307,7 @@ function parseMinervaLabsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MinervaLabs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14417,7 +14327,7 @@ function parseDeepInstinctExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DeepInstinct",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14437,7 +14347,7 @@ function parseMalwarebytesExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Malwarebytes",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14457,7 +14367,7 @@ function parseBitdefenderExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Bitdefender",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14477,7 +14387,7 @@ function parseGridinSoftSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GridinSoft",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14499,7 +14409,7 @@ function parseOneTrustExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OneTrust",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14519,7 +14429,7 @@ function parseTrustArcSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "TrustArc",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14539,7 +14449,7 @@ function parsePrivitarSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Privitar",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14559,7 +14469,7 @@ function parseBigIdExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BigID",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14579,7 +14489,7 @@ function parseSecuritiAiSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SecuritiAi",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14601,7 +14511,7 @@ function parseLenelSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Lenel",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14621,7 +14531,7 @@ function parseSoftwareHouseSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Software House",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14641,7 +14551,7 @@ function parseGenetecSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Genetec",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14661,7 +14571,7 @@ function parseMilestoneXprotectSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Milestone XProtect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14681,7 +14591,7 @@ function parseBoschVideoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Bosch Video",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14703,7 +14613,7 @@ function parseNetAppOntapExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NetApp ONTAP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14723,7 +14633,7 @@ function parsePureStorageSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Pure Storage",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14743,7 +14653,7 @@ function parseDellPowerStoreSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Dell PowerStore",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14763,7 +14673,7 @@ function parseHpeNimbleSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HPE Nimble",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14783,7 +14693,7 @@ function parseIbmSpectrumSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM Spectrum",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14805,7 +14715,7 @@ function parseCitrixAdcSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Citrix ADC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14825,7 +14735,7 @@ function parseF5BigIpExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "F5 BIG-IP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14848,7 +14758,7 @@ function parseRadwareSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Radware",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14868,7 +14778,7 @@ function parseA10NetworksSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "A10 Networks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14888,7 +14798,7 @@ function parseAviNetworksSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Avi Networks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14910,7 +14820,7 @@ function parseZosSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM z/OS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14930,7 +14840,7 @@ function parseRacfExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM RACF",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14950,7 +14860,7 @@ function parseCaAcf2Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CA ACF2",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14970,7 +14880,7 @@ function parseTopSecretSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CA Top Secret",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -14990,7 +14900,7 @@ function parseZSecureSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Broadcom zSecure",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15012,7 +14922,7 @@ function parseImpervaDamSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Imperva DAM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15032,7 +14942,7 @@ function parseGuardiumExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM Guardium",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15044,6 +14954,10 @@ function parseGuardiumExtSyslog(line: string): NormalizedLog | null {
 function parseOracleAuditVaultSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!(/oracle/i.test(line) && /audit-vault|avdf|database|policy/i.test(line))) return null;
+  // "db_type=ORACLE" on a McAfee/Trellix or Imperva DAM line names the
+  // MONITORED database, not the log's vendor — this gate claimed those lines
+  // on the word "oracle" alone. A competing DAM vendor's marker wins.
+  if (/mcafee|trellix|guardium|imperva/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
@@ -15052,7 +14966,7 @@ function parseOracleAuditVaultSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Oracle Audit Vault",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15072,7 +14986,7 @@ function parseMcAfeeDamB181Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "McAfee DAM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15092,7 +15006,7 @@ function parseTrustwaveDbSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Trustwave DbProtect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15114,7 +15028,7 @@ function parseEricssonOssSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Ericsson OSS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15134,7 +15048,7 @@ function parseNokiaNetActSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Nokia NetAct",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15154,7 +15068,7 @@ function parseHuaweiU2000Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Huawei U2000",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15174,7 +15088,7 @@ function parseCiscoIosXrSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cisco IOS XR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15194,7 +15108,7 @@ function parseJunosExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Juniper JunOS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15216,7 +15130,7 @@ function parseGameShieldSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Akamai Game Shield",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15236,7 +15150,7 @@ function parseGameLiftSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS GameLift",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15256,7 +15170,7 @@ function parseCfGamingSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cloudflare Gaming",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15276,7 +15190,7 @@ function parseVanguardSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Riot Games Vanguard",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15296,7 +15210,7 @@ function parseSteamGuardSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Steam Guard",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15318,7 +15232,7 @@ function parseJohnsonCtrlSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Johnson Controls",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15338,7 +15252,7 @@ function parseSiemensDesigoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Siemens Desigo",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15358,7 +15272,7 @@ function parseHoneywellBmsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Honeywell BMS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15378,7 +15292,7 @@ function parseSchneiderBmsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Schneider BMS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15398,7 +15312,7 @@ function parseDeltaControlsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Delta Controls",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15420,7 +15334,7 @@ function parseArgusCyberSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Argus Cyber",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15440,7 +15354,7 @@ function parseGuardKnoxSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GuardKnox",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15460,7 +15374,7 @@ function parseUpstreamSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Upstream",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15480,7 +15394,7 @@ function parseC2ASecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "C2A Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15500,7 +15414,7 @@ function parseAutocryptSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AUTOCRYPT",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15522,7 +15436,7 @@ function parseGeGridSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GE Grid Solutions",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15542,7 +15456,7 @@ function parseSiemensEnergySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Siemens Energy",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15562,7 +15476,7 @@ function parseSchneiderElecSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Schneider Electric",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15582,7 +15496,7 @@ function parseAbbSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ABB",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15602,7 +15516,7 @@ function parseHoneywellEnergySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Honeywell Forge Energy",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15624,7 +15538,7 @@ function parseRelativitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Relativity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15644,7 +15558,7 @@ function parseNuixSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Nuix",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15664,7 +15578,7 @@ function parseExterroSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Exterro",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15684,7 +15598,7 @@ function parseZlTechSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ZL Technologies",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15704,7 +15618,7 @@ function parseVeritasEdiscSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Veritas eDiscovery",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15726,7 +15640,7 @@ function parseIridiumSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Iridium",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15746,7 +15660,7 @@ function parseInmarsatSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Inmarsat",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15766,7 +15680,7 @@ function parseStarlinkSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Starlink",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15786,7 +15700,7 @@ function parseAwsIotSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS IoT Core",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15806,7 +15720,7 @@ function parseAzureIotSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure IoT Hub",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15828,7 +15742,7 @@ function parseIbmQuantumSafeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM Quantum-Safe",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15850,7 +15764,7 @@ function parseThalesPqcSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Thales PQC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15872,7 +15786,7 @@ function parseEntrustPqcSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Entrust PQC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15893,7 +15807,7 @@ function parsePaloPqcSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Palo Alto PQC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15915,7 +15829,7 @@ function parseKmsPqcSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS KMS PQC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15939,7 +15853,7 @@ function parseLambdaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS Lambda",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15960,7 +15874,7 @@ function parseAzureFuncSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Functions",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -15981,7 +15895,7 @@ function parseGcpFuncSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP Cloud Functions",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16002,7 +15916,7 @@ function parseCfWorkersSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cloudflare Workers",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16023,7 +15937,7 @@ function parseFastlyComputeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fastly Compute",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16047,7 +15961,7 @@ function parseIstioSyslogB159(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Istio",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16068,7 +15982,7 @@ function parseEnvoySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Envoy",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16089,7 +16003,7 @@ function parseLinkerdSyslogB159(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Linkerd",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16110,7 +16024,7 @@ function parseConsulConnectSyslogB159(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Consul Connect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16131,7 +16045,7 @@ function parseAppMeshSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS App Mesh",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16155,7 +16069,7 @@ function parseKafkaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Apache Kafka",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16176,7 +16090,7 @@ function parseRabbitMqSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RabbitMQ",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16197,7 +16111,7 @@ function parseActiveMqSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ActiveMQ",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16218,7 +16132,7 @@ function parseNatsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NATS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16239,7 +16153,7 @@ function parsePulsarSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Apache Pulsar",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16263,7 +16177,7 @@ function parseGithubAdvSecSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GitHub Advanced Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16284,7 +16198,7 @@ function parseGitlabSastSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GitLab SAST",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16305,7 +16219,7 @@ function parseBitbucketSyslogB157(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Bitbucket",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16326,7 +16240,7 @@ function parseAzureDevOpsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure DevOps",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16347,7 +16261,7 @@ function parseGerritSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Gerrit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16371,7 +16285,7 @@ function parseSlsaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SLSA",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16392,7 +16306,7 @@ function parseSigstoreSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sigstore",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16412,7 +16326,7 @@ function parseInTotoSyslogB156(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "in-toto",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16433,7 +16347,7 @@ function parseFossaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "FOSSA",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16453,7 +16367,7 @@ function parseDepTrackSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Dependency-Track",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16477,7 +16391,7 @@ function parseKnowBe4SyslogB155(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "KnowBe4",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16498,7 +16412,7 @@ function parseProofpointSaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Proofpoint Security Awareness",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16519,7 +16433,7 @@ function parseCofenseB155Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cofense",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16539,7 +16453,7 @@ function parseInfosecIqSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Infosec IQ",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16560,7 +16474,7 @@ function parseMimecastAwareSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Mimecast Awareness",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16584,7 +16498,7 @@ function parseSnowflakeExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Snowflake",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16605,7 +16519,7 @@ function parseDatabricksExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Databricks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16626,7 +16540,7 @@ function parseBigQueryExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BigQuery",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16647,7 +16561,7 @@ function parseRedshiftExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Redshift",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16668,7 +16582,7 @@ function parsePalantirSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Palantir",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16692,7 +16606,7 @@ function parseDatadogApmSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Datadog APM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16713,7 +16627,7 @@ function parseNewRelicExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "New Relic",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16734,7 +16648,7 @@ function parseDynatraceExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Dynatrace",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16755,7 +16669,7 @@ function parseAppDynamicsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AppDynamics",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16776,7 +16690,7 @@ function parseElasticApmSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Elastic APM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16800,7 +16714,7 @@ function parseWizExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wiz",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16821,7 +16735,7 @@ function parseOrcaExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Orca Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16842,7 +16756,7 @@ function parseLaceworkExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Lacework",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16863,7 +16777,7 @@ function parsePrismaExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Prisma Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16884,7 +16798,7 @@ function parseAquaWaveSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Aqua Wave",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16908,7 +16822,7 @@ function parseOsiSoftPiSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OSIsoft PI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16928,7 +16842,7 @@ function parseGeProficySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GE Proficy",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16949,7 +16863,7 @@ function parseHoneywellExperionSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Honeywell Experion",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16970,7 +16884,7 @@ function parseEmersonDeltaVSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Emerson DeltaV",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -16991,7 +16905,7 @@ function parseYokogawaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Yokogawa Centum",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17015,7 +16929,7 @@ function parseEpicEhrSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Epic EHR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17037,7 +16951,7 @@ function parseCernerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cerner",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17059,7 +16973,7 @@ function parseMeditechSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Meditech",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17081,7 +16995,7 @@ function parseImprivataSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Imprivata",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17103,7 +17017,7 @@ function parseNuanceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Nuance",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17127,7 +17041,7 @@ function parseActimizeSyslogB149(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Actimize",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17148,7 +17062,7 @@ function parseNiceActimizeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NICE Actimize",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17170,7 +17084,7 @@ function parseBottomlineSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Bottomline",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17192,7 +17106,7 @@ function parseFeaturespaceSyslogB149(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Featurespace",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17214,7 +17128,7 @@ function parseBioCatchSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BioCatch",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17237,7 +17151,7 @@ function parseBeyondCorpSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BeyondCorp",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17259,7 +17173,7 @@ function parseCfAccessSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cloudflare Access",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17281,7 +17195,7 @@ function parseZscalerZpaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Zscaler ZPA",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17303,7 +17217,7 @@ function parseNetskopeB148Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Netskope ZTNA",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17325,7 +17239,7 @@ function parseIllumioSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Illumio",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17349,7 +17263,7 @@ function parseLogstashSyslogB147(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Logstash",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17371,7 +17285,7 @@ function parseFluentdSyslogB147(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fluentd",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17393,7 +17307,7 @@ function parseVectorSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Vector",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17415,7 +17329,7 @@ function parseCriblSyslogB147(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cribl Stream",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17437,7 +17351,7 @@ function parseGraylogExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Graylog",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17461,7 +17375,7 @@ function parseFalcoExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Falco",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17483,7 +17397,7 @@ function parseSysdigB146Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sysdig",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17505,7 +17419,7 @@ function parseAquaSecuritySyslogB146(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Aqua Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17527,7 +17441,7 @@ function parseAnchoreSyslogB146(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Anchore",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17549,7 +17463,7 @@ function parseSnykContainerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Snyk Container",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17573,7 +17487,7 @@ function parseCiscoWlcExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cisco WLC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17594,7 +17508,7 @@ function parseArubaClpSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Aruba ClearPass",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17616,7 +17530,7 @@ function parseRuckusExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Ruckus",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17638,7 +17552,7 @@ function parseJuniperMistExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Juniper Mist",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17659,7 +17573,7 @@ function parseFortiApSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fortinet FortiAP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17682,7 +17596,7 @@ function parseSaltSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Salt Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17704,7 +17618,7 @@ function parseNonameSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Noname Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17726,7 +17640,7 @@ function parseTraceableSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Traceable AI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17748,7 +17662,7 @@ function parseApigeeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Apigee",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17769,7 +17683,7 @@ function parseCequenceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cequence Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17793,7 +17707,7 @@ function parseVeeamSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Veeam",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17814,7 +17728,7 @@ function parseCohesitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cohesity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17836,7 +17750,7 @@ function parseRubrikSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Rubrik",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17858,7 +17772,7 @@ function parseCommvaultExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Commvault",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17879,7 +17793,7 @@ function parseZertoB139Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Zerto",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17903,7 +17817,7 @@ function parseCheckmarxSastSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Checkmarx SAST",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17924,7 +17838,7 @@ function parseVeracodeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Veracode",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17946,7 +17860,7 @@ function parseSemgrepB138Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Semgrep",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17967,7 +17881,7 @@ function parseGitGuardianSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GitGuardian",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -17989,7 +17903,7 @@ function parseSnykSastSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Snyk SAST",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -18012,7 +17926,7 @@ function parseAttivoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Attivo Networks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -18033,7 +17947,7 @@ function parseTrapXSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "TrapX Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -18054,7 +17968,7 @@ function parseIllusiveSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Illusive Networks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -18075,7 +17989,7 @@ function parseCymmetriaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cymmetria",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -18096,7 +18010,7 @@ function parseCounterCraftSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CounterCraft",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -18120,7 +18034,7 @@ function parseVaultExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HashiCorp Vault",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -18141,7 +18055,7 @@ function parseSenhaseguraB136Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Senhasegura",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -18162,7 +18076,7 @@ function parseWallixSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wallix Bastion",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -18184,7 +18098,7 @@ function parseArconSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Arcon PAM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -18206,7 +18120,7 @@ function parseCyberarkPtaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CyberArk PTA",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -60521,9 +60435,6 @@ function parseJSON(line: string): NormalizedLog | null {
     const container = parseContainerLog(obj);
     if (container) return container;
 
-    const wazuh = parseWazuh(obj);
-    if (wazuh) return wazuh;
-
     const vault = parseVaultAudit(obj);
     if (vault) return vault;
 
@@ -63888,7 +63799,7 @@ function parseOktaB201Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Okta",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -63930,7 +63841,7 @@ function parseAzureADB201Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure AD",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -63972,7 +63883,7 @@ function parsePingIdentityB201Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Ping Identity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64020,7 +63931,7 @@ function parseForgeRockB201Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ForgeRock",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64062,7 +63973,7 @@ function parseOneLoginB201Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OneLogin",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64109,7 +64020,7 @@ function parseIBMQRadarB202Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM QRadar",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64152,7 +64063,7 @@ function parseSplunkB202Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Splunk Enterprise",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64195,7 +64106,7 @@ function parseArcSightB202Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ArcSight",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64238,7 +64149,7 @@ function parseLogRhythmB202Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "LogRhythm",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64281,7 +64192,7 @@ function parseSecuronixB202Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Securonix",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64329,7 +64240,7 @@ function parseZimperiumB203Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Zimperium zIPS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64371,7 +64282,7 @@ function parseLookoutMobileSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Lookout Mobile Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64413,7 +64324,7 @@ function parseMobileIronB203Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MobileIron (Ivanti)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64455,7 +64366,7 @@ function parseWanderaJamfSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wandera (Jamf)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64498,7 +64409,7 @@ function parseIvantiNeuronsMDMSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Ivanti Neurons MDM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64545,7 +64456,7 @@ function parseServiceNowGRCB204Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ServiceNow GRC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64587,7 +64498,7 @@ function parseMetricStreamB204Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MetricStream",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64629,7 +64540,7 @@ function parseRSAArcherB204Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RSA Archer",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64671,7 +64582,7 @@ function parseLogicGateB204Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "LogicGate",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64713,7 +64624,7 @@ function parseRiskonnectSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Riskonnect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64760,7 +64671,7 @@ function parseArborDDoSB205Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Arbor/NETSCOUT DDoS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64808,7 +64719,7 @@ function parseRadwareDefenseProB205Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Radware DefensePro",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64851,7 +64762,7 @@ function parseA10NetworksB205Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "A10 Networks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64894,7 +64805,7 @@ function parseF5AFMB205Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "F5 AFM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64943,7 +64854,7 @@ function parseImpervaWAFB205Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Imperva WAF",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -64988,7 +64899,7 @@ function parseNetskopeB206Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Netskope",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65030,7 +64941,7 @@ function parseSkyhighSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Skyhigh Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65072,7 +64983,7 @@ function parseMcAfeeMvisionCasbSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "McAfee MVISION CASB",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65134,7 +65045,7 @@ function parseSymantecCloudSOCB206Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Symantec CloudSOC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65176,7 +65087,7 @@ function parseMicrosoftDefenderCloudAppsSyslog(line: string): NormalizedLog | nu
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Defender for Cloud Apps",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65227,7 +65138,7 @@ function parseGurucuB207Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Gurucul",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65270,7 +65181,7 @@ function parseSecuronixUbaB207Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Securonix UBA",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65312,7 +65223,7 @@ function parseExabeamB207Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Exabeam",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65360,7 +65271,7 @@ function parseSplunkUbaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Splunk UBA",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65403,7 +65314,7 @@ function parseMicrosoftEntraIdGovSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Entra ID Governance",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65446,7 +65357,7 @@ function parseTransUnionTruValidateSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "TransUnion TruValidate",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65489,7 +65400,7 @@ function parseNiceActimizeB208Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NICE Actimize",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65530,7 +65441,7 @@ function parseSasFraudMgmtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SAS Fraud Management",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65572,7 +65483,7 @@ function parseFeaturespaceAricSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Featurespace ARIC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65614,7 +65525,7 @@ function parseBioCatchB208Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BioCatch",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65658,7 +65569,7 @@ function parseHoneywellForgeB209Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Honeywell Forge",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65700,7 +65611,7 @@ function parseYokogawaOpreXSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Yokogawa OpreX",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65741,7 +65652,7 @@ function parseAbbAbilitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ABB Ability",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65784,7 +65695,7 @@ function parseEmersonDeltaVB209Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Emerson DeltaV",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65828,7 +65739,7 @@ function parseSchneiderEcoStruxureB209Syslog(line: string): NormalizedLog | null
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Schneider EcoStruxure",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65873,7 +65784,7 @@ function parseFalcoB210Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Falco",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65920,7 +65831,7 @@ function parseAquaRuntimeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Aqua Runtime",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -65963,7 +65874,7 @@ function parseSysdigFalcoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sysdig Falco",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66006,7 +65917,7 @@ function parseNeuVectorB210Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NeuVector",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66048,7 +65959,7 @@ function parseStackRoxB210Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "StackRox",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66099,7 +66010,7 @@ function parseBeyondTrustEPMB211Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BeyondTrust EPM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66146,7 +66057,7 @@ function parseCyberArkEPMB211Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CyberArk EPM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66193,7 +66104,7 @@ function parseIvantiAppControlSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Ivanti Application Control",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66234,7 +66145,7 @@ function parseThycoticSecretServerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Thycotic Secret Server",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66275,7 +66186,7 @@ function parseCentrifyPrivilegeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Centrify Privilege Service",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66324,7 +66235,7 @@ function parseDigitalShadowsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Digital Shadows SearchLight",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66371,7 +66282,7 @@ function parseRecordedFutureDigitalSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Recorded Future Digital Risk",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "threat-intel",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66417,7 +66328,7 @@ function parseZeroFoxB212Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ZeroFox",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66458,7 +66369,7 @@ function parseIntSightsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IntSights (Rapid7)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "threat-intel",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66499,7 +66410,7 @@ function parseTerbiumLabsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Terbium Labs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "threat-intel",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66542,7 +66453,7 @@ function parseServiceNowCMDBSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ServiceNow CMDB",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "asset-management",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66583,7 +66494,7 @@ function parseAxoniusB213Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Axonius",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "asset-management",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66624,7 +66535,7 @@ function parseArmisB213Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Armis",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "asset-management",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66665,7 +66576,7 @@ function parseClarotyB213Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Claroty",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "asset-management",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66706,7 +66617,7 @@ function parseForescoutEyeControlB213Syslog(line: string): NormalizedLog | null 
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Forescout eyeControl",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "asset-management",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66749,7 +66660,7 @@ function parseGremlinSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Gremlin",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "chaos-engineering",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66799,7 +66710,7 @@ function parseChaosMonkeySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Chaos Monkey",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "chaos-engineering",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66840,7 +66751,7 @@ function parseNetflixChaosSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Netflix Chaos Engineering",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "chaos-engineering",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66881,7 +66792,7 @@ function parseLitmusChaosSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "LitmusChaos",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "chaos-engineering",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66928,7 +66839,7 @@ function parseSteadybitSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Steadybit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "chaos-engineering",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -66971,7 +66882,7 @@ function parseTaniumB215Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tanium",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "endpoint",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67012,7 +66923,7 @@ function parseBigFixB215Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BigFix (HCL)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "endpoint",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67053,7 +66964,7 @@ function parseWorkspaceONEB215Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Workspace ONE (VMware)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "endpoint",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67094,7 +67005,7 @@ function parseMicrosoftIntuneB215Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Intune",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "endpoint",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67135,7 +67046,7 @@ function parseJamfProB215Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Jamf Pro",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "endpoint",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67183,7 +67094,7 @@ function parseWizB216Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wiz",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67224,7 +67135,7 @@ function parseOrcaB216Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Orca Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67265,7 +67176,7 @@ function parseLaceworkB216Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Lacework",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67306,7 +67217,7 @@ function parsePrismaCloudB216Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Prisma Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67347,7 +67258,7 @@ function parseSysdigB216Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sysdig Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67390,7 +67301,7 @@ function parseVirusTotalEnterpriseSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "VirusTotal Enterprise",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67431,7 +67342,7 @@ function parseShodanMonitorSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Shodan Monitor",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67480,7 +67391,7 @@ function parseCensysSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Censys",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67526,7 +67437,7 @@ function parseBinaryEdgeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BinaryEdge",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67567,7 +67478,7 @@ function parseGreyNoiseIntelligenceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GreyNoise Intelligence",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67620,7 +67531,7 @@ function parseCloudflareWafB218Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cloudflare WAF",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67661,7 +67572,7 @@ function parseAwsWafB218Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS WAF",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67702,7 +67613,7 @@ function parseAkamaiKonaB218Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Akamai Kona",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67743,7 +67654,7 @@ function parseFastlyWafB218Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fastly WAF",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67790,7 +67701,7 @@ function parseSignalSciencesB218Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Signal Sciences",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67841,7 +67752,7 @@ function parseSplunkItsiSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Splunk ITSI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67882,7 +67793,7 @@ function parseServiceNowSecOpsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ServiceNow SecOps",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67923,7 +67834,7 @@ function parseDevoB219Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Devo",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -67964,7 +67875,7 @@ function parseSwimlaneB219Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Swimlane",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68005,7 +67916,7 @@ function parseRapid7InsightOpsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Rapid7 InsightOps",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68048,7 +67959,7 @@ function parseDuoSecurityB220Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Duo Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "authentication",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68089,7 +68000,7 @@ function parseRsaSecurIdSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RSA SecurID",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "authentication",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68130,7 +68041,7 @@ function parseHyprSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HYPR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "authentication",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68171,7 +68082,7 @@ function parseSecretDoubleOctopusSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Secret Double Octopus",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "authentication",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68212,7 +68123,7 @@ function parseBeyondIdentitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Beyond Identity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "authentication",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68255,7 +68166,7 @@ function parseKongB221Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Kong Gateway",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68296,7 +68207,7 @@ function parseApigeeB221Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Apigee",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68337,7 +68248,7 @@ function parseAwsApiGatewayExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS API Gateway",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68384,7 +68295,7 @@ function parseAzureApimSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure API Management",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68425,7 +68336,7 @@ function parseMuleSoftB221Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MuleSoft Anypoint",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68468,7 +68379,7 @@ function parseIbmGuardiumExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM Guardium",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68515,7 +68426,7 @@ function parseMcAfeeDatabaseSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "McAfee Database Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68556,7 +68467,7 @@ function parseImpervaSonarSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Imperva Sonar",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68597,7 +68508,7 @@ function parseTrustwaveDbProtectSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Trustwave DbProtect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68638,7 +68549,7 @@ function parseDataSunriseB222Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DataSunrise",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68681,7 +68592,7 @@ function parsePaloAltoAnalyticsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Palo Alto Networks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68722,7 +68633,7 @@ function parseFortiGateExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fortinet FortiGate",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68763,7 +68674,7 @@ function parseCheckPointExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Check Point",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68814,7 +68725,7 @@ function parseCiscoFirepowerExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cisco Firepower",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68855,7 +68766,7 @@ function parseJuniperSrxExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Juniper SRX",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68898,7 +68809,7 @@ function parseCortexXsoarExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cortex XSOAR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68939,7 +68850,7 @@ function parseSplunkSoarExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Splunk SOAR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -68980,7 +68891,7 @@ function parseMicrosoftSentinelSoarSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Sentinel SOAR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69021,7 +68932,7 @@ function parseIbmSoarExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM SOAR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69062,7 +68973,7 @@ function parseServiceNowItsmSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ServiceNow ITSM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69105,7 +69016,7 @@ function parseElasticBeatsExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Elastic Beats",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69146,7 +69057,7 @@ function parseFluentdExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fluentd",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69187,7 +69098,7 @@ function parseLogstashExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Logstash",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69228,7 +69139,7 @@ function parseVectorDatadogSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Vector",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69269,7 +69180,7 @@ function parseOpenTelemetryCollectorSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OpenTelemetry Collector",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69312,7 +69223,7 @@ function parseCorelightB226Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Corelight",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69353,7 +69264,7 @@ function parseExtraHopB226Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ExtraHop Reveal(x)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69394,7 +69305,7 @@ function parseDarktraceB226Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Darktrace",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69435,7 +69346,7 @@ function parseVectraB226Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Vectra AI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69483,7 +69394,7 @@ function parseIronNetB226Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IronNet CyberDefense",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69526,7 +69437,7 @@ function parseVaronisB227Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Varonis",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69574,7 +69485,7 @@ function parseDigitalGuardianB227Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Digital Guardian",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69615,7 +69526,7 @@ function parseNightfallB227Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Nightfall AI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69656,7 +69567,7 @@ function parsePolymerDlpSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Polymer DLP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69697,7 +69608,7 @@ function parseElasticaBroadcomSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Elastica (Broadcom CASB)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69740,7 +69651,7 @@ function parseCiscoAnyConnectB228Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cisco AnyConnect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69781,7 +69692,7 @@ function parseGlobalProtectB228Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Palo Alto GlobalProtect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69822,7 +69733,7 @@ function parsePulseSecureB228Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Pulse Secure VPN",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69864,7 +69775,7 @@ function parseFortinetSslVpnSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fortinet SSL-VPN",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69907,7 +69818,7 @@ function parseCitrixGatewayB228Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Citrix Gateway",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69950,7 +69861,7 @@ function parseWorkdaySecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Workday Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -69991,7 +69902,7 @@ function parseSapSuccessFactorsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SAP SuccessFactors",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70032,7 +69943,7 @@ function parseOracleHcmSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Oracle HCM Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70073,7 +69984,7 @@ function parseAdpWorkforceNowSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ADP Workforce Now",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70114,7 +70025,7 @@ function parseUkgProSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "UKG Pro",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70158,7 +70069,7 @@ function parseQualysPolicyComplianceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Qualys Policy Compliance",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70200,7 +70111,7 @@ function parseTenableSCB230Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tenable SC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70243,7 +70154,7 @@ function parseRapid7NexposeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Rapid7 Nexpose",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70290,7 +70201,7 @@ function parseTripwireIp360Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tripwire IP360",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70332,7 +70243,7 @@ function parseNessusNetworkMonitorSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Nessus Network Monitor",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70377,7 +70288,7 @@ function parseWizB231Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wiz CSPM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70418,7 +70329,7 @@ function parseOrcaB231Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Orca CSPM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70459,7 +70370,7 @@ function parseTenableCloudSecSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tenable Cloud Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70500,7 +70411,7 @@ function parseLaceworkB231Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Lacework CSPM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70541,7 +70452,7 @@ function parsePrismaCloudB231Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Palo Alto Prisma Cloud CSPM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70584,7 +70495,7 @@ function parseIllumioB232Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Illumio ASP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70625,7 +70536,7 @@ function parseGuardicoreSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Guardicore (Akamai)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70666,7 +70577,7 @@ function parseCiscoTetrationSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cisco TetrationAnalytics",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70707,7 +70618,7 @@ function parseColorTokensSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ColorTokens Xshield",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70748,7 +70659,7 @@ function parseEdgewiseSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Edgewise Networks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70791,7 +70702,7 @@ function parseMimecastB233Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Mimecast",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70832,7 +70743,7 @@ function parseProofpointB233Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Proofpoint",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70873,7 +70784,7 @@ function parseAbnormalB233Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Abnormal Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70914,7 +70825,7 @@ function parseBarracudaB233Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Barracuda Email Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70955,7 +70866,7 @@ function parseIronscalesB233Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Ironscales",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -70998,7 +70909,7 @@ function parseGoogleCloudIdentitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Google Cloud Identity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71039,7 +70950,7 @@ function parseAwsIamB234Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS IAM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71080,7 +70991,7 @@ function parseAzureEntraB234Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Entra ID",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71121,7 +71032,7 @@ function parseOktaWorkflowsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Okta Workflows",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71162,7 +71073,7 @@ function parseJumpCloudB234Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "JumpCloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71205,7 +71116,7 @@ function parseSiemensSinecSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Siemens SINEC NMS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71246,7 +71157,7 @@ function parseGeDigitalApmSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GE Digital APM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71287,7 +71198,7 @@ function parseHoneywellOneWirelessSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Honeywell OneWireless",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71328,7 +71239,7 @@ function parseEmersonPlantwebSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Emerson Plantweb",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71369,7 +71280,7 @@ function parseYokogawaCentumSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Yokogawa CENTUM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71412,7 +71323,7 @@ function parseCyborgSecurityB236Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cyborg Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71453,7 +71364,7 @@ function parseEclecticIqB236Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "EclecticIQ",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71494,7 +71405,7 @@ function parseThreatConnectB236Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ThreatConnect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71535,7 +71446,7 @@ function parseMispB236Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MISP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71576,7 +71487,7 @@ function parseOpenCtiB236Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OpenCTI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71619,7 +71530,7 @@ function parseZscalerB237Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Zscaler",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71660,7 +71571,7 @@ function parseNetskopeB237Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Netskope SSE",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71701,7 +71612,7 @@ function parsePrismaSaseB237Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Palo Alto Prisma SASE",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71742,7 +71653,7 @@ function parseCatoNetworksB237Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cato Networks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71783,7 +71694,7 @@ function parseVersaNetworksB237Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Versa Networks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71826,7 +71737,7 @@ function parseVulcanCyberB238Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Vulcan Cyber",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71867,7 +71778,7 @@ function parseNopSecB238Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NopSec",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71908,7 +71819,7 @@ function parseKennaSecurityB238Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Kenna Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71949,7 +71860,7 @@ function parseRiskSenseB238Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RiskSense",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -71990,7 +71901,7 @@ function parseBrinqaB238Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Brinqa",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72033,7 +71944,7 @@ function parseSnortB239Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Snort",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72074,7 +71985,7 @@ function parseSuricataB239Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Suricata",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72115,7 +72026,7 @@ function parseCiscoIdsB239Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cisco IDS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72167,7 +72078,7 @@ function parseTippingPointB239Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "TippingPoint",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72208,7 +72119,7 @@ function parsePaloAltoNgfwIpsB239Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Palo Alto NGFW IPS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72251,7 +72162,7 @@ function parseCyCognitoB240Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CyCognito",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72292,7 +72203,7 @@ function parseRiskIqB240Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RiskIQ (Microsoft)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72333,7 +72244,7 @@ function parseCensysAsmB240Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Censys ASM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72387,7 +72298,7 @@ function parseMandiantAttackSurfaceB240Syslog(line: string): NormalizedLog | nul
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Mandiant Attack Surface",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72428,7 +72339,7 @@ function parseBitDiscoveryB240Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BitDiscovery",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72473,7 +72384,7 @@ function parseCrowdStrikeFalconCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CrowdStrike Falcon Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72514,7 +72425,7 @@ function parseSentinelOneSingularityCloudSyslog(line: string): NormalizedLog | n
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SentinelOne Singularity Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72555,7 +72466,7 @@ function parseMicrosoftDefenderXdrCloudSyslog(line: string): NormalizedLog | nul
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Defender XDR Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72596,7 +72507,7 @@ function parsePaloAltoCortexXdrCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Palo Alto Cortex XDR Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72637,7 +72548,7 @@ function parseTrendMicroCloudOneWorkloadSyslog(line: string): NormalizedLog | nu
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Trend Micro Cloud One Workload Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72682,7 +72593,7 @@ function parseDevoPlatformExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Devo Platform Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72723,7 +72634,7 @@ function parseSumoLogicCloudSiemExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sumo Logic Cloud SIEM Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72764,7 +72675,7 @@ function parseSecuronixSnyprExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Securonix SNYPR Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72805,7 +72716,7 @@ function parseHuntersXdrSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Hunters XDR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72846,7 +72757,7 @@ function parsePantherLabsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Panther Labs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72891,7 +72802,7 @@ function parseAppOmniSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AppOmni",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72932,7 +72843,7 @@ function parseAdaptiveShieldSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Adaptive Shield",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -72973,7 +72884,7 @@ function parseObsidianSecurityExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Obsidian Security Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73014,7 +72925,7 @@ function parseValenceSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Valence Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73055,7 +72966,7 @@ function parseGripSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Grip Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73100,7 +73011,7 @@ function parseCadoSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cado Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73141,7 +73052,7 @@ function parseMagnetAxiomCyberSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Magnet AXIOM Cyber",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73182,7 +73093,7 @@ function parseEnCaseEDiscoverySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "EnCase eDiscovery",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73223,7 +73134,7 @@ function parseAwsGuardDutyForensicsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS GuardDuty Forensics",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73264,7 +73175,7 @@ function parseSumoLogicCloudSiemForensicsSyslog(line: string): NormalizedLog | n
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sumo Logic Cloud SIEM Forensics",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73309,7 +73220,7 @@ function parseSnykContainerExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Snyk Container Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73350,7 +73261,7 @@ function parseAquaTrivyExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Aqua Trivy Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73391,7 +73302,7 @@ function parseAnchoreEnterpriseExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Anchore Enterprise Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73432,7 +73343,7 @@ function parseTwistlockPrismaExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Twistlock (Prisma) Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73473,7 +73384,7 @@ function parseSysdigSecureExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sysdig Secure Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73518,7 +73429,7 @@ function parseLakeraSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Lakera AI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73559,7 +73470,7 @@ function parseRobustIntelligenceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Robust Intelligence",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73600,7 +73511,7 @@ function parseHiddenLayerB246Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HiddenLayer",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73641,7 +73552,7 @@ function parseLassoSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Lasso Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73682,7 +73593,7 @@ function parsePromptSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Prompt Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73727,7 +73638,7 @@ function parseIBMQuantumSafeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM Quantum Safe",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73768,7 +73679,7 @@ function parseIDQExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ID Quantique Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73809,7 +73720,7 @@ function parseToshibaQKDExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Toshiba QKD Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73850,7 +73761,7 @@ function parseQuintessenceLabsExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "QuintessenceLabs Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73891,7 +73802,7 @@ function parseCryptaLabsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Crypta Labs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73936,7 +73847,7 @@ function parseChainalysisReactorExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Chainalysis Reactor Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -73977,7 +73888,7 @@ function parseTRMLabsExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "TRM Labs Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74018,7 +73929,7 @@ function parseEllipticExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Elliptic Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74059,7 +73970,7 @@ function parseCipherTraceExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CipherTrace Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74100,7 +74011,7 @@ function parseCoinfirmSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Coinfirm",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74145,7 +74056,7 @@ function parseIvantiPatchSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Ivanti Patch Management",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74186,7 +74097,7 @@ function parseManageEnginePatchSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ManageEngine Patch Manager Plus",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74227,7 +74138,7 @@ function parseTaniumPatchExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tanium Patch Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74268,7 +74179,7 @@ function parseWSUSSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft WSUS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74309,7 +74220,7 @@ function parseRedHatSatelliteSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Red Hat Satellite",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74354,7 +74265,7 @@ function parseCommvaultHyperScaleExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Commvault HyperScale Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74395,7 +74306,7 @@ function parseVeritasNetBackupExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Veritas NetBackup Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74436,7 +74347,7 @@ function parseDellPowerProtectExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Dell PowerProtect Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74477,7 +74388,7 @@ function parseHYCUCloudNativeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HYCU Cloud Native",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74518,7 +74429,7 @@ function parseNAKIVOBackupSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NAKIVO Backup",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74563,7 +74474,7 @@ function parseStreamSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Stream Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74604,7 +74515,7 @@ function parseMitigaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Mitiga",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74645,7 +74556,7 @@ function parseSweetSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sweet Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74686,7 +74597,7 @@ function parsePermisoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Permiso Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74727,7 +74638,7 @@ function parseGemSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Gem Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74772,7 +74683,7 @@ function parseTenableOTB252Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tenable OT Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74813,7 +74724,7 @@ function parseDefenderIoTSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Defender for IoT",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74854,7 +74765,7 @@ function parseForescoutEyeInspectSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Forescout eyeInspect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74895,7 +74806,7 @@ function parseDragosB252Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Dragos Platform",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74936,7 +74847,7 @@ function parseClarotyXDomeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Claroty xDome",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -74981,7 +74892,7 @@ function parseProtectAISyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Protect AI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75022,7 +74933,7 @@ function parseCalypsoAISyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CalypsoAI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75063,7 +74974,7 @@ function parseMLSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ML Security Inc",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75104,7 +75015,7 @@ function parseBlobAISyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BlobAI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75145,7 +75056,7 @@ function parseAdversaAISyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Adversa AI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75190,7 +75101,7 @@ function parseVectraCognitoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Vectra Cognito",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75231,7 +75142,7 @@ function parseDarktraceDetectSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Darktrace Detect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75272,7 +75183,7 @@ function parseExtraHopRevealxNDRSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ExtraHop Reveal(x) NDR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75313,7 +75224,7 @@ function parseCorelightNDRSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Corelight NDR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75354,7 +75265,7 @@ function parseStamusSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Stamus Networks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75399,7 +75310,7 @@ function parseCoalitionSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Coalition Insurance",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75440,7 +75351,7 @@ function parseAtBaySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "At-Bay",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75481,7 +75392,7 @@ function parseResilienceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Resilience Insurance",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75522,7 +75433,7 @@ function parseCorvusSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Corvus Insurance",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75563,7 +75474,7 @@ function parseCowbellSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cowbell Cyber",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75609,7 +75520,7 @@ function parseSalesforceShieldSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Salesforce Shield",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75652,7 +75563,7 @@ function parseServiceNowSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ServiceNow Security Events",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75695,7 +75606,7 @@ function parseWorkdayAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Workday Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75738,7 +75649,7 @@ function parseMicrosoftGraphAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Graph Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75781,7 +75692,7 @@ function parseSlackEnterpriseAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Slack Enterprise Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75828,7 +75739,7 @@ function parseSnowflakeSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Snowflake Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75871,7 +75782,7 @@ function parseDatabricksLakehouseSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Databricks Lakehouse Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75914,7 +75825,7 @@ function parseAwsRedshiftAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS Redshift Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -75957,7 +75868,7 @@ function parseAzureSynapseAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Synapse Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76000,7 +75911,7 @@ function parseGoogleBigQueryAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Google BigQuery Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76047,7 +75958,7 @@ function parseTalonCyberSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Talon Cyber Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76090,7 +76001,7 @@ function parseIslandBrowserSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Island Browser",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76133,7 +76044,7 @@ function parseSurfSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Surf Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76176,7 +76087,7 @@ function parseMenloSecurityB258Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Menlo Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76219,7 +76130,7 @@ function parseLayerXSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "LayerX Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76266,7 +76177,7 @@ function parseTrustwaveVistaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Trustwave Vista",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76309,7 +76220,7 @@ function parseTrendMicroIoTSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Trend Micro IoT Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76352,7 +76263,7 @@ function parseFortinetFortiNACIoTSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fortinet FortiNAC IoT",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76395,7 +76306,7 @@ function parseArmisCentrixSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Armis Centrix",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76438,7 +76349,7 @@ function parseForescoutEyeSegmentIoTSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Forescout eyeSegment IoT",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76485,7 +76396,7 @@ function parseAwsCloudTrailSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS CloudTrail",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76528,7 +76439,7 @@ function parseAzureActivityLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Activity Logs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76571,7 +76482,7 @@ function parseGcpCloudAuditLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP Cloud Audit Logs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76614,7 +76525,7 @@ function parseOracleCloudAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Oracle Cloud Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76657,7 +76568,7 @@ function parseIbmCloudActivityTrackerSyslog(line: string): NormalizedLog | null 
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM Cloud Activity Tracker",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76702,7 +76613,7 @@ function parseJoeSandboxSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Joe Sandbox",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76743,7 +76654,7 @@ function parseHybridAnalysisB261Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Hybrid Analysis (CrowdStrike)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76784,7 +76695,7 @@ function parseAnyRunB261Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Any.Run Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76825,7 +76736,7 @@ function parseFireEyeAXSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "FireEye AX",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76866,7 +76777,7 @@ function parseLastlineB261Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Lastline (VMware) Sandbox",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76910,7 +76821,7 @@ function parseIEC62443AuditorSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IEC 62443 Auditor",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76951,7 +76862,7 @@ function parseNERCCIPAuditorSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NERC CIP Auditor",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -76992,7 +76903,7 @@ function parseNIS2AuditorSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NIS2 Auditor",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77033,7 +76944,7 @@ function parseISAIECConformanceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ISA/IEC Conformance",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77074,7 +76985,7 @@ function parseICSCERTComplianceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ICS-CERT Compliance",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77118,7 +77029,7 @@ function parseCyberArkPTASyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CyberArk PTA",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77165,7 +77076,7 @@ function parseBeyondTrustPRASyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BeyondTrust PRA",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77206,7 +77117,7 @@ function parseCentrifyTASyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Centrify Threat Analytics",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77247,7 +77158,7 @@ function parseQuestTPAMSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Quest TPAM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77288,7 +77199,7 @@ function parseWallixBastionSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wallix Bastion",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77332,7 +77243,7 @@ function parseTinesB264Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tines",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77373,7 +77284,7 @@ function parseTorqB264Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Torq HyperAutomation",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77414,7 +77325,7 @@ function parseMindflowSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Mindflow",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77455,7 +77366,7 @@ function parseD3SmartSOARSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "D3 Smart SOAR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77496,7 +77407,7 @@ function parseRapid7KomandSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Rapid7 Komand",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77540,7 +77451,7 @@ function parseGreenboneOpenVASSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Greenbone OpenVAS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77581,7 +77492,7 @@ function parseTrivyVulnSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Trivy Vulnerability",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77622,7 +77533,7 @@ function parseGrypeAnchoreSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Grype Anchore",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77663,7 +77574,7 @@ function parseAcunetixSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Acunetix",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77704,7 +77615,7 @@ function parseBurpSuiteEnterpriseSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Burp Suite Enterprise",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77750,7 +77661,7 @@ function parseAwsIamAccessAnalyzerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS IAM Access Analyzer",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77792,7 +77703,7 @@ function parseAzurePimSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure PIM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77833,7 +77744,7 @@ function parseGcpIamRecommenderSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP IAM Recommender",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77875,7 +77786,7 @@ function parseOracleCloudIamSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Oracle Cloud IAM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77918,7 +77829,7 @@ function parseAkeylessVaultSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Akeyless Vault",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -77970,7 +77881,7 @@ function parseGigamonB267Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Gigamon",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78011,7 +77922,7 @@ function parseKeysightIxiaVisionSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Keysight Ixia Vision",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78052,7 +77963,7 @@ function parseCubroSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cubro Network Visibility",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78093,7 +78004,7 @@ function parseNiagaraNetworksSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Niagara Networks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78134,7 +78045,7 @@ function parseNetscoutInfiniStreamNGSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NETSCOUT InfiniStreamNG",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78179,7 +78090,7 @@ function parseCloudabilitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cloudability",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78220,7 +78131,7 @@ function parseSpotIoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Spot.io",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78261,7 +78172,7 @@ function parseDensifySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Densify",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78302,7 +78213,7 @@ function parseProsperOpsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ProsperOps",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78343,7 +78254,7 @@ function parseVantageSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Vantage Cloud Cost",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78388,7 +78299,7 @@ function parseKapeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "KAPE",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78429,7 +78340,7 @@ function parseVelociraptorSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Velociraptor",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78470,7 +78381,7 @@ function parseVolatilitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Volatility",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78511,7 +78422,7 @@ function parsePlasoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Plaso",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78552,7 +78463,7 @@ function parseAutopsySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Autopsy",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78597,7 +78508,7 @@ function parseIstioB270Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Istio",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78638,7 +78549,7 @@ function parseLinkerdB270Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Linkerd",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78679,7 +78590,7 @@ function parseConsulConnectB270Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Consul Connect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78720,7 +78631,7 @@ function parseAwsAppMeshSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS App Mesh",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78761,7 +78672,7 @@ function parseOpenServiceMeshSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Open Service Mesh",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78803,7 +78714,7 @@ function parseTenableNessusOtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tenable Nessus OT",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78844,7 +78755,7 @@ function parseClarotyCtdSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Claroty CTD",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78885,7 +78796,7 @@ function parseNozomiVantageSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Nozomi Networks Vantage",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78926,7 +78837,7 @@ function parseDragosOtWatchSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Dragos OT Watch",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -78967,7 +78878,7 @@ function parseScadaFenceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SCADAfence",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79009,7 +78920,7 @@ function parseVolatility3Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Volatility 3",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79050,7 +78961,7 @@ function parseMemoryzeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Memoryze (FireEye)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79091,7 +79002,7 @@ function parseRekallSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Rekall",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79132,7 +79043,7 @@ function parseMemProComaeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MemPro Comae (Magnet Forensics)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79173,7 +79084,7 @@ function parseVolDiffSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "VolDiff",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79215,7 +79126,7 @@ function parseJaegerTracingSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Jaeger Tracing",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79256,7 +79167,7 @@ function parseZipkinSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Zipkin",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79297,7 +79208,7 @@ function parseAwsXRaySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS X-Ray",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79338,7 +79249,7 @@ function parseAzureAppInsightsTracingSyslog(line: string): NormalizedLog | null 
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Application Insights Tracing",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79379,7 +79290,7 @@ function parseLightstepSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Lightstep (ServiceNow)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79421,7 +79332,7 @@ function parseAzureIotHubSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure IoT Hub Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79462,7 +79373,7 @@ function parseAwsIotDeviceDefenderSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS IoT Device Defender",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79503,7 +79414,7 @@ function parseGcpIotCoreSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP IoT Core",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79544,7 +79455,7 @@ function parseCiscoKineticIotSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cisco Kinetic IoT",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79585,7 +79496,7 @@ function parseIbmWatsonIotSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM Watson IoT Platform",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79627,7 +79538,7 @@ function parseAwsBackupSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS Backup",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79668,7 +79579,7 @@ function parseAzureBackupSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Backup",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79709,7 +79620,7 @@ function parseGcpBackupDrSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP Backup and DR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79750,7 +79661,7 @@ function parseVeeamForAwsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Veeam for AWS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79791,7 +79702,7 @@ function parseDruvaCloudRangerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Druva CloudRanger",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79835,7 +79746,7 @@ function parseGuardicoreB276Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Akamai Guardicore",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79885,7 +79796,7 @@ function parseIllumioCoreSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Illumio Core",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79928,7 +79839,7 @@ function parseSecureWorkloadSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cisco Secure Workload",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -79971,7 +79882,7 @@ function parseNSXATPSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "VMware NSX ATP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80014,7 +79925,7 @@ function parseZscalerCloudConnectorSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Zscaler Cloud Connector",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80058,7 +79969,7 @@ function parseSCADAfenceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SCADAfence",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80099,7 +80010,7 @@ function parseVerveIndustrialSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Verve Industrial Protection",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80140,7 +80051,7 @@ function parseMetaDefenderICSSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OPSWAT MetaDefender ICS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80181,7 +80092,7 @@ function parseIndegyB277Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tenable.ot",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80222,7 +80133,7 @@ function parseBayshoreSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Bayshore Networks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80265,7 +80176,7 @@ function parseDrataSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Drata",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80306,7 +80217,7 @@ function parseVantaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Vanta",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80347,7 +80258,7 @@ function parseSecureframeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Secureframe",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80388,7 +80299,7 @@ function parseTugboatLogicSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tugboat Logic",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80429,7 +80340,7 @@ function parseStrikeGraphSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Strike Graph",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80472,7 +80383,7 @@ function parseRecordedFutureSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Recorded Future",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80513,7 +80424,7 @@ function parseAnomaliThreatStreamSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Anomali ThreatStream",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80554,7 +80465,7 @@ function parseThreatQuotientSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ThreatQuotient",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80595,7 +80506,7 @@ function parseFalconXSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CrowdStrike Falcon X",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80636,7 +80547,7 @@ function parseMandiantAdvantageSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Mandiant Advantage",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80679,7 +80590,7 @@ function parseCycloneDXSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CycloneDX",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80720,7 +80631,7 @@ function parseSPDXSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SPDX",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80761,7 +80672,7 @@ function parseFOSSASyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "FOSSA",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80802,7 +80713,7 @@ function parseSyftB280Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Syft",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80843,7 +80754,7 @@ function parseTernSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tern",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80886,7 +80797,7 @@ function parseTripwireB281Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tripwire Enterprise",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80927,7 +80838,7 @@ function parseOSSECSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OSSEC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -80957,47 +80868,6 @@ function parseOSSECJson(line: string): NormalizedLog | null {
   } catch { return null; }
 }
 
-function parseWazuhFimSyslog(line: string): NormalizedLog | null {
-  if (_isJsonDoc(line)) return null;
-  if (!/wazuh|WAZUH|syscheck|FIM/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const host = extractHostname(line);
-  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
-  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
-  return {
-    timestamp: ts || new Date().toISOString(),
-    source: "Wazuh FIM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
-    category: "security",
-    message: msgMatch?.[1] || _extSyslogBody(line),
-    hostname: host,
-    sourceIp: safeIp(srcMatch?.[1]),
-    rawLine: line,
-    parserUsed: "parseWazuhFimSyslog",
-  };
-}
-
-function parseWazuhFimJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.syscheck && obj.product !== "wazuh" && obj.decoder?.name !== "syscheck") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Wazuh FIM",
-      level: mapSeverity(obj.severity || obj.level || obj.rule?.level || "info"),
-      category: "security",
-      message: obj.message || obj.msg || obj.description || obj.full_log || "",
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username || obj.syscheck?.uname_after),
-      hostname: obj.hostname || obj.host || obj.agent?.name,
-      rawLine: line,
-      parserUsed: "parseWazuhFimJson",
-    };
-  } catch { return null; }
-}
-
 function parseQualysFimSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/qualys|QUALYS|qfim|qualys-fim/i.test(line)) return null;
@@ -81009,7 +80879,7 @@ function parseQualysFimSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Qualys FIM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81050,7 +80920,7 @@ function parseBeyondTrustFimSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BeyondTrust FIM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81093,7 +80963,7 @@ function parseSpiffeSpireSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SPIFFE/SPIRE",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81134,7 +81004,7 @@ function parseHashicorpBoundarySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HashiCorp Boundary",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81181,7 +81051,7 @@ function parseAzureWorkloadIdentitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Workload Identity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81222,7 +81092,7 @@ function parseAwsIamRolesAnywhereSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS IAM Roles Anywhere",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81263,7 +81133,7 @@ function parseGcpWorkloadIdentityFederationSyslog(line: string): NormalizedLog |
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP Workload Identity Federation",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81306,7 +81176,7 @@ function parseVormetricSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Thales CipherTrust",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81347,7 +81217,7 @@ function parseVoltageSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Voltage SecureData",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81388,7 +81258,7 @@ function parseGuardiumDpeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM Guardium DPE",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81429,7 +81299,7 @@ function parseProtegritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Protegrity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81470,7 +81340,7 @@ function parseComforteSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "comforte AG",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81513,7 +81383,7 @@ function parseForcepointWebSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Forcepoint Web Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81554,7 +81424,7 @@ function parseSymantecWebSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Symantec Web Security Service",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81595,7 +81465,7 @@ function parseUmbrellaDnsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cisco Umbrella DNS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81636,7 +81506,7 @@ function parseSophosWebSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sophos Web Gateway",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81677,7 +81547,7 @@ function parseInterScanSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Trend Micro InterScan",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81720,7 +81590,7 @@ function parseFalcoAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Falco Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81767,7 +81637,7 @@ function parseKubeAuditB285Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "KubeAudit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81808,7 +81678,7 @@ function parseAudit2RbacSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Audit2RBAC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81849,7 +81719,7 @@ function parseStackroxSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "StackRox / RHACS",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81897,7 +81767,7 @@ function parseTraceeB285Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tracee Aqua",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81947,7 +81817,7 @@ function parseCofenseTriageSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cofense Triage",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -81990,7 +81860,7 @@ function parseKnowBe4PhishERSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "KnowBe4 PhishER",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82033,7 +81903,7 @@ function parseIRONSCALESSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IRONSCALES",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82076,7 +81946,7 @@ function parseAvananEmailSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Avanan Email Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82119,7 +81989,7 @@ function parseVadeSecureB286Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Vade Secure",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82166,7 +82036,7 @@ function parseSaltSecurityB287Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Salt Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82209,7 +82079,7 @@ function parseNonameSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Noname Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82252,7 +82122,7 @@ function parseWallarmSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wallarm",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82295,7 +82165,7 @@ function parseTraceableAISyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Traceable AI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82338,7 +82208,7 @@ function parseApiiroSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Apiiro",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82385,7 +82255,7 @@ function parseSigstoreCosignSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sigstore Cosign",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82428,7 +82298,7 @@ function parseNotaryV2Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Notary v2",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82471,7 +82341,7 @@ function parseDockerContentTrustSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Docker Content Trust",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82514,7 +82384,7 @@ function parseOPAConftestSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OPA Conftest",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82557,7 +82427,7 @@ function parseOpenPolicyAgentContainerSyslog(line: string): NormalizedLog | null
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Open Policy Agent (Container)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82604,7 +82474,7 @@ function parseCyberArkPSMSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CyberArk PSM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82647,7 +82517,7 @@ function parseBeyondTrustPRAB289Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BeyondTrust Privileged Remote Access",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82690,7 +82560,7 @@ function parseCentrifyCloudSuiteSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Centrify Cloud Suite",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82733,7 +82603,7 @@ function parseSenhaseguraCryptoApplianceSyslog(line: string): NormalizedLog | nu
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Senhasegura Crypto Appliance",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82776,7 +82646,7 @@ function parseSaviyntPAMSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Saviynt PAM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82823,7 +82693,7 @@ function parsePushSecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Push Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82866,7 +82736,7 @@ function parsePermisoIdentitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Permiso Identity Detection",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82909,7 +82779,7 @@ function parseAuthomizeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Authomize",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82952,7 +82822,7 @@ function parseSweetITDRSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sweet ITDR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -82995,7 +82865,7 @@ function parseSperaIdentitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Spera Identity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83042,7 +82912,7 @@ function parseSailPointIdentityNowSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SailPoint IdentityNow",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "identity",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83085,7 +82955,7 @@ function parseSailPointIdentityIQSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SailPoint IdentityIQ",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "identity",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83128,7 +82998,7 @@ function parseSaviyntEICSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Saviynt EIC",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "identity",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83171,7 +83041,7 @@ function parseOmadaIdentitySuiteSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Omada Identity Suite",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "identity",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83214,7 +83084,7 @@ function parseIBMSecurityVerifyGovernanceSyslog(line: string): NormalizedLog | n
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM Security Verify Governance",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "identity",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83261,7 +83131,7 @@ function parseAWSS3AccessLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS S3 Access Logs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "storage",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83304,7 +83174,7 @@ function parseAzureBlobStorageAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Blob Storage Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "storage",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83347,7 +83217,7 @@ function parseGCPCloudStorageAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP Cloud Storage Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "storage",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83390,7 +83260,7 @@ function parseMinIOAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MinIO Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "storage",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83433,7 +83303,7 @@ function parseWasabiObjectStorageAuditSyslog(line: string): NormalizedLog | null
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wasabi Object Storage Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "storage",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83480,7 +83350,7 @@ function parseAtlassianCloudAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Atlassian Cloud Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "saas",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83523,7 +83393,7 @@ function parseGitHubEnterpriseAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GitHub Enterprise Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "saas",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83566,7 +83436,7 @@ function parseGitLabEnterpriseAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GitLab Enterprise Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "saas",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83609,7 +83479,7 @@ function parseBitbucketCloudAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Bitbucket Cloud Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "saas",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83652,7 +83522,7 @@ function parseLinearAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Linear Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "saas",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83699,7 +83569,7 @@ function parseHarborSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Harbor",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "registry",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83742,7 +83612,7 @@ function parseJFrogArtifactoryB294Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "JFrog Artifactory",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "registry",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83785,7 +83655,7 @@ function parseSonatypeNexusSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sonatype Nexus",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "registry",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83828,7 +83698,7 @@ function parseGitHubContainerRegistrySyslog(line: string): NormalizedLog | null 
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GitHub Container Registry",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "registry",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83871,7 +83741,7 @@ function parseDockerHubAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Docker Hub Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "registry",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83918,7 +83788,7 @@ function parseAWSVPCFlowLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS VPC Flow Logs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -83963,7 +83833,7 @@ function parseAzureNSGFlowLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure NSG Flow Logs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84008,7 +83878,7 @@ function parseGCPVPCFlowLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP VPC Flow Logs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84053,7 +83923,7 @@ function parseAWSNetworkFirewallB295Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS Network Firewall",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84098,7 +83968,7 @@ function parseAzureFirewallB295Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Firewall",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84147,7 +84017,7 @@ function parseAWSAuditManagerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS Audit Manager",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "compliance",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84190,7 +84060,7 @@ function parseAzureComplianceManagerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Compliance Manager",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "compliance",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84232,7 +84102,7 @@ function parseGCPSCCComplianceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP Security Command Center Compliance",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "compliance",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84273,7 +84143,7 @@ function parseOracleCloudComplianceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Oracle Cloud Compliance",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "compliance",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84314,7 +84184,7 @@ function parseIBMCloudSCCSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM Cloud Security and Compliance Center",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "compliance",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84360,7 +84230,7 @@ function parseCyberArkAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CyberArk Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "privileged-access",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84403,7 +84273,7 @@ function parseBeyondTrustSmartRulesSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BeyondTrust SmartRules",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "privileged-access",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84446,7 +84316,7 @@ function parseCentrifyAuditTrailSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Centrify Audit Trail",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "privileged-access",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84489,7 +84359,7 @@ function parseSenhaseguraAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Senhasegura Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "privileged-access",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84532,7 +84402,7 @@ function parseWallixAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wallix Privileged Access Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "privileged-access",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84578,7 +84448,7 @@ function parseTenableLuminSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tenable Lumin",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "vulnerability",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84619,7 +84489,7 @@ function parseQualysVMDRB298Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Qualys VMDR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "vulnerability",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84660,7 +84530,7 @@ function parseRapid7InsightVMB298Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Rapid7 InsightVM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "vulnerability",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84701,7 +84571,7 @@ function parseTripwireIP360Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tripwire IP360",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "vulnerability",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84742,7 +84612,7 @@ function parseFrontlineCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Frontline.Cloud Digital Defense",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "vulnerability",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84787,7 +84657,7 @@ function parseWizCNAPPSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wiz CNAPP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "cloud-security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84828,7 +84698,7 @@ function parseOrcaCNAPPSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Orca CNAPP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "cloud-security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84875,7 +84745,7 @@ function parseLaceworkCNAPPSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Lacework CNAPP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "cloud-security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84916,7 +84786,7 @@ function parsePrismaCloudCNAPPSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Prisma Cloud CNAPP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "cloud-security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -84957,7 +84827,7 @@ function parseSysdigSecureCNAPPSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sysdig Secure CNAPP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "cloud-security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85008,7 +84878,7 @@ function parseSuricataIDSAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Suricata IDS Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "ids",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85053,7 +84923,7 @@ function parseZeekBroAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Zeek/Bro Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "ids",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85086,49 +84956,6 @@ function parseZeekBroAuditJson(line: string): NormalizedLog | null {
   } catch { return null; }
 }
 
-function parseWazuhManagerAuditSyslog(line: string): NormalizedLog | null {
-  if (_isJsonDoc(line)) return null;
-  if (!line.includes("WazuhManager") && !line.includes("ossec-audit") && !line.includes("wazuh-manager")) return null;
-  const ts = extractTimestamp(line);
-  const host = extractHostname(line);
-  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
-  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
-  const userMatch = line.match(/user[=:]\s*([^\s,]+)/i);
-  return {
-    timestamp: ts || new Date().toISOString(),
-    source: "Wazuh Manager Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
-    category: "siem",
-    message: msgMatch?.[1] || _extSyslogBody(line),
-    hostname: host,
-    sourceIp: safeIp(srcMatch?.[1]),
-    user: safeUser(userMatch?.[1]),
-    rawLine: line,
-    parserUsed: "parseWazuhManagerAuditSyslog",
-  };
-}
-
-function parseWazuhManagerAuditJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (obj.source !== "WazuhManager" && obj.product !== "Wazuh" && !obj.wazuhManagerAuditEvent && !obj.rule?.id) return null;
-    return {
-      timestamp: obj.timestamp ?? obj["@timestamp"] ?? new Date().toISOString(),
-      source: "Wazuh Manager Audit",
-      level: mapSeverity(obj.severity || obj.level || obj.rule?.level || "info"),
-      category: "siem",
-      message: obj.message || obj.rule?.description || obj.full_log || "",
-      sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.data?.srcip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip || obj.data?.dstip),
-      user: safeUser(obj.user || obj.username || obj.data?.srcuser),
-      hostname: obj.hostname || obj.host || obj.agent?.name,
-      rawLine: line,
-      parserUsed: "parseWazuhManagerAuditJson",
-    };
-  } catch { return null; }
-}
-
 function parseGraylogAuditSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!line.includes("GraylogAudit") && !line.includes("graylog-audit") && !line.includes("Graylog Audit")) return null;
@@ -85141,7 +84968,7 @@ function parseGraylogAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Graylog Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "siem",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85188,7 +85015,7 @@ function parseElasticStackAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Elastic Stack Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "siem",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85232,7 +85059,7 @@ function parseJenkinsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Jenkins",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85273,7 +85100,7 @@ function parseCircleCIAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CircleCI Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85314,7 +85141,7 @@ function parseGitHubActionsAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GitHub Actions Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85355,7 +85182,7 @@ function parseGitLabCIAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GitLab CI Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85396,7 +85223,7 @@ function parseBuildkiteAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Buildkite Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85439,7 +85266,7 @@ function parseHashiCorpVaultB302Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HashiCorp Vault",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85480,7 +85307,7 @@ function parseAWSSecretsManagerB302Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS Secrets Manager",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85521,7 +85348,7 @@ function parseAzureKeyVaultB302Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Key Vault",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85562,7 +85389,7 @@ function parseGCPSecretManagerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP Secret Manager",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85604,7 +85431,7 @@ function parseDopplerSecretsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Doppler Secrets",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85654,7 +85481,7 @@ function parseMicrosoftThreatModelingToolSyslog(line: string): NormalizedLog | n
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Threat Modeling Tool",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85695,7 +85522,7 @@ function parseOWASPThreatDragonSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OWASP Threat Dragon",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85736,7 +85563,7 @@ function parseIriusRiskSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IriusRisk",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85777,7 +85604,7 @@ function parseThreatModelerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ThreatModeler",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85818,7 +85645,7 @@ function parseSDElementsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SD Elements",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85861,7 +85688,7 @@ function parseAWSTransitGatewayLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS Transit Gateway",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85902,7 +85729,7 @@ function parseAzureVirtualWANLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Virtual WAN",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85943,7 +85770,7 @@ function parseGCPCloudRouterLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP Cloud Router",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -85987,7 +85814,7 @@ function parseAWSDirectConnectLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS Direct Connect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86028,7 +85855,7 @@ function parseAzureExpressRouteLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure ExpressRoute",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "network",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86071,7 +85898,7 @@ function parseAWSPermissionBoundariesAuditSyslog(line: string): NormalizedLog | 
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS Permission Boundaries",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86112,7 +85939,7 @@ function parseAzureRBACAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure RBAC Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86154,7 +85981,7 @@ function parseGCPIAMConditionsAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP IAM Conditions",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86197,7 +86024,7 @@ function parseCyclopsIdentityVerificationSyslog(line: string): NormalizedLog | n
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cyclops Identity Verification",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86238,7 +86065,7 @@ function parseVezaAuthorizationPlatformSyslog(line: string): NormalizedLog | nul
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Veza Authorization Platform",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86283,7 +86110,7 @@ function parseCrystalBlockchainSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Crystal Blockchain (Bitfury)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86324,7 +86151,7 @@ function parseMerkleScienceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Merkle Science",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86365,7 +86192,7 @@ function parseCoinpathSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Coinpath (Bitquery)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86406,7 +86233,7 @@ function parseWhaleAlertSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Whale Alert",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86447,7 +86274,7 @@ function parseGlassnodeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Glassnode On-Chain",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86492,7 +86319,7 @@ function parseLookoutMTDExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Lookout MTD (extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86533,7 +86360,7 @@ function parseZimperiumMTDExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Zimperium MTD (extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86574,7 +86401,7 @@ function parsePradeoMobileSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Pradeo Mobile Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86615,7 +86442,7 @@ function parseBetterMobileSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Better Mobile Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86656,7 +86483,7 @@ function parseWanderaJamfMTDExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wandera/Jamf MTD (extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86701,7 +86528,7 @@ function parseDocuSignAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DocuSign Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86742,7 +86569,7 @@ function parseBoxEnterpriseAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Box Enterprise Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86783,7 +86610,7 @@ function parseEgnyteAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Egnyte Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86824,7 +86651,7 @@ function parseCitrixShareFileAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Citrix ShareFile Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86865,7 +86692,7 @@ function parseAsanaEnterpriseAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Asana Enterprise Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86910,7 +86737,7 @@ function parseDefenderIoTExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Defender for IoT (extended analytics)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86958,7 +86785,7 @@ function parseArmisExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Armis (extended analytics)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -86999,7 +86826,7 @@ function parseForescoutEyeInspectExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Forescout eyeInspect (extended analytics)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87040,7 +86867,7 @@ function parseClarotyXDomeExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Claroty xDome (extended analytics)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87081,7 +86908,7 @@ function parseNozomiVantageExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Nozomi Networks Vantage (extended analytics)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87126,7 +86953,7 @@ function parseHackerOneSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HackerOne",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87167,7 +86994,7 @@ function parseBugcrowdSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Bugcrowd",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87208,7 +87035,7 @@ function parseSynackSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Synack",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87249,7 +87076,7 @@ function parseIntigritiSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Intigriti",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87290,7 +87117,7 @@ function parseYesWeHackSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "YesWeHack",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87333,7 +87160,7 @@ function parseJwtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "JWT-Audit-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87374,7 +87201,7 @@ function parseOauthTokenSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OAuth-Token-Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87415,7 +87242,7 @@ function parseOidcTokenSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OIDC-Token-Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87456,7 +87283,7 @@ function parseSamlSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SAML-Audit-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87497,7 +87324,7 @@ function parseKerberosSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Kerberos-Audit-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87540,7 +87367,7 @@ function parseOracleDbVaultSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Oracle-DB-Vault",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87581,7 +87408,7 @@ function parseMysqlEnterpriseAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MySQL-Enterprise-Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87622,7 +87449,7 @@ function parsePostgresqlAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "PostgreSQL-Audit-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87663,7 +87490,7 @@ function parseMongoDbAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MongoDB-Audit-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87704,7 +87531,7 @@ function parseMssqlAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MSSQL-Audit-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87747,7 +87574,7 @@ function parseSnowflakeAccessHistorySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Snowflake-AccessHistory-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87788,7 +87615,7 @@ function parseDatabricksUnityCatalogSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Databricks-UnityCatalog-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87829,7 +87656,7 @@ function parseDynamoDbAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS-DynamoDB-Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87870,7 +87697,7 @@ function parseCosmosDbAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure-CosmosDB-Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87911,7 +87738,7 @@ function parseSpannerAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP-Spanner-Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87954,7 +87781,7 @@ function parseChromeEnterpriseSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Chrome-Enterprise-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -87995,7 +87822,7 @@ function parseEdgeForBusinessSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Edge-For-Business-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88036,7 +87863,7 @@ function parseFirefoxEnterpriseSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Firefox-Enterprise",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88077,7 +87904,7 @@ function parseBraveEnterpriseSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Brave-Enterprise",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88118,7 +87945,7 @@ function parseVivaldiEnterpriseSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Vivaldi-Enterprise",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88161,7 +87988,7 @@ function parseOneDriveSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OneDrive-For-Business-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88202,7 +88029,7 @@ function parseGoogleDriveEnterpriseSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Google-Drive-Enterprise-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88243,7 +88070,7 @@ function parseDropboxBusinessSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Dropbox-Business-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88284,7 +88111,7 @@ function parseBoxGovernanceSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Box-Governance-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88325,7 +88152,7 @@ function parseSharepointOnlineSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SharePoint-Online-Audit-Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88371,7 +88198,7 @@ function parseSnykCodeB316Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Snyk Code (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88414,7 +88241,7 @@ function parseCheckmarxCxSASTB316Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Checkmarx CxSAST (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88457,7 +88284,7 @@ function parseVeracodeSASTB316Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Veracode SAST (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88500,7 +88327,7 @@ function parseSonarQubeB316Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SonarQube (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88543,7 +88370,7 @@ function parseFortifyStaticCodeB316Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fortify Static Code (OpenText)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88590,7 +88417,7 @@ function parseCobaltIoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cobalt.io",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88633,7 +88460,7 @@ function parseSynackPentestSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Synack Crowdsourced Pentest",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88676,7 +88503,7 @@ function parseNetSPIResolveSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NetSPI Resolve",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88719,7 +88546,7 @@ function parseBishopFoxCosmosSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Bishop Fox Cosmos",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88762,7 +88589,7 @@ function parsePenteraB317Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Pentera Automated Pentest",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88809,7 +88636,7 @@ function parseHackerOneB318Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HackerOne (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88852,7 +88679,7 @@ function parseBugcrowdB318Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Bugcrowd (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88895,7 +88722,7 @@ function parseSynackBBSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Synack (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88938,7 +88765,7 @@ function parseYesWeHackB318Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "YesWeHack (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -88981,7 +88808,7 @@ function parseOpenBugBountySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Open Bug Bounty",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89028,7 +88855,7 @@ function parseTenableOTB319Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tenable.ot (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89071,7 +88898,7 @@ function parseClarotyCTDB319Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Claroty CTD (Extended Analytics)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89114,7 +88941,7 @@ function parseNozomiGuardianB319Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Nozomi Guardian (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89157,7 +88984,7 @@ function parseDragosSitestoreSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Dragos Sitestore",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89200,7 +89027,7 @@ function parseForescoutSilentDefenseB319Syslog(line: string): NormalizedLog | nu
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Forescout SilentDefense (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89247,7 +89074,7 @@ function parseAWSKMSSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS KMS (Extended Audit)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89296,7 +89123,7 @@ function parseAzureKeyVaultB320Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Key Vault (Extended Audit)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89339,7 +89166,7 @@ function parseGCPCloudKMSSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP Cloud KMS (Extended Audit)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89382,7 +89209,7 @@ function parseHashiCorpVaultTransitSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HashiCorp Vault Transit (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89425,7 +89252,7 @@ function parseThalesCipherTrustB320Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Thales CipherTrust Manager (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89472,7 +89299,7 @@ function parsePurviewDLPSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Purview DLP (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89514,7 +89341,7 @@ function parseGoogleCloudDLPSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Google Cloud DLP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89555,7 +89382,7 @@ function parseMacieSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS Macie (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89596,7 +89423,7 @@ function parseSymantecDLPCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Symantec DLP Cloud (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89637,7 +89464,7 @@ function parseForcepointDLPCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Forcepoint DLP Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89682,7 +89509,7 @@ function parseF5DistributedCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "F5 Distributed Cloud Web App",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89723,7 +89550,7 @@ function parseImpervaDDoSSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Imperva DDoS Protection",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89764,7 +89591,7 @@ function parseCloudflareBotSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cloudflare Bot Management",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89805,7 +89632,7 @@ function parseAWSShieldB322Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS Shield Advanced",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89846,7 +89673,7 @@ function parseAzureDDoSSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure DDoS Protection",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89891,7 +89718,7 @@ function parseDefenderForIdentitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Defender for Identity (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89932,7 +89759,7 @@ function parseQuestActiveRolesSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Quest Active Roles (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -89973,7 +89800,7 @@ function parseTenableADSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tenable.ad",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90014,7 +89841,7 @@ function parseSemperisADFRSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Semperis ADFR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90055,7 +89882,7 @@ function parseNetwrixADSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Netwrix Auditor for AD",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90100,7 +89927,7 @@ function parseGuardDutyB324Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS GuardDuty (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90141,7 +89968,7 @@ function parseAzureDefenderSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Defender (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90182,7 +90009,7 @@ function parseGCPSCCSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP Security Command Center (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90223,7 +90050,7 @@ function parseFalcoCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Falco Cloud Provider",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90264,7 +90091,7 @@ function parseSysdigCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sysdig Cloud Native (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90309,7 +90136,7 @@ function parseOpenShiftAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Red Hat OpenShift Audit (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90350,7 +90177,7 @@ function parseRancherAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Rancher Audit (Extended)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90391,7 +90218,7 @@ function parseTanzuAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "VMware Tanzu Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90432,7 +90259,7 @@ function parseMirantisSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Mirantis Container Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90473,7 +90300,7 @@ function parseNomadAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Nomad (HashiCorp) Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90518,7 +90345,7 @@ function parseLunaHSMSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ThalesLunaHSM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90559,7 +90386,7 @@ function parseNShieldExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "EntrustNShield",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90600,7 +90427,7 @@ function parseCloudHSMExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWSCloudHSM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90641,7 +90468,7 @@ function parseAzureDedicatedHSMSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AzureDedicatedHSM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90682,7 +90509,7 @@ function parseUtimacoSecurityServerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "UtimacoSecurityServer",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90727,7 +90554,7 @@ function parseOneTrustDSARSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OneTrustDSAR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90768,7 +90595,7 @@ function parseBigIDPrivacyExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BigIDPrivacy",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90809,7 +90636,7 @@ function parseTrustArcDSRSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "TrustArcDSR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90850,7 +90677,7 @@ function parseDataGrailSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DataGrail",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90891,7 +90718,7 @@ function parsePrivyaAISyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "PrivyaAI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90936,7 +90763,7 @@ function parseFalconLogScaleSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "FalconLogScale",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -90977,7 +90804,7 @@ function parseSentinelOneStorylineSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SentinelOneStoryline",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91018,7 +90845,7 @@ function parseDefenderXDRTelemetrySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DefenderXDRTelemetry",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91059,7 +90886,7 @@ function parseCortexXDRTelemetrySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CortexXDRTelemetry",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91100,7 +90927,7 @@ function parseTrendVisionOneTelemetrySyslog(line: string): NormalizedLog | null 
   return {
     timestamp: ts || new Date().toISOString(),
     source: "TrendVisionOneTelemetry",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91145,7 +90972,7 @@ function parseDatadogLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DatadogLogs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91186,7 +91013,7 @@ function parseNewRelicLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NewRelicLogs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91227,7 +91054,7 @@ function parseLogzIoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "LogzIo",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91268,7 +91095,7 @@ function parseSumoLogicLogsExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SumoLogicLogs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91309,7 +91136,7 @@ function parseBetterStackLogsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BetterStackLogs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91354,7 +91181,7 @@ function parseAlienVaultOTXExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AlienVaultOTX",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91395,7 +91222,7 @@ function parseMandiantThreatIntelExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MandiantThreatIntel",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91436,7 +91263,7 @@ function parseFalconIntelSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "FalconIntel",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91477,7 +91304,7 @@ function parseRecordedFutureIntelExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RecordedFutureIntel",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91518,7 +91345,7 @@ function parseXForceExchangeExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "XForceExchange",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91564,7 +91391,7 @@ function parseOktaWorkforceB331Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OktaWorkforceIdentity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91607,7 +91434,7 @@ function parseEntraIdSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MicrosoftEntraID",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91650,7 +91477,7 @@ function parseGoogleCloudIdentityB331Syslog(line: string): NormalizedLog | null 
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GoogleCloudIdentity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91693,7 +91520,7 @@ function parsePingDaVinciSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "PingDaVinci",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || flowMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91735,7 +91562,7 @@ function parseAuth0AuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Auth0Audit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91782,7 +91609,7 @@ function parseRACFSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBMRACF",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91825,7 +91652,7 @@ function parseACF2Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CAACF2",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91868,7 +91695,7 @@ function parseTopSecretB332Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CATopSecret",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91911,7 +91738,7 @@ function parseZOSAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "zOSAudit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -91954,7 +91781,7 @@ function parseBMCAMISecuritySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BMCAMISecurity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92001,7 +91828,7 @@ function parsePureStorageAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "PureStorageAudit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92044,7 +91871,7 @@ function parseNetAppONTAPAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NetAppONTAPAudit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92087,7 +91914,7 @@ function parseDellEMCAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DellEMCAudit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92130,7 +91957,7 @@ function parseHPE3PARAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HPE3PARAudit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92173,7 +92000,7 @@ function parseHitachiVantaraAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HitachiVantaraAudit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92220,7 +92047,7 @@ function parseVeeamBackupVerifSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "VeeamBackupVerification",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || jobMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92262,7 +92089,7 @@ function parseCohesityDataLockSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CohesityDataLock",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92305,7 +92132,7 @@ function parseRubrikAirGapSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RubrikAirGap",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92348,7 +92175,7 @@ function parseCommvaultAirGapSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CommvaultAirGap",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92391,7 +92218,7 @@ function parseDruvaInviolableSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DruvaInviolableBackup",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92438,7 +92265,7 @@ function parseGuardDutyNetworkSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWSGuardDutyNetwork",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92481,7 +92308,7 @@ function parseAzureNetworkWatcherSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AzureNetworkWatcherThreat",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92524,7 +92351,7 @@ function parseGCPVPCServiceControlsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCPVPCServiceControls",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92567,7 +92394,7 @@ function parseAWSVPCLatticeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWSVPCLattice",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92610,7 +92437,7 @@ function parseAzureAppGatewayWAFSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AzureAppGatewayWAF",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92654,7 +92481,7 @@ function parseFalconXDRSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CrowdStrikeFalconInsightXDR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92695,7 +92522,7 @@ function parseSentinelOneXDRSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SentinelOneSingularityXDR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92736,7 +92563,7 @@ function parseMicrosoftSentinelXDRSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MicrosoftSentinelXDR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92777,7 +92604,7 @@ function parseCortexXDRExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CortexXDRExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92818,7 +92645,7 @@ function parseTrellixXDRSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "TrellixXDR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92861,7 +92688,7 @@ function parseProofpointEmailExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ProofpointEmailProtectionExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92902,7 +92729,7 @@ function parseMimecastEmailExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MimecastEmailSecurityExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92943,7 +92770,7 @@ function parseCiscoSecureEmailExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CiscoSecureEmailExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -92984,7 +92811,7 @@ function parseDefenderO365ExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MicrosoftDefenderForOffice365Extended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93025,7 +92852,7 @@ function parseBarracudaEmailExtB337Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BarracudaEmailGatewayExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93068,7 +92895,7 @@ function parseAWSCloudTrailLakeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWSCloudTrailLake",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93109,7 +92936,7 @@ function parseAzureMonitorActivitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AzureMonitorActivityLogs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93150,7 +92977,7 @@ function parseGCPCloudLoggingAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCPCloudLoggingAudit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93191,7 +93018,7 @@ function parseOracleCloudActivitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OracleCloudActivity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93232,7 +93059,7 @@ function parseIBMCloudActivityExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBMCloudActivityTrackerExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93275,7 +93102,7 @@ function parseDefenderForIdentityExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MicrosoftDefenderForIdentityExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93316,7 +93143,7 @@ function parseFalconIdentityProtectionSyslog(line: string): NormalizedLog | null
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CrowdStrikeFalconIdentityProtection",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93357,7 +93184,7 @@ function parseSilverfortB339Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Silverfort",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93398,7 +93225,7 @@ function parseAuthomizeITDRSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AuthomizeITDR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93439,7 +93266,7 @@ function parseOortIdentitySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OortIdentity",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93482,7 +93309,7 @@ function parseAWSInspectorExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWSInspectorExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93523,7 +93350,7 @@ function parseAWSDetectiveExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWSDetectiveExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93564,7 +93391,7 @@ function parseAzureSentinelFusionSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AzureSentinelFusion",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93605,7 +93432,7 @@ function parseGCPChronicleExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCPChronicleExtended",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93646,7 +93473,7 @@ function parseAWSConfigConformancePackSyslog(line: string): NormalizedLog | null
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWSConfigConformancePack",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93689,7 +93516,7 @@ function parseVirtruSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Virtru",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93730,7 +93557,7 @@ function parseZixEncryptSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ZixEncrypt",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93771,7 +93598,7 @@ function parseEchoworxSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Echoworx",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93812,7 +93639,7 @@ function parseVoltageSecureMailSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "VoltageSecureMail",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93853,7 +93680,7 @@ function parseTrustifiSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Trustifi",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93896,7 +93723,7 @@ function parseHuntersAISyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HuntersAI",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93937,7 +93764,7 @@ function parseCyborgHunterSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CyborgHUNTER",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -93978,7 +93805,7 @@ function parseRecordedFutureHuntingSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RecordedFutureHunting",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94019,7 +93846,7 @@ function parseVectraRecallSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "VectraRecall",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94060,7 +93887,7 @@ function parseSumoLogicHuntingSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SumoLogicHunting",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94103,7 +93930,7 @@ function parseOneTrustPrivacyAssessmentSyslog(line: string): NormalizedLog | nul
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OneTrustPrivacyAssessment",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94144,7 +93971,7 @@ function parseTrustArcDPIASyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "TrustArcDPIA",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94185,7 +94012,7 @@ function parseBigIDDPIASyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BigIDDPIA",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94226,7 +94053,7 @@ function parsePrivyaDPIASyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "PrivyaDPIA",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94267,7 +94094,7 @@ function parseIAPPPrivacyTemplatesSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IAPPPrivacyTemplates",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94310,7 +94137,7 @@ function parseTenableOTAssetMgmtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "TenableOTAssetMgmt",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94351,7 +94178,7 @@ function parseClarotyXDomeAssetSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ClarotyxDomeAsset",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94392,7 +94219,7 @@ function parseNozomiAssetIntelSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NozomiAssetIntel",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94433,7 +94260,7 @@ function parseForescoutOTAssetSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ForescoutOTAsset",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94474,7 +94301,7 @@ function parseArmisOTAssetSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ArmisOTAsset",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94517,7 +94344,7 @@ function parseBitlockerAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BitlockerAudit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94558,7 +94385,7 @@ function parseFileVaultAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "FileVaultAudit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94599,7 +94426,7 @@ function parseLUKSAuditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "LUKSAudit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94640,7 +94467,7 @@ function parseVMwareVSANEncryptionSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "VMwarevSANEncryption",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94681,7 +94508,7 @@ function parseAzureDiskEncryptionSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AzureDiskEncryption",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94724,7 +94551,7 @@ function parseVectraDetectSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "VectraDetect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94765,7 +94592,7 @@ function parseDarktraceAntigenaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DarktraceAntigena",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94806,7 +94633,7 @@ function parseCrowdStrikeFalconInsightSyslog(line: string): NormalizedLog | null
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CrowdStrikeFalconInsight",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94847,7 +94674,7 @@ function parseMicrosoftSentinelDetectSyslog(line: string): NormalizedLog | null 
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MicrosoftSentinelDetect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94888,7 +94715,7 @@ function parseCortexXDRDetectSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CortexXDRDetect",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94931,7 +94758,7 @@ function parseCiliumNetworkPolicyAuditSyslog(line: string): NormalizedLog | null
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CiliumNetworkPolicyAudit",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -94972,7 +94799,7 @@ function parseCalicoCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CalicoCloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95013,7 +94840,7 @@ function parseAWSAppMeshControlPlaneSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWSAppMeshControlPlane",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95054,7 +94881,7 @@ function parseAzureServiceFabricMeshSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AzureServiceFabricMesh",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95095,7 +94922,7 @@ function parseGCPCloudServiceMeshSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCPCloudServiceMesh",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95138,7 +94965,7 @@ function parseNewRelicVulnMgmtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NewRelicVulnMgmt",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95179,7 +95006,7 @@ function parseDatadogASMSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DatadogASM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95220,7 +95047,7 @@ function parseAppDynamicsCiscoSecureSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AppDynamicsCiscoSecure",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95261,7 +95088,7 @@ function parseDynatraceAppSecSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DynatraceAppSec",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95302,7 +95129,7 @@ function parseSumoLogicAppObsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SumoLogicAppObs",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95345,7 +95172,7 @@ function parseWizMultiCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "WizMultiCloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95386,7 +95213,7 @@ function parseOrcaMultiCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OrcaMultiCloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95427,7 +95254,7 @@ function parseLaceworkMultiCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "LaceworkMultiCloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95468,7 +95295,7 @@ function parsePrismaCloudMultiCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "PrismaCloudMultiCloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95509,7 +95336,7 @@ function parseCrowdStrikeFalconCloudSecSyslog(line: string): NormalizedLog | nul
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CrowdStrikeFalconCloudSec",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95552,7 +95379,7 @@ function parseOpenSourceSIEMFedSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OpenSourceSIEMFed",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95593,7 +95420,7 @@ function parseCrossCloudAuditAggSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CrossCloudAuditAgg",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95634,7 +95461,7 @@ function parseUnifiedIdentityRiskSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "UnifiedIdentityRisk",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95675,7 +95502,7 @@ function parseUniversalAssetTelemetrySyslog(line: string): NormalizedLog | null 
   return {
     timestamp: ts || new Date().toISOString(),
     source: "UniversalAssetTelemetry",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95716,7 +95543,7 @@ function parseFederatedThreatIntelSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "FederatedThreatIntel",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95761,7 +95588,7 @@ function parseNistPqcSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NistPqc",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95802,7 +95629,7 @@ function parseCrystalsKyberSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CrystalsKyber",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95843,7 +95670,7 @@ function parseFalconSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "FalconSignature",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95884,7 +95711,7 @@ function parseSphincsPlusSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "SphincsPlus",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95925,7 +95752,7 @@ function parseBikeHqcSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BikeHqc",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -95970,7 +95797,7 @@ function parseHyperledgerFabricSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HyperledgerFabric",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96011,7 +95838,7 @@ function parseR3CordaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "R3Corda",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96052,7 +95879,7 @@ function parseEthereumEnterpriseSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "EthereumEnterprise",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96093,7 +95920,7 @@ function parseQuorumSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ConsenSysQuorum",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96134,7 +95961,7 @@ function parseHederaHashgraphSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HederaHashgraph",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96179,7 +96006,7 @@ function parseIntelSgxSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IntelSgx",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96220,7 +96047,7 @@ function parseAmdSevSnpSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AmdSevSnp",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96261,7 +96088,7 @@ function parseAzureConfidentialVmSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AzureConfidentialVM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96302,7 +96129,7 @@ function parseAwsNitroEnclavesSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AwsNitroEnclaves",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96343,7 +96170,7 @@ function parseGcpConfidentialVmSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GcpConfidentialVM",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96388,7 +96215,7 @@ function parseTxOneNetworksSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "TXOneNetworks",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96429,7 +96256,7 @@ function parseOtorioRam2Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OtorioRam2",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96470,7 +96297,7 @@ function parseMissionSecureSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MissionSecure",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96511,7 +96338,7 @@ function parseOpswatIndustrialSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OpswatIndustrial",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96552,7 +96379,7 @@ function parseOwlCyberDefenseSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OwlCyberDefense",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96597,7 +96424,7 @@ function parseAwsIotGreengrassSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AwsIotGreengrass",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96638,7 +96465,7 @@ function parseAzureIotEdgeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AzureIotEdge",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96679,7 +96506,7 @@ function parseGoogleEdgeCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GoogleEdgeCloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96720,7 +96547,7 @@ function parseCiscoEdgeIntelSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CiscoEdgeIntelligence",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96761,7 +96588,7 @@ function parseCloudflareWorkersSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CloudflareWorkers",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96804,7 +96631,7 @@ function parseAquaWorkloadSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Aqua Security Workload",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96845,7 +96672,7 @@ function parseSysdigFalcoWorkloadSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sysdig Falco Workload",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96893,7 +96720,7 @@ function parseCrowdStrikeFalconWorkloadSyslog(line: string): NormalizedLog | nul
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CrowdStrike Falcon for Workloads",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96934,7 +96761,7 @@ function parseDefenderForServersSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Defender for Servers",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -96975,7 +96802,7 @@ function parseTrendMicroWorkloadSecuritySyslog(line: string): NormalizedLog | nu
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Trend Micro Workload Security",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97018,7 +96845,7 @@ function parseSentinelSoarSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Sentinel SOAR",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97059,7 +96886,7 @@ function parseSplunkSoarCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Splunk SOAR Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97100,7 +96927,7 @@ function parseCortexXsoarCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cortex XSOAR Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97141,7 +96968,7 @@ function parseIbmSoarCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM SOAR Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97182,7 +97009,7 @@ function parseServiceNowSecOpsSoarCloudSyslog(line: string): NormalizedLog | nul
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ServiceNow Security Operations SOAR Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97225,7 +97052,7 @@ function parseAwsMacieExtSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS Macie",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97276,7 +97103,7 @@ function parseAzureInfoProtCloudSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Information Protection Cloud",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97317,7 +97144,7 @@ function parseGcpDlpDiscoverySyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Google Cloud DLP Discovery",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97358,7 +97185,7 @@ function parseOracleCloudDataSafeSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Oracle Cloud Data Safe",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97399,7 +97226,7 @@ function parseIbmCpsDlpSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM Cloud Pak for Security DLP",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97442,7 +97269,7 @@ function parseSysdigImageScannerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sysdig Image Scanner",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97483,7 +97310,7 @@ function parseAquaImageScannerSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Aqua Security Image Scanner",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97524,7 +97351,7 @@ function parseSnykContainerImageSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Snyk Container Image",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97565,7 +97392,7 @@ function parseAnchoreContainerImageSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Anchore Container Image",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97606,7 +97433,7 @@ function parseTwistlockImagePrismaSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Twistlock Image (Prisma)",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97649,7 +97476,7 @@ function parseAwsSecurityHubFindingsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS Security Hub Findings",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97690,7 +97517,7 @@ function parseAzureDefenderRecommendationsSyslog(line: string): NormalizedLog | 
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure Defender Recommendations",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97731,7 +97558,7 @@ function parseGcpSccFindingsSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GCP Security Command Center Findings",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97772,7 +97599,7 @@ function parseFalcoSidekickVizSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Falco Sidekick Visualization",
-    level: mapSeverity(sevMatch?.[1] || "info"),
+    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
@@ -97798,47 +97625,6 @@ function parseFalcoSidekickVizJson(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseFalcoSidekickVizJson",
-    } as any;
-  } catch { return null; }
-}
-
-function parseWazuhDashboardVizSyslog(line: string): NormalizedLog | null {
-  if (_isJsonDoc(line)) return null;
-  if (!/wazuh[-_]?dashboard[-_]?viz|wazuh[-_]?kibana/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const host = extractHostname(line);
-  const sevMatch = line.match(/severity[=:]\s*(\w+)/i) || line.match(/level[=:]\s*(\w+)/i);
-  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
-  return {
-    timestamp: ts || new Date().toISOString(),
-    source: "Wazuh Dashboard Visualization",
-    level: mapSeverity(sevMatch?.[1] || "info"),
-    category: "security",
-    message: msgMatch?.[1] || _extSyslogBody(line),
-    hostname: host,
-    sourceIp: safeIp(srcMatch?.[1]),
-    rawLine: line,
-    parserUsed: "parseWazuhDashboardVizSyslog",
-  } as any;
-}
-
-function parseWazuhDashboardVizJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.wazuh_dashboard_viz && obj.product !== "Wazuh-Dashboard-Visualization" && (!obj.rule || !obj.dashboard)) return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Wazuh Dashboard Visualization",
-      level: mapSeverity(obj.rule?.level || obj.severity || obj.level || "info"),
-      category: "security",
-      message: obj.message || obj.rule?.description || obj.description || "",
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host || obj.agent?.name,
-      rawLine: line,
-      parserUsed: "parseWazuhDashboardVizJson",
     } as any;
   } catch { return null; }
 }
@@ -98471,8 +98257,6 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   //      '<YYYY Mon DD HH:MM:SS> (agent) ip->location Rule: N (level N) -> ...'
   if (/^\*\*\s*Alert\s+\d+(?:\.\d+)?:/i.test(trimmed)
       || /^\d{4}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\(\S+\)\s+\S+->\S+\s+Rule:\s+\d+\s+\(level\s+\d+\)/.test(trimmed)) {
-    const parsed = parseOSSECAlert(trimmed);
-    if (parsed) return _memoHit(parseOSSECAlert, parsed);
   }
 
   // 26. Squid proxy
@@ -105830,8 +105614,6 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7631465)||NG.has(7632735))) { /*lit:tripwire_event,tripwire,tw_change_id*/ const parsed = parseTripwireJson(trimmed); if (parsed) return _memoHit(parseTripwireJson, parsed); }
   if ((NG.has(7304051))) { /*lit:ossec*/ const parsed = parseOSSECSyslog(trimmed); if (parsed) return _memoHit(parseOSSECSyslog, parsed); }
   if ((NG.has(7304051)||NG.has(7501164))) { /*lit:ossec_event,ossec,rule*/ const parsed = parseOSSECJson(trimmed); if (parsed) return _memoHit(parseOSSECJson, parsed); }
-  if ((NG.has(7823738)||NG.has(7567731)||NG.has(6711661))) { /*lit:wazuh,syscheck,fim*/ const parsed = parseWazuhFimSyslog(trimmed); if (parsed) return _memoHit(parseWazuhFimSyslog, parsed); }
-  if ((NG.has(7567731)||NG.has(7823738))) { /*lit:syscheck,wazuh*/ const parsed = parseWazuhFimJson(trimmed); if (parsed) return _memoHit(parseWazuhFimJson, parsed); }
   if ((NG.has(7435617)||NG.has(7431785))) { /*lit:qualys,qfim*/ const parsed = parseQualysFimSyslog(trimmed); if (parsed) return _memoHit(parseQualysFimSyslog, parsed); }
   if ((NG.has(7435617)||NG.has(7369327)||NG.has(6711661))) { /*lit:qualys_fim_event,product,fim_event_id*/ const parsed = parseQualysFimJson(trimmed); if (parsed) return _memoHit(parseQualysFimJson, parsed); }
   if ((NG.has(6448505)||NG.has(6711661)||NG.has(6452326))) { /*lit:beyondtrust,fim,btfim*/ const parsed = parseBeyondTrustFimSyslog(trimmed); if (parsed) return _memoHit(parseBeyondTrustFimSyslog, parsed); }
@@ -106020,8 +105802,6 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6387044)||NG.has(7566706)||NG.has(6647399))) { /*lit:audit,suricataaudit,suricataauditevent,engine*/ const parsed = parseSuricataIDSAuditJson(trimmed); if (parsed) return _memoHit(parseSuricataIDSAuditJson, parsed); }
   if ((NG.has(8021349)||NG.has(6451823))) { /*lit:zeekaudit,broaudit,zeek-audit*/ const parsed = parseZeekBroAuditSyslog(trimmed); if (parsed) return _memoHit(parseZeekBroAuditSyslog, parsed); }
   if ((NG.has(8021349)||NG.has(6387044)||NG.has(6647399))) { /*lit:zeekaudit,audit,zeekauditevent,engine*/ const parsed = parseZeekBroAuditJson(trimmed); if (parsed) return _memoHit(parseZeekBroAuditJson, parsed); }
-  if ((NG.has(7823738)||NG.has(7304051))) { /*lit:wazuhmanager,ossec-audit,wazuh-manager*/ const parsed = parseWazuhManagerAuditSyslog(trimmed); if (parsed) return _memoHit(parseWazuhManagerAuditSyslog, parsed); }
-  if ((NG.has(7823738)||NG.has(7501164))) { /*lit:wazuhmanager,wazuh,wazuhmanagerauditevent,rule*/ const parsed = parseWazuhManagerAuditJson(trimmed); if (parsed) return _memoHit(parseWazuhManagerAuditJson, parsed); }
   if ((NG.has(6779489))) { /*lit:graylogaudit,graylog-audit,graylog audit*/ const parsed = parseGraylogAuditSyslog(trimmed); if (parsed) return _memoHit(parseGraylogAuditSyslog, parsed); }
   if ((NG.has(6779489)||NG.has(6382452))) { /*lit:graylogaudit,graylog,graylogauditevent,actor*/ const parsed = parseGraylogAuditJson(trimmed); if (parsed) return _memoHit(parseGraylogAuditJson, parsed); }
   if ((NG.has(6646881))) { /*lit:elasticstackaudit,elastic-audit,elasticaudit*/ const parsed = parseElasticStackAuditSyslog(trimmed); if (parsed) return _memoHit(parseElasticStackAuditSyslog, parsed); }
@@ -106624,8 +106404,6 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7562083)||NG.has(7369327)||NG.has(6711662))) { /*lit:scc_finding,product,findingclass*/ const parsed = parseGcpSccFindingsJson(trimmed); if (parsed) return _memoHit(parseGcpSccFindingsJson, parsed); }
   if ((NG.has(7563620)||NG.has(6709612))) { /*lit:sidekick,falcosidekick*/ const parsed = parseFalcoSidekickVizSyslog(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizSyslog, parsed); }
   if ((NG.has(6709612)||NG.has(7369327))) { /*lit:falco_sidekick_viz,product,falcosidekick*/ const parsed = parseFalcoSidekickVizJson(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizJson, parsed); }
-  if ((NG.has(6578547)||NG.has(7039330))) { /*lit:dashboard,kibana*/ const parsed = parseWazuhDashboardVizSyslog(trimmed); if (parsed) return _memoHit(parseWazuhDashboardVizSyslog, parsed); }
-  { const parsed = parseWazuhDashboardVizJson(trimmed); if (parsed) return _memoHit(parseWazuhDashboardVizJson, parsed); }
 
   // 269b. Last-resort BSD-syslog catch — used to be at gate 44 with a much
   // broader shape, which stole lines that belonged to specific vendor
@@ -107227,7 +107005,6 @@ export const PARSER_REGISTRY = [
   { name: "Fail2ban", format: "Syslog", vendors: "Fail2ban", detector: "fail2ban.actions[pid] with [jail] Ban/Unban/Found <ip>" },
   { name: "Postfix", format: "Syslog", vendors: "Postfix MTA", detector: "postfix/smtpd|smtp|cleanup|qmgr[pid]: queue-id: message" },
   { name: "Pulse Secure / Ivanti VPN", format: "Syslog", vendors: "Pulse Secure, Ivanti Connect Secure", detector: "PulseSecure or primaryUsername= / AUT event codes" },
-  { name: "Wazuh / OSSEC", format: "JSON", vendors: "Wazuh, OSSEC", detector: "rule.id + rule.description + agent fields in JSON" },
   { name: "HashiCorp Vault Audit", format: "JSON", vendors: "HashiCorp Vault", detector: "type=request/response + request.operation in JSON" },
   { name: "Traefik", format: "JSON", vendors: "Traefik Proxy", detector: "RouterName/entryPointName + RequestAddr + DownstreamStatus in JSON" },
   { name: "GELF (Graylog)", format: "JSON", vendors: "Graylog, any GELF sender", detector: "version + host + short_message fields in JSON" },

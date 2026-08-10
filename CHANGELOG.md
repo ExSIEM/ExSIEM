@@ -3,6 +3,113 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.923.0] - 2026-08-10
+
+Closes the CSP item the external list raised — but not the way it asked, and the useful part is what the audit found instead.
+
+### Fixed — `object-src` and `frame-src` were absent, so both fell back to `'self'`
+
+Neither directive was declared, so each inherited `default-src 'self'`. For these two in particular `'self'` is weaker than it looks: any same-origin path that can be made to echo attacker-controlled bytes becomes an `<object>` or `<iframe>` payload — the plugin/embedding vector that CSP guidance always calls out explicitly, and the one the report's CSP section missed while focused on `style-src`. This client uses **no** `<object>`, `<embed>`, `<applet>` or `<iframe>` (verified across `client/src` and the built bundle), so `'none'` costs nothing and closes both. `frame-ancestors 'none'` already stopped ExSIEM being framed; `frame-src 'none'` stops ExSIEM framing anything, which is the phishing-overlay direction.
+
+**Validated on the wire, not in source.** The document's enforced header now reads `default-src 'self'; style-src 'self' 'unsafe-inline' …; script-src 'self'; connect-src 'self' wss: ws:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; script-src-attr 'none'; upgrade-insecure-requests`, and all **93 routes were driven through headless Chromium with it enforcing — 382/0, zero CSP violations**. Shipping a CSP asserted only from source is how a styling outage reaches production; the two `net::ERR_FAILED` console warnings in that run pre-date this change and are unrelated to CSP.
+
+### Not fixed, and now precisely specified — why `style-src 'unsafe-inline'` stays
+
+The report proposed replacing it with a per-request nonce. That would break the application, and the audit establishes exactly why: **three** things inject a `<style>` element at runtime, identified against the built bundle rather than guessed at —
+
+1. the app's own **tenant white-label** feature (`<style id="tenant-custom-css">` built from branding config);
+2. **framer-motion**, for pop-layout positioning rules;
+3. **react-remove-scroll-bar**, for scroll locking.
+
+A CSP Level 2 nonce on `style-src` disables inline style **attributes** as well as `<style>` elements, and React sets `style={{…}}` props throughout — so the report's fix breaks far more than it hardens. The correct shape is the CSP3 split (`style-src-elem` nonced, `style-src-attr` permissive). Two of the three injectors already accept a nonce (framer-motion's `MotionConfig nonce`, react-remove-scroll-bar's `__webpack_nonce__`); the tenant injector does not yet. It also forces `index.html` to be rendered per request instead of served as a static asset, which is an architectural trade rather than a hardening tweak — so it is deliberately left to a decision, with the three injectors now named **at the directive** so the next audit reads the reason instead of re-deriving it. Scope stated plainly: this is a CSS-injection surface (overlay, selector-based exfiltration), **not** script execution, because `script-src` carries no unsafe directive.
+
+### Observed, not a vulnerability
+
+API JSON responses carry a shorter CSP (`frame-ancestors`, `object-src`, `base-uri`, `form-action`) than the SPA document, because `securityHardening.securityHeaders` sets those four directly and `/api/health` is registered ahead of helmet in the middleware chain. The document — the only script-execution context — gets the full policy, confirmed above. Recorded because the asymmetry looks alarming when read from source and is not.
+
+### Added
+
+- **Security-regression invariant 787** pinning both new directives, the untouched `frame-ancestors`/`base-uri`/`form-action` lockdown, that `script-src` never gains an unsafe directive, that the three `<style>` injectors stay documented at the directive, and — re-derived by walking `client/src` — that no client file introduces an `<object>`/`<embed>`/`<applet>`/`<iframe>` that these directives would silently break. Revert-proven: dropping the two directives fails by name. Gate **2739/0**.
+
+## [2.922.0] - 2026-08-10
+
+### Added — detection scenarios for the AI/agent control-plane rules
+
+The AI-security rule pack (`server/aiSecurityRules.ts`) shipped without a
+single attack line proving any of it fires. Eight real wire-format scenarios
+now exercise it end to end through the same parser+engine path production
+uses — MCP JSON-RPC transport frames and cloud-provider AI audit records,
+each verified to parse to `category=ai-platform` and raise its rule before
+being added:
+
+- **MCP agent read a credential store** — `resources/read file:///etc/shadow`.
+- **MCP agent ran a download-and-execute command** — `tools/call` with
+  `curl … | sh` (also fires the high-authority-tool rule).
+- **MCP server requested inference from the client's model** —
+  `sampling/createMessage`, the indirect-prompt-injection channel built into
+  the protocol.
+- **MCP tool-call failure** — capability probing (also the failure-burst rule).
+- **AI tenant API key created** / **membership changed** — OpenAI org audit.
+- **AI denial-of-wallet** — a 480k-token Bedrock invocation.
+- **AI guardrail intervened** — Bedrock (also the repeated-intervention rule).
+
+Detection efficacy rises to **227/227** (floor 219); every added line is
+confirmed to raise a detection, and each is the attack itself — an MCP frame
+or audit record on the wire — not a summary of one.
+
+## [2.921.0] - 2026-08-10
+
+One template, 1,125 parsers, one lost verdict.
+
+### Fixed
+
+- **The vendor-Ext syslog template dropped every verdict its vendors actually emit** (1,125 parser sites).
+  The template derives level ONLY from a literal `severity=` token, which most of the ~1,100 vendors on it do not emit — they carry the verdict as `risk_score=90`, `risk_level=HIGH`, `bot_score=97`, `statement_risk=High`, `action=block`, `response=406`, `status=FAIL`, `blocked=true`. A credential-stuffing block, a 90-risk exfiltration, a blocked SQLi, a privileged-DDL alert and a failed supply-chain verification all landed at "info", below every alerting threshold. A shared `_extRiskLevel` fallback now reads those verdict tokens when `severity=` is absent, applied uniformly across all 1,125 template sites; lines carrying `severity=` are byte-for-byte unchanged.
+- **XSOAR's syslog parser never read `severity=`** — a high-severity incident logged at info; now warn.
+- **BeyondTrust's failure regex could not match "denied"** — `/deny/` has no `i-e-d`; `den(?:y|ied)` plus reject now matches, so a denied elevation is warn.
+- **The ePO-shaped McAfee parser claimed DAM lines and rendered `"McAfee event "` with an empty message** — DAM-shaped lines (`statement_risk=`, `db_host=`+`sql_verb=`) now defer to the dedicated DAM parser (verdict, user, client IP intact).
+- **The Oracle AVDF gate claimed McAfee DAM lines on the word "oracle" alone** — `db_type=ORACLE` names the MONITORED database, not the log's vendor; a competing DAM vendor's marker (mcafee/trellix/guardium/imperva) now wins.
+
+### Verified
+
+- parser-universe 214/0; parser-corpus routing/fields green; ReDoS gate green; completeness, detection-subject, field-keying green; security gate green; `tsc` clean. Verified live: ObserveIT risk-90, Oracle AVDF alert, in-toto FAIL, DataDome block, Fastly 406, DTEX HIGH, XSOAR high, BeyondTrust denied and McAfee DAM all now parse at warn with their owning parsers.
+
+
+## [2.920.0] - 2026-08-09
+
+`statement_timeout` cannot end a session that is idle *inside* a transaction, and every pool relied on it alone.
+
+### Fixed
+
+- **Idle-in-transaction sessions were unbounded, so one could block VACUUM indefinitely** (`server/db.ts`, `scripts/pg-tune.sh`).
+  Every pool sets `statement_timeout`, and that genuinely works — verified live, a 5-second query is cancelled with SQLSTATE 57014. But it does nothing for a session that has opened a transaction and then stopped issuing statements: nothing is running, so there is nothing to cancel. That session keeps its snapshot, and a held snapshot blocks `VACUUM` from reclaiming **any** dead tuple newer than it — across every table, not only the one it touched.
+
+  Measured on a 50,000-row probe:
+
+  | | dead tuples |
+  | --- | --- |
+  | after `UPDATE` of all rows | 50,000 |
+  | after `VACUUM`, one session idle in a transaction | **50,000 — none reclaimed** |
+  | after `VACUUM`, snapshot released | **0** |
+
+  On `security_logs` — 500k EPS against a 568 MB heap — that is unbounded bloat that autovacuum cannot catch up with while any such session exists.
+
+  The condition was already **monitored** (`service-health-recorder` raises `postgres_idle_in_transaction`) and **reported** (`support-bundle` collects the setting), but never **bounded**: the server default is `0` and no pool set it. All eight pool sites now set `idle_in_transaction_session_timeout`, scaled to each pool's role — 60s main, 120s COPY, 30s interactive — behind a single `DB_IDLE_TX_TIMEOUT_MS`. Values are roughly twice each pool's `statement_timeout`: long enough that no legitimate multi-statement transaction is at risk, short enough that a forgotten one cannot hold a snapshot for the life of the process.
+
+  `pg-tune.sh` adds a deliberately looser **5 minute** server-side floor. That covers every client the application's pool settings cannot reach — a `psql` session an operator forgot, a BI tool, a migration script — while never pre-empting a legitimate maintenance transaction.
+
+  Verified live in both directions: without the bound an idle-in-transaction session survives indefinitely; with it, Postgres terminates the backend with SQLSTATE **25P03**.
+
+### Added
+
+- Invariant **786** pins the bound, requires it on every pool that sets `statement_timeout`, pins the server-side floor and its deliberate looseness — and pins **every pool's `error` handler**. The 25P03 termination arrives as an `error` event on the pooled client; that is not incidental, it is what stops this fix converting bloat into an uncaught exception. It was found the direct way: the verification probe crashed on exactly that unhandled event.
+
+### Verified
+
+- `statement_timeout` as a pool option cancels a 5s query (57014); `idle_in_transaction_session_timeout` as a pool option terminates a stalled transaction (25P03). Both confirmed against a live database rather than assumed from the driver's documentation.
+- All four pools already carried error handlers, so the new bound is safe to enable.
+- Gate **2733/0**; `tsc` clean.
+
 ## [2.919.0] - 2026-08-10
 
 Ninth pass over the untested rule library: twelve techniques probed, six fired nothing, and one rule that had never been measured turned out to alert on every new starter.
