@@ -49310,7 +49310,17 @@ function parseCrowdStrikeDeviceControlJson(obj: any): NormalizedLog | null {
   const action = obj?.Action ?? obj?.action;
   const hostname = obj?.HostName ?? obj?.ComputerName ?? obj?.host_name;
   const user = obj?.UserName ?? obj?.user_name;
-  if (!deviceId && !usbVendor) return null;
+  // `device_id` alone is not a Device Control marker — it is what every product
+  // that knows about a device emits. A Twingate resource-access record carrying
+  // device_id/device_name was claimed here and rendered as "CrowdStrike Device
+  // Control: resource_access USB vendor=?" — a zero-trust network event
+  // reported as a USB insertion, with the resource, the verdict and the client
+  // IP all dropped. Device Control is about REMOVABLE MEDIA: require the USB
+  // identity, or the device id alongside a CrowdStrike/DC signal.
+  if (!usbVendor
+      && !(deviceId && (obj?.USBProductId ?? obj?.usb_product_id ?? obj?.USBSerial
+                        ?? obj?.DevicePolicy ?? obj?.falcon ?? obj?.crowdstrike
+                        ?? obj?.aid ?? obj?.cid ?? policy))) return null;
   if (!evtType && !policy) return null;
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
@@ -59094,16 +59104,40 @@ function parseForescoutJson(obj: any): NormalizedLog | null {
 //    { "type": "story_run|agent_run|...", "story_name": "...", "status": "success|error", "timestamp": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseTines(obj: any): NormalizedLog | null {
-  if (!obj?.type || !obj?.status) return null;
-  if (!obj?.story_name && !obj?.agent_name && !obj?.team_name) return null;
-  if (!["story_run", "agent_run", "story_error", "audit"].includes(obj.type) && !/tines/i.test(JSON.stringify(obj).substring(0, 100))) return null;
-  const isFailure = /error|fail/i.test(obj.status);
+  // Tines' AUDIT LOG — GET /api/v1/audit_logs, which is the feed Panther,
+  // Google SecOps and Hunters actually ingest — carries none of these: its
+  // entries are {created_at, operation_name, id, inputs, outputs, request_ip,
+  // request_user_agent, user_id, user_email, tenant_id}. Requiring type+status
+  // plus a story/agent/team name made this parser unreachable for the only
+  // Tines feed a SIEM receives.
+  const tinesAudit = obj?.operation_name != null
+    && (obj?.user_email != null || obj?.user_id != null || obj?.request_ip != null);
+  if (!tinesAudit) {
+    if (!obj?.type || !obj?.status) return null;
+    if (!obj?.story_name && !obj?.agent_name && !obj?.team_name) return null;
+  }
+  if (!tinesAudit
+      && !["story_run", "agent_run", "story_error", "audit"].includes(obj.type)
+      && !/tines/i.test(JSON.stringify(obj).substring(0, 100))) return null;
+  const isFailure = /error|fail/i.test(String(obj.status ?? ""));
+  // The body assumed the story-run shape too, so an audit entry rendered as
+  // "undefined story= status=undefined" — claimed, and then emptied. An audit
+  // log's content is the OPERATION, who performed it and from where.
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? new Date(obj.timestamp)
+             : obj.created_at ? new Date(obj.created_at) : new Date(),
     source: "tines",
     level: isFailure ? "error" : "info",
     category: "soar",
-    message: `${obj.type} story=${obj.story_name || ""} status=${obj.status}`,
+    message: tinesAudit
+      ? `Tines audit: ${obj.operation_name}`
+        + `${obj.user_email ? ` user=${obj.user_email}` : obj.user_id ? ` user_id=${obj.user_id}` : ""}`
+        + `${obj.request_ip ? ` from=${obj.request_ip}` : ""}`
+        + `${obj.tenant_id ? ` tenant=${obj.tenant_id}` : ""}`
+      : `${obj.type} story=${obj.story_name || ""} status=${obj.status}`,
+    user: safeUser(obj.user_email),
+    sourceIp: safeIp(obj.request_ip),
+    action: tinesAudit ? String(obj.operation_name) : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "tines",
   };

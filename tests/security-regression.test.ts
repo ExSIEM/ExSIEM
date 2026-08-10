@@ -14736,6 +14736,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and a ratchet keeps it that way — it found a third offender the manual sweep missed");
 }
 
+
+// ── 777. The only feed a SIEM receives was the one shape not accepted ──────
+{
+  const raw = read("server/logParsers.ts");
+  const lp = stripComments(raw);
+  // parseTines required type + status + a story/agent/team name. Tines' AUDIT
+  // LOG — GET /api/v1/audit_logs, the feed Panther, Google SecOps and Hunters
+  // actually ingest — carries none of them. The parser was unreachable for the
+  // only Tines feed a SIEM ever sees.
+  ok(/the feed Panther,\s*\n?\s*\/\/ Google SecOps and Hunters actually ingest/.test(raw)
+     && /const tinesAudit = obj\?\.operation_name != null/.test(lp),
+    "tines: the audit-log shape reaches the parser");
+  ok(/claimed, and then emptied/.test(raw) && /Tines audit: \$\{obj\.operation_name\}/.test(lp),
+    "…and the body reports the operation, actor and source rather than empty story fields");
+
+  // device_id is not a removable-media marker.
+  ok(/Device Control is about REMOVABLE MEDIA/.test(raw)
+     && /!\(deviceId && \(obj\?\.USBProductId/.test(lp),
+    "crowdstrike-device-control: a zero-trust network event is no longer a USB insertion");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
