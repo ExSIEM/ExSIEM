@@ -1889,7 +1889,52 @@ let streamingMatchCount = 0;
 // burst can spawn 50k concurrent DB transactions, exhausting the connection pool
 // and starving the COPY write path. Missed checks are caught by the batch path.
 let _pendingThresholdChecks = 0;
-const MAX_PENDING_THRESHOLD_CHECKS = 20;
+const MAX_PENDING_THRESHOLD_CHECKS = Math.max(1, parseInt(process.env.MAX_PENDING_THRESHOLD_CHECKS ?? "20", 10) || 20);
+
+// Over-cap arrivals wait here instead of being discarded. Bounded, because an
+// unbounded queue turns a detection outage into a memory outage.
+//
+// NOTE ON THE CAP'S SIZING: it exists to stop fireIfThresholdMet exhausting the
+// DB pool. But this path only ever carries threshold===1 rules, and those take
+// the skipCountGate branch — they never call fetchThresholdCandidates, i.e. they
+// never issue the expensive window SELECT the cap was written to bound. Whether
+// 20 is the right number for the cheap path needs load measurement this
+// environment cannot do, so the default is unchanged and made tunable rather
+// than raised on a guess.
+const MAX_QUEUED_THRESHOLD_CHECKS = Math.max(0, parseInt(process.env.MAX_QUEUED_THRESHOLD_CHECKS ?? "5000", 10) || 5000);
+const _thresholdCheckQueue: Array<{ rule: any; entry: any }> = [];
+let _droppedThresholdChecks = 0;
+let _lastThresholdDropWarnAt = 0;
+
+function _maybeWarnThresholdDrop(): void {
+  const now = Date.now();
+  if (now - _lastThresholdDropWarnAt < 30_000) return;
+  _lastThresholdDropWarnAt = now;
+  plog.error(
+    `Correlation backpressure: ${_droppedThresholdChecks} single-event detection check(s) DROPPED — ` +
+    `these are alerts that will never fire (threshold-1 rules have no window recount to recover them). ` +
+    `Raise MAX_PENDING_THRESHOLD_CHECKS / MAX_QUEUED_THRESHOLD_CHECKS or reduce ingest rate.`,
+  );
+}
+
+/** Run one check, then pull the next queued one as the slot frees. */
+function _runThresholdCheck(rule: any, entry: any): void {
+  _pendingThresholdChecks++;
+  setImmediate(() => {
+    fireIfThresholdMet(rule, entry)
+      .catch((err: any) => plog.error(`Immediate threshold check failed: ${err?.message ?? String(err)}`, { stack: err?.stack }))
+      .finally(() => {
+        _pendingThresholdChecks--;
+        const next = _thresholdCheckQueue.shift();
+        if (next) _runThresholdCheck(next.rule, next.entry);
+      });
+  });
+}
+
+/** Correlation backpressure, for the metrics endpoint and for tests. */
+export function getCorrelationBackpressure(): { pending: number; queued: number; dropped: number } {
+  return { pending: _pendingThresholdChecks, queued: _thresholdCheckQueue.length, dropped: _droppedThresholdChecks };
+}
 
 // Adaptive burst guard for the streaming correlator. evaluateLogImmediate runs
 // SYNCHRONOUSLY on the datagram ingest path and scans the (large) no-source
@@ -1935,7 +1980,12 @@ function evaluateLogImmediate(entry: BatchLogEntry): void {
     for (let ri = 0; ri < list.length; ri++) {
       const rule = list[ri];
       if (!rule.enabled) continue;
-      if (rule.threshold !== 1) continue; // multi-event rules handled by batch path
+      // Multi-event rules are not evaluated here. (The original comment said they
+      // were "handled by batch path" — see the processLogBatch note below: that
+      // path does not exist. They are reached through the ExQL/scheduled
+      // correlation route instead, which is why a dropped check HERE is always a
+      // single-event rule and always unrecoverable.)
+      if (rule.threshold !== 1) continue;
       if ((rule.tenantId || "") !== (tenantId || "")) continue; // strict: empty-tenant rule ≠ all tenants
       // Compiled closure path; falls back to the legacy evaluateRule if
       // compile somehow didn't run (shouldn't happen but defensive).
@@ -1959,14 +2009,39 @@ function evaluateLogImmediate(entry: BatchLogEntry): void {
     });
 
       // Async DB write — rate-limited to prevent pool exhaustion under burst traffic.
-      // Skipped checks are handled by the batch correlation path in processLogBatch().
-      if (_pendingThresholdChecks >= MAX_PENDING_THRESHOLD_CHECKS) continue;
-      _pendingThresholdChecks++;
-      setImmediate(() => {
-        fireIfThresholdMet(rule, entry)
-          .catch((err: any) => plog.error(`Immediate threshold check failed: ${err?.message ?? String(err)}`, { stack: err?.stack }))
-          .finally(() => { _pendingThresholdChecks--; });
-      });
+      //
+      // This used to say "skipped checks are handled by the batch correlation path
+      // in processLogBatch()". THERE IS NO processLogBatch — the name appears
+      // nowhere else in this repository. The safety net the comment promised does
+      // not exist, and the loop above admits only `rule.threshold === 1`, so every
+      // check dropped here is a SINGLE-EVENT rule.
+      //
+      // That is the one case with no recovery. fireIfThresholdMet re-counts its
+      // window from the database, so for a multi-event rule a dropped trigger is
+      // merely late — the next matching event's recount still sees the earlier
+      // rows. A single-event rule has `skipCountGate` true: the event IS the
+      // trigger, there is no window and no recount, so a dropped check is an alert
+      // that never fires. Data exfiltration, allowlist violation, known-bad hash,
+      // EDR detection — the high-signal ones — are all threshold 1.
+      //
+      // It went silently: no counter, no log, and a comment saying it was handled.
+      // Detection degraded under exactly the burst traffic that makes it matter.
+      //
+      // So: queue rather than drop. The cap still bounds CONCURRENCY (which is what
+      // protects the pool); the queue converts an over-cap arrival from a permanent
+      // loss into a bounded delay, and only a full queue drops — counted, and
+      // surfaced as a metric.
+      if (_pendingThresholdChecks >= MAX_PENDING_THRESHOLD_CHECKS) {
+        if (_thresholdCheckQueue.length < MAX_QUEUED_THRESHOLD_CHECKS) {
+          _thresholdCheckQueue.push({ rule, entry });
+        } else {
+          // Genuinely overwhelmed. This IS a lost single-event alert; say so.
+          _droppedThresholdChecks++;
+          _maybeWarnThresholdDrop();
+        }
+        continue;
+      }
+      _runThresholdCheck(rule, entry);
     }
   }
 }

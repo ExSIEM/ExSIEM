@@ -3,6 +3,47 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.900.0] - 2026-08-10
+
+A comment promised a safety net that does not exist, and detection silently stopped under load.
+
+### Fixed
+
+- **Single-event detection checks were discarded under backpressure, with no counter and no log** (`server/realtimePipeline.ts`).
+
+  The streaming matcher dropped a check outright once 20 were in flight:
+
+  ```ts
+  // Skipped checks are handled by the batch correlation path in processLogBatch().
+  if (_pendingThresholdChecks >= MAX_PENDING_THRESHOLD_CHECKS) continue;
+  ```
+
+  **There is no `processLogBatch`.** The name appears nowhere else in the repository — the safety net the comment promised was never built. A second comment on the same loop (`multi-event rules handled by batch path`) pointed at the same missing function.
+
+  And this is the one case with no recovery. `fireIfThresholdMet` re-counts its window from the database, so for a **multi-event** rule a dropped trigger is merely late — the next matching event's recount still sees the earlier rows. But the loop admits only `rule.threshold === 1`, and `threshold <= 1` sets `skipCountGate`: the event **is** the trigger, there is no window and no recount. A dropped check is an alert that never fires. Data exfiltration, allowlist violation, known-bad hash match, EDR detection — the high-signal detections are all threshold 1.
+
+  So detection degraded under exactly the burst traffic that makes it matter, and nothing said so: no counter, no log line, and a comment asserting it was handled.
+
+  Over-cap arrivals are now **queued** rather than discarded. The cap still bounds concurrency — which is what actually protects the connection pool — while the queue turns an over-cap arrival from a permanent loss into a bounded delay. The queue is bounded (an unbounded one converts a detection outage into a memory outage), a freed slot pulls the next queued check so the queue really drains, and only a genuinely full queue drops — counted, logged at **error** naming the consequence (rate-limited so a burst is not a log flood), and published as `exsiem_correlation_checks_dropped_total` alongside queued/pending gauges.
+
+### On the cap's size, which is not changed
+
+`MAX_PENDING_THRESHOLD_CHECKS` exists to stop `fireIfThresholdMet` exhausting the DB pool. But this path carries only `threshold === 1` rules, and those take the `skipCountGate` branch — they never call `fetchThresholdCandidates`, i.e. they never issue the expensive window `SELECT` the cap was written to bound. The cap was throttling the cheap, unrecoverable path while the expensive path never reached it.
+
+Whether 20 is right for the cheap path needs load measurement this environment cannot do, so the default is **unchanged** and made tunable rather than raised on a guess.
+
+### Added
+
+- `tests/correlation-backpressure-loss.test.ts` (14). It establishes the premise rather than asserting it — walking `server/` to prove `processLogBatch` is defined nowhere — then pins the queue, its bound, its drain, the counter, the metric, and *why* this path is the unrecoverable one. **8 fail on revert.**
+
+### Caught in my own fix
+
+The metrics wiring first used `require("../realtimePipeline")` inside a `try/catch`. This file is ESM, so `require` is not defined; the catch would have swallowed the `ReferenceError` and emitted **no metrics while looking healthy** — the same shape as the defect being fixed. Replaced with a static import, and the test asserts `require(` is absent. The three series were then confirmed to actually render, not merely to be coded.
+
+### Environment note
+
+`tests/rule-verification.test.ts` fails identically on a pristine checkout of main (`6 passed, 1 failed` — an UNTESTED-rule ledger drift from a parallel workstream), verified by stashing. Not a regression from this change. `VERSION` and `package.json` also disagreed on main again (2.899.0 vs 2.898.0); both are consistent at 2.900.0 here.
+
 ## [2.899.0] - 2026-08-10
 
 ### Verified — dual-write soak with the divergence check that can finally fire

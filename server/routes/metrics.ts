@@ -19,6 +19,7 @@ import { getIngestMetrics, getCapacityState } from "../capacityMonitor";
 import { batchLogWriter } from "../batchLogWriter";
 import { clickhouse } from "../clickhouseClient";
 import { getIngestQueueStats } from "../ingestQueue";
+import { getCorrelationBackpressure } from "../realtimePipeline";
 import { getIngestQueueDrainStats } from "../ingestQueueDrain";
 import { isReplicaConfigured, isReplicaHealthy } from "../db";
 import { getDurableAuditWriteFailures } from "../security";
@@ -158,6 +159,29 @@ export function renderPrometheus(): string {
   // Distinct series from the recoverable failure above: these events are gone
   // from the ClickHouse tier for good, so a long-range search will never find
   // them there. Postgres still has them within its warm window.
+  // Correlation backpressure. A dropped check here is a SINGLE-EVENT rule that
+  // will never fire — threshold-1 rules have no window recount to recover them —
+  // so this is lost detection, not deferred work. It went entirely unmetered
+  // while a comment claimed a batch path handled it.
+  // Static import, not require(): this file is ESM, `require` is not defined, and
+  // the try/catch below would have swallowed the ReferenceError — emitting NO
+  // metrics while looking healthy. That is the same shape as the defect this
+  // series keeps fixing, so it does not get to ship inside the fix for it.
+  {
+    const cb = getCorrelationBackpressure();
+    if (cb) {
+      out += line("exsiem_correlation_checks_dropped_total",
+        "Single-event detection checks dropped under correlation backpressure — alerts that never fired (this worker).",
+        "counter", Number(cb.dropped ?? 0), '{scope="worker"}');
+      out += line("exsiem_correlation_checks_queued",
+        "Detection checks waiting on a concurrency slot (this worker).",
+        "gauge", Number(cb.queued ?? 0), '{scope="worker"}');
+      out += line("exsiem_correlation_checks_pending",
+        "Detection checks currently executing (this worker).",
+        "gauge", Number(cb.pending ?? 0), '{scope="worker"}');
+    }
+  }
+
   out += line("exsiem_clickhouse_spool_replay_dropped_total",
     "Events permanently absent from ClickHouse after a failed spool-replay write (this worker).",
     "counter", bw.clickhouseSpoolReplayDropped ?? 0, '{scope="worker"}');
