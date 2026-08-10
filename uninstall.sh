@@ -265,11 +265,19 @@ create_final_backup() {
     if [[ "$KEEP_DATA" == true ]] || [[ "$KEEP_BACKUPS" == true ]]; then
         print_step "Creating final backup before uninstall..."
 
+        # This backup holds the crown jewels: a full DB dump (database.sql), the
+        # app tree tarball (which includes .env), and a copy of .env itself.
+        # Without a restrictive umask the redirect-created dump lands at 0644 and
+        # the dirs at 0755 — world-readable secrets/data on a multi-user host.
+        # Force owner-only creation and lock the backup root to 0700.
+        umask 077
+
         local backup_timestamp
         backup_timestamp=$(date +%Y%m%d-%H%M%S)
         local final_backup_dir="$BACKUP_DIR/final-backup-$backup_timestamp"
-        
+
         mkdir -p "$final_backup_dir"
+        chmod 700 "$final_backup_dir" 2>/dev/null || true
         
         # Backup application files
         if [[ -d "$INSTALL_DIR" ]]; then

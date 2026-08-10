@@ -15108,6 +15108,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 }
 
 
+// ── 791. Every server pool was anonymous in pg_stat_activity ─────────────────
+{
+  const dbs = read("server/db.ts");
+
+  // application_name was EMPTY for every connection the server holds, so the four
+  // pools — analytics, bulk COPY, interactive/session, replica — were
+  // indistinguishable in the one view an operator reaches for during an incident.
+  // That is exactly when it matters: invariant 786 bounds idle-in-transaction
+  // sessions and the budget check above warns on exhaustion, and both leave the
+  // question "which pool?" unanswerable without this.
+  //
+  // The convention already existed — service-health-recorder and support-bundle
+  // both name themselves. The server's own pools were the ones not following it.
+  ok(/const APP_NAME = \(role: string\) =>/.test(dbs),
+    "db.ts names every pool in pg_stat_activity (an empty application_name cannot answer 'which pool?')");
+  const named = (dbs.match(/application_name: APP_NAME\(/g) ?? []).length;
+  const idleBounded = (dbs.match(/idle_in_transaction_session_timeout:/g) ?? []).length;
+  ok(named >= idleBounded,
+    `every pool that is bounded is also named (${named} named vs ${idleBounded} bounded)`);
+  for (const role of ["main", "copy", "interactive", "replica"]) {
+    ok(new RegExp(`APP_NAME\\("${role}"\\)`).test(dbs),
+      `the ${role} pool is identifiable by role in pg_stat_activity`);
+  }
+  // Role, not pid: under CLUSTER_WORKERS the worker processes are interchangeable
+  // and restart, while the role is what a diagnosis actually turns on.
+  ok(/worker processes are\n\/\/ interchangeable and restart, so the name carries the ROLE/.test(dbs),
+    "…keyed on the stable ROLE rather than a pid that changes on every worker restart");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

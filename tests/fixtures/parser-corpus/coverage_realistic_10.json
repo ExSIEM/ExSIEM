@@ -1,0 +1,90 @@
+[
+  {
+    "label": "vpc-flow-v2",
+    "line": "2 482915031744 eni-0a9f3c1b2d8e7a44c 10.44.2.117 203.0.113.45 51844 443 6 17 5324 1786198951 1786199011 ACCEPT OK",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "vpcflow",
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "vpc-flow-reject",
+    "line": "2 482915031744 eni-0a9f3c1b2d8e7a44c 203.0.113.99 10.44.2.117 55123 3389 6 4 240 1786198951 1786199011 REJECT OK",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "vpcflow",
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "s3-access-log",
+    "line": "79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be acme-payments-exports [08/Aug/2026:14:22:31 +0000] 198.51.100.24 arn:aws:iam::482915031744:user/jmalik 3E57427F3EXAMPLE REST.GET.OBJECT exports/2026-08/payroll.csv \"GET /exports/2026-08/payroll.csv HTTP/1.1\" 200 - 262144 262144 47 12 \"-\" \"aws-cli/2.17.0\" - 9vKBE6vMhrNiWHZmb2L0mXA4V29hV9HJDkGvNJDkGvE= SigV4 ECDHE-RSA-AES128-GCM-SHA256 AuthHeader acme-payments-exports.s3.amazonaws.com TLSv1.3",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "alb-access-log",
+    "line": "https 2026-08-08T14:22:31.847292Z app/pay-prod-alb/9f3c1b2d8e7a44c1 203.0.113.72:51844 10.244.3.17:8080 0.002 0.083 0.001 502 502 412 87 \"POST https://shop.acme.example:443/api/v1/orders HTTP/2.0\" \"Mozilla/5.0 (X11; Linux x86_64)\" ECDHE-RSA-AES128-GCM-SHA256 TLSv1.3 arn:aws:elasticloadbalancing:us-east-1:482915031744:targetgroup/payments-api/8e7a44c19f3c1b2d \"Root=1-66b4f2a7-1c3b11ee9df2b2a8\" \"shop.acme.example\" \"arn:aws:acm:us-east-1:482915031744:certificate/5f1c8a92\" 0 2026-08-08T14:22:31.762000Z \"forward\" \"-\" \"-\" \"10.244.3.17:8080\" \"502\" \"-\" \"-\"",
+    "wantSourceIp": "203.0.113.72",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "cloudtrail-secretsmanager",
+    "line": "{\"eventVersion\":\"1.09\",\"userIdentity\":{\"type\":\"IAMUser\",\"principalId\":\"AIDA482915EXAMPLE\",\"arn\":\"arn:aws:iam::482915031744:user/jmalik\",\"accountId\":\"482915031744\",\"userName\":\"jmalik\"},\"eventTime\":\"2026-08-08T14:22:31Z\",\"eventSource\":\"secretsmanager.amazonaws.com\",\"eventName\":\"GetSecretValue\",\"awsRegion\":\"us-east-1\",\"sourceIPAddress\":\"198.51.100.24\",\"userAgent\":\"aws-cli/2.17.0\",\"requestParameters\":{\"secretId\":\"prod/payments/db-password\"},\"responseElements\":null,\"requestID\":\"9f3c1b2d-8e7a-44c1-9df2-b2a84d4e2a10\",\"eventID\":\"5f1c8a92-3b44-4c0e-9a2d-5f81c6b0d213\",\"eventType\":\"AwsApiCall\",\"managementEvent\":true,\"recipientAccountId\":\"482915031744\"}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "parserUsed": "cloudtrail",
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "cloudtrail-ssm-session",
+    "line": "{\"eventVersion\":\"1.09\",\"userIdentity\":{\"type\":\"AssumedRole\",\"arn\":\"arn:aws:sts::482915031744:assumed-role/DevOps/amcguire\",\"accountId\":\"482915031744\"},\"eventTime\":\"2026-08-08T14:22:31Z\",\"eventSource\":\"ssm.amazonaws.com\",\"eventName\":\"StartSession\",\"awsRegion\":\"us-east-1\",\"sourceIPAddress\":\"198.51.100.24\",\"requestParameters\":{\"target\":\"i-0a9f3c1b2d8e7a44c\"},\"responseElements\":{\"sessionId\":\"amcguire-08a1b2c3d4\"},\"eventType\":\"AwsApiCall\"}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "parserUsed": "cloudtrail",
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "cloudtrail-org",
+    "line": "{\"eventVersion\":\"1.09\",\"userIdentity\":{\"type\":\"IAMUser\",\"arn\":\"arn:aws:iam::482915031744:user/jmalik\",\"accountId\":\"482915031744\",\"userName\":\"jmalik\"},\"eventTime\":\"2026-08-08T14:22:31Z\",\"eventSource\":\"organizations.amazonaws.com\",\"eventName\":\"LeaveOrganization\",\"awsRegion\":\"us-east-1\",\"sourceIPAddress\":\"198.51.100.24\",\"eventType\":\"AwsApiCall\",\"recipientAccountId\":\"482915031744\"}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "parserUsed": "cloudtrail",
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "cloudtrail-stoplogging",
+    "line": "{\"eventVersion\":\"1.09\",\"userIdentity\":{\"type\":\"IAMUser\",\"arn\":\"arn:aws:iam::482915031744:user/jmalik\",\"accountId\":\"482915031744\",\"userName\":\"jmalik\"},\"eventTime\":\"2026-08-08T14:22:31Z\",\"eventSource\":\"cloudtrail.amazonaws.com\",\"eventName\":\"StopLogging\",\"awsRegion\":\"us-east-1\",\"sourceIPAddress\":\"198.51.100.24\",\"requestParameters\":{\"name\":\"arn:aws:cloudtrail:us-east-1:482915031744:trail/org-trail\"},\"eventType\":\"AwsApiCall\",\"recipientAccountId\":\"482915031744\"}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "parserUsed": "cloudtrail",
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "route53-query-log",
+    "line": "1.0 2026-08-08T14:22:31Z Z9F3C1B2D8E7A4 invoice-payments-secure.example A NOERROR UDP fra53-c2 203.0.113.99 -",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "route53-query",
+      "category": "*"
+    }
+  }
+]

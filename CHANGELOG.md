@@ -3,6 +3,60 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.931.0] - 2026-08-10
+
+AWS format sweep: DNS telemetry had no parser, and CloudTrail never said which resource.
+
+### Fixed
+
+- **Route 53 query logs had no parser** (`parseRoute53QueryLog`, new).
+  DNS query telemetry — C2 domains, DGA bursts, NXDOMAIN floods — fell to `raw` on every line. The new parser reads the 1.0 space format (version, timestamp, zone, qname, qtype, rcode, protocol, edge, resolver IP), files it under `dns` with the resolver IP as source, and marks SERVFAIL as warn.
+- **CloudTrail never named the touched resource** (`cloudTrailResourceMarker`, new).
+  `GetSecretValue by jmalik` without which secret is the Azure Key Vault defect on the AWS side. A fixed-key marker now surfaces `requestParameters.secretId`/`parameterName`/`keyId`/`target`/`trailName`/`bucketName+key`/`roleArn`/`instanceId` — a fixed list, never a broad dump, so nothing secret-valued can ride along.
+- **Defense-evasion CloudTrail verbs were filed at info** (`CT_EVASION`).
+  StopLogging, DeleteTrail, UpdateTrail, PutEventSelectors, DeleteFlowLogs, LeaveOrganization, DeactivateMFADevice, GuardDuty detector/member teardown — these succeed (no errorCode), so the isError path never escalated the exact events an attacker performs to blind later detection. Now warn.
+
+### Added
+
+- **9 realistic AWS records** (`tests/fixtures/parser-corpus/coverage_realistic_10.json`): VPC Flow ACCEPT and REJECT, S3 server-access (payroll export read with actor+verb), ALB 502, CloudTrail GetSecretValue / SSM StartSession / LeaveOrganization / StopLogging (each pinning the resource marker or the evasion escalation), Route 53 query.
+
+### Verified
+
+- parser-universe 275/0 (assertion count grew with main's new checks); parser-corpus routing green; ReDoS gate green; detection-field-extraction green; security gate green; `tsc` clean.
+
+
+## [2.930.0] - 2026-08-09
+
+Every one of the server's four connection pools was anonymous in `pg_stat_activity`.
+
+### Fixed
+
+- **`application_name` was empty for every server connection** (`server/db.ts`).
+  The analytics pool, the bulk-COPY pool, the interactive/session pool and the replica pool were **indistinguishable** in `pg_stat_activity` — the one view an operator reaches for during an incident.
+
+  The gap bites precisely when it matters. 2.920.0 bounds idle-in-transaction sessions, and the connection-budget check warns when the cluster total could exceed `max_connections`; both leave the operator asking **which pool**, and an empty `application_name` cannot answer. A stuck session might be the ingest COPY path, a runaway dashboard query, or the session store, and the remedy differs for each.
+
+  What makes this a gap rather than a simple omission: the convention already existed. `tools/service-health-recorder.mjs` sets `application_name: "exsiem-health-recorder"` and `tools/support-bundle.mjs` sets `"exsiem-support-bundle"`. The server's own pools were the ones not following it.
+
+  All eight pool sites now identify themselves by **role** — `exsiem-main`, `exsiem-copy`, `exsiem-interactive`, `exsiem-replica`. Keyed on role rather than pid on purpose: under `CLUSTER_WORKERS` the worker processes are interchangeable and restart, while the role is stable and is what a diagnosis actually turns on.
+
+### Added
+
+- Invariant **791** pins the naming, requires that every pool which is bounded is also named (so the two stay in step), pins each of the four roles, and pins the reasoning for role-over-pid.
+
+### Examined and deliberately not acted on
+
+- **BRIN indexes on `security_logs`.** `idx_security_logs_ts_brin` and `idx_security_logs_created_brin` are maintained on every insert, and BRIN is only useful when the indexed column is physically correlated with row order. Measured correlation on this database: **-0.16** for both `timestamp` and `created_at` — effectively uncorrelated, which would make both indexes near-useless while still costing every write.
+
+  That is not a finding. The number reflects *this* database's test insertion order, not production's append-only pattern, where `created_at` would correlate near 1.0. Declaring them dead on that evidence would repeat exactly the dataset-artifact mistake made earlier in this session with `n_distinct` on a dev table. Recorded as an open question that needs production-shaped data to settle.
+
+  There is a structural question worth keeping with it: queries filter on `timestamp` (event time), which in a SIEM arrives with clock skew and batching across sources, while the column that *is* insert-ordered is `created_at`, which nothing filters by. Whether the BRIN on `timestamp` can hold correlation in production is the thing to measure.
+
+### Verified
+
+- Live: the main pool reports `application_name=exsiem-main` in `pg_stat_activity`, where it previously reported empty.
+- Gate **2749/0**; `tsc` clean.
+
 ## [2.929.0] - 2026-08-10
 
 - **GHAS reports the security rating, not the linter level.** A CRITICAL SQL-injection alert was scored `warn` because `rule.severity` ("error") was read ahead of `rule.security_severity_level` ("critical") and "ERROR" was not a key in the severity map. The finding's file:line and CWE tags are now captured — an alert you cannot locate is not actionable.
