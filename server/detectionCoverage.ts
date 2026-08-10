@@ -2616,26 +2616,93 @@ function csvCell(v: unknown): string {
 }
 
 /** GET /api/detection-coverage/data-source/export — CSV for the audit binder. */
+/**
+ * Build the ATT&CK-coverage CSV, preamble included.
+ *
+ * Pure and exported so the emitted BYTES are unit-testable — the same reason
+ * `logExportResponse.ts` was extracted. A truncation/caveat signal that is only
+ * reachable through an authenticated HTTP round-trip is a signal nobody writes a
+ * test for, and this one exists precisely because it was silently absent.
+ *
+ * The report carries ten possible caveats and a telemetry-posture object
+ * (`reliable`, `degraded`, `truncated`, `stale`). The JSON endpoints return
+ * them; this CSV used to drop every one, emitting only the per-technique rows.
+ *
+ * That is the worst surface to drop them on. Several caveats qualify THIS
+ * TABLE'S OWN COLUMNS — "every BLIND verdict is 'probable' rather than
+ * 'confirmed'" is about the Confidence column, "a rule pinned to one of those
+ * sources will be shown BLIND even though its telemetry may be arriving" is
+ * about the Status column, and "N rule(s) carry no MITRE technique mapping and
+ * are invisible to this report" means rows are simply MISSING. Stripped of them,
+ * a coverage matrix the report itself calls unreliable reads as a finding of
+ * fact.
+ *
+ * And a CSV is the artifact that LEAVES the system: into an audit binder, a
+ * compliance packet, a board deck. Nobody re-reads the JSON to check whether the
+ * number they pasted was qualified.
+ *
+ * The caveats ride IN the file as `#`-prefixed lines above the header row, not
+ * only in headers: `pandas` (`comment="#"`), `csvkit` and R's `read.csv` all
+ * skip them, Excel shows them as text above the table, and a human opening the
+ * attachment cannot miss them. A response header does not survive the file being
+ * saved and emailed, which is this artifact's entire failure mode. The route
+ * sets `X-Coverage-*` as well, matching the `X-Export-*` convention the log and
+ * backup exports use, for machine consumers that never touch the body.
+ */
+export function buildCoverageCsv(report: DataSourceCoverageReport): string {
+  const posture: any = (report as any).telemetry;
+  const rows: string[] = [];
+  rows.push(`# ExSIEM ATT&CK coverage by data source \u2014 tenant ${csvCell(report.tenantId)}, ${report.windowDays}-day window, computed ${report.computedAt}`);
+  rows.push(`# Telemetry posture: reliable=${posture?.reliable} degraded=${posture?.degraded} truncated=${posture?.truncated} stale=${posture?.stale}`);
+  if (posture && posture.reliable === false) {
+    // `reliable` gates the module's one proof-grade claim ("this rule is pinned
+    // to a source that sent nothing, so it CANNOT fire"). When it is false the
+    // Status column is inference, not proof — say that in words rather than
+    // leaving the reader to infer it from a boolean two lines up.
+    rows.push("# WARNING: this report is NOT reliable \u2014 the source inventory was incomplete, stale, or assembled from a failed query. Treat every BLIND verdict below as unproven.");
+  }
+  const caveats = (report as any).caveats as string[] | undefined;
+  if (caveats?.length) {
+    rows.push(`# ${caveats.length} caveat(s) apply to the rows below:`);
+    // EVERY caveat, not a sample. Each one names a different way the table can
+    // be wrong, so truncating the list re-creates the defect on whichever
+    // caveats fell off the end.
+    for (const c of caveats) rows.push(`# - ${String(c).replace(/[\r\n]+/g, " ")}`);
+  } else {
+    rows.push("# No caveats: the source inventory was complete and current for this window.");
+  }
+  rows.push("#");
+  rows.push(
+    "Technique ID,Technique Name,Tactics,Status,Confidence,Enabled Rules,Live Rules,Blind Rules,Disabled Rules,Required Data Sources,Present,Missing,Requirement Basis,Severity,Reason",
+  );
+  for (const t of report.techniques) {
+    rows.push([
+      csvCell(t.id), csvCell(t.name), csvCell(t.tacticNames.join(" | ")),
+      csvCell(t.status), csvCell(t.confidence),
+      csvCell(t.ruleCount), csvCell(t.liveRuleCount), csvCell(t.blindRuleCount), csvCell(t.disabledRuleCount),
+      csvCell(t.requiredDataSources.join(" ")), csvCell(t.dataSourcesPresent.join(" ")), csvCell(t.missingDataSources.join(" ")),
+      csvCell(t.requirementBasis), csvCell(t.severity ?? ""), csvCell(t.reason),
+    ].join(","));
+  }
+  return rows.join("\n");
+}
+
 router.get("/detection-coverage/data-source/export", requireAnalyst, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const report = await getCachedCoverage(tenantId, parseWindowDays(req));
-    const rows: string[] = [
-      "Technique ID,Technique Name,Tactics,Status,Confidence,Enabled Rules,Live Rules,Blind Rules,Disabled Rules,Required Data Sources,Present,Missing,Requirement Basis,Severity,Reason",
-    ];
-    for (const t of report.techniques) {
-      rows.push([
-        csvCell(t.id), csvCell(t.name), csvCell(t.tacticNames.join(" | ")),
-        csvCell(t.status), csvCell(t.confidence),
-        csvCell(t.ruleCount), csvCell(t.liveRuleCount), csvCell(t.blindRuleCount), csvCell(t.disabledRuleCount),
-        csvCell(t.requiredDataSources.join(" ")), csvCell(t.dataSourcesPresent.join(" ")), csvCell(t.missingDataSources.join(" ")),
-        csvCell(t.requirementBasis), csvCell(t.severity ?? ""), csvCell(t.reason),
-      ].join(","));
-    }
+    const posture: any = (report as any).telemetry;
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="attack-coverage-by-data-source-${new Date().toISOString().slice(0, 10)}.csv"`);
-    return res.send(rows.join("\n"));
+    // Machine-readable twin of the in-file preamble, matching the X-Export-*
+    // convention the log and backup exports already use.
+    res.setHeader("X-Coverage-Reliable", String(posture?.reliable ?? "unknown"));
+    res.setHeader("X-Coverage-Degraded", String(posture?.degraded ?? "unknown"));
+    res.setHeader("X-Coverage-Truncated", String(posture?.truncated ?? "unknown"));
+    res.setHeader("X-Coverage-Stale", String(posture?.stale ?? "unknown"));
+    res.setHeader("X-Coverage-Caveat-Count", String((report as any).caveats?.length ?? 0));
+    return res.send(buildCoverageCsv(report));
   } catch (err: any) {
     return sendCoverageError(res, err, "export coverage");
   }
