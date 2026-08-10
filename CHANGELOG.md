@@ -3,6 +3,44 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.946.0] - 2026-08-10
+
+`level` is the first thing every alert rule, dashboard and digest filters on. A parser that grades a stated-critical record as `info` does not drop it — the row is there, searchable, complete. It is simply never surfaced, and nothing distinguishes it from the noise it was filed among.
+
+Found by an invariant sweep, not by reading parsers: flag any corpus line whose raw text declares critical/high while the parsed result comes out `info` or `debug`.
+
+**On the number.** Run over the whole corpus that sweep reported **375** hits. 370 were machine-generated gate probes carrying a synthetic `severity=high`, which says nothing about how the vendor behaves. Restricted to real vendor records it was **five** — and a widened field pattern (adding the spellings the fixes revealed) found **four more**. Acting on 375 would have meant editing hundreds of parsers on the authority of a fixture generated from their own gates, which proves nothing.
+
+### Fixed — nine records, nine distinct causes
+
+- **Check Point IPS drop of MS17-010 (EternalBlue) graded `info`.** The LEEF parser read only `sev`, LEEF's own numeric attribute; Check Point sends a named `severity=Critical` extension instead.
+- **Juniper SRX rendered an IDP attack as a routine flow close.** `IDP_ATTACK_LOG_EVENT: HTTP:SQL:INJECTION, action=DROP, threat-severity=HIGH` came out as `flow_close 45.146.164.110:40011->10.30.1.100:80 proto=tcp` — the attack name, the IPS verdict and the severity all gone. Juniper **hyphenates** it, so no `severity=` matcher sees it. It now reads `IDP HTTP:SQL:INJECTION drop threat-severity=HIGH …` and is categorised `ids`, not `firewall`.
+- **Aqua graded CVE-2024-3094 — the xz backdoor — as `info`.** Aqua names it `vendor_severity` on vulnerability records; neither `severity` nor `threat_level` appears there.
+- **Tenable graded a regreSSHion RCE as `info`, and said so in its own message.** Tenable emits the **word** "critical" where the parser ran `parseInt`; NaN became 0, and the message rendered `[info]` from the same 0.
+- **Every Armis alert graded `info`.** Armis scores risk **0-10** against a 70/40 threshold written for 0-100 — a threshold that could never be reached. A medical device contacting an unknown external host at risk 9.1 included.
+- **Chef InSpec reported "0 failed, 0 passed of 2" on a run with a failing control.** InSpec puts the outcome on `controls[].results[].status`; counting `controls[].status` found zero of everything. A failing high-severity CIS control ("permissions on SSH private host key files") was graded `info`. Failures are now graded on the failing control's own severity tag, so a benchmark run does not flatten dozens of findings into one level.
+- **Symantec SEPM IPS alerts and DLP incidents both graded `info`.** Symantec states it in the line (`Severity: High`, `Severity=High`) and it was not read at all — the level came only from a keyword test that "IPS Alert … attack blocked" does not satisfy. The keyword test is kept as the floor.
+- **Harbor graded a CRITICAL image scan as `info` on any current version.** `scan_overview` is keyed by the report's **MIME type**, and Harbor changed it between versions; only the older key was hard-coded. It now reads whichever key is present.
+
+A shared `_riskLevel(severity, score, scaleMax)` now backs the score-based grading: **a stated severity beats a derived score in both directions**, and the scale is passed per product rather than guessed. MetricStream shares that call site and its scale is *not* documented here, so it was left at 0-100 — only the explicit-severity preference was added, which is unambiguous.
+
+### Verification
+
+`tests/severity-fidelity.test.ts` — 20 assertions, including a **corpus-wide sweep** over real vendor records only. Eight mutations attempted, eight caught **after two rounds**.
+
+Both first-round escapes were gaps in the test:
+
+- Reverting Tenable's word map passed, because the real corpus record carries **both** `severity_id` and the word, so only the id path was exercised. Added a word-only case.
+- Reverting Armis's scale passed, because the mutation script matched one of **two** identical call sites (syslog and JSON). Both are now mutated together.
+
+One case is recorded rather than fixed: a Tenable record with `severity_id` and no `severity` is declined by the gate. There is no evidence Tenable emits that shape, and widening an acceptance gate on a guess is how parsers start claiming other vendors' records.
+
+### Also
+
+`tests/parser-field-keying.test.ts` caught a regression that arrived from main: a second corpus fixture was added under the **same label** as an existing one (`suricata-eve-alert`), and because labels are not unique across files the bare lookup silently switched to it. The case is now pinned with the `contains` disambiguator the file's own header prescribes, and the new fixture — an alert with no http/dns/tls sub-object — is asserted separately: it correctly gets **no** `observedHost`.
+
+Gate 2778/0, smoke 13532/0, parser-universe 312/0, `test:health` 7/7 suites, `tsc` clean.
+
 ## [2.945.0] - 2026-08-10
 
 The ATT&CK coverage CSV — the artifact that goes into the audit binder — shipped its verdicts stripped of every caveat saying they might be wrong.

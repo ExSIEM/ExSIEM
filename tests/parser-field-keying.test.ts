@@ -367,9 +367,21 @@ async function main() {
       "the same 4625 gets the same action whether or not the shipper normalised it — winlogbeat sends \"logon-failed\", NXLog sends nothing, and passing each through would have made a failure rule match only the shipper it was written against");
 
     // Suricata: an ALERT that also carries an http sub-object.
-    const sur: any = (parseLogLine as any)(pick("suricata-eve-alert") ?? "{}");
+    // Pinned with `contains`: main later added a SECOND fixture under this same
+    // label (a log4j alert with no http sub-object at all), and because labels
+    // are not unique across files the bare lookup silently switched to it —
+    // failing an assertion about a case that had not changed. The header note
+    // about label collisions applies here as much as to fastly-waf-block.
+    const sur: any = (parseLogLine as any)(pick("suricata-eve-alert", "www.example.com") ?? "{}");
     ok(sur?.parserUsed === "suricata" && String(JSON.stringify(sur?.fields ?? {})).includes("www.example.com"),
       "suricata: on an alert `application` is the signature identity, so the observed Host header was dropped — \"which internal host talked to which external name\" is the question a network feed exists to answer");
+    // The other fixture under the same label carries no http/dns/tls object, so
+    // it legitimately has no observed host — asserted separately rather than
+    // conflated with the case above.
+    const surNoHttp: any = (parseLogLine as any)(pick("suricata-eve-alert", "log4j") ?? "{}");
+    ok(surNoHttp?.parserUsed === "suricata"
+       && !String(JSON.stringify(surNoHttp?.fields ?? {})).includes("observedHost"),
+      "…and an alert carrying no http/dns/tls sub-object gets NO observedHost — the field appears when the record observed a host, not because the parser felt it should");
     ok(sur && sur.hostname === undefined,
       "…and it is deliberately NOT written to `hostname`: that column means the device that REPORTED the event, and filing a requested website there would poison asset correlation for every rule that joins on it");
 
