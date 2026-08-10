@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.946.0] - 2026-08-10
+
+IOC API: the `severity` field is documented as an alias for the `threatLevel` column, but three code paths silently didn't honor it, and the `type` filter never matched what create actually stores. Found by a live filter-correctness probe.
+
+### Fixed — IOC `severity` alias dropped on create and on the list filter
+
+- **`POST /api/iocs` ignored `severity`.** The schema column is `threatLevel`; `severity` is its documented request alias (PATCH already folded the two). Create spread `req.body` straight into the row, where zod stripped `severity` as a non-column — so `POST {severity:"critical"}` stored the `"medium"` default and the indicator was **under-triaged**. Create now folds `severity` into `threatLevel` exactly as PATCH does.
+- **`GET /api/iocs?severity=` was silently ignored.** The list handler read only `?threatLevel=`, so `?severity=critical` returned every IOC instead of filtering. It now accepts `severity` as the alias.
+- **`GET /api/iocs?type=ip` matched zero rows.** Create canonicalizes the type (`ip → IP`, `domain → Domain`), but the list handler compared the raw lowercase query value against the stored canonical form — so the documented lowercase filter never string-equaled anything. The type filter is now run through the same canonicalizer create uses.
+
+Verified live: `POST {severity:"critical"}` stores `threatLevel:"critical"`; `?type=ip` returns the IP IOC and excludes domains; `?severity=critical` excludes low IOCs. Regression invariant 796 pins all three (source-scan, proven to fail on revert). Security gate **2782/0**, tsc clean, API docs **158/158**.
+
 ## [2.945.0] - 2026-08-10
 
 The ATT&CK coverage CSV — the artifact that goes into the audit binder — shipped its verdicts stripped of every caveat saying they might be wrong.
@@ -41,6 +53,7 @@ The ATT&CK coverage CSV — the artifact that goes into the audit binder — shi
 `tests/coverage-export-caveats.test.ts` — 30 assertions, all passing; negative control (fix reverted) 2 passed / 28 failed, with no crash. It checks that all ten caveats survive rather than a sample, that the data table is byte-identical once `#` lines are stripped (including a comma-and-quote technique name that must stay escaped), and that the route actually calls the builder — a builder the route ignores would make every other assertion vacuous. `npm run test:gate` 2769 passed, 0 failed; `tsc --noEmit` clean.
 
 Found with the repo's own `tools/audit-unread-flags.ts`, which flags qualifiers nothing downstream reads. Three of its five candidates were true negatives — API-only endpoints with no UI, exactly as the tool warns — and this was the one that mattered.
+
 ## [2.944.0] - 2026-08-10
 
 ### Fixed — a passing test hung for 7 minutes instead of exiting
