@@ -53562,7 +53562,24 @@ function parseCrowdStrikeSpotlightJson(obj: any): NormalizedLog | null {
     source: "crowdstrike-spotlight",
     level: /CRITICAL|HIGH/i.test(severity) ? "error" : /MEDIUM/i.test(severity) ? "warn" : "info",
     category: "vulnerability",
-    message: `[CrowdStrike Spotlight] ${obj.cve.id} cvss=${score} severity=${severity} host=${obj.host_info.hostname} platform=${obj.host_info.platform_name || ""} status=${obj.status}`,
+    // `platform_name` alone printed an empty `platform=` on every finding that
+    // uses `platform` — which is what the Spotlight API actually returns in the
+    // sample record. An empty key= token is worse than no token: it reads as
+    // "the platform is unknown" when the record states it plainly.
+    //
+    // `apps[].product_name_version` is the vulnerable software — "OpenSSL 1.1.1n"
+    // — and it was dropped. That is the single most actionable field on a
+    // vulnerability finding: the alert said a CVE exists on a host without
+    // saying what to patch, so every finding needed a round-trip to the console
+    // before anyone could act on it.
+    message: `[CrowdStrike Spotlight] ${obj.cve.id} cvss=${score} severity=${severity} host=${obj.host_info.hostname}` +
+      `${obj.host_info.platform_name || obj.host_info.platform ? ` platform=${obj.host_info.platform_name || obj.host_info.platform}` : ""}` +
+      `${(() => {
+        const apps = Array.isArray(obj.apps) ? obj.apps : [];
+        const names = apps.map((a: any) => a?.product_name_version).filter((s: any) => typeof s === "string" && s);
+        return names.length ? ` product=${names.slice(0, 3).join(",").slice(0, 200)}` : "";
+      })()}` +
+      ` status=${obj.status}`,
     sourceIp: safeIp(obj.host_info.local_ip),
     hostname: obj.host_info.hostname,
     action: "deny",
