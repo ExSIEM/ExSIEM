@@ -774,6 +774,36 @@ function _atdMalwareName(obj: any): string | undefined {
   return typeof n === "string" && n.trim() ? n.trim().slice(0, 120) : undefined;
 }
 
+/** Peers named INSIDE a Loki entry, as opposed to in its stream labels. nginx
+ *  and Envoy both write `client=<ip>` and `upstream=<host:port>`; the labels
+ *  only ever describe the shipper. Both `upstream=10.4.2.19:8080` and
+ *  `upstream="http://10.4.2.19:8080/path"` occur, so the URL form is handled
+ *  too. Stump Industries, LLC */
+function _lokiEmbeddedPeers(text: string): { sourceIp?: string; destinationIp?: string; port?: number } {
+  const out: { sourceIp?: string; destinationIp?: string; port?: number } = {};
+  if (!text) return out;
+  const client = text.match(/\bclient(?:_ip|_addr)?[=:]\s*"?((?:\d{1,3}\.){3}\d{1,3})/i)?.[1];
+  if (client) out.sourceIp = safeIp(client);
+  const up = text.match(/\bupstream(?:_addr)?[=:]\s*"?(?:https?:\/\/)?((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?/i);
+  if (up) { out.destinationIp = safeIp(up[1]); if (up[2]) out.port = safePort(up[2]); }
+  return out;
+}
+
+/** Carbon Black process identity. NormalizedLog has no `process` column, so
+ *  the binary and its command line are surfaced through the queryable fields
+ *  bag — where a hunt can ask for them by name rather than substring-matching
+ *  the message. Stump Industries, LLC */
+function _cbProcessFields(d: any): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  const name = d?.process_name ?? d?.processName;
+  const cmd = d?.process_cmdline ?? d?.cmdline ?? d?.process_command_line;
+  if (typeof name === "string" && name) out.process = name;
+  if (typeof cmd === "string" && cmd) out.commandLine = cmd.slice(0, 400);
+  if (typeof d?.parent_name === "string") out.parentProcess = d.parent_name;
+  if (typeof d?.sensor_action === "string") out.sensorAction = d.sensor_action;
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** The host a Suricata EVE record actually observed — the HTTP Host header,
  *  the DNS question, or the TLS SNI — plus the sensor interface. Surfaced as
  *  fields because `application` already carries the signature identity on
@@ -4871,6 +4901,7 @@ function parseCarbonBlack(obj: any): NormalizedLog | null {
       hostname: wlDoc.hostname,
       user: safeUser(wlDoc.username),
       action: "detected",
+      fields: _cbProcessFields(wlDoc),
       iocs: extractHashIocs(JSON.stringify(obj)),
     rawLine: JSON.stringify(obj), parserUsed: "carbonblack",
     };
@@ -8409,10 +8440,18 @@ function parseManageEngine(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/manageengine|ManageEngine|ADAudit|PAM360|EventLog\s*Analyzer|OpManager|ServiceDesk/i.test(line)) return null;
   const user = line.match(/user[=:\s]+"?([^"\s,]+)"?/i)?.[1];
-  const action = line.match(/action[=:\s]+"?([^"\s,]+)"?/i)?.[1];
-  const src = line.match(/(?:src|source)[_\s]?[Ii][Pp][=:\s]+"?([0-9.]+)"?/)?.[1];
-  const host = line.match(/(?:computer|machine|hostname|host)[=:\s]+"?([^"\s,]+)"?/i)?.[1];
-  const isFailure = /fail|denied|error|invalid/i.test(action || line);
+  // ADAudit Plus — the ManageEngine product that actually produces the security
+  // events this parser is here for — writes `Status=`, `From=` and `On=`, not
+  // `action=`, `src_ip=` and `computer=`. Only the latter set was matched, so an
+  // ACCOUNT LOCKOUT arrived with no outcome, no origin address and no domain
+  // controller: an account-lockout feed that cannot say where the lockout came
+  // from is the one thing it must not be. The original patterns are kept, so a
+  // PAM360 or EventLog Analyzer line in the older shape still parses.
+  // Stump Industries, LLC
+  const action = line.match(/(?:action|Status|Report)[=:\s]+"?([^"\s,]+)"?/i)?.[1];
+  const src = line.match(/(?:(?:src|source)[_\s]?[Ii][Pp]|\bFrom)[=:\s]+"?((?:\d{1,3}\.){3}\d{1,3})"?/)?.[1];
+  const host = line.match(/(?:computer|machine|hostname|host|\bOn)[=:\s]+"?([^"\s,]+)"?/i)?.[1];
+  const isFailure = /fail|denied|error|invalid|lockout/i.test(action || line);
   return {
     timestamp: new Date(),
     source: "manageengine",
@@ -45902,6 +45941,10 @@ function parseGrafanaLoki(line: string): NormalizedLog | null {
     message: `[Loki] job=${labels.job || labels.service_name || ""} instance=${labels.instance || ""} ${message}`,
     hostname: labels.instance,
     action: "allow",
+    // Same as the JSON push form: the peers are in the entry text, not the
+    // labels. Stump Industries, LLC
+    ..._lokiEmbeddedPeers(message),
+    application: labels.job || labels.service_name || undefined,
     rawLine: line,
     parserUsed: "grafana-loki",
   };
@@ -47022,6 +47065,14 @@ function parseGoogleCloudIDSJson(obj: any): NormalizedLog | null {
     message: `Google Cloud IDS: [${severity}] ${category}${srcIp ? ` from ${srcIp}` : ""}${dstIp ? ` to ${dstIp}` : ""}${protocol ? ` [${protocol}]` : ""}${project ? ` (${project})` : ""}`,
     sourceIp: safeIp(srcIp || undefined),
     destinationIp: safeIp(dstIp || undefined),
+    // `protocol` was read into a local for the message and set as no field, and
+    // `destinationPort` was not read at all — so a CRITICAL command-and-control
+    // finding named both endpoints and neither the port nor the transport, the
+    // two things needed to pivot to the firewall record for the same flow.
+    // Stump Industries, LLC
+    port: safePort(finding.networkInfo?.destinationPort ?? finding.destinationPort),
+    protocol: protocol ? protocol.toLowerCase() : undefined,
+    action: category || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "google-cloud-ids-json",
   };
@@ -47108,6 +47159,14 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     category: "cloud_security",
     message: `AWS Security Lake: [${severity}] ${className} — ${activityName}${product ? ` (${product})` : ""}${account ? ` account ${account}` : ""}${region ? ` ${region}` : ""}`,
     sourceIp: safeIp(srcIp || undefined),
+    // OCSF names the principal `actor.user.name`; only `actor.user.uid` was
+    // consulted, and only as an IP fallback — so "who created this account"
+    // could not be asked of a Security Lake feed, which exists to answer
+    // exactly that. `activity_name` (Create / Delete / Update) is the action.
+    // Stump Industries, LLC
+    user: safeUser(obj.actor?.user?.name ?? obj.actor?.user?.email_addr ?? obj.actor?.invoked_by),
+    action: activityName || undefined,
+    application: product || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
   };
@@ -54196,6 +54255,14 @@ function parseGrafanaLokiJson(obj: any): NormalizedLog | null {
     message: `[Loki] job=${stream.job || stream.service_name || ""} level=${level} ${logLine.substring(0, 300)}`,
     hostname: stream.instance || stream.host,
     action: "allow",
+    // Loki labels describe the SHIPPER; the request being logged lives inside
+    // the entry text, and that is where an nginx error line names the actual
+    // client (`client=203.0.113.77`) and the upstream it failed to reach. Only
+    // the labels were read, so the most common real use of Loki — shipping web
+    // server logs — produced records with no client and no upstream at all.
+    // Stump Industries, LLC
+    ..._lokiEmbeddedPeers(String(logLine)),
+    application: typeof stream.job === "string" ? stream.job : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "grafana-loki-json",
   };
@@ -54617,6 +54684,12 @@ function parseNessusScanJson(obj: any): NormalizedLog | null {
     category: "vulnerability",
     message: `[Nessus] scanId=${obj.scan_id} hosts=${hostCount} critical=${crit} high=${high} medium=${medium}`,
     action: crit > 0 ? "deny" : "allow",
+    // The scan NAME ("Weekly - Prod DB subnet") is what a trend query groups
+    // by — scan_id changes every run, so keying on it makes every scan look
+    // like a new thing. `hostname` stays unset: this record summarises 24
+    // hosts, and naming one of them would misrepresent the other 23.
+    // Stump Industries, LLC
+    application: typeof obj.scan_name === "string" ? obj.scan_name : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "nessus-scan-json",
   };
@@ -54739,6 +54812,17 @@ function parseCensysHost(obj: any): NormalizedLog | null {
     message: `[Censys] ip=${obj.ip} services=[${services.slice(0, 8).join(",")}] ports=[${ports.slice(0, 8).join(",")}] country=${obj.location?.country_code || ""}`,
     destinationIp: safeIp(obj.ip),
     action: "allow",
+    // `ports` and `services` are computed above for the message and then set as
+    // no field, so the exposed surface — the entire content of a Censys host
+    // record — was unqueryable. As with nmap, NormalizedLog.port stays EMPTY on
+    // purpose: this host exposes 22, 443 and 3306, and electing one to occupy
+    // the single port column would assert something untrue about the other two.
+    // Stump Industries, LLC
+    fields: ports.length ? {
+      openPorts: ports.slice(0, 32).join(","),
+      ...(services.length ? { services: services.slice(0, 32).join(",") } : {}),
+      ...(obj.location?.country_code ? { country: String(obj.location.country_code) } : {}),
+    } : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "censys",
   };
@@ -55654,6 +55738,14 @@ function parseNessusScan(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.host?.ip),
     hostname: obj.host?.hostname,
     action: "allow",
+    // The affected service was in the line and dropped, so a finding could not
+    // be joined to the listener it is about — the same gap already fixed in
+    // parseTenableCloud, in the other Nessus shape. `state` (ACTIVE / FIXED /
+    // REOPENED) is what separates a live finding from a closed one.
+    // Stump Industries, LLC
+    port: safePort(obj.port),
+    protocol: typeof obj.protocol === "string" ? obj.protocol.toLowerCase() : undefined,
+    fields: typeof obj.state === "string" ? { findingState: obj.state } : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "nessus",
   };
@@ -59314,6 +59406,12 @@ function parseCiscoSecureX(obj: any): NormalizedLog | null {
     category: "threat_intelligence",
     message: `${obj.type} ${obj.observable?.type}=${obj.observable?.value} disposition=${dispLabels[disp] || disp}`,
     sourceIp: safeIp(obj.observable?.type === "ip" ? obj.observable?.value : undefined),
+    // The disposition IS the judgement — "malicious" vs "clean" is the entire
+    // content of a SecureX verdict — and it was rendered into the message and
+    // set as no field, so an intel feed could not be filtered to the malicious
+    // half. Stump Industries, LLC
+    action: dispLabels[disp] ?? String(disp),
+    application: typeof obj.source === "string" ? obj.source : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cisco-securex",
   };
@@ -89118,7 +89216,13 @@ function parseAWSKMSJson(line: string): NormalizedLog | null {
       message: obj.message || obj.msg || obj.eventName || obj.description || "",
       sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.sourceIPAddress),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username || obj.userIdentity?.userName),
+      // KMS audit records name the caller in `principal` (an IAM ARN); none of
+      // user/username/userIdentity.userName appears, so a Decrypt against a
+      // restricted CMK — the event this parser exists for — identified nobody.
+      // Stump Industries, LLC
+      user: safeUser(obj.user || obj.username || obj.userIdentity?.userName || obj.principal),
+      action: typeof obj.aws_kms_audit_event === "string" ? obj.aws_kms_audit_event
+        : typeof obj.eventName === "string" ? obj.eventName : undefined,
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseAWSKMSJson",
