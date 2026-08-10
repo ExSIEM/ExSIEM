@@ -54020,12 +54020,34 @@ function parseAzureKeyVaultJson(obj: any): NormalizedLog | null {
   if (!obj?.callerIpAddress && !obj?.resourceId) return null;
   const isFailure = /Failed|Unauthorized|Forbidden/i.test(obj.resultType);
   const user = obj.identity?.claim?.oid || obj.identity?.claim?.appid || obj.identity?.claim?.unique_name;
+  // ── WHICH secret, from WHICH vault ────────────────────────────────────────
+  //
+  // The message named the operation and the caller but never the object, so a
+  // secret read was reported as "operation=SecretGet result=Success". Ten reads
+  // of a monitoring probe's token and one read of the production database
+  // password were indistinguishable — in the alert, in the console, and in
+  // search. For a store whose entire purpose is holding credentials, the name of
+  // the credential is the event.
+  //
+  // Key Vault puts it in properties.id as a URL:
+  //   https://prod-kv.vault.azure.net/secrets/db-password/9f8e7d
+  // The vault and object are split out so each is separately greppable, and the
+  // trailing version segment is dropped — it changes on every rotation and would
+  // fragment any search or aggregation by secret name.
+  const kvId = String(obj.properties?.id ?? "");
+  const kvMatch = /^https?:\/\/([^./]+)\.vault\.azure\.net\/(secrets|keys|certificates)\/([^/?#]+)/i.exec(kvId);
+  // Fall back to the vault named in the ARM resourceId when there is no object
+  // URL (VaultGet, AccessPolicy changes) — the vault is still worth stating.
+  const kvVaultFromArm = /\/VAULTS\/([^/]+)/i.exec(String(obj.resourceId ?? ""))?.[1];
+  const kvBits = kvMatch
+    ? ` vault=${kvMatch[1]} ${kvMatch[2].replace(/s$/, "")}=${decodeURIComponent(kvMatch[3]).slice(0, 200)}`
+    : (kvVaultFromArm ? ` vault=${kvVaultFromArm}` : "");
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
     source: "azure-key-vault",
     level: isFailure ? "warn" : "info",
     category: "cloud",
-    message: `[Azure Key Vault] operation=${obj.operationName} result=${obj.resultType} src=${obj.callerIpAddress || ""} user=${user || ""}`,
+    message: `[Azure Key Vault] operation=${obj.operationName} result=${obj.resultType} src=${obj.callerIpAddress || ""} user=${user || ""}${kvBits}`,
     sourceIp: safeIp(obj.callerIpAddress),
     user: safeUser(user),
     action: isFailure ? "deny" : "allow",
