@@ -481,6 +481,50 @@ export function _parseRfc3164Utc(ts: string, tzOffsetMinutes?: number): Date | n
   return isNaN(d.getTime()) ? null : d;
 }
 
+/** Coerce a vendor's own time value into a Date, whatever unit or shape it
+ *  chose. Returns undefined when the value is absent or not a time, so the
+ *  caller keeps its existing fallback rather than inventing an epoch-0 event.
+ *
+ *  Written because three parsers had three DIFFERENT versions of the same bug:
+ *  Tracee emits `timestamp` in NANOSECONDS and it was passed through raw
+ *  (yielding a date around the year 57,000); Akamai emits `httpMessage.start`
+ *  as a STRING of epoch seconds, which `new Date(str)` parses as a date-string
+ *  and returns Invalid Date for; and Salesforce's `TIMESTAMP` is the compact
+ *  `yyyyMMddHHmmss.SSS` form, which nothing recognised at all. Each was
+ *  silently stamped with ingest time instead.
+ *
+ *  Numeric epochs are disambiguated by MAGNITUDE, not by trusting the vendor:
+ *  10 digits is seconds, 13 milliseconds, 16 microseconds, 19 nanoseconds.
+ *  Stump Industries, LLC */
+function _flexibleEventTime(v: unknown): Date | undefined {
+  if (v === null || v === undefined || v === "") return undefined;
+  if (v instanceof Date) return isNaN(v.getTime()) ? undefined : v;
+  if (typeof v === "number" || (typeof v === "string" && /^\d{9,19}$/.test(v.trim()))) {
+    const n = typeof v === "number" ? v : Number(v.trim());
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    const digits = Math.floor(Math.abs(n)).toString().length;
+    const ms = digits >= 18 ? n / 1e6      // nanoseconds
+      : digits >= 15 ? n / 1e3            // microseconds
+      : digits >= 12 ? n                  // milliseconds
+      : n * 1000;                         // seconds
+    const d = new Date(ms);
+    // Anything outside a plausible log window is not a timestamp we understand.
+    if (isNaN(d.getTime())) return undefined;
+    const y = d.getUTCFullYear();
+    return y >= 1990 && y <= 2100 ? d : undefined;
+  }
+  if (typeof v !== "string") return undefined;
+  const s = v.trim();
+  // Salesforce EventLogFile `TIMESTAMP`: yyyyMMddHHmmss with optional .SSS.
+  const sf = s.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:\.(\d{1,3}))?$/);
+  if (sf) {
+    const d = new Date(Date.UTC(+sf[1], +sf[2] - 1, +sf[3], +sf[4], +sf[5], +sf[6], +(sf[7] ?? 0)));
+    return isNaN(d.getTime()) ? undefined : d;
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? undefined : d;
+}
+
 function extractTimestamp(line: string): string {
   const iso = line.match(/\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:?\d{2})?)\b/);
   // Guard with isNaN like the branches below: the regex matches structurally-
@@ -491,6 +535,38 @@ function extractTimestamp(line: string): string {
   // every field already extracted. Fall through to the other formats instead.
   if (iso) {
     const d = new Date(iso[1]);
+    if (!isNaN(d.getTime())) return d.toISOString();
+  }
+  // `Mon DD YYYY HH:MM:SS` — RFC3164 WITH the year. Cisco ASA emits this
+  // whenever `logging timestamp` is configured (it usually is), and ESET
+  // Endpoint uses it too. Neither the ISO branch above nor the yearless
+  // RFC3164 branch below matches it, and it carries no epoch digits, so every
+  // such event fell all the way through to `new Date()` and was stamped with
+  // INGEST time. On a firewall that silently destroys ordering and defeats
+  // every time-windowed rule — and Cisco ASA is one of the highest-volume
+  // sources any SIEM carries.
+  //
+  // Not anchored to `^`, because the header may be preceded by a PRI
+  // (`<133>Jun 30 2026 …`), but confined to the first 48 characters so a date
+  // written inside a message body is never mistaken for the event time.
+  // Stump Industries, LLC
+  const dated = line.slice(0, 48).match(/\b([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\b/);
+  if (dated) {
+    const mon = _RFC3164_MONTHS[dated[1]];
+    if (mon !== undefined) {
+      const off = _syslogOffsetMin();
+      const d = new Date(Date.UTC(parseInt(dated[3], 10), mon, parseInt(dated[2], 10),
+        parseInt(dated[4], 10), parseInt(dated[5], 10), parseInt(dated[6], 10)) - off * 60_000);
+      if (!isNaN(d.getTime())) return d.toISOString();
+    }
+  }
+  // Fortinet splits the two halves across separate KV fields
+  // (`date=2026-07-02 time=14:23:11`), which no single-token pattern can see.
+  // FortiGate, FortiWeb and FortiAnalyzer all emit this shape.
+  const fortiDate = line.match(/\bdate=(\d{4}-\d{2}-\d{2})\b/);
+  const fortiTime = line.match(/\btime=(\d{2}:\d{2}:\d{2})\b/);
+  if (fortiDate && fortiTime) {
+    const d = new Date(`${fortiDate[1]}T${fortiTime[1]}Z`);
     if (!isNaN(d.getTime())) return d.toISOString();
   }
   const rfc3164 = line.match(/^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})/);
@@ -6613,7 +6689,11 @@ function parseAkamai(obj: any): NormalizedLog | null {
     && (obj.geo.ip || obj.geo.country);
   if (!hasAttack && !hasHttp && !hasGeo) return null;
   return {
-    timestamp: obj.httpMessage?.start ? new Date(obj.httpMessage.start) : new Date(),
+    // `httpMessage.start` is a STRING of epoch seconds ("1751465000"), and
+    // `new Date(str)` parses that as a date-string and returns Invalid Date —
+    // so a Kona WAF block carried no usable time at all.
+    // Stump Industries, LLC
+    timestamp: _flexibleEventTime(obj.httpMessage?.start) ?? new Date(),
     source: "akamai", level: obj.attackData ? "warn" : "info", category: "waf",
     // `attackData.rules` is only an ARRAY OF OBJECTS in the legacy shape. Kona
     // SIEM sends rules / ruleMessages / ruleActions / ruleTags as PARALLEL
@@ -27275,7 +27355,11 @@ function parseTraceeB167Json(line: string): NormalizedLog | null {
       || (typeof obj.kubernetes === "object" && obj.processName);
     if (!looksTracee) return null;
     return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
+      // Tracee stamps events in NANOSECONDS since the epoch. Passing that
+      // through raw put every syscall event around the year 57,000, which is
+      // not merely wrong but sorts after everything else forever.
+      // Stump Industries, LLC
+      timestamp: _flexibleEventTime(obj.timestamp) ?? new Date().toISOString(),
       source: "Tracee",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
@@ -58778,7 +58862,11 @@ function parseSalesforce(obj: any): NormalizedLog | null {
   const isSuccess = /^(?:LOGIN_NO_ERROR|SUCCESS|OK)$/i.test(sfStatus.trim());
   const isFailure = !isSuccess && /fail|error|denied|invalid|lock/i.test(sfStatus);
   return {
-    timestamp: obj.TIMESTAMP_DERIVED ? new Date(obj.TIMESTAMP_DERIVED) : new Date(),
+    // TIMESTAMP_DERIVED is the ISO form and TIMESTAMP the compact
+    // yyyyMMddHHmmss.SSS one; an EventLogFile export carries either, and only
+    // the first was read — so half the exports were stamped with ingest time.
+    // Stump Industries, LLC
+    timestamp: _flexibleEventTime(obj.TIMESTAMP_DERIVED) ?? _flexibleEventTime(obj.TIMESTAMP) ?? new Date(),
     source: "salesforce",
     level: isFailure ? "warn" : "info",
     category: "application",
