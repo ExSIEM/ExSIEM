@@ -287,6 +287,44 @@ async function main() {
     ok(wrong.length === 0,
       `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
   }
+  const PARTIAL_CASES_4: Array<{ label: string; parser: string; expect: Expect; why: string }> = [
+    { label: "parseCheckPointExtJson", parser: "parseCheckPointExtJson",
+      expect: { action: "block", port: 443, protocol: "tcp", sourceIp: "10.12.44.19", destinationIp: "203.0.113.88" },   // normalised downstream from "Prevent"
+      why: "Check Point names the DESTINATION port `service` and the source port `s_port` — names no generic reader would try — and `action` (the Threat Prevention verdict) was set as no field, so an Anti-Bot record could not say whether the Emotet callback was stopped" },
+    { label: "parseCiscoIdsB239Json", parser: "parseCiscoIdsB239Json",
+      expect: { port: 443, protocol: "tcp", action: "block", sourceIp: "203.0.113.66" },
+      why: "a Log4Shell attempt Blocked on 10.0.4.21:443 could not name the port it was aimed at, so the intrusion event could not be joined to the web server's own logs for the same request" },
+    { label: "parseFortiNACJson", parser: "parseFortiNACJson",
+      expect: { hostname: "LAPTOP-J4KD91", user: "a.reyes", sourceIp: "10.18.40.112" },
+      why: "\"Host Isolated\" is an event ABOUT a host and FortiNAC names it `hostName` — dropped, so a quarantine could not be joined to the endpoint's own telemetry" },
+    { label: "pam-cyberark-pta", parser: "parseCyberArkPTAJson",
+      expect: { user: "root", hostname: "db01.corp.local", sourceIp: "203.0.113.9" },
+      why: "\"Suspected credential theft\" is an alert ABOUT an account, and PTA names it `account` — so the highest-severity event a PAM deployment can raise named neither the stolen account nor the machine it was used against" },
+    { label: "nagios-service", parser: "nagios",
+      expect: { destinationIp: "10.20.8.44", port: 1521, hostname: "db-ora-03" },
+      why: "Nagios plugin output states the endpoint that actually failed, and it was dropped — so a monitoring alert could not be correlated with the firewall record for the same refused connection, which is the main reason to ship Nagios into a SIEM" },
+  ];
+  console.log("\n=== partial droppers, round four ===");
+  for (const c of PARTIAL_CASES_4) {
+    const line = pick(c.label);
+    if (!line) { ok(false, `corpus line "${c.label}" is present`); continue; }
+    let p: any = null;
+    try { p = (parseLogLine as any)(line); } catch { /* fall through */ }
+    if (!p) { ok(false, `${c.label} still parses`); continue; }
+    if (p.parserUsed !== c.parser) { ok(false, `${c.label} still routes to ${c.parser} (got ${p.parserUsed})`); continue; }
+    const wrong = Object.entries(c.expect).filter(([k, v]) =>
+      typeof v === "number" ? p[k] !== v : String(p[k] ?? "").toLowerCase() !== String(v).toLowerCase());
+    ok(wrong.length === 0,
+      `${c.parser}: ${c.why}` + (wrong.length ? `  [got ${wrong.map(([k]) => `${k}=${JSON.stringify(p[k])}`).join(", ")}]` : ""));
+  }
+  {
+    // Nagios output that merely mentions a dotted quad must not manufacture one.
+    const prose: any = (parseLogLine as any)(
+      "[1786198951] SERVICE ALERT: web-01;HTTP;WARNING;HARD;1;HTTP WARNING: redirect to 10.0.0.1/setup returned 302");
+    ok(prose?.parserUsed === "nagios" && !prose.destinationIp,
+      "nagios: only the literal \"<ip> port <n>\" form becomes an endpoint — an address inside a URL in plugin prose is not a refused connection");
+  }
+
   {
     // NormalizedLog has no `process` column, so a Carbon Black watchlist hit's
     // binary and command line have to reach the queryable fields bag or they
