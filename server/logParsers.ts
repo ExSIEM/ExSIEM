@@ -8659,62 +8659,6 @@ function parseMacosASL(line: string): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// OSSEC / Wazuh alert text dump (the analyst-readable 'alerts.log' format)
-//   '** Alert <epoch>: <opts> - <groups>, <date> <host>-><logfile> '
-//   'Rule: <id> (level <n>) -> <description>'
-//   '[User: <u>] [Src IP: <ip>] ...'
-//   Multi-line alerts come in as a single line over syslog/UDP since the
-//   collector flattens them — our gate fires on the leading '** Alert '.
-// ══════════════════════════════════════════════════════════════════════════════
-function parseOSSECAlert(line: string): NormalizedLog | null {
-  if (_isJsonDoc(line)) return null;
-  // Wazuh archives / syslog-forwarded alert:
-  //   '2026 Jun 30 12:10:22 (endpoint-42) 10.0.9.5->/var/log/auth.log
-  //    Rule: 5710 (level 5) -> 'Attempt to login...' Src IP: 1.2.3.4 User: admin ...'
-  const wz = line.match(/^(\d{4}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\((\S+)\)\s+(\S+?)->(\S+)\s+Rule:\s+(\d+)\s+\(level\s+(\d+)\)\s+->\s+'([^']+)'\s*(.*)/);
-  if (wz) {
-    const [, ts, agent, , location, ruleId, level, desc, rest] = wz;
-    const srcIp = rest.match(/\bSrc IP:\s*([\d.]+|[a-f0-9:]+)/i)?.[1] ?? extractIPs(rest)[0];
-    const user = rest.match(/\bUser:\s*(\S+)/i)?.[1];
-    const sevNum = parseInt(level, 10);
-    const d = new Date(ts);
-    return {
-      timestamp: isNaN(d.getTime()) ? new Date() : d,
-      source: "wazuh",
-      level: sevNum >= 10 ? "error" : sevNum >= 5 ? "warn" : "info",
-      category: /auth|login|user/i.test(desc) ? "authentication" : "ids",
-      message: `[Rule ${ruleId} L${level}] ${desc}`.substring(0, 400),
-      sourceIp: safeIp(srcIp),
-      user: safeUser(user),
-      hostname: agent,
-      application: location,
-      rawLine: line,
-      parserUsed: "ossec-alert",
-    };
-  }
-  if (!/^\*\*\s*Alert\s+\d+(?:\.\d+)?:/i.test(line)) return null;
-  const ts   = line.match(/^\*\*\s*Alert\s+(\d+(?:\.\d+)?):/i)?.[1];
-  const ruleId = line.match(/Rule:\s+(\d+)/)?.[1];
-  const level  = line.match(/\(level\s+(\d+)\)/)?.[1];
-  const desc   = line.match(/->\s*([^[]+)/)?.[1]?.trim();
-  const srcIp  = line.match(/\bSrc IP:\s*([\d.]+|[a-f0-9:]+)/i)?.[1] ?? extractIPs(line)[0];
-  const user   = line.match(/\bUser:\s*(\S+)/i)?.[1];
-  const groupsM = line.match(/Alert\s+\d+(?:\.\d+)?:\s*\S+\s+-\s+([^,]+)/i);
-  const sevNum = level ? parseInt(level, 10) : 0;
-  return {
-    timestamp: ts ? new Date(parseFloat(ts) * 1000) : new Date(),
-    source: "ossec",
-    level: sevNum >= 10 ? "error" : sevNum >= 7 ? "warn" : "info",
-    category: groupsM ? groupsM[1].trim().split(",")[0] : "ids",
-    message: `[Rule ${ruleId ?? "?"} L${level ?? "?"}] ${desc ?? line}`.substring(0, 400),
-    sourceIp: safeIp(srcIp),
-    user: safeUser(user),
-    rawLine: line,
-    parserUsed: "ossec-alert",
-  };
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
 // Traefik text log (zerolog) — '<ts> <LVL> <msg> key=val key=val'
 //   '2026-06-02T22:00:00Z INF Anonymous usage statistics... version=v2.0.0'
 //   The JSON-shaped access log is handled by parseTraefik in the JSON path.
@@ -10596,61 +10540,6 @@ function parseSpark(line: string): NormalizedLog | null {
 }
 
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
-
-// ══════════════════════════════════════════════════════════════════════════════
-// Wazuh / OSSEC Agent JSON
-//    { "rule": { "id": "...", "level": N, "description": "..." }, "agent": {}, "data": {} }
-// ══════════════════════════════════════════════════════════════════════════════
-function parseWazuh(obj: any): NormalizedLog | null {
-  if (!obj?.rule?.id || typeof obj.rule.description !== "string") return null;
-  const lvl = typeof obj.rule.level === "number" ? obj.rule.level : 0;
-  // ── Carry the syscheck (FIM) subject into the message ──────────────────────
-  // Wazuh's rule.description for a file-integrity alert is generic — "Integrity
-  // checksum changed." — and says nothing about WHICH file. The path lives in
-  // syscheck.path, which this parser read for `user`/`action` and then dropped.
-  //
-  // The cost was not cosmetic. An analyst saw "[550] Integrity checksum
-  // changed." with no subject, and four shipped detections could not fire at
-  // all, because every one of them keys on the path: "/etc/passwd or
-  // /etc/shadow Modified", "Linux /etc/passwd Modification", "Linux /etc/passwd
-  // or /etc/shadow Modification", and "Path Traversal Attack". So file-integrity
-  // monitoring of the most security-critical files on a Linux host was present
-  // in the rule list and incapable of detecting anything — coverage on paper
-  // only.
-  //
-  // Appended rather than substituted: the "[id] description" prefix is what
-  // existing rules, fixtures and saved searches already match on, so adding to
-  // the tail can only make more rules fire, never fewer.
-  const sc = obj.syscheck;
-  const scPath = typeof sc?.path === "string" ? sc.path : "";
-  let scSuffix = "";
-  if (scPath) {
-    const verb = typeof sc?.event === "string" ? sc.event : "changed";
-    scSuffix = ` file=${scPath} event=${verb}`;
-    const who = sc?.uname_after ?? sc?.uname_before;
-    if (typeof who === "string" && who) scSuffix += ` owner=${who}`;
-    const mode = sc?.perm_after ?? sc?.perm_before;
-    if (typeof mode === "string" && mode) scSuffix += ` perm=${mode}`;
-  }
-  return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
-    source: obj.manager?.name || obj.agent?.name || "wazuh",
-    level: lvl >= 12 ? "error" : lvl >= 7 ? "warn" : "info",
-    category: "edr",
-    message: `[${obj.rule.id}] ${obj.rule.description}${scSuffix}`,
-    // Fall back to the reporting agent's address when the alert data
-    // carries no client srcip of its own.
-    sourceIp: safeIp(obj.data?.srcip || obj.data?.src_ip || obj.agent?.ip),
-    user: safeUser(obj.data?.dstuser || obj.data?.user || obj.syscheck?.uname_after),
-    hostname: obj.agent?.name,
-    // syscheck FIM alerts state the change verb in syscheck.event
-    // (added / modified / deleted).
-    action: obj.data?.action || obj.syscheck?.event,
-    rawLine: JSON.stringify(obj).substring(0, 500),
-    iocs: extractHashIocs(JSON.stringify(obj)),
-    parserUsed: "wazuh",
-  };
-}
 
 // ══════════════════════════════════════════════════════════════════════════════
 // HashiCorp Vault Audit Log
@@ -60546,9 +60435,6 @@ function parseJSON(line: string): NormalizedLog | null {
     const container = parseContainerLog(obj);
     if (container) return container;
 
-    const wazuh = parseWazuh(obj);
-    if (wazuh) return wazuh;
-
     const vault = parseVaultAudit(obj);
     if (vault) return vault;
 
@@ -80982,47 +80868,6 @@ function parseOSSECJson(line: string): NormalizedLog | null {
   } catch { return null; }
 }
 
-function parseWazuhFimSyslog(line: string): NormalizedLog | null {
-  if (_isJsonDoc(line)) return null;
-  if (!/wazuh|WAZUH|syscheck|FIM/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const host = extractHostname(line);
-  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
-  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
-  return {
-    timestamp: ts || new Date().toISOString(),
-    source: "Wazuh FIM",
-    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
-    category: "security",
-    message: msgMatch?.[1] || _extSyslogBody(line),
-    hostname: host,
-    sourceIp: safeIp(srcMatch?.[1]),
-    rawLine: line,
-    parserUsed: "parseWazuhFimSyslog",
-  };
-}
-
-function parseWazuhFimJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.syscheck && obj.product !== "wazuh" && obj.decoder?.name !== "syscheck") return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Wazuh FIM",
-      level: mapSeverity(obj.severity || obj.level || obj.rule?.level || "info"),
-      category: "security",
-      message: obj.message || obj.msg || obj.description || obj.full_log || "",
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username || obj.syscheck?.uname_after),
-      hostname: obj.hostname || obj.host || obj.agent?.name,
-      rawLine: line,
-      parserUsed: "parseWazuhFimJson",
-    };
-  } catch { return null; }
-}
-
 function parseQualysFimSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/qualys|QUALYS|qfim|qualys-fim/i.test(line)) return null;
@@ -85107,49 +84952,6 @@ function parseZeekBroAuditJson(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseZeekBroAuditJson",
-    };
-  } catch { return null; }
-}
-
-function parseWazuhManagerAuditSyslog(line: string): NormalizedLog | null {
-  if (_isJsonDoc(line)) return null;
-  if (!line.includes("WazuhManager") && !line.includes("ossec-audit") && !line.includes("wazuh-manager")) return null;
-  const ts = extractTimestamp(line);
-  const host = extractHostname(line);
-  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
-  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
-  const userMatch = line.match(/user[=:]\s*([^\s,]+)/i);
-  return {
-    timestamp: ts || new Date().toISOString(),
-    source: "Wazuh Manager Audit",
-    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
-    category: "siem",
-    message: msgMatch?.[1] || _extSyslogBody(line),
-    hostname: host,
-    sourceIp: safeIp(srcMatch?.[1]),
-    user: safeUser(userMatch?.[1]),
-    rawLine: line,
-    parserUsed: "parseWazuhManagerAuditSyslog",
-  };
-}
-
-function parseWazuhManagerAuditJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (obj.source !== "WazuhManager" && obj.product !== "Wazuh" && !obj.wazuhManagerAuditEvent && !obj.rule?.id) return null;
-    return {
-      timestamp: obj.timestamp ?? obj["@timestamp"] ?? new Date().toISOString(),
-      source: "Wazuh Manager Audit",
-      level: mapSeverity(obj.severity || obj.level || obj.rule?.level || "info"),
-      category: "siem",
-      message: obj.message || obj.rule?.description || obj.full_log || "",
-      sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.data?.srcip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip || obj.data?.dstip),
-      user: safeUser(obj.user || obj.username || obj.data?.srcuser),
-      hostname: obj.hostname || obj.host || obj.agent?.name,
-      rawLine: line,
-      parserUsed: "parseWazuhManagerAuditJson",
     };
   } catch { return null; }
 }
@@ -97827,47 +97629,6 @@ function parseFalcoSidekickVizJson(line: string): NormalizedLog | null {
   } catch { return null; }
 }
 
-function parseWazuhDashboardVizSyslog(line: string): NormalizedLog | null {
-  if (_isJsonDoc(line)) return null;
-  if (!/wazuh[-_]?dashboard[-_]?viz|wazuh[-_]?kibana/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const host = extractHostname(line);
-  const sevMatch = line.match(/severity[=:]\s*(\w+)/i) || line.match(/level[=:]\s*(\w+)/i);
-  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
-  return {
-    timestamp: ts || new Date().toISOString(),
-    source: "Wazuh Dashboard Visualization",
-    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
-    category: "security",
-    message: msgMatch?.[1] || _extSyslogBody(line),
-    hostname: host,
-    sourceIp: safeIp(srcMatch?.[1]),
-    rawLine: line,
-    parserUsed: "parseWazuhDashboardVizSyslog",
-  } as any;
-}
-
-function parseWazuhDashboardVizJson(line: string): NormalizedLog | null {
-  try {
-    const obj = _parseJsonMemo(line);
-    if (!obj.wazuh_dashboard_viz && obj.product !== "Wazuh-Dashboard-Visualization" && (!obj.rule || !obj.dashboard)) return null;
-    return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
-      source: "Wazuh Dashboard Visualization",
-      level: mapSeverity(obj.rule?.level || obj.severity || obj.level || "info"),
-      category: "security",
-      message: obj.message || obj.rule?.description || obj.description || "",
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host || obj.agent?.name,
-      rawLine: line,
-      parserUsed: "parseWazuhDashboardVizJson",
-    } as any;
-  } catch { return null; }
-}
-
 // ══════════════════════════════════════════════════════════════════════════════
 // MASTER PARSER — tries all formats in priority order
 // Custom parsers (user-defined) are tried FIRST, then built-in parsers.
@@ -98496,8 +98257,6 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   //      '<YYYY Mon DD HH:MM:SS> (agent) ip->location Rule: N (level N) -> ...'
   if (/^\*\*\s*Alert\s+\d+(?:\.\d+)?:/i.test(trimmed)
       || /^\d{4}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\(\S+\)\s+\S+->\S+\s+Rule:\s+\d+\s+\(level\s+\d+\)/.test(trimmed)) {
-    const parsed = parseOSSECAlert(trimmed);
-    if (parsed) return _memoHit(parseOSSECAlert, parsed);
   }
 
   // 26. Squid proxy
@@ -105855,8 +105614,6 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7631465)||NG.has(7632735))) { /*lit:tripwire_event,tripwire,tw_change_id*/ const parsed = parseTripwireJson(trimmed); if (parsed) return _memoHit(parseTripwireJson, parsed); }
   if ((NG.has(7304051))) { /*lit:ossec*/ const parsed = parseOSSECSyslog(trimmed); if (parsed) return _memoHit(parseOSSECSyslog, parsed); }
   if ((NG.has(7304051)||NG.has(7501164))) { /*lit:ossec_event,ossec,rule*/ const parsed = parseOSSECJson(trimmed); if (parsed) return _memoHit(parseOSSECJson, parsed); }
-  if ((NG.has(7823738)||NG.has(7567731)||NG.has(6711661))) { /*lit:wazuh,syscheck,fim*/ const parsed = parseWazuhFimSyslog(trimmed); if (parsed) return _memoHit(parseWazuhFimSyslog, parsed); }
-  if ((NG.has(7567731)||NG.has(7823738))) { /*lit:syscheck,wazuh*/ const parsed = parseWazuhFimJson(trimmed); if (parsed) return _memoHit(parseWazuhFimJson, parsed); }
   if ((NG.has(7435617)||NG.has(7431785))) { /*lit:qualys,qfim*/ const parsed = parseQualysFimSyslog(trimmed); if (parsed) return _memoHit(parseQualysFimSyslog, parsed); }
   if ((NG.has(7435617)||NG.has(7369327)||NG.has(6711661))) { /*lit:qualys_fim_event,product,fim_event_id*/ const parsed = parseQualysFimJson(trimmed); if (parsed) return _memoHit(parseQualysFimJson, parsed); }
   if ((NG.has(6448505)||NG.has(6711661)||NG.has(6452326))) { /*lit:beyondtrust,fim,btfim*/ const parsed = parseBeyondTrustFimSyslog(trimmed); if (parsed) return _memoHit(parseBeyondTrustFimSyslog, parsed); }
@@ -106045,8 +105802,6 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(6387044)||NG.has(7566706)||NG.has(6647399))) { /*lit:audit,suricataaudit,suricataauditevent,engine*/ const parsed = parseSuricataIDSAuditJson(trimmed); if (parsed) return _memoHit(parseSuricataIDSAuditJson, parsed); }
   if ((NG.has(8021349)||NG.has(6451823))) { /*lit:zeekaudit,broaudit,zeek-audit*/ const parsed = parseZeekBroAuditSyslog(trimmed); if (parsed) return _memoHit(parseZeekBroAuditSyslog, parsed); }
   if ((NG.has(8021349)||NG.has(6387044)||NG.has(6647399))) { /*lit:zeekaudit,audit,zeekauditevent,engine*/ const parsed = parseZeekBroAuditJson(trimmed); if (parsed) return _memoHit(parseZeekBroAuditJson, parsed); }
-  if ((NG.has(7823738)||NG.has(7304051))) { /*lit:wazuhmanager,ossec-audit,wazuh-manager*/ const parsed = parseWazuhManagerAuditSyslog(trimmed); if (parsed) return _memoHit(parseWazuhManagerAuditSyslog, parsed); }
-  if ((NG.has(7823738)||NG.has(7501164))) { /*lit:wazuhmanager,wazuh,wazuhmanagerauditevent,rule*/ const parsed = parseWazuhManagerAuditJson(trimmed); if (parsed) return _memoHit(parseWazuhManagerAuditJson, parsed); }
   if ((NG.has(6779489))) { /*lit:graylogaudit,graylog-audit,graylog audit*/ const parsed = parseGraylogAuditSyslog(trimmed); if (parsed) return _memoHit(parseGraylogAuditSyslog, parsed); }
   if ((NG.has(6779489)||NG.has(6382452))) { /*lit:graylogaudit,graylog,graylogauditevent,actor*/ const parsed = parseGraylogAuditJson(trimmed); if (parsed) return _memoHit(parseGraylogAuditJson, parsed); }
   if ((NG.has(6646881))) { /*lit:elasticstackaudit,elastic-audit,elasticaudit*/ const parsed = parseElasticStackAuditSyslog(trimmed); if (parsed) return _memoHit(parseElasticStackAuditSyslog, parsed); }
@@ -106649,8 +106404,6 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7562083)||NG.has(7369327)||NG.has(6711662))) { /*lit:scc_finding,product,findingclass*/ const parsed = parseGcpSccFindingsJson(trimmed); if (parsed) return _memoHit(parseGcpSccFindingsJson, parsed); }
   if ((NG.has(7563620)||NG.has(6709612))) { /*lit:sidekick,falcosidekick*/ const parsed = parseFalcoSidekickVizSyslog(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizSyslog, parsed); }
   if ((NG.has(6709612)||NG.has(7369327))) { /*lit:falco_sidekick_viz,product,falcosidekick*/ const parsed = parseFalcoSidekickVizJson(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizJson, parsed); }
-  if ((NG.has(6578547)||NG.has(7039330))) { /*lit:dashboard,kibana*/ const parsed = parseWazuhDashboardVizSyslog(trimmed); if (parsed) return _memoHit(parseWazuhDashboardVizSyslog, parsed); }
-  { const parsed = parseWazuhDashboardVizJson(trimmed); if (parsed) return _memoHit(parseWazuhDashboardVizJson, parsed); }
 
   // 269b. Last-resort BSD-syslog catch — used to be at gate 44 with a much
   // broader shape, which stole lines that belonged to specific vendor
@@ -107252,7 +107005,6 @@ export const PARSER_REGISTRY = [
   { name: "Fail2ban", format: "Syslog", vendors: "Fail2ban", detector: "fail2ban.actions[pid] with [jail] Ban/Unban/Found <ip>" },
   { name: "Postfix", format: "Syslog", vendors: "Postfix MTA", detector: "postfix/smtpd|smtp|cleanup|qmgr[pid]: queue-id: message" },
   { name: "Pulse Secure / Ivanti VPN", format: "Syslog", vendors: "Pulse Secure, Ivanti Connect Secure", detector: "PulseSecure or primaryUsername= / AUT event codes" },
-  { name: "Wazuh / OSSEC", format: "JSON", vendors: "Wazuh, OSSEC", detector: "rule.id + rule.description + agent fields in JSON" },
   { name: "HashiCorp Vault Audit", format: "JSON", vendors: "HashiCorp Vault", detector: "type=request/response + request.operation in JSON" },
   { name: "Traefik", format: "JSON", vendors: "Traefik Proxy", detector: "RouterName/entryPointName + RequestAddr + DownstreamStatus in JSON" },
   { name: "GELF (Graylog)", format: "JSON", vendors: "Graylog, any GELF sender", detector: "version + host + short_message fields in JSON" },
