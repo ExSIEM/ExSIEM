@@ -6626,8 +6626,13 @@ function parseOpenVPN(line: string): NormalizedLog | null {
       && !/\bTLS Auth Error\b/i.test(line)
       && !/Auth Username\/Password verification failed/i.test(line)) return null;
   const isFailed = /AUTH_FAILED|TLS (?:Auth )?Error|Connection reset|VERIFY ERROR|verification failed|failed to authenticate/i.test(line);
+  // OpenVPN's default log stamp is ctime-style WITH the year on the end:
+  //   "Fri Aug  8 14:22:31 2026 203.0.113.99:51820 SENT CONTROL ..."
+  // Nothing downstream reads that shape, so every event filed at ingest time.
+  const ct = line.match(/^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})\b/);
+  const ctMs = ct ? Date.UTC(+ct[6], "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(ct[1]) / 3, +ct[2], +ct[3], +ct[4], +ct[5]) : NaN;
   return {
-    timestamp: new Date(), source: "openvpn",
+    timestamp: isNaN(ctMs) ? new Date() : new Date(ctMs), source: "openvpn",
     level: isFailed ? "warn" : "info", category: "vpn",
     message: line, sourceIp: safeIp(extractIPs(line)[0]),
     user: safeUser(line.match(/(?:VERIFY OK|AUTH_FAILED|client-instance).*?CN=([^,\s]+)/)?.[1])
@@ -6637,7 +6642,9 @@ function parseOpenVPN(line: string): NormalizedLog | null {
        //   "AUTH-PAM: BACKGROUND: user 'jdoe' failed to authenticate"
        // Without it the one line that proves who was targeted arrived anonymous,
        // so VPN credential-stuffing could not be counted per account.
-       ?? line.match(/\buser\s+'([^']+)'/i)?.[1],
+       ?? line.match(/\buser\s+'([^']+)'/i)?.[1]
+       // "SENT CONTROL [amcguire]: 'AUTH_FAILED'" — the reply naming the account
+       ?? line.match(/\bCONTROL \[([^\]]+)\]/)?.[1],
     action: isFailed ? "auth_failed"
       : /Peer Connection Initiated/i.test(line) ? "connected"
       : /SIGTERM|client-disconnect|connection terminated/i.test(line) ? "disconnected"
@@ -6651,8 +6658,9 @@ function parseWireGuard(line: string): NormalizedLog | null {
   if (!/wireguard|wg\d/i.test(line)) return null;
   return {
     timestamp: new Date(), source: "wireguard",
-    level: /error|handshake.*fail/i.test(line) ? "warn" : "info", category: "vpn",
+    level: /error|handshake.*fail|invalid handshake/i.test(line) ? "warn" : "info", category: "vpn",
     message: line, sourceIp: safeIp(extractIPs(line)[0]),
+    action: /invalid handshake|handshake.*fail/i.test(line) ? "fail" : undefined,
     rawLine: line, parserUsed: "wireguard",
   };
 }
@@ -8250,7 +8258,8 @@ function parseADFS(line: string): NormalizedLog | null {
     message: line.replace(/^.*(ADFS|AD\s*FS)\s*/i, "").substring(0, 300),
     sourceIp: safeIp(kv.clientIP || kv.ipAddress || extractIPs(line)[0]),
     action: isFailure ? "deny" : "allow",
-    user: safeUser(kv.upn || kv.user || kv.username),
+    user: safeUser(kv.upn || kv.user || kv.username
+      || line.match(/\bCaller:\s+(?:[A-Za-z0-9_.-]+\\)?([A-Za-z0-9_.@-]+)/)?.[1]),
     protocol: safeProto(kv.authType || kv.authMethod || "SAML"),
     rawLine: line,
     parserUsed: "adfs",
@@ -9060,12 +9069,14 @@ function parseLambdaReport(line: string): NormalizedLog | null {
 function parseKerberos(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(krb5kdc|kdc|KRB5|TGS_REQ|AS_REQ)\b/.test(line)) return null;
-  const principal = line.match(/principal=(\S+?)(?:\s|$)/i)?.[1];
+  const principal = line.match(/principal=(\S+?)(?:\s|$)/i)?.[1]
+    ?? line.match(/:\s+([A-Za-z0-9_.\/-]+@[A-Za-z0-9.-]+)\s+for\s+/)?.[1];
   const fromIp = line.match(/\bfrom\s+(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\])/i)?.[1] ?? extractIPs(line)[0];
   // Require a real error token (…_ERR_…). The old `KRB5\w+` with /i matched the
   // MIT daemon tag "krb5kdc" on EVERY line, so successful ticket issuances were
   // scored as failures (level "warn", action "deny").
-  const errCode = line.match(/\b(KRB5?KDC_ERR_\w+|KDC_ERR_\w+|KRB_AP_ERR_\w+)\b/i)?.[1];
+  const errCode = line.match(/\b(KRB5?KDC_ERR_\w+|KDC_ERR_\w+|KRB_AP_ERR_\w+)\b/i)?.[1]
+    ?? line.match(/\b(PREAUTH_FAILED|CLIENT_NOT_FOUND|CLIENT_REVOKED|KEY_EXPIRED|WRONG_REALM|BAD_ENCRYPTION_TYPE)\b/)?.[1];
   const op = line.match(/\b(AS_REQ|TGS_REQ|AS_REP|TGS_REP)\b/)?.[1];
   const isFail = !!errCode || /fail|error|denied|reject|invalid/i.test(line);
   const tsM = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
@@ -36068,6 +36079,34 @@ function parseClickHouseJson(obj: any): NormalizedLog | null {
   return { timestamp: ts, source: "clickhouse", level: lvl, category: "analytics-database", message: msg, sourceIp: safeIp(obj.client_address), user: safeUser(obj.user), hostname: obj.host ?? obj.node, rawLine: JSON.stringify(obj), parserUsed: "clickhouse-json" };
 }
 
+// Keycloak event-listener JSON (jboss / keycloak-event-listener exports)
+//   { "type": "LOGIN_ERROR", "realmId": "corp", "clientId": "portal",
+//     "ipAddress": "1.2.3.4", "error": "invalid_user_credentials",
+//     "details": { "username": "jdoe", ... }, "time": 1786198951000 }
+// The server-log text form carries the literal "org.keycloak" tag and is
+// handled by parseKeycloak; these raw event objects carry no vendor string
+// at all and fell to the generic JSON parser with the username unread.
+function parseKeycloakEventJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.type !== "string" || !/^[A-Z][A-Z_]+$/.test(obj.type)) return null;
+  if (typeof obj?.realmId !== "string") return null;
+  if (obj?.clientId === undefined && obj?.ipAddress === undefined) return null;
+  const isError = /_ERROR$/.test(obj.type) || obj.error !== undefined;
+  const user = obj.details?.username ?? obj.userId ?? undefined;
+  const ts = typeof obj.time === "number" && obj.time > 1e12 ? new Date(obj.time) : new Date();
+  return {
+    timestamp: ts,
+    source: "keycloak",
+    level: isError ? "warn" : "info",
+    category: "authentication",
+    message: `Keycloak ${obj.type} realm=${obj.realmId}${obj.clientId ? ` client=${obj.clientId}` : ""}${user ? ` user=${user}` : ""}${obj.error ? ` error=${obj.error}` : ""}`,
+    sourceIp: safeIp(obj.ipAddress),
+    user: safeUser(typeof user === "string" ? user : undefined),
+    action: obj.type === "LOGIN" ? "login" : obj.type === "LOGOUT" ? "logout" : isError ? "fail" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "keycloak-json",
+  };
+}
+
 // Percona audit_log / MySQL old-style audit JSON record (audit_record envelope)
 //   { "audit_record": { "name": "Query", "timestamp": "2026-08-08T14:22:31 UTC",
 //     "command_class": "select", "status": 0, "sqltext": "SELECT ...",
@@ -44276,14 +44315,18 @@ function parseStrongSwan(line: string): NormalizedLog | null {
   const remoteIp = line.match(/(\d+\.\d+\.\d+\.\d+)\[%any\]|(\d+\.\d+\.\d+\.\d+)\]/)?.[1];
   const localIp = extractIPs(line)[0];
   const identity = line.match(/\[([^\]]+)\]\.\.\./)?.[1];
-  const isFail = /fail|timeout|retransmit|deleting/i.test(event ?? "");
+  const isFail = /fail|timeout|retransmit|deleting/i.test(event ?? "") || /authentication.*failed|unable to authenticate/i.test(line);
+  const eapUser = line.match(/EAP (?:authentication|identity) of '([^']+)'/i)?.[1]
+    ?? line.match(/\bEAP-Identity '([^']+)'/i)?.[1];
   return {
     timestamp: new Date(),
     source: "strongswan",
     level: isFail ? "warn" : "info",
     category: "vpn",
-    message: `StrongSwan IPsec: IKE_SA ${event ?? "event"}${identity ? ` with ${identity}` : ""}${remoteIp ?? localIp ? ` [${remoteIp ?? localIp}]` : ""}`,
+    message: `StrongSwan IPsec: IKE_SA ${event ?? "event"}${eapUser ? ` user=${eapUser}` : identity ? ` with ${identity}` : ""}${remoteIp ?? localIp ? ` [${remoteIp ?? localIp}]` : ""}`,
     sourceIp: safeIp(remoteIp ?? localIp),
+    user: safeUser(eapUser),
+    action: isFail ? "fail" : undefined,
     rawLine: line,
     parserUsed: "strongswan",
   };
@@ -62203,6 +62246,7 @@ function parseJSON(line: string): NormalizedLog | null {
     const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
     const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
     const typesenseJ = parseTypesenseJson(obj); if (typesenseJ) return typesenseJ;
+    const keycloakEvJ = parseKeycloakEventJson(obj); if (keycloakEvJ) return keycloakEvJ;
     const perconaAuditJ = parsePerconaAuditJson(obj); if (perconaAuditJ) return perconaAuditJ;
     const clickhouseJ = parseClickHouseJson(obj); if (clickhouseJ) return clickhouseJ;
     const druidJ = parseApacheDruidJson(obj); if (druidJ) return druidJ;

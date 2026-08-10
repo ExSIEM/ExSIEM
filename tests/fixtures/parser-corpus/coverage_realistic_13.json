@@ -1,0 +1,118 @@
+[
+  {
+    "label": "openvpn-auth-fail",
+    "line": "Fri Aug  8 14:22:31 2026 203.0.113.99:51820 SENT CONTROL [amcguire]: 'AUTH_FAILED' (status=1)",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "openvpn",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "amcguire"
+    }
+  },
+  {
+    "label": "wireguard-kernel",
+    "line": "Aug  8 14:22:31 vpn-gw-01 kernel: wireguard: wg0: Invalid handshake initiation from 203.0.113.99:51820",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "wireguard",
+      "category": "*",
+      "action": "*",
+      "level": "warn"
+    }
+  },
+  {
+    "label": "strongswan-charon",
+    "line": "Aug  8 14:22:31 vpn-gw-01 charon: 05[IKE] EAP authentication of 'amcguire' with EAP-MSCHAPV2 failed, peer 203.0.113.99[vpn-client] unable to authenticate",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "strongswan",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "amcguire"
+    }
+  },
+  {
+    "label": "keycloak-event",
+    "line": "{\"type\":\"LOGIN_ERROR\",\"realmId\":\"corp\",\"clientId\":\"payments-portal\",\"userId\":null,\"ipAddress\":\"203.0.113.99\",\"error\":\"invalid_user_credentials\",\"details\":{\"username\":\"amcguire\",\"auth_method\":\"openid-connect\",\"grant_type\":\"password\"},\"time\":1786198951000}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "keycloak-json",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "amcguire"
+    }
+  },
+  {
+    "label": "duo-authlog",
+    "line": "{\"access_device\":{\"ip\":\"203.0.113.99\",\"location\":{\"city\":\"Reykjavik\",\"country\":\"Iceland\"}},\"application\":{\"key\":\"DIY231J8BR23QK4UKBY8\",\"name\":\"Corp VPN\"},\"auth_device\":{\"ip\":null,\"name\":null},\"event_type\":\"authentication\",\"factor\":\"duo_push\",\"reason\":\"deny_unenrolled_user\",\"result\":\"denied\",\"timestamp\":1786198951,\"user\":{\"key\":\"DU3RP9I2WOC59VZX672N\",\"name\":\"amcguire\"}}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "duo",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "*"
+    }
+  },
+  {
+    "label": "freeradius",
+    "line": "Aug  8 14:22:31 radius-01 radiusd[1122]: Login incorrect (mschap: FAILED: MS-CHAP2-Response is incorrect): [amcguire] (from client wifi-controller-fl4 port 13 cli 38-F9-D3-4B-A2-11)",
+    "wantFields": {
+      "parserUsed": "radius",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "amcguire"
+    }
+  },
+  {
+    "label": "krb5kdc",
+    "line": "Aug 08 14:22:31 kdc-01 krb5kdc[812](info): AS_REQ (4 etypes {18 17 20 19}) 10.44.2.117: PREAUTH_FAILED: amcguire@CORP.EXAMPLE for krbtgt/CORP.EXAMPLE@CORP.EXAMPLE, Preauthentication failed",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "kerberos",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "*"
+    }
+  },
+  {
+    "label": "gws-login",
+    "line": "{\"kind\":\"admin#reports#activity\",\"id\":{\"time\":\"2026-08-08T14:22:31.000Z\",\"uniqueQualifier\":\"-183921740981\",\"applicationName\":\"login\",\"customerId\":\"C03az79cb\"},\"actor\":{\"email\":\"amcguire@acme.example\",\"profileId\":\"114306683668467891234\"},\"ipAddress\":\"203.0.113.99\",\"events\":[{\"type\":\"login\",\"name\":\"login_failure\",\"parameters\":[{\"name\":\"login_type\",\"value\":\"google_password\"},{\"name\":\"login_failure_type\",\"value\":\"login_failure_invalid_password\"}]}]}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "google-workspace",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "*"
+    }
+  },
+  {
+    "label": "openldap-slapd",
+    "line": "Aug  8 14:22:31 ldap-01 slapd[901]: conn=48213 op=1 RESULT tag=97 err=49 qtime=0.000012 etime=0.001204 text=",
+    "wantFields": {
+      "parserUsed": "openldap",
+      "category": "*",
+      "action": "*",
+      "level": "warn"
+    }
+  },
+  {
+    "label": "adfs-audit",
+    "line": "Aug  8 14:22:31 adfs-01.corp.example MSWinEventLog\t1\tSecurity\t411\tFri Aug 08 14:22:31 2026\t411\tMicrosoft-Windows-ADFS\tN/A\tN/A\tError\tadfs-01.corp.example\tToken Validation Failed\t\tActivity ID: 9f3c1b2d-8e7a-4c0e-9a2d-5f81c6b0d213 Token of type 'http://schemas.microsoft.com/ws/2006/05/identitymodel/tokens/UserName' validation failed. Caller: CORP\\amcguire Client IP: 203.0.113.99 Error: ID4063 LogonUser failed: incorrect username or password",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "adfs",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "amcguire"
+    }
+  }
+]

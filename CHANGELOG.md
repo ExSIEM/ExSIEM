@@ -3,6 +3,28 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.947.0] - 2026-08-10
+
+Eleventh parser sweep: ten authentication/identity/VPN formats probed — the credential-attack surface. OpenVPN, WireGuard, strongSwan, Keycloak, Duo, FreeRADIUS, MIT Kerberos KDC, Google Workspace login, OpenLDAP, ADFS. Four routed cleanly; six needed work, and the theme is consistent: the failed-login line arrived, but WITHOUT the account it named.
+
+(Also unified in this release: package.json shipped at 2.943.0 while VERSION said 2.944.0 — re-aligned here.)
+
+### Fixed — Keycloak event JSON had no parser at all
+
+- **Keycloak event-listener JSON** (`{"type":"LOGIN_ERROR","realmId":...,"details":{"username":...}}`) carries no vendor string, so it fell past the text `parseKeycloak` (which needs the literal `org.keycloak` tag) into the generic `json` parser — a `LOGIN_ERROR` with `invalid_user_credentials` parsed at **info** with **no user and no action**. New `keycloak-json` parser reads realm, client, username (from `details` or `userId`), error, IP and the ms-epoch `time`; `*_ERROR` types file at warn/fail, LOGIN/LOGOUT map to login/logout.
+
+### Fixed — five auth parsers that dropped the identity or the time
+
+- **ADFS**: the kv-extractor found no `key=value` pairs in a real event-411 audit line, and a generic backfill then grabbed the word after "username" out of *"incorrect username **or** password"* — the parsed user was literally **"or"**. The parser now reads `Caller: CORP\amcguire` (domain stripped).
+- **MIT krb5kdc**: expected `principal=` kv, but the KDC writes `PREAUTH_FAILED: amcguire@CORP.EXAMPLE for krbtgt/...` — principal unread, and `PREAUTH_FAILED` wasn't a recognized error token. Both read now; a password-spray against Kerberos is countable per account.
+- **OpenVPN**: filed every event at **ingest time** despite the line's own ctime stamp (`Fri Aug  8 14:22:31 2026`), and missed the username in `SENT CONTROL [amcguire]: 'AUTH_FAILED'`. Both read now.
+- **strongSwan**: `EAP authentication of 'amcguire' ... failed` parsed with no user and no action — account and `fail` action now surface.
+- **WireGuard**: `Invalid handshake initiation from <ip>` — the line a key-guessing probe generates — filed at **info** with no action; now warn/fail.
+
+### Added — 10 realistic auth/identity/VPN records
+
+`coverage_realistic_13.json` pins all ten probes, every failure line carrying its account: OpenVPN AUTH_FAILED, WireGuard invalid handshake, strongSwan EAP-MSCHAPV2 failure, Keycloak LOGIN_ERROR, Duo deny_unenrolled_user, FreeRADIUS mschap failure, krb5kdc PREAUTH_FAILED, Google Workspace login_failure, slapd err=49, ADFS event 411. Corpus 3,049 → **3,059**; coverage ratchets **2,557 → 2,559** any-line and **1,251 → 1,253** realistic over a 3,831-identity universe (keycloak-json is new). Universe **292/0**, ReDoS clean, security gate green, smoke **13,532/0**, tsc clean.
+
 ## [2.946.0] - 2026-08-10
 
 IOC API: the `severity` field is documented as an alias for the `threatLevel` column, but three code paths silently didn't honor it, and the `type` filter never matched what create actually stores. Found by a live filter-correctness probe.
