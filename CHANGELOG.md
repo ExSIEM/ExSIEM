@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.925.0] - 2026-08-10
+
+A response-body secret-leakage audit — a live probe that plants a sentinel secret in ~15 resource types and greps every read path for it, plus a systematic static sweep of every secret-bearing table in `shared/schema.ts` — confirmed the codebase masks/strips every secret (API keys, passwords, MFA secrets, encrypted credentials, private keys, webhook/OAuth secrets) on every list/get/create/update path. No plaintext-secret or encrypted-blob leak exists. The sweep surfaced one contract-consistency deviation.
+
+### Fixed — `POST /api/agents` returned the raw `apiKeyHash` column instead of masking it
+
+Every other agent handler (`GET` list/`:id`, revoke, enroll-cert) routes its row through `maskAgent`, which masks both `apiKey` and `apiKeyHash`. The create handler alone returned `storage.createAgent`'s raw row, so the response carried the SHA-256 `apiKeyHash` column unmasked. This was **not practically exploitable** — create also returns the freshly-minted plaintext `apiKey` by design (the one-time contract), and `apiKeyHash = sha256(apiKey)`, so the hash added zero marginal disclosure at that instant — but it broke the codebase's own "never return `apiKeyHash`" invariant that `maskAgent` enforces everywhere else, and would become a real leak the moment any future flow stopped returning the plaintext.
+
+Create now returns `{ ...maskAgent(agent), apiKey: agent.apiKey }` — the row masked (`apiKeyHash` → `***hidden***`), with the one-time plaintext key re-attached. So the create response still shows the usable `exs_…` key exactly once, and the raw hash column is gone from every agent response.
+
+### Verified
+
+- Live: `POST /api/agents` returns a valid one-time plaintext `exs_…` key with `apiKeyHash: "***hidden***"` and no 64-hex hash anywhere in the body. The sentinel-secret sweep across ~15 secret-bearing resources (MISP, notification channels, webhooks, data-export drains, storage buckets, EDR collectors, AI models, integrations, credential-monitoring, log sources, agents, API keys, users) found **0 leaks** on create/list/get.
+- Security-regression invariant **788** (gate **2741/0**): create must route through `maskAgent` and re-attach the one-time key — fails by name when reverted. `tsc` clean; doc-verification 158/158.
+
 ## [2.924.0] - 2026-08-10
 
 `_extractDetectionFields` gives every one of ~3,800 parsers a uniform `fields` bag — processName, commandLine, filePath, userAgent, httpMethod, requestUrl, eventId — without each vendor parser having to plumb them through. That leverage cuts both ways. A defect there is a defect on **every source at once**, and it does not surface as a parse failure or an empty field. It surfaces as a field that is present, plausible, and wrong.
@@ -31,6 +46,7 @@ All four below were found the same way: feeding real vendor payloads through `pa
 One of those failures was in my own test rather than the code: the first version of the KV case landed on a branch that asserted nothing, so mutation M3 passed against it. The case was rewritten around `C:\Temp\new\bad.exe` — a path whose `\t` and `\n` make the corruption unmissable — before the fix was considered pinned.
 
 Gate 2739/0, smoke 13658/0, parser-universe 214/0, parser-field-keying 75/0, `test:health` 7/7 suites, `tsc` clean.
+
 
 ## [2.923.0] - 2026-08-10
 
