@@ -1,0 +1,99 @@
+[
+  {
+    "label": "pfsense-filterlog",
+    "line": "<134>Aug  8 14:22:31 fw-edge-01 filterlog[48221]: 5,,,1000000103,igb0,match,block,in,4,0x0,,64,18291,0,DF,6,tcp,60,203.0.113.99,10.44.2.117,55123,3389,0,S,3689149554,,64240,,mss;sackOK;TS;nop;wscale",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "pfsense",
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "rfc5424-structured",
+    "line": "<165>1 2026-08-08T14:22:31.847Z fw-edge-01 exsiem-agent 1847 ID47 [exampleSDID@32473 iut=\"3\" eventSource=\"Application\" eventID=\"1011\"] BOMAn application event log entry",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "sysmon-xml",
+    "line": "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Sysmon' Guid='{5770385f-c22a-43e0-bf4c-06f5698ffbd9}'/><EventID>1</EventID><TimeCreated SystemTime='2026-08-08T14:22:31.847Z'/><Computer>FIN-WS-2214.corp.example</Computer></System><EventData><Data Name='Image'>C:\\Users\\amcguire\\Downloads\\invoice_scan.exe</Data><Data Name='CommandLine'>invoice_scan.exe /S</Data><Data Name='User'>CORP\\amcguire</Data><Data Name='Hashes'>SHA256=7F83B1657FF1FC53B92DC18148A1D65DFC2D4B1FA3D677284ADDD200126D9069</Data><Data Name='ParentImage'>C:\\Windows\\explorer.exe</Data></EventData></Event>",
+    "wantFields": {
+      "parserUsed": "sysmon",
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "zeek-conn-tsv",
+    "line": "1786198951.847292\tC9f3c1b2d8e7a44c1\t10.44.2.117\t51844\t203.0.113.45\t443\ttcp\tssl\t60.847\t5324\t88213\tSF\t-\t-\t0\tShADadFf\t17\t6204\t22\t89321\t-",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "zeek-conn",
+      "category": "*"
+    }
+  },
+  {
+    "label": "suricata-eve-alert",
+    "line": "{\"timestamp\":\"2026-08-08T14:22:31.847292+0000\",\"flow_id\":2238471929384712,\"in_iface\":\"ens5\",\"event_type\":\"alert\",\"src_ip\":\"203.0.113.45\",\"src_port\":51844,\"dest_ip\":\"10.20.4.17\",\"dest_port\":443,\"proto\":\"TCP\",\"alert\":{\"action\":\"blocked\",\"gid\":1,\"signature_id\":2027067,\"rev\":4,\"signature\":\"ET EXPLOIT Apache log4j RCE Attempt (CVE-2021-44228)\",\"category\":\"Attempted Administrator Privilege Gain\",\"severity\":1},\"app_proto\":\"tls\"}",
+    "wantSourceIp": "203.0.113.45",
+    "wantFields": {
+      "parserUsed": "suricata",
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "okta-syslog",
+    "line": "{\"uuid\":\"9f3c1b2d-8e7a-44c1-9df2-b2a84d4e2a10\",\"published\":\"2026-08-08T14:22:31.847Z\",\"eventType\":\"user.session.start\",\"version\":\"0\",\"severity\":\"WARN\",\"legacyEventType\":\"core.user_auth.login_failed\",\"displayMessage\":\"User login to Okta\",\"actor\":{\"id\":\"00u1a2b3c4\",\"type\":\"User\",\"alternateId\":\"amcguire@acme.example\",\"displayName\":\"Avery McGuire\"},\"client\":{\"userAgent\":{\"os\":\"Mac OS X\",\"browser\":\"CHROME\"},\"ipAddress\":\"198.51.100.24\",\"geographicalContext\":{\"city\":\"Reykjavik\",\"country\":\"Iceland\"}},\"outcome\":{\"result\":\"FAILURE\",\"reason\":\"INVALID_CREDENTIALS\"}}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "parserUsed": "okta",
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "duo-auth",
+    "line": "{\"access_device\":{\"ip\":\"198.51.100.24\",\"location\":{\"city\":\"Reykjavik\",\"country\":\"Iceland\"}},\"auth_device\":{\"ip\":null,\"name\":\"+1 XXX-XXX-2214\"},\"application\":{\"key\":\"DIABCDEF\",\"name\":\"Corp VPN\"},\"event_type\":\"authentication\",\"factor\":\"duo_push\",\"reason\":\"deny_unenrolled_user\",\"result\":\"denied\",\"timestamp\":1786198951,\"user\":{\"key\":\"DU3ABCDEF\",\"name\":\"amcguire\"},\"txid\":\"5f1c8a92-3b44-4c0e\"}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "parserUsed": "duo",
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "github-audit",
+    "line": "{\"@timestamp\":1786198951847,\"action\":\"protected_branch.policy_override\",\"actor\":\"jmalik\",\"actor_ip\":\"198.51.100.24\",\"org\":\"acme\",\"repo\":\"acme/payments-api\",\"created_at\":1786198951847,\"user\":\"jmalik\",\"_document_id\":\"9f3c1b2d8e7a44c1\"}",
+    "wantSourceIp": "198.51.100.24",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "slack-audit",
+    "line": "{\"id\":\"5f1c8a92-3b44-4c0e-9a2d-5f81c6b0d213\",\"date_create\":1786198951,\"action\":\"anomaly\",\"actor\":{\"type\":\"user\",\"user\":{\"id\":\"W012A3CDE\",\"name\":\"amcguire\",\"email\":\"amcguire@acme.example\"}},\"entity\":{\"type\":\"workspace\",\"workspace\":{\"id\":\"T1AB2C3DE\",\"name\":\"acme-corp\"}},\"context\":{\"location\":{\"type\":\"workspace\",\"id\":\"T1AB2C3DE\"},\"ua\":\"Mozilla/5.0\",\"ip_address\":\"203.0.113.99\"},\"details\":{\"reason\":[\"asn\",\"ip_address\"],\"previous_ip_address\":\"10.44.2.117\"}}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "sshd-authlog",
+    "line": "Aug  8 14:22:31 pay-worker-14 sshd[48221]: Failed password for invalid user postgres from 203.0.113.99 port 55123 ssh2",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "authlog",
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  }
+]

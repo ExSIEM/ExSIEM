@@ -20,6 +20,7 @@ import { batchLogWriter } from "../batchLogWriter";
 import { clickhouse } from "../clickhouseClient";
 import { getIngestQueueStats } from "../ingestQueue";
 import { getCorrelationBackpressure, getCandidateCapSuppressions } from "../realtimePipeline";
+import { getSweepCoverageGaps } from "../sweepCoverage";
 import { getIngestQueueDrainStats } from "../ingestQueueDrain";
 import { isReplicaConfigured, isReplicaHealthy } from "../db";
 import { getDurableAuditWriteFailures } from "../security";
@@ -193,6 +194,22 @@ export function renderPrometheus(): string {
     out += line("exsiem_correlation_candidate_cap_suppressions_total",
       "Rule evaluations that failed closed because the candidate window exceeded the cap — detections that did not fire (this worker).",
       "counter", Number(cc.count ?? 0), '{scope="worker"}');
+  }
+
+  // A periodic sweep that hit its row cap did NOT process everything. Retention
+  // never purged some tenant's data; the source-health monitor never noticed some
+  // tenant's dark log source. The symptom of each is work that silently does not
+  // happen, which is the one failure class no error rate can show. Two series:
+  // `_total` so a gap that opened and closed is still on the record, and `_open`
+  // so an alert can distinguish "happening right now" from "happened once".
+  for (const g of getSweepCoverageGaps()) {
+    const labels = `{sweep="${g.sweep.replace(/"/g, "")}",cap="${g.cap}"}`;
+    out += line("exsiem_sweep_coverage_gap_total",
+      "Times a periodic sweep hit its row cap and skipped work (this worker).",
+      "counter", g.hits, labels);
+    out += line("exsiem_sweep_coverage_gap_open",
+      "1 if the sweep's most recent run was truncated, 0 if it last ran with full coverage.",
+      "gauge", g.lastAt > 0 ? 1 : 0, labels);
   }
 
   out += line("exsiem_clickhouse_spool_replay_dropped_total",

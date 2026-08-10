@@ -38,8 +38,10 @@ function fillerFor(expr: string): string {
   // the message really does emit. Prefer the truthy branch so the interesting
   // half of the message survives (" (possible defense evasion / agent tamper)"),
   // because that is the half a rule would key on.
+  // fill(), not the raw branch: the branch is a template literal in its own
+  // right and may carry `${...}` slots of its own.
   const tern = /^[^?]*\?\s*(['"`])((?:(?!\1)[\s\S])*)\1\s*:/.exec(expr);
-  if (tern) return tern[2];
+  if (tern) return fill(tern[2]);
   if (/sig(nal)?name|\bsigname\b/.test(e)) return "SIGKILL";
   if (/targetcomm/.test(e)) return "falcon-sensor";
   if (/\bcomm\b|\bexe\b|\bimage\b|\bprocess\b|\bbin\b|\bproc\b/.test(e)) return "/usr/bin/nc";
@@ -118,21 +120,102 @@ function readLiteral(src: string, i: number): { body: string; end: number } {
   return { body: src.slice(i + 1, close), end: close + 1 };
 }
 
+/**
+ * Read the whole `message:` VALUE expression — up to the comma that ends the
+ * property — respecting strings and nesting.
+ */
+function readExpression(src: string, i: number): string {
+  let depth = 0;
+  for (let j = i; j < src.length; j++) {
+    const c = src[j];
+    if (c === "`" || c === '"' || c === "'") { j = skipString(src, j); continue; }
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") { if (depth === 0) return src.slice(i, j); depth--; }
+    else if (c === "," && depth === 0) return src.slice(i, j);
+    else if (c === "\n" && depth === 0 && /^\s*\w+:/.test(src.slice(j + 1, j + 40))) return src.slice(i, j);
+  }
+  return src.slice(i);
+}
+
+/** Split an expression on `+` operators at nesting depth 0. */
+function splitTopLevelPlus(expr: string): string[] {
+  const parts: string[] = [];
+  let depth = 0, start = 0;
+  for (let j = 0; j < expr.length; j++) {
+    const c = expr[j];
+    if (c === "`" || c === '"' || c === "'") { j = skipString(expr, j); continue; }
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (c === "+" && depth === 0) { parts.push(expr.slice(start, j)); start = j + 1; }
+  }
+  parts.push(expr.slice(start));
+  return parts.map((p) => p.trim()).filter(Boolean);
+}
+
+/**
+ * The possible texts one operand can contribute.
+ *
+ * A ternary whose branches are literals contributes BOTH, because the two
+ * branches are two different things the operator will see and a rule may need
+ * to treat them differently. The self-protection stop-signal message is exactly
+ * that case: the base literal ends at "stop signal", and a suffix concatenated
+ * OUTSIDE the template chooses between " (managed / expected stop)" and
+ * " — UNEXPECTED, possible tamper". Reading only the literal loses the very
+ * word — UNEXPECTED — that separates a routine `systemctl restart` from
+ * someone killing the agent.
+ */
+function operandVariants(op: string): string[] {
+  const t = op.trim().replace(/^\((.*)\)$/s, "$1").trim();
+  if (/^[`"']/.test(t)) return [fill(readLiteral(t, 0).body)];
+  // cond ? <branch> : <branch>, where either branch may itself be a ternary —
+  // agent/exsiem-agent.js nests them (completed ? " (N rows)" : (error ? ": E" : "")).
+  // Recursing is what keeps a nested branch's own `${...}` slots expanded; the
+  // flat version returned the inner literal verbatim and control 2 caught it.
+  const q = indexAtDepth0(t, "?");
+  if (q > 0) {
+    const c = indexAtDepth0(t, ":", q + 1);
+    if (c > q) return [...operandVariants(t.slice(q + 1, c)), ...operandVariants(t.slice(c + 1))];
+  }
+  return [fillerFor(t)];
+}
+
+function indexAtDepth0(s: string, ch: string, from = 0): number {
+  let depth = 0;
+  for (let j = from; j < s.length; j++) {
+    const c = s[j];
+    if (c === "`" || c === '"' || c === "'") { j = skipString(s, j); continue; }
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (c === ch && depth === 0) return j;
+  }
+  return -1;
+}
+
+const MAX_VARIANTS = 4;
+
 /** Message templates, read out of the agent source rather than hand-written. */
-function templates(): Array<{ module: string; text: string }> {
+export function templates(): Array<{ module: string; text: string }> {
   const out: Array<{ module: string; text: string }> = [];
   for (const f of readdirSync(AGENT_DIR).filter((n) => n.startsWith("exsiem-") && n.endsWith(".js"))) {
     const src = readFileSync(join(AGENT_DIR, f), "utf8");
     const seen = new Set<string>();
     for (const m of src.matchAll(/message:\s*(?=[`"'])/g)) {
-      const q = m.index! + m[0].length;
-      const { body } = readLiteral(src, q);
-      if (body.length < 12 || body.length > 400) continue;
-      const t = fill(body).replace(/\s+/g, " ").trim();
-      if (t.length < 12) continue;
-      if (seen.has(t.slice(0, 60))) continue;
-      seen.add(t.slice(0, 60));
-      out.push({ module: f.replace(/\.js$/, ""), text: t });
+      const expr = readExpression(src, m.index! + m[0].length);
+      if (expr.length > 1200) continue;
+      let combos: string[] = [""];
+      for (const op of splitTopLevelPlus(expr)) {
+        const vs = operandVariants(op);
+        const next: string[] = [];
+        for (const base of combos) for (const v of vs) next.push(base + v);
+        combos = next.length > MAX_VARIANTS ? next.slice(0, MAX_VARIANTS) : next;
+      }
+      for (const raw of combos) {
+        const t = raw.replace(/\s+/g, " ").trim();
+        if (t.length < 12 || t.length > 400) continue;
+        if (seen.has(t.slice(0, 60))) continue;
+        seen.add(t.slice(0, 60));
+        out.push({ module: f.replace(/\.js$/, ""), text: t });
+      }
     }
   }
   return out;
@@ -228,4 +311,10 @@ async function main(): Promise<void> {
   process.exit(0);
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+// Only when run directly. tests/agent-telemetry-rules.test.ts imports templates()
+// so it asserts against the wording the agent REALLY emits, read from agent/ at
+// test time — a hand-copied string in the test would keep passing after someone
+// rewords the agent and the rule stopped matching.
+const _invokedDirectly =
+  typeof process.argv[1] === "string" && import.meta.url.endsWith(process.argv[1].replace(/^.*?(?=\/tools\/)/, ""));
+if (_invokedDirectly) main().catch((e) => { console.error(e); process.exit(1); });

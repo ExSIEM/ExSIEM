@@ -1163,6 +1163,17 @@ export function withinExecutionBudget(re: RegExp, source: string): boolean {
   return ok;
 }
 
+/**
+ * Exported for tests/agent-telemetry-rules.test.ts, which compiles the SHIPPED
+ * rule library and fires real agent messages at it. It must use this function
+ * rather than its own `new RegExp(...)`: a pattern the ReDoS shape gate rejects
+ * compiles perfectly well in a test and never fires in production, so a test
+ * with its own compiler would pass on a rule that is silently dead.
+ */
+export function _compileRuleRegexForTests(pattern: string): RegExp | undefined {
+  return safeRegex(pattern);
+}
+
 function safeRegex(pattern: string): RegExp | undefined {
   if (!pattern) return undefined;
   // Strip PCRE/Python inline flags ((?i), (?m), (?s), (?x)) — JS uses flags arg instead

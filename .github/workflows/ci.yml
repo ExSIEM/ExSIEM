@@ -367,6 +367,8 @@ jobs:
         run: npx tsx tests/agent-mtls-api.test.ts
       - name: Agent kernel-telemetry sidecar consumer (KTEL NDJSON map, verify-before-spawn integrity gate, supervision)
         run: npx tsx tests/agent-ktelemetry.test.ts
+      - name: Agent telemetry reaches a rule (rootkit/tamper/kernel signals fire; near misses do not; regexes survive the ReDoS shape gate)
+        run: npx tsx tests/agent-telemetry-rules.test.ts
       - name: Signed add-on (sidecar) distribution manifest (canonical/sha256/HMAC, download whitelist)
         run: npx tsx tests/agent-addons.test.ts
       - name: Agent installer generation (identity embed, Node auto-download server-first + checksum, shell bash -n, Windows escaping, injection resistance, .deb)
