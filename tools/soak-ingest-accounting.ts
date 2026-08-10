@@ -57,7 +57,7 @@
  * without keeping a terminal attached.
  */
 
-if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "x".repeat(48);
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-session-secret-at-least-16-chars-long";
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".repeat(64);
 process.env.EXSIEM_OFFLINE = process.env.EXSIEM_OFFLINE || "true";
 

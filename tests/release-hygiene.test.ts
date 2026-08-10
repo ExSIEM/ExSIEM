@@ -95,6 +95,33 @@ check("1a no interpreter caches or build-host artifacts in the tree",
   check("3a no banned artifact is tracked by git", trackedBad.length === 0, trackedBad.join(", "));
 }
 
+// Tracked-but-IGNORED files are the same trap from the other side: the ignore
+// rule says "this is not source", git history says "this ships". The one found
+// in the wild — .exsiem-state/file-tailer-offsets.json — was runtime state the
+// server rewrites on every boot, so every production run dirtied the working
+// tree and every release carried one machine's tailer offsets. The three
+// allowlisted survivors are deliberate (a template env file with placeholder
+// values only, sample data matched by *.log, a root tool matched by a
+// leading-underscore rule); anything new here is a decision someone has to
+// make on purpose.
+{
+  let trackedIgnored: string[] = [];
+  try {
+    const { execFileSync } = await import("child_process");
+    trackedIgnored = execFileSync(
+      "git", ["ls-files", "-ci", "--exclude-standard"], { cwd: ROOT, encoding: "utf8" })
+      .split("\n").filter(Boolean);
+  } catch { /* not a git checkout — nothing to assert */ }
+  const KNOWN_INTENTIONAL = new Set([
+    "_a11yrank.mjs",
+    "deploy/.env.production",
+    "samples/attack-scenario.log",
+  ]);
+  const surprises = trackedIgnored.filter((f) => !KNOWN_INTENTIONAL.has(f));
+  check("3b no tracked file is silently gitignored (runtime state must not ship)",
+    surprises.length === 0, surprises.join(", "));
+}
+
 console.log(`\n${"─".repeat(60)}`);
 if (failures.length === 0) {
   console.log(`✓ release hygiene: ${passed} assertions passed`);
