@@ -3,6 +3,56 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.894.0] - 2026-08-10
+
+### Fixed — five parsers unreachable for the shape their vendor actually emits
+
+All confirmed by the coverage fan-out against vendor documentation, each
+reproduced before any change.
+
+| Parser | Required | The vendor emits |
+| --- | --- | --- |
+| `parseChronicle` | `obj.detection.ruleName` | `detection` is a **repeated field** — a JSON array |
+| `parseKubeBench` | top-level `Tests[]` | sections nested under `Controls[]`, each with its own `tests[]` |
+| `parseServiceNowJson` | `\bINC\b` etc. against a **concatenation** | the junction destroys the word boundaries |
+| `parseIcingaJson` | `host.name` | `host` and `service` as **plain strings** |
+
+The ServiceNow case is the subtlest. The discriminator was tested against
+`String(event) + String(incidentId) + String(source)` with no separator, so
+event `IncidentCreated` plus id `INC0012345` becomes
+`IncidentCreatedINC0012345` — a string in which neither `\bINC\b` nor
+`\bIncidentCreated\b` can match. The values are now joined on a delimiter.
+
+### Fixed — three level maps emitted `critical`, which is not a legal level
+
+`level` is `error|warn|info|debug`. Anything else sails through to storage, where
+every severity filter and threshold comparison silently fails to match it: the
+record is stored, but invisible to the alerting that should have seen it first.
+
+| Parser | Emitted `critical` for |
+| --- | --- |
+| `parseServiceNowJson` | priority 1 |
+| `parseCiscoIOSSyslog` | severities 0–2 (emergency, alert, critical) |
+| `parseCiscoIOSJson` | severities 0–2 |
+
+In every case that is **exactly the most severe record the parser can produce** —
+the one guaranteed to be missed.
+
+### Added — block 3s, a ratchet on the level schema
+
+Asserts that no map feeding a `level:` field emits a value outside
+`error|warn|info|debug`.
+
+It earned its place immediately: after a manual sweep had already found and fixed
+two offenders and declared the class clean, the ratchet caught a third —
+`parseCiscoIOSJson`, the JSON sibling of one already fixed. A hand sweep finds
+the instances it thought to look for; a ratchet finds the ones it did not.
+
+### Coverage
+
+Realistic coverage rises **1,207 → 1,216** of 3,840. Corpus 2,980 lines.
+Invariant 776.
+
 ## [2.893.0] - 2026-08-10
 
 ### Verified — a bounded ingest soak closes its balance sheet to zero
