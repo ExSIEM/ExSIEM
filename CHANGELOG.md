@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.887.0] - 2026-08-09
+
+Fixes the one confirmed product-contract failure from the external v2.885 certification review (EX30-001), and a release-hygiene drift the gate had started flagging.
+
+### Fixed
+
+- **Routine Windows credential-READ events were inflated to `error` and stripped of their specific description** (`server/logParsers.ts`). `parseWindowsCredentialAccess` is the high-fidelity credential-THEFT specialist — Sysmon 10 (LSASS handle), 4661/4662 (SAM handle / DCSync replication) — and it hardcodes `level: "error"` and a generic `Windows CredAccess … credential access` message, which is correct for theft. But it also claimed **5379/5381/5382** (Credential Manager / Vault *reads*), which `WIN_EVENT_MAP` already classifies `warn` with event-specific descriptions ("Credential Manager credentials read", "Vault credentials read"). The specialist adds no theft signal for those (its LSASS/SAM/DCSync logic keys off 10/4661/4662), so all it did was inflate severity `warn → error` and replace the specific text — distorting triage ordering, severity dashboards, searches, and any rule keyed on the normalized level or message. The three EIDs are removed from all three dispatch paths that routed them here (`WIN_SPECIALIST`, the function's own EID guard, and the standalone credential-access regex), so they now fall through to the generic Windows parser exactly as **5380** (also a Vault read) already did — `[EventID 5379] Credential Manager credentials read` at `warn`, `parserUsed: "windows"`. The DCSync/LSASS/SAM path keeps its `error` severity, verified: a 4662 carrying the DS-Replication-Get-Changes GUID still parses `error`/`credential_access` via the specialist. The exhaustive Windows-event contract goes **212/215 → 215/215**, and security-regression invariant **772** pins the split (revert-proven: restoring the three EIDs to the guard fails it by name).
+
+- **`package.json` version had drifted from `VERSION`** (release hygiene). The 2.886.0 release bumped `VERSION` and the README banner to 2.886.0 but left `package.json` at 2.885.0 — which the security gate's version-consistency invariant flags (the update service reports `currentVersion` from `VERSION`, so a mismatch means a self-reported version an installed build's manifest contradicts). Both are set to 2.887.0 here, and the gate is green again.
+
+### Not changed — scoped honestly
+
+The review's other two findings are **verification-debt, not defects**, and the report says so itself: **EX30-002** (1,495/1,748 canonical rules UNTESTED in the scenario ledger) is a coverage gap, not evidence any rule is broken; **EX30-003** (two legacy root harnesses show ~41 "failures") is stale-alias drift in `test-all-rules-with-data.ts` / `test-advanced-rules.ts` against renamed canonical rules (e.g. "PowerShell Encoded Command Execution" → "Encoded PowerShell Execution"), not broken detections. Both are real release-assurance work but neither is a shippable code fix, and inventing one would misrepresent them. (Also observed while here, not in the report and left in place: Sysmon EID 10 LSASS routes to the generic parser at `info` rather than the credential specialist — in production Sysmon arrives via its own source path, so this is noted, not chased.)
+
 ## [2.886.0] - 2026-08-09
 
 ### The rule-verification gate has been silently skipping in CI — and missed 25 rules landing without scenarios
