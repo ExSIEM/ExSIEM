@@ -8,12 +8,12 @@
  * that rewrite removed. This file pins the cases fixed so far.
  *
  * FILE INTEGRITY. Four shipped detections key on the changed path. They are
- * GENERIC rules, not Wazuh rules — nothing about them is vendor-specific. Wazuh
- * was only the corpus source that exposed parseWazuh dropping syscheck.path;
- * those parsers have since been removed, because this deployment cannot collect
- * from Wazuh agents and ingest surface for telemetry nobody has is not coverage.
- * The rules are now exercised against the ExSIEM agent's own FIM output, which
- * is the file-integrity source that actually exists here.
+ * GENERIC rules — nothing about them is vendor-specific. They were originally
+ * exposed as inert by a third-party HIDS parser that dropped the path; that
+ * ingest was removed, because this deployment cannot collect from those agents
+ * and ingest surface for telemetry nobody has is not coverage. The rules are
+ * now exercised against the ExSIEM agent's own FIM output, which is the
+ * file-integrity source that actually exists here.
  *
  * OSQUERY process_events. parseOsqueryJson resolved `cols.path || cols.cmdline`,
  * so the command line was reported only when the path was ABSENT — and
@@ -54,11 +54,9 @@ const RULES: Array<{ name: string; re: RegExp }> = [
 
 /**
  * The ExSIEM agent's own file-integrity message, verbatim from
- * agent/exsiem-agent.js. The Wazuh parsers were removed — that agent cannot be
- * collected from in this deployment — so the coverage question that matters is
- * whether these generic FIM rules fire on OUR agent's output. They are not
- * Wazuh rules and never were; Wazuh was only the corpus source that exposed a
- * dropped path.
+ * agent/exsiem-agent.js. Third-party HIDS ingest was removed — those agents
+ * cannot be collected from in this deployment — so the coverage question that
+ * matters is whether these generic FIM rules fire on OUR agent's output.
  */
 function agentFimMessage(path: string): string {
   return `File integrity: watched file modified — ${path}`;
@@ -72,9 +70,9 @@ async function main(): Promise<void> {
   // ── The generic FIM rules must fire on OUR agent's file-integrity events ──
   //
   // These four rules key on the path, and the agent states it. This is the
-  // coverage that survives removing the Wazuh parsers: the rules were always
-  // generic, and the endpoint agent is the FIM source this deployment actually
-  // has.
+  // coverage that survives removing the third-party HIDS ingest: the rules were
+  // always generic, and the endpoint agent is the FIM source this deployment
+  // actually has.
   const fimMsg = agentFimMessage("/etc/passwd");
   console.log(`\n  agent FIM message: ${fimMsg}\n`);
   for (const r of RULES) {
@@ -87,17 +85,17 @@ async function main(): Promise<void> {
   ok(wrongly.length === 0,
     `an ordinary file change does NOT match the /etc/passwd rules${wrongly.length ? ` (matched: ${wrongly.join(", ")})` : ""}`);
 
-  // And the Wazuh parsers really are gone — a Wazuh alert must no longer be
-  // claimed by a dedicated parser, so nobody mistakes removed ingest for
-  // working ingest.
-  const wazuhRecord: any = parseLogLine(JSON.stringify({
+  // And the removed third-party HIDS ingest really is gone — such a record must
+  // no longer be claimed by a dedicated parser, so removed ingest cannot be
+  // mistaken for working ingest.
+  const hidsRecord: any = parseLogLine(JSON.stringify({
     timestamp: "2026-06-30T12:05:44.900+0000",
-    rule: { level: 7, description: "Integrity checksum changed.", id: "550", groups: ["ossec", "syscheck"] },
+    rule: { level: 7, description: "Integrity checksum changed.", id: "550", groups: ["syscheck"] },
     agent: { id: "008", name: "db-primary", ip: "10.0.5.10" },
     syscheck: { path: "/etc/passwd", event: "modified" },
   }));
-  ok(!/wazuh/i.test(String(wazuhRecord?.parserUsed ?? "")),
-    `no Wazuh parser claims the record any more (got '${wazuhRecord?.parserUsed}')`);
+  ok(!/wazuh|ossec/i.test(String(hidsRecord?.parserUsed ?? "")),
+    `no removed HIDS parser claims the record any more (got '${hidsRecord?.parserUsed}')`);
 
   // ── osquery process_events: the ARGUMENTS, not just the executable ─────────
   //

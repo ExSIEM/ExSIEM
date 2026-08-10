@@ -5,7 +5,7 @@
  * at firehose rates and PUNTS every line its parsers can't claim
  * (ParserUsed=="raw") to a Kafka topic instead of freezing it as raw. This
  * consumer picks those lines up and runs them through the FULL Node chain —
- * 3,859 vendor parsers, per-tenant custom parsers, universal ECS
+ * 3,856 vendor parsers, per-tenant custom parsers, universal ECS
  * normalization, and AI parser promotion — via the same processIngestedLogs
  * path every other ingest surface uses (gate rules, UUIDs, dual-write,
  * detection feed all identical).

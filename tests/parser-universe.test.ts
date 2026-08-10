@@ -2235,7 +2235,13 @@ const covered = new Set<string>();
   // corpus fixtures (a0ef929). Three of them were headline-covered, so both the
   // numerator and the denominator fell. Lowering a ratchet is only ever legitimate
   // when the covered thing no longer exists — never to accommodate a regression.
-  const FLOOR = 2557;
+  //
+  // 2026-08-10, second pass: the debranding sweep removed the three remaining
+  // OSSEC parsers (parseOSSEC, parseOSSECSyslog, parseOSSECJson) that the first
+  // pass left behind. Universe 3832 → 3829; two of the three were headline-
+  // covered, so 2557 → 2555 is exactly the deletion. The ratio rose either way
+  // (66.73% → 66.73%), so nothing regressed.
+  const FLOOR = 2555;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
@@ -2875,7 +2881,9 @@ const covered = new Set<string>();
 
   // Realistic coverage may only grow.
   // 2026-08-10: -2, the Wazuh parsers that had realistic fixtures (see FLOOR above).
-  const REAL_FLOOR = 1250;
+  // 2026-08-10, second pass: -1, the one OSSEC parser of the remaining three that
+  // had a realistic fixture. 1250 → 1249 is that deletion and nothing else.
+  const REAL_FLOOR = 1249;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {

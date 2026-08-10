@@ -10,9 +10,9 @@
  * a single attacker-owned parent (T1048.003). None of these drop a file FIM would
  * catch, and the network monitor sees a UDP/53 flow but not the SHAPE of the names
  * being resolved. This module is the agent's first DNS-layer visibility: no other
- * ExSIEM module — and, notably, no default Wazuh capability — tied the RESOLVED
- * DOMAIN NAMES on a host into one cross-OS stream and scored them for DGA /
- * tunneling / exfil / C2.
+ * ExSIEM module — and no default capability in the common agent-based HIDS — tied
+ * the RESOLVED DOMAIN NAMES on a host into one cross-OS stream and scored them for
+ * DGA / tunneling / exfil / C2.
  *
  * Emit model (UNLIKE the sibling poll modules): each poll gathers the domains the
  * host has recently resolved, diffs them against a bounded "already-seen" set to

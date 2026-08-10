@@ -4,9 +4,9 @@
  * A compiled, local detection-rule engine that lets an endpoint agent flag
  * high-confidence threats ON THE ENDPOINT — even when the SIEM manager is
  * unreachable. Verdicts ride the durable disk spool, so a detection made while
- * offline is buffered and delivered the moment connectivity returns. (Contrast
- * Wazuh, where the agent is a dumb log shipper and every rule runs on the
- * manager; nothing is detected while the manager is down.)
+ * offline is buffered and delivered the moment connectivity returns. (In the
+ * common alternative design the agent is a log shipper and every rule runs on
+ * the manager, so nothing is detected while the manager is down.)
  *
  * It evaluates a compact JSON rule format against two event streams the agent
  * already produces:

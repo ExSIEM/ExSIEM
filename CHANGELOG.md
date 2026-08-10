@@ -71,7 +71,7 @@ Two rules got their distinction back instead of being retired:
 - **Artifact Registry / BeyondCorp fidelity.** A package deletion scored `info` and dropped `resourceName`, so two deletions read identically; BeyondCorp lost which zero-trust connection was torn down.
 - **IBM QRadar offences carry a verdict and a disposition.** The winning twin emitted no `action` at all and dropped `status`, so a CLOSED offence arrived byte-identical to a live one. Now carries action (matching the sibling parser's convention), `offenseStatus`, severity/credibility/relevance, event count and assignee.
 - **`docs/PARSER_DEFECT_LEDGER.json` + block 3t:** confirmed-defect counts are derived on every run with a one-way `OPEN_CEILING` ratchet, replacing a hand-kept tally that had drifted from 20 to a reported 26.
-- **Parser count corrected** 3,864 → 3,859 across README, `docs/SUPPORTED_LOG_SOURCES.md` and `server/puntConsumer.ts`, with the two coverage ratchets lowered to match the deleted Wazuh parsers.
+- **Parser count corrected** 3,864 → 3,859 across README, `docs/SUPPORTED_LOG_SOURCES.md` and `server/puntConsumer.ts`, with the two coverage ratchets lowered to match the deleted HIDS parsers.
 
 ## [2.925.0] - 2026-08-10
 
@@ -25921,7 +25921,7 @@ agent. Off by default; Bearer-only agents are entirely unaffected.
 ### Live query — on-demand fleet interrogation (agent 1.11.0)
 
 Ask a live endpoint a one-shot question and get rows back — an osquery-style
-incident-response capability Wazuh lacks natively. Off by default
+incident-response capability agent-based HIDS rarely have natively. Off by default
 (`enableLiveQuery`), admin-gated, read-only by design.
 
 - **Query types** (`agent/exsiem-livequery.js`, new; all READ-ONLY and
@@ -26056,8 +26056,8 @@ Day-2 operations for large agent fleets — configure once, upgrade safely.
 The agent's 11 hardcoded suspicious-process regexes are replaced by a
 server-pushed compiled detection engine that flags high-confidence threats
 **locally, even when the server is unreachable** — the detections buffer in
-the durable disk spool and deliver on reconnect. Wazuh agents are dumb
-shippers (all detection runs on the manager); this runs on the endpoint.
+the durable disk spool and deliver on reconnect. Log-shipper agents are dumb
+shippers (all detection runs server-side); this runs on the endpoint.
 
 - **Engine** (`agent/exsiem-predetect.js`, new, zero-dep): evaluates JSON
   rules against two streams — new processes (`cmd`/`user`) and tailed log
@@ -26088,7 +26088,8 @@ shippers (all detection runs on the manager); this runs on the endpoint.
 
 When File Integrity Monitoring flags a new or modified file, the agent now
 scans it against known-bad hashes and a built-in YARA-style rule engine —
-no external `yara` binary, no third-party plugin (Wazuh needs one for this).
+no external `yara` binary, no third-party plugin (agent-based HIDS typically
+need one for this).
 
 - **Known-bad hash matching** (`agent/exsiem-threatscan.js`, new): MD5/SHA-1/
   SHA-256, O(1) lookup. FIM's existing SHA-256 digest is reused for free;
@@ -26337,7 +26338,7 @@ threat. Off by default (`enableActiveResponse`), admin-gated, guardrailed.
 
 ## [2.6.0] - 2026-07-02
 
-### Agent hardening wave — beyond-Wazuh endpoint reliability (agent 1.3.0)
+### Agent hardening wave — endpoint reliability (agent 1.3.0)
 
 - **Durable on-disk log queue** (new `agent/exsiem-spool.js`): the agent's
   queue was memory-only — a crash or extended server outage dropped events.
@@ -26351,7 +26352,7 @@ threat. Off by default (`enableActiveResponse`), admin-gated, guardrailed.
   suite in CI plus a live two-phase crash/replay simulation.
 - Installers and `/downloads/agent/` ship the new runtime module;
   Configure dialog exposes the spool cap.
-- **Rootkit & anomaly checks** (new `agent/exsiem-rootcheck.js`, Wazuh
+- **Rootkit & anomaly checks** (new `agent/exsiem-rootcheck.js`, classic
   rootcheck equivalent, off by default via `enableRootcheck`): hidden
   processes (`/proc` vs `ps`, TOCTOU double-checked), kernel-hidden
   listening ports (`/proc/net/tcp*` hex-decoded vs `ss`/`netstat`, owning
@@ -26392,7 +26393,7 @@ threat. Off by default (`enableActiveResponse`), admin-gated, guardrailed.
 ### CVE vulnerability detection (new)
 
 Agent package inventory is now correlated against the OSV.dev vulnerability
-feed — the missing half of Wazuh-style vulnerability detection:
+feed — the missing half of agent-inventory vulnerability detection:
 
 - **server/vulnScanner.ts**: OS→ecosystem mapping (Ubuntu, Debian, Alpine,
   Rocky, Alma, openSUSE; Windows/macOS honestly skipped pending an MSRC-style

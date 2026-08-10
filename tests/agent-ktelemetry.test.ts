@@ -278,7 +278,7 @@ section("normalizeEvent — exit + unknown + null");
 section("normalizeEvent — kill (signal)");
 {
   // Killing a security tool → warning + T1562.001 tamper.
-  const tamper = normalizeEvent({ t: "kill", pid: 100, comm: "bash", target: 200, targetcomm: "wazuh-agentd", signal: 9 }, {});
+  const tamper = normalizeEvent({ t: "kill", pid: 100, comm: "bash", target: 200, targetcomm: "falcon-sensor", signal: 9 }, {});
   assertEq(tamper.event.category, "process", "kill(tamper): category process");
   assertEq(tamper.event.level, "warning", "kill(tamper): level warning");
   assertEq(tamper.event.metadata.mitre.techniqueId, "T1562.001", "kill(tamper): mitre T1562.001");

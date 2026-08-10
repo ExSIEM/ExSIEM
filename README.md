@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.929.0** | Free & Open Source | Enterprise-Grade Security | **3,859 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.929.0** | Free & Open Source | Enterprise-Grade Security | **3,856 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -28,7 +28,7 @@ pricing, no license key.
 | 95-day investigation across all three tiers (download + decrypt + merge) | **719–745 ms p50** |
 | Recent-window search | **4 ms p50** |
 
-**In the box:** 3,859 log parsers · 1,802+ detection rules mapped to MITRE ATT&CK ·
+**In the box:** 3,856 log parsers · 1,802+ detection rules mapped to MITRE ATT&CK ·
 400+ SOAR playbooks with a visual builder · statistical UEBA (self-baseline **and**
 peer-group cohort analysis) · agentic AI triage (bring your own model — local LLMs
 supported) · multi-tenancy with per-tenant isolation · SAML/OIDC SSO (per-tenant IdP
@@ -119,7 +119,7 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **(2.926.0)** **Four shadowed parsers fixed — including a Cobalt Strike C2 detection that arrived as a URL-encoded log name — and the unfixed-defect count becomes derived instead of remembered.** Google ships every service through one Cloud Logging envelope, and the generic audit reader sits ~44k lines ahead of the per-service parsers, so each was dead for its own vendor's traffic (the same structural shadowing already fixed in the Azure family). A CRITICAL Cloud IDS command-and-control finding — both endpoints, port and protocol present in the record — reached storage with `message="ids.googleapis.com%2Fthreat"` and **no addresses at all**; nothing a network rule keys on survived. Artifact Registry lost *which* package was deleted (two deletions read identically) and scored a package deletion as routine `info`; BeyondCorp lost which zero-trust connection was torn down. `parseGCPAuditLog` now defers to the three, and block 3v asserts a plain GCS audit event still belongs to the generic reader. Separately, **IBM QRadar** has two parsers and the first claims every record `/siem/offenses` actually returns: it emitted **no `action`** — the verdict field 225 shipped rule predicates key on — and dropped `status`, so an offence already investigated and **CLOSED** arrived byte-identical to a live one and got re-worked. It now carries the verdict, disposition, severity/credibility/relevance, event count and assignee (in `fields`, not `user` — the analyst who owns the case is not the actor in the event). Finally, `docs/PARSER_DEFECT_LEDGER.json` holds one record per adversarially-confirmed defect and **block 3t derives the counts on every run**: the tally reported last round was 26, and deriving it from the record gave 20 — parser-functions-changed had been conflated with defects-fixed, and the error only ever moved in the flattering direction. `OPEN_CEILING` is a one-way ratchet, so accepting new debt is now a decision rather than a number that quietly grows. **Ledger: 24 fixed, 24 open, 1 dismissed.** Also corrected the README/docs parser count (3,864 → 3,859) left stale by the Wazuh removal, and the two coverage floors it broke.
+> **(2.926.0)** **Four shadowed parsers fixed — including a Cobalt Strike C2 detection that arrived as a URL-encoded log name — and the unfixed-defect count becomes derived instead of remembered.** Google ships every service through one Cloud Logging envelope, and the generic audit reader sits ~44k lines ahead of the per-service parsers, so each was dead for its own vendor's traffic (the same structural shadowing already fixed in the Azure family). A CRITICAL Cloud IDS command-and-control finding — both endpoints, port and protocol present in the record — reached storage with `message="ids.googleapis.com%2Fthreat"` and **no addresses at all**; nothing a network rule keys on survived. Artifact Registry lost *which* package was deleted (two deletions read identically) and scored a package deletion as routine `info`; BeyondCorp lost which zero-trust connection was torn down. `parseGCPAuditLog` now defers to the three, and block 3v asserts a plain GCS audit event still belongs to the generic reader. Separately, **IBM QRadar** has two parsers and the first claims every record `/siem/offenses` actually returns: it emitted **no `action`** — the verdict field 225 shipped rule predicates key on — and dropped `status`, so an offence already investigated and **CLOSED** arrived byte-identical to a live one and got re-worked. It now carries the verdict, disposition, severity/credibility/relevance, event count and assignee (in `fields`, not `user` — the analyst who owns the case is not the actor in the event). Finally, `docs/PARSER_DEFECT_LEDGER.json` holds one record per adversarially-confirmed defect and **block 3t derives the counts on every run**: the tally reported last round was 26, and deriving it from the record gave 20 — parser-functions-changed had been conflated with defects-fixed, and the error only ever moved in the flattering direction. `OPEN_CEILING` is a one-way ratchet, so accepting new debt is now a decision rather than a number that quietly grows. **Ledger: 24 fixed, 24 open, 1 dismissed.** Also corrected the README/docs parser count (3,864 → 3,859) left stale by the HIDS-parser removal, and the two coverage floors it broke.
 
 > **(2.928.0)** **Five parsers that could not see their own vendor — including a remote device wipe that reached storage with no user, no host and no verdict.** The MDM gates were all universal: Ivanti EPMM claimed on `id` + `operatingSystem` + `complianceState`, Jamf on a bare `serialNumber`. Those describe every MDM, EDR and asset tool on the market, so whichever ran first took every MDM record on the wire — a Dell **Windows** laptop enrolled in Microsoft Intune arrived first as Ivanti EPMM and then as **Jamf**, a product that only manages Apple estates, each time with the device name replaced by the enrolment GUID and the user empty. Intune could not claim it back, because none of its four parsers match what Microsoft Graph actually returns: `deviceManagement/auditEvents` uses `activity`/`activityResult`/`actor.userPrincipalName`/`resources[]` while the gate demanded `targetResources` (the **Azure AD** audit shape), so an admin-ordered device **Wipe** fell through to the generic JSON reader — the entire record as the message and Microsoft's `componentName` leaking in as ExSIEM's category. The destructive-operation test also looked only for the past tense ("Wiped"), which Graph never writes. **CrowdStrike RTR** dropped `CommandString`: `runscript -CloudFile='CollectMemory'` and `runscript -CloudFile='ExfilData'` were the same record — the one field separating incident response from an insider abusing the IR tool — with no `action`, so nothing could tell a refused command from one that ran. **ThousandEyes** gated on snake_case markers while the API is camelCase throughout; the sibling parser gates on the camelCase names, so two parsers for one vendor disagreed about that vendor's own field names and this one matched nothing that arrives. **Ledger: 27 fixed, 21 open, 1 dismissed.**
 
@@ -5093,7 +5093,7 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > loaded kernel modules — and get rows back within a poll interval. Signed and
 > TTL-bounded like active response, admin-gated, and **read-only by design**
 > (a fixed allowlist of collectors, no arbitrary shell). An osquery-style IR
-> capability Wazuh lacks natively. See [CHANGELOG.md](CHANGELOG.md#2140---2026-07-03).
+> capability most agent-based HIDS lack natively. See [CHANGELOG.md](CHANGELOG.md#2140---2026-07-03).
 
 > **2.13.0 — Agent self-protection (agent 1.10.0):** the agent now
 > detects tampering with itself — hashing its own runtime modules and reporting
@@ -5127,7 +5127,7 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > log lines against JSON rules (single-shot and thresholded, e.g. brute-force),
 > MITRE-tagged — so it flags threats **even when the server is unreachable**,
 > buffering detections in the durable spool to deliver on reconnect. The former
-> hardcoded patterns become preserved defaults. **Wazuh agents are dumb
+> hardcoded patterns become preserved defaults. **Log-shipper agents are dumb
 > shippers — all detection runs on the manager.** See
 > [CHANGELOG.md](CHANGELOG.md#2100---2026-07-03).
 
@@ -5136,14 +5136,14 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > known-bad hashes and a built-in **YARA-subset engine** (pure JS — no external
 > `yara` binary, no plugin). Rules are managed centrally and pulled over the
 > authenticated channel; matches raise a malware event with who-data
-> attribution. Verified live on-box (hash + YARA both fired). **Wazuh needs a
+> attribution. Verified live on-box (hash + YARA both fired). **A log-shipper agent needs a
 > third-party integration for this.** See [CHANGELOG.md](CHANGELOG.md#290---2026-07-03).
 
 > **2.8.0 — Application-dependency CVE scanning (agent 1.5.0):** the
 > agent now walks dependency **lockfiles** (npm, PyPI, Go, RubyGems, Packagist,
 > crates.io, NuGet, Maven) — no code execution — and the server matches them
 > against OSV per ecosystem, so you see CVEs in the *code* deployed on a host,
-> not just its OS packages. **Wazuh does not do endpoint SCA of code
+> not just its OS packages. **Log-shipper agents do not do endpoint SCA of code
 > dependencies.** Windows hosts get an honest missing-security-updates
 > inventory (installed KBs + pending updates), labeled distinctly from OSV CVE
 > findings. Verified live: 1,117 deps parsed from 3 lockfiles in 14 ms. See
@@ -6052,7 +6052,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,802+ out-of-box correlation rules, 3,859 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,802+ out-of-box correlation rules, 3,856 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -6122,7 +6122,7 @@ is honest — and the docs say so in the same words.
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,859 parsers, all formats)    │
+  ──────────────────►  Log Parser (3,856 parsers, all formats)    │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Zero-Drop Ingest (spool → durable queue)   │
@@ -6234,7 +6234,7 @@ is honest — and the docs say so in the same words.
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,859 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,856 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
 
 **400+ SOAR Playbooks** including incident response templates for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more.
 
@@ -6242,7 +6242,7 @@ is honest — and the docs say so in the same words.
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,859 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,856 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 Parser quality is enforced in CI with a **real-data corpus**: 397 authentic vendor log lines across firewalls, EDR, cloud, IDS/WAF/proxy, web/DB/OS, and email/VPN/network (`tests/fixtures/parser-corpus/`). Every line must route to its vendor parser (never a generic fallback) and extract the expected fields (source IP, action, user, protocol, port) — see `tests/parser-corpus.test.ts`.
 
