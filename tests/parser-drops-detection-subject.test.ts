@@ -7,11 +7,13 @@
  * rewrites `message` into a normalized summary and the rule keys on vocabulary
  * that rewrite removed. This file pins the cases fixed so far.
  *
- * WAZUH FIM. rule.description for a file-integrity alert is generic —
- * "Integrity checksum changed." — and the path lives in syscheck.path, which
- * parseWazuh read for user/action and then dropped. Four shipped detections key
- * on that path, so file-integrity monitoring of /etc/passwd, /etc/shadow and
- * /etc/sudoers was in the rule list and structurally incapable of firing.
+ * FILE INTEGRITY. Four shipped detections key on the changed path. They are
+ * GENERIC rules, not Wazuh rules — nothing about them is vendor-specific. Wazuh
+ * was only the corpus source that exposed parseWazuh dropping syscheck.path;
+ * those parsers have since been removed, because this deployment cannot collect
+ * from Wazuh agents and ingest surface for telemetry nobody has is not coverage.
+ * The rules are now exercised against the ExSIEM agent's own FIM output, which
+ * is the file-integrity source that actually exists here.
  *
  * OSQUERY process_events. parseOsqueryJson resolved `cols.path || cols.cmdline`,
  * so the command line was reported only when the path was ABSENT — and
@@ -50,13 +52,16 @@ const RULES: Array<{ name: string; re: RegExp }> = [
   { name: "Path Traversal Attack",                         re: /(\.\.\/\.\.\/|%2e%2e%2f|\/etc\/(passwd|shadow))/i },
 ];
 
-function fimLine(path: string, event = "modified"): string {
-  return JSON.stringify({
-    timestamp: "2026-06-30T12:05:44.900+0000",
-    rule: { level: 7, description: "Integrity checksum changed.", id: "550", groups: ["ossec", "syscheck"] },
-    agent: { id: "008", name: "db-primary", ip: "10.0.5.10" },
-    syscheck: { path, event, sha256_after: "9b74c9897bac770ffc029102a200c5de2a3d4e5f60718293a4b5c6d7e8f90112", uname_after: "root" },
-  });
+/**
+ * The ExSIEM agent's own file-integrity message, verbatim from
+ * agent/exsiem-agent.js. The Wazuh parsers were removed — that agent cannot be
+ * collected from in this deployment — so the coverage question that matters is
+ * whether these generic FIM rules fire on OUR agent's output. They are not
+ * Wazuh rules and never were; Wazuh was only the corpus source that exposed a
+ * dropped path.
+ */
+function agentFimMessage(path: string): string {
+  return `File integrity: watched file modified — ${path}`;
 }
 
 async function main(): Promise<void> {
@@ -64,46 +69,35 @@ async function main(): Promise<void> {
   console.log("  Parsers must keep the field the detection actually keys on");
   console.log("═══════════════════════════════════════════════════════════");
 
-  const parsed: any = parseLogLine(fimLine("/etc/passwd"));
-  ok(!!parsed, "the wazuh FIM record parses at all");
-  if (!parsed) { report(); return; }
-
-  ok(String(parsed.parserUsed) === "wazuh", `it is claimed by the wazuh parser (got '${parsed.parserUsed}')`);
-
-  const msg = String(parsed.message ?? "");
-  console.log(`\n  parsed message: ${msg}\n`);
-
-  // The defect, stated as the engine sees it.
+  // ── The generic FIM rules must fire on OUR agent's file-integrity events ──
+  //
+  // These four rules key on the path, and the agent states it. This is the
+  // coverage that survives removing the Wazuh parsers: the rules were always
+  // generic, and the endpoint agent is the FIM source this deployment actually
+  // has.
+  const fimMsg = agentFimMessage("/etc/passwd");
+  console.log(`\n  agent FIM message: ${fimMsg}\n`);
   for (const r of RULES) {
-    ok(r.re.test(msg), `rule "${r.name}" matches the PARSED message — it could not before, so this detection was inert`);
+    ok(r.re.test(fimMsg), `rule "${r.name}" fires on the agent's own FIM event`);
   }
 
-  // The generic prefix other rules, fixtures and saved searches already match on
-  // must survive: the path was APPENDED, not substituted.
-  ok(/^\[550\] Integrity checksum changed\./.test(msg),
-    "the original '[id] description' prefix is preserved, so nothing that matched before stops matching");
-
-  // The change verb and owner are diagnostic on their own — an analyst reading
-  // the alert should not need the raw payload to know what happened.
-  ok(/event=modified/.test(msg), "the change verb (added/modified/deleted) is stated");
-  ok(/owner=root/.test(msg), "the owning user is stated");
-
-  // ── Near miss: visibility must not manufacture false positives ─────────────
-  const benign: any = parseLogLine(fimLine("/var/lib/app/cache.dat"));
-  const benignMsg = String(benign?.message ?? "");
-  ok(/file=\/var\/lib\/app\/cache\.dat/.test(benignMsg), "a benign FIM event also names its file");
-  const wrongly = RULES.filter((r) => r.re.test(benignMsg)).map((r) => r.name);
+  // Near miss: an ordinary file change must not match the /etc/passwd rules.
+  const benignFim = agentFimMessage("/var/lib/app/cache.dat");
+  const wrongly = RULES.filter((r) => r.re.test(benignFim)).map((r) => r.name);
   ok(wrongly.length === 0,
-    `an ordinary file change does NOT match the /etc/passwd rules — otherwise this fix trades a blind spot for an alert storm${wrongly.length ? ` (matched: ${wrongly.join(", ")})` : ""}`);
+    `an ordinary file change does NOT match the /etc/passwd rules${wrongly.length ? ` (matched: ${wrongly.join(", ")})` : ""}`);
 
-  // A record with no syscheck block at all must be untouched.
-  const nonFim: any = parseLogLine(JSON.stringify({
+  // And the Wazuh parsers really are gone — a Wazuh alert must no longer be
+  // claimed by a dedicated parser, so nobody mistakes removed ingest for
+  // working ingest.
+  const wazuhRecord: any = parseLogLine(JSON.stringify({
     timestamp: "2026-06-30T12:05:44.900+0000",
-    rule: { level: 3, description: "sshd: authentication success.", id: "5715" },
+    rule: { level: 7, description: "Integrity checksum changed.", id: "550", groups: ["ossec", "syscheck"] },
     agent: { id: "008", name: "db-primary", ip: "10.0.5.10" },
+    syscheck: { path: "/etc/passwd", event: "modified" },
   }));
-  ok(String(nonFim?.message ?? "") === "[5715] sshd: authentication success.",
-    "a non-FIM wazuh alert is unchanged — no empty 'file=' noise appended");
+  ok(!/wazuh/i.test(String(wazuhRecord?.parserUsed ?? "")),
+    `no Wazuh parser claims the record any more (got '${wazuhRecord?.parserUsed}')`);
 
   // ── osquery process_events: the ARGUMENTS, not just the executable ─────────
   //
