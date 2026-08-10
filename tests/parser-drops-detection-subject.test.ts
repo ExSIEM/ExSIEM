@@ -206,6 +206,63 @@ async function main(): Promise<void> {
   ok(ppInline?.fields?.threatVector === "url",
     `a link-borne threat reports vector=url, not attachment (got '${ppInline?.fields?.threatVector}')`);
 
+  // ── AWS WAF: the request that earned the verdict ──────────────────────────
+  //
+  // The message was "BLOCK POST /login from 203.0.113.7" — the verdict and the
+  // path, nothing about the request. Dropped: terminatingRuleId (which rule
+  // fired, so an operator tuning a noisy WAF cannot tell what to tune),
+  // httpRequest.args (the payload — `user=admin' OR 1=1` IS the injection), the
+  // User-Agent (`sqlmap/1.7`), and the country the WAF had already resolved.
+  //
+  // Two shipped rules key on the User-Agent and could not fire on any WAF event.
+  const WAF_RULES: Array<{ name: string; re: RegExp }> = [
+    { name: "Web Application Vulnerability Scanner",        re: /(sqlmap|nikto|nmap|acunetix|nessus|burp|wpscan|dirbuster)/i },
+    { name: "User Agent String Anomaly - Known Malware Tool", re: /(sqlmap|havij|metasploit|curl\/|python-requests|go-http-client)/i },
+  ];
+  const wafAttack: any = parseLogLine(JSON.stringify({
+    timestamp: 1656597022000, webaclId: "arn:aws:wafv2:us-east-1:1:regional/webacl/a/b",
+    terminatingRuleId: "SQLiRule", action: "BLOCK",
+    httpRequest: { clientIp: "203.0.113.7", country: "CN", uri: "/login",
+      args: "user=admin%27+OR+1%3D1", httpMethod: "POST",
+      headers: [{ name: "Host", value: "example.com" }, { name: "User-Agent", value: "sqlmap/1.7" }] },
+  }));
+  const wafMsg = String(wafAttack?.message ?? "");
+  console.log(`\n  waf message: ${wafMsg}\n`);
+  ok(/^BLOCK POST \/login from 203\.0\.113\.7/.test(wafMsg),
+    "the original verdict prefix is preserved — the request detail is appended, not substituted");
+  ok(/rule=SQLiRule/.test(wafMsg), "the WAF rule that fired is named, so a noisy rule can be identified and tuned");
+  ok(/args=user=admin%27/.test(wafMsg), "the payload that earned the block is present");
+  for (const r of WAF_RULES) {
+    ok(r.re.test(wafMsg), `rule "${r.name}" matches the PARSED WAF event — the User-Agent was dropped before`);
+  }
+  ok(wafAttack?.fields?.wafRule === "SQLiRule" && wafAttack?.fields?.userAgent === "sqlmap/1.7",
+    "the rule and user-agent are also structured fields, not only message text");
+
+  // Near miss: ordinary browser traffic must not match the scanner rules.
+  const wafBenign: any = parseLogLine(JSON.stringify({
+    timestamp: 1656597022000, webaclId: "arn:aws:wafv2:us-east-1:1:regional/webacl/a/b",
+    action: "ALLOW",
+    httpRequest: { clientIp: "198.51.100.4", country: "US", uri: "/index.html", args: "", httpMethod: "GET",
+      headers: [{ name: "User-Agent", value: "Mozilla/5.0 (Macintosh) Safari/605.1" }] },
+  }));
+  const wafBenignMsg = String(wafBenign?.message ?? "");
+  const wafWrong = WAF_RULES.filter((r) => r.re.test(wafBenignMsg)).map((r) => r.name);
+  ok(wafWrong.length === 0,
+    `a normal browser request does NOT match the scanner rules${wafWrong.length ? ` (matched: ${wafWrong.join(", ")})` : ""}`);
+  ok(!/args=/.test(wafBenignMsg), "an empty query string adds no empty args= token");
+  ok(!/rule=/.test(wafBenignMsg), "an ALLOW with no terminating rule adds no empty rule= token");
+
+  // Attacker-controlled and fed to ~1750 regexes: both are capped.
+  const wafLong: any = parseLogLine(JSON.stringify({
+    timestamp: 1656597022000, terminatingRuleId: "R", action: "BLOCK",
+    httpRequest: { clientIp: "203.0.113.9", uri: "/x", args: "q=" + "A".repeat(400), httpMethod: "GET",
+      headers: [{ name: "User-Agent", value: "U".repeat(400) }] },
+  }));
+  const uaField = /ua=(.*?) args=/.exec(String(wafLong?.message ?? ""))?.[1] ?? "";
+  const argsField = /args=(.*?)(?: country=|$)/.exec(String(wafLong?.message ?? ""))?.[1] ?? "";
+  ok(uaField.length > 0 && uaField.length <= 200, `a long user-agent is capped (${uaField.length} chars)`);
+  ok(argsField.length > 0 && argsField.length <= 200, `a long query string is capped (${argsField.length} chars)`);
+
   report();
 }
 

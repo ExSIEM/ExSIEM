@@ -5675,11 +5675,44 @@ function parseAWSWAF(obj: any): NormalizedLog | null {
     || (typeof obj.httpRequest?.clientIp === "string" && (obj.action === "BLOCK" || obj.action === "ALLOW" || obj.action === "COUNT"));
   if (!isAws) return null;
 
+  // ── The WAF said WHY it blocked, and which client. None of it survived ─────
+  //
+  // The message was `BLOCK POST /login from 203.0.113.7` — the verdict and the
+  // path, and nothing about the request that earned the verdict. Four facts the
+  // record carries were dropped:
+  //
+  //   • terminatingRuleId  — WHICH rule fired (SQLiRule, XSSRule, a rate rule).
+  //     Without it an operator tuning a noisy WAF cannot tell from the alert
+  //     which rule to tune.
+  //   • httpRequest.args   — the payload. `user=admin%27+OR+1%3D1` IS the SQL
+  //     injection; the alert described a POST to /login.
+  //   • User-Agent         — `sqlmap/1.7`. Three shipped rules key on it:
+  //     "Web Application Vulnerability Scanner" and "User Agent String Anomaly
+  //     - Known Malware Tool" could not fire on any WAF event at all.
+  //   • country            — the geo the WAF already resolved.
+  //
+  // Appended after the existing tokens, so anything matching the old prefix
+  // keeps matching. args and User-Agent are attacker-controlled and this string
+  // is fed to ~1750 rule regexes on the hot path, so both are capped.
+  const hr = obj.httpRequest ?? {};
+  const headers: any[] = Array.isArray(hr.headers) ? hr.headers : [];
+  const ua = headers.find((h: any) => String(h?.name ?? "").toLowerCase() === "user-agent")?.value;
+  const wafBits = [
+    obj.terminatingRuleId ? `rule=${String(obj.terminatingRuleId).slice(0, 80)}` : "",
+    typeof ua === "string" && ua ? `ua=${ua.slice(0, 200)}` : "",
+    typeof hr.args === "string" && hr.args ? `args=${hr.args.slice(0, 200)}` : "",
+    hr.country ? `country=${String(hr.country).slice(0, 8)}` : "",
+  ].filter(Boolean).join(" ");
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "aws-waf", level: obj.action === "BLOCK" ? "warn" : "info", category: "waf",
-    message: `${obj.action || ""} ${obj.httpRequest?.httpMethod || ""} ${obj.httpRequest?.uri || ""} from ${obj.httpRequest?.clientIp || ""}`,
+    message: `${obj.action || ""} ${obj.httpRequest?.httpMethod || ""} ${obj.httpRequest?.uri || ""} from ${obj.httpRequest?.clientIp || ""}${wafBits ? ` ${wafBits}` : ""}`,
     sourceIp: safeIp(obj.httpRequest?.clientIp), action: obj.action,
+    fields: {
+      ...(obj.terminatingRuleId ? { wafRule: String(obj.terminatingRuleId).slice(0, 120) } : {}),
+      ...(typeof ua === "string" && ua ? { userAgent: ua.slice(0, 300) } : {}),
+      ...(hr.country ? { country: String(hr.country).slice(0, 8) } : {}),
+    },
     rawLine: JSON.stringify(obj), parserUsed: "aws-waf",
   };
 }
