@@ -597,6 +597,51 @@ function bestEffortParse(rawLine: string): RuleResult {
   };
 }
 
+/**
+ * Detection via the product's own parser chain (server/logParsers).
+ *
+ * Returns null when the chain declines the line — `parserUsed === "raw"` is the
+ * chain's own "nothing claimed this" marker, so an unrecognised line still falls
+ * through to the LLM and best-effort steps exactly as before. Anything else means
+ * a named vendor parser claimed it, and that parser's verdict is far better than
+ * best-effort: it is the same result /api/logs/ingest would store for this line.
+ */
+function parserChainDetection(line: string): RuleResult | null {
+  let parsed: any;
+  try { parsed = parseLogLine(line); } catch { return null; }
+  const used = parsed?.parserUsed;
+  if (!used || used === "raw") return null;
+
+  const ts = parsed.timestamp instanceof Date && !isNaN(parsed.timestamp.getTime())
+    ? parsed.timestamp.toISOString()
+    : undefined;
+
+  // Surface the structured fields the chain extracted, so the caller sees the
+  // same detail the main ingest path would have stored rather than a bare line.
+  const fields: Record<string, string> = {};
+  for (const k of ["action", "protocol", "user", "hostname"] as const) {
+    const v = (parsed as any)[k];
+    if (v != null && v !== "") fields[k] = String(v);
+  }
+  if (parsed.port != null) fields.port = String(parsed.port);
+
+  return {
+    detectedFormat: String(used),
+    // High, but below the 0.95 the unambiguous structured detectors (json) use:
+    // a purpose-written vendor parser claimed this line by its own gate.
+    confidence: 0.9,
+    fields,
+    timestamp: ts,
+    source: parsed.source && parsed.source !== "unknown" ? String(parsed.source) : undefined,
+    level: parsed.level ? String(parsed.level) : undefined,
+    category: parsed.category && parsed.category !== "unknown" ? String(parsed.category) : undefined,
+    message: parsed.message ? String(parsed.message) : undefined,
+    sourceIp: parsed.sourceIp ? String(parsed.sourceIp) : undefined,
+    destinationIp: parsed.destinationIp ? String(parsed.destinationIp) : undefined,
+    user: parsed.user ? String(parsed.user) : undefined,
+  };
+}
+
 // ── Assembly ──────────────────────────────────────────────────────────────────
 
 function buildNormalizedLog(raw: string, result: RuleResult): NormalizedLog {
@@ -666,6 +711,21 @@ export async function detectAndNormalize(rawLine: string, tenantId: string): Pro
 
   // Step 1: fast rule-based
   let ruleResult = runRuleBasedDetection(trimmed);
+
+  // Step 1b: the product's own parser chain.
+  // runRuleBasedDetection knows ~16 shapes; logParsers knows thousands of named
+  // vendor formats. Without this step a Palo Alto TRAFFIC line or an sshd auth
+  // line — both claimed cleanly by a purpose-written parser — were reported as
+  // detectedFormat "unknown" and normalised by bestEffortParse, because
+  // buildNormalizedLog only ever consulted the chain for source/category
+  // ENRICHMENT and never for the format itself. That made this endpoint (and its
+  // /api/siem/logs/ingest alias) disagree with /api/logs/ingest about the same
+  // line, and told an operator onboarding a Palo Alto source that the product did
+  // not recognise it. Consulting the chain here also avoids an LLM call for every
+  // format it already knows.
+  if (!ruleResult) {
+    ruleResult = parserChainDetection(trimmed);
+  }
 
   // Step 2: LLM fallback
   if (!ruleResult) {

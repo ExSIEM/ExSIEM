@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.891.0] - 2026-08-10
+
+Two ingest paths disagreed about the same log line, and the smaller one was the documented onboarding endpoint.
+
+### Fixed
+
+- **`normalize-auto` knew ~16 formats while the product knows thousands** (`server/autoLogNormalizer.ts`). `detectAndNormalize` ran its own rule-based shape detectors, then an LLM, then `bestEffortParse` — and never consulted `server/logParsers`, the product's own named vendor parsers, to decide the **format**. `buildNormalizedLog` did call the chain, but only to backfill a blank `source`/`category`, so the format label, level and message still came from best effort. The result: a Palo Alto TRAFFIC line and an sshd auth line — both claimed cleanly by a purpose-written parser (`paloalto`, `authlog`) — came back as `detectedFormat: "unknown"`. An external live sweep flagged exactly those two of its sixteen formats. That mattered twice: this endpoint is aliased as **`/api/siem/logs/ingest`**, so the two ingest paths described the same line differently, and an operator onboarding a Palo Alto source — one of the most common firewalls there is — was told the product did not recognise its logs. The chain is now a detection step between the rule-based pass and the LLM, keyed on the chain's own `parserUsed === "raw"` marker for "nothing claimed this", so an unrecognised line still falls through to the LLM and best-effort paths exactly as before. Consulting it also skips an LLM call for every format the product already parses. Verified: `paloalto` and `authlog` are recognised with their real category, level and source IP; CEF and JSON are still claimed by their own rules (the step adds coverage, it cannot steal it); garbage still falls through.
+
+### Added
+
+- **`tests/normalizer-parser-chain-fallback.test.ts`** (10 assertions) — drives `detectAndNormalize` end to end for both reported formats, both pre-existing detectors, and an unrecognised line. Revert-proven: removing the step returns both formats to `unknown` and drops the sshd level back to a best-effort `info`, reproducing the sweep's finding exactly. Runs with no database.
+
+### Triaged — the remaining external items, checked not assumed
+
+- **The two `format=unknown` warnings were the only real signal in that group.** Both lines parse correctly through the main chain (`authlog` with `action=login_failed`; `paloalto` with `action=allow` and the right source IP) — the defect was the *label and the path*, not the parsers, which is why this fix is in the normalizer rather than in `logParsers`.
+- **"Detection rule accepts invalid operators" is left open, deliberately.** The engine's condition evaluator does fail closed on an unknown operator (`default: return false`, with a comment explaining that a positive alias would over-count a threshold window) — so a rule carrying a typo'd operator is inert while looking active, which is a concern this codebase already takes seriously. But the reported endpoint writes the `detection_rules` table, whereas the realtime pipeline compiles `correlation_rules`; the report's payload also uses `match`/`target` fields that are not in either schema. Which consumer is actually affected needs a live run to settle, and guessing would repeat the mistake these sweeps keep making. Recorded rather than patched on an unverified premise.
+
 ## [2.890.0] - 2026-08-10
 
 Another API-consistency gap found by live boundary testing: tenant **create** validated less than tenant **update**, so a typo'd `alertThreshold` was accepted at creation and silently changed a tenant's notification behavior. Also corrects a documentation error in the tenant API.
