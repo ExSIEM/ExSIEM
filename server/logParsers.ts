@@ -3545,6 +3545,12 @@ const _AAD_SIGNIN_CATEGORIES = new Set([
 ]);
 
 function parseAzureLog(obj: any): NormalizedLog | null {
+  // A Key Vault diagnostic record has a DEDICATED parser that reads the
+  // failure semantics this generic view flattens: resultType "Unauthorized"
+  // on a SecretGet rendered here as level info / action SecretGet — an
+  // access-denied on secret material, filed as routine. Defer that shape.
+  if (typeof obj?.resourceId === "string" && /MICROSOFT\.KEYVAULT/i.test(obj.resourceId)
+      && obj?.operationName && obj?.resultType) return null;
   // resourceId / tenantId alone are too generic (every IaaS tool uses
   // them). Require an Azure-distinctive shape: the '/subscriptions/'
   // resource-id prefix, callerIpAddress, identity.claims, an Azure
@@ -5120,6 +5126,11 @@ function parseMessageTrace(obj: any): NormalizedLog | null {
   if (!sender && !recipient && !messageTraceId) return null;
   // Distinguish from generic O365 audit logs
   if (obj.Workload || obj.Operation) return null;
+  // An EOP THREAT record (ThreatName + a delivery verdict) carries a security
+  // verdict this parser cannot see — a quarantined Phish rendered here as a
+  // plain info-level message trace with no threat, no action. Defer to
+  // parseEOPAlert, which reads the threat fields.
+  if (obj.ThreatName && (obj.DeliveryAction || obj.LatestDeliveryLocation)) return null;
   // Mimecast logs use lowercase camelCase fields and have a 'route' field — defer to Mimecast parser
   if (obj.route !== undefined && !messageTraceId && !obj.Status && !obj.MessageTraceId) return null;
 
@@ -7743,14 +7754,25 @@ function parseCassandra(line: string): NormalizedLog | null {
 function parseDB2(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/^\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}/.test(line) && !/DB2|db2diag|SQLCODE/i.test(line)) return null;
-  const m = line.match(/^(\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}\.\d+[+\-\d]*)\s+(.+)/);
+  const m = line.match(/^(\d{4}-\d{2}-\d{2})-(\d{2})\.(\d{2})\.(\d{2})\.(\d+)([+-]\d+)?\s+(.+)/);
   const isError = /Error|SEVERE|CRITICAL|SQLCODE\s+-/i.test(line);
+  // db2diag's trailing offset is MINUTES east of UTC ("+120" = +02:00), not an
+  // ISO ±HHMM — Date.parse read "+120" as +01:20, skewing every timestamp by
+  // up to 40 minutes. Convert the minute count to a real ±HH:MM offset.
+  let db2Ts: Date | null = null;
+  if (m) {
+    const offMin = m[6] !== undefined ? parseInt(m[6], 10) : null;
+    const off = offMin === null ? "" :
+      `${offMin < 0 ? "-" : "+"}${String(Math.floor(Math.abs(offMin) / 60)).padStart(2, "0")}:${String(Math.abs(offMin) % 60).padStart(2, "0")}`;
+    const d = new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5].slice(0, 3)}${off}`);
+    if (!isNaN(d.getTime())) db2Ts = d;
+  }
   return {
-    timestamp: m ? new Date(m[1].replace(/-(\d{2})\.(\d{2})\.(\d{2})\./, " $1:$2:$3.")) : new Date(),
+    timestamp: db2Ts ?? new Date(),
     source: "db2",
     level: isError ? "error" : /Warning/i.test(line) ? "warn" : "info",
     category: "database",
-    message: (m ? m[2] : line).substring(0, 400),
+    message: (m ? m[7] : line).substring(0, 400),
     rawLine: line,
     parserUsed: "db2",
   };
@@ -37996,7 +38018,12 @@ function parseEgnyteJson(obj: any): NormalizedLog | null {
 //   { "user": "jdoe", "group": "CORP", "client_ip": "203.0.113.5",
 //     "action": "VPN_session_started", "duration": 3600, "bytes_in": 524288, "bytes_out": 1048576 }
 function parseCiscoAnyConnectJson(obj: any): NormalizedLog | null {
-  if (!obj?.action?.includes("VPN") && !obj?.anyconnect_action) return null;
+  // `action` is not always a string: DigitalOcean audit events (and any other
+  // vendor that nests a verb object there) carry action:{type,…}, and calling
+  // .includes on it THREW — which didn't just decline this parser, it killed
+  // the entire JSON lane's try/catch, sending every object-actioned record
+  // from every vendor to `raw`. Type-guard before the string method.
+  if (!(typeof obj?.action === "string" && obj.action.includes("VPN")) && !obj?.anyconnect_action) return null;
   if (!obj?.client_ip && !obj?.ClientAddress) return null;
   const ip = obj.client_ip || obj.ClientAddress;
   const isStart = /start|login|connect/i.test(obj.action || "");
@@ -48329,7 +48356,7 @@ function parseGCPCloudBuildJson(obj: any): NormalizedLog | null {
   if (!/cloudbuild|cloud\.build/i.test(methodName ?? "")) return null;
   const principal = proto?.authenticationInfo?.principalEmail;
   const buildId = obj?.resource?.labels?.build_id ?? proto?.resourceName?.split("/").pop();
-  const status = obj?.textPayload?.match(/status=(\w+)/)?.[1] ?? proto?.response?.status;
+  const status = (typeof obj?.textPayload === "string" ? obj.textPayload.match(/status=(\w+)/)?.[1] : undefined) ?? proto?.response?.status;
   const srcIp = proto?.requestMetadata?.callerIp;
   if (!methodName || !principal) return null;
   return {
@@ -49509,7 +49536,7 @@ function parseCortexXDREnrichedJson(obj: any): NormalizedLog | null {
   const name = obj?.name ?? obj?.alert_name;
   const severity = obj?.severity;
   const category = obj?.category;
-  const actor = obj?.actor_process_image_name ?? obj?.actor_process_image_path?.split("/")?.pop()?.split("\\")?.pop();
+  const actor = obj?.actor_process_image_name ?? (typeof obj?.actor_process_image_path === "string" ? obj.actor_process_image_path.split("/").pop()?.split("\\").pop() : undefined);
   const user = obj?.actor_primary_username ?? obj?.actor_effective_username;
   // sourceIp is IP-typed — do NOT fall back to actor_process_image_md5 (a process HASH).
   // Cortex XDR file/process detections carry the image MD5 but no local_ip, and this
@@ -56841,7 +56868,7 @@ function parseAzureFirewall(obj: any): NormalizedLog | null {
 //    { "name": "organizations/.../findings/...", "category": "MALWARE", "severity": "HIGH" }
 // ══════════════════════════════════════════════════════════════════════════════
 function parseGCPSCC(obj: any): NormalizedLog | null {
-  if (!obj?.category || !obj?.state || !obj?.name?.includes("findings")) return null;
+  if (!obj?.category || !obj?.state || !(typeof obj?.name === "string" && obj.name.includes("findings"))) return null;
   const sev = obj.severity || "LOW";
   return {
     timestamp: obj.createTime ? new Date(obj.createTime) : new Date(),
@@ -58002,7 +58029,7 @@ function parseBoxEvents(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 function parseK8sAudit(obj: any): NormalizedLog | null {
   if (obj?.kind !== "Event") return null;
-  if (!obj?.apiVersion?.includes("audit.k8s.io")) return null;
+  if (!(typeof obj?.apiVersion === "string" && obj.apiVersion.includes("audit.k8s.io"))) return null;
   if (!obj?.verb || !obj?.user?.username) return null;
   const isFailure = obj.responseStatus?.code >= 400;
   const resource = obj.objectRef?.resource || "";
@@ -58572,6 +58599,13 @@ function parseElasticECS(obj: any): NormalizedLog | null {
   if (!obj["@timestamp"]) return null;
   const ev = obj.event;
   if (!ev || typeof ev !== "object") return null;
+  // A winlogbeat / Elastic Agent WINDOWS event (event.code + winlog.*) has a
+  // dedicated parser that maps the event id (4625 → failed logon, warn) and
+  // reads TargetUserName/IpAddress from winlog.event_data — namespaces this
+  // generic ECS view never looks in. Claiming it here rendered a failed
+  // domain logon as info with no user and no source IP. Defer.
+  if (ev.code != null && obj.winlog?.channel
+      && (obj.winlog?.event_data || obj.winlog?.provider_name)) return null;
   // event.category or event.action is the ECS-mandatory routing field.
   if (!ev.category && !ev.action && !ev.kind && !ev.dataset) return null;
   const src = obj.source && typeof obj.source === "object" ? obj.source : null;

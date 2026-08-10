@@ -1,12 +1,11 @@
 # Parser identities with NO corpus line exercising them.
-# 1326 of 3840 as of the last run of tests/parser-universe.test.ts.
+# 1316 of 3840 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
 arcsight-cef
 asimily-json
 azure-ad-json
-azure-key-vault-json
 beyondtrust-pm
 bug-bounty
 cisco-fmc
@@ -22,9 +21,7 @@ crowdstrike-identity-json
 csv-header
 cyberark-pas
 datadome-syslog
-db2
 defender-iot-json
-digitalocean
 dragos
 dtex-syslog
 dynatrace-syslog
@@ -32,27 +29,20 @@ elastic-agent-windows-event
 empty
 entra-id-protection
 error
-exchange-eop
 extrahop-json
 fastly-ngwaf-syslog
 freshservice-json
 gcp-audit
 gcp-scc-finding
 google-chronicle
-google-cloud-ids-json
 google-drive
 gosec-json
-hadoop
 harfanglab-json
-humio
 iac-scan
 ibm-guardium
 in-toto-syslog
 ivanti-vpn
 json
-k8s-pod
-kube-bench-json
-kyverno-json
 logstash-syslog
 lookout
 mcafee-dam-syslog

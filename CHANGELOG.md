@@ -3,6 +3,34 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.894.0] - 2026-08-10
+
+Parser sweep round three: ten more zero-coverage identities got realistic vendor records, and one of the bugs it surfaced was not a parser bug at all — it was a lane-killer.
+
+### Fixed
+
+- **One unguarded string method could discard every JSON record whose `action` is an object — from any vendor** (`parseCiscoAnyConnectJson`).
+  The gate called `obj?.action?.includes("VPN")`. Optional chaining guards null, not type: a DigitalOcean audit event carries `action:{type:"destroy",…}`, `.includes` is not a function on it, and the TypeError did not merely decline this parser — it unwound the entire JSON dispatch lane's try/catch, so **every parser after it was skipped and the record fell to `raw`**. Found because `parseDigitalOcean`'s gate provably matched a record that still parsed as raw. Type-guarded, and the same latent pattern fixed at the three other sites a sweep found (`textPayload.match`, `actor_process_image_path.split`, `name.includes`, `apiVersion.includes`). Fixing the lane converted more records than this round added: any-line coverage rose 12 and realistic 19 on ten new records.
+- **db2diag timestamps were skewed up to 40 minutes** (`parseDB2`).
+  db2's trailing offset is MINUTES east of UTC (`+120` = +02:00), not an ISO ±HHMM — `Date.parse` read `+120` as +01:20. The minute count is now converted to a real ±HH:MM offset.
+- **A quarantined Phish rendered as an info-level message trace** (`parseMessageTrace`).
+  The message-trace parser claimed EOP threat records (SenderAddress + ThreatName + DeliveryAction) and could not see the verdict: level info, no action, threat name dropped. It now defers that shape to `parseEOPAlert` (level error, action quarantine).
+- **A failed domain logon (4625) lost its user, source IP and severity to the generic ECS parser** (`parseElasticECS`).
+  Winlogbeat/Elastic Agent events carry the details in `winlog.event_data` — a namespace the generic ECS view never reads — so event.code 4625 rendered as `info` with no principal. The ECS parser now defers `event.code + winlog.*` shapes to the dedicated Windows-event parsers (the routed record lands in `parseWindowsLogonJson`: warn, `CORP\user`, source IP).
+- **An access-denied on secret material was filed as routine** (`parseAzureLog`).
+  The generic Azure parser claimed Key Vault diagnostics and flattened `resultType: "Unauthorized"` on a `SecretGet` to level info / action SecretGet. It now defers `MICROSOFT.KEYVAULT` resource records to `parseAzureKeyVaultJson` (warn, deny, caller identity).
+
+### Added
+
+- **15 realistic vendor records** (`tests/fixtures/parser-corpus/coverage_realistic_6.json`): ten previously-uncovered identities (k8s-pod, db2, hadoop, kyverno-json, google-cloud-ids-json, kube-bench-json, humio, exchange-eop, azure-key-vault-json, digitalocean) plus pins for logstash/dynatrace/guardium/google-drive through their owning parsers and the rerouted 4625.
+- Ratchets: any-line 2526 → **2538**/3840, realistic 1205 → **1224**/3840, placeholder-only ceiling 1318 → **1314**; corpus 2963 lines.
+- This release also heals a version-marker split on main: VERSION said 2.893.0 while package.json said 2.892.0 — the security gate's stale-banner guard caught it; all markers now agree at 2.894.0.
+
+### Verified
+
+- parser-universe 212/0; parser-corpus routing/fields green; ReDoS gate green; completeness/affinity/count-consistency/microsoft/hash-IOC-reachability/detection-subject all green; security gate green; `tsc` clean.
+
+
 ## [2.893.0] - 2026-08-10
 
 ### Verified — a bounded ingest soak closes its balance sheet to zero
