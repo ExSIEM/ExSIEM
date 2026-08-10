@@ -3,6 +3,44 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.934.0] - 2026-08-10
+
+An event stamped with **ingest time** is not merely imprecise, it is unusable. Every time-windowed rule ("5 failures in 60 seconds"), every ordering in the investigation timeline and every retro-hunt over a date range reads `NormalizedLog.timestamp`. When a parser silently falls back to `new Date()` the record still looks perfect — plausible, recent, well-formed. It is simply the wrong time, and nothing downstream can tell.
+
+These were found by a **general invariant sweep**, not by reading parsers: run all 3,020 corpus lines through `parseLogLine` and flag any result whose timestamp lands within five seconds of the wall clock while the raw record demonstrably carried a time of its own. That check knows nothing about any vendor's schema, which is exactly why it found cases no gate-shaped fixture ever would.
+
+### Fixed — one shared cause
+
+`extractTimestamp` had no branch for **`Mon DD YYYY HH:MM:SS`** — RFC3164 *with* the year. Cisco ASA emits this whenever `logging timestamp` is configured, which it usually is, and ESET Endpoint does too. Neither the ISO branch nor the yearless RFC3164 branch matched it, and it carries no epoch digits, so it fell all the way through to `new Date()`. **Cisco ASA is one of the highest-volume sources any SIEM carries, and every event on it was stamped at ingest** — which silently destroys ordering on a firewall feed and defeats every time-windowed rule written against it.
+
+Two further gaps in the same function:
+
+- the yearless RFC3164 branch was anchored to `^`, so a PRI prefix (`<133>Jun 30 …`) alone was enough to defeat it;
+- Fortinet splits the two halves across separate KV fields (`date=2026-07-02 time=14:23:11`), which no single-token pattern can see. FortiGate, FortiWeb and FortiAnalyzer all emit this shape.
+
+The dated-header branch is deliberately confined to the first 48 characters. A date quoted in prose — "policy last edited Jan 01 1999" — must not become the event time, and 1999 clears `parseLogLine`'s existing 50-year clamp unnoticed.
+
+### Fixed — three vendors, three versions of the same mistake
+
+Each had its own time field in a unit or shape nothing handled:
+
+- **Tracee** stamps in **nanoseconds**. Passed through raw, every syscall event landed around the year 57,000 — which sorts after everything else, forever.
+- **Akamai** sends epoch seconds as a **string**; `new Date("1751465000")` reads that as a date-string and returns Invalid Date, so a Kona WAF block carried no usable time at all.
+- **Salesforce** EventLogFile exports carry either `TIMESTAMP_DERIVED` (ISO) or the compact `TIMESTAMP` (`yyyyMMddHHmmss.SSS`); only the first was read.
+
+One shared coercion now handles all three, disambiguating numeric epochs by **magnitude** rather than by trusting the vendor: 10 digits is seconds, 13 milliseconds, 16 microseconds, 19 nanoseconds. A value outside a plausible window is declined rather than coerced, so the caller's own fallback runs instead of a bogus Date being manufactured and left for a downstream guard to notice.
+
+### Verification
+
+`tests/event-time-fidelity.test.ts` — 14 assertions, including a **corpus-wide sweep** asserting that no line carrying a time yields the wall clock instead. Six mutations attempted against the fixes, six caught after two rounds.
+
+Both escapes on the first round were weaknesses in the test, not the code, and both are worth recording:
+
+- Removing the 48-character bound on the dated-header branch passed, because the case put a real header *before* the prose date and the regex found it first. Rewritten with a line that has **no** header, where the bound is the only thing standing between the event and a 27-year backdate.
+- Removing the plausibility window passed, because `parseLogLine` already clamps anything more than 50 years in the past. The assertion claimed the window was what stopped an id becoming an event time; it is not uniquely so, and the claim has been corrected rather than the test strengthened to force it.
+
+Gate 2752/0, parser-universe 275/0, `test:health` 7/7 suites, `tsc` clean.
+
 ## [2.933.0] - 2026-08-10
 
 A privilege-escalation / mass-assignment audit — a live 10-check probe (analyst and non-super admin actors attempting to elevate role, mint superadmins, create tenants, self-raise quota, exceed key scopes) plus a systematic static sweep of every privilege-relevant write handler — confirmed **no exploitable escalation exists**. Every write that touches `role`/`roleId`/`isActive`/`isSystemRole`/`tenantId`/`permissions`/`scopes` strips it, caps it against the caller's privilege, or resolves it server-side. The sweep surfaced one latent (non-exploitable) footgun, now closed defensively.

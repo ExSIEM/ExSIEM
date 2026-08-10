@@ -203,6 +203,8 @@ jobs:
         run: npx tsx tests/parser-field-keying.test.ts
       - name: 'Detection-field extraction (shared extractor: no nested object as a scalar, no doubled JSON escaping, bare KV stops at the next key)'
         run: npx tsx tests/detection-field-extraction.test.ts
+      - name: 'Event-time fidelity (the time in the record is the time on the event; corpus-wide no-wall-clock sweep)'
+        run: npx tsx tests/event-time-fidelity.test.ts
       - name: Parser affinity (per-source sticky parser cache — hit/miss/verify contract)
         run: npx tsx tests/parser-affinity.test.ts
       - name: Universal normalization (ECS tree on every ingest path + OCSF bridge)
