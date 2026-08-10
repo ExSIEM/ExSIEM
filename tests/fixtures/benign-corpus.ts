@@ -549,4 +549,20 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug  3 12:00:00 dns01 named[912]: client 10.0.0.{i}#51234: query: www.microsoft.com IN A + (10.0.0.53)` },
   { id: "nginx-health-200", bucket: "clean", why: "An ordinary health check. The exhaustion rule needs nginx to say it ran out of something.",
     line: `<14>Aug  3 12:00:00 {host} nginx: 10.0.0.{i} - - "GET /health HTTP/1.1" 200 2 "-" "kube-probe/1.29"` },
+
+  // The routine counterparts of the tenth pass. The NTLM one is the important
+  // one: a bare "Logon Type 3 + NTLM" rule would alert on half the logons in a
+  // Windows estate, so the key length has to be measured against a real one.
+  { id: "win-4624-ntlm-share", bucket: "clean", why: "An ordinary NTLM logon to a file share. Key Length 128 — the pass-the-hash signature is Key Length 0.",
+    line: `<13>Aug  3 12:00:00 {host} Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Logon Type: 3 Account Name: {user} Logon Process: NtLmSsp Authentication Package: NTLM Key Length: 128 Source Network Address: 10.0.0.{i}` },
+  { id: "win-4624-kerberos-net", bucket: "clean", why: "A Kerberos network logon. Key Length is 0 here too, which is why the NTLM package has to be part of the match.",
+    line: `<13>Aug  3 12:00:00 {host} Microsoft-Windows-Security-Auditing: 4624 Logon Type: 3 Account Name: {user} Authentication Package: Kerberos Key Length: 0 Source Network Address: 10.0.0.{i}` },
+  { id: "printer-driver-install", bucket: "clean", why: "A legitimate printer driver DLL landing under spool\\drivers — the same directory PrintNightmare uses, without the UNC source or the spawned shell.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: File created: Image: C:\\Windows\\System32\\spoolsv.exe TargetFilename: C:\\Windows\\System32\\spool\\drivers\\x64\\3\\New\\hpcu190u.dll` },
+  { id: "print-job-completed", bucket: "clean", why: "A document printing. The spooler doing its job.",
+    line: `<14>Aug  3 12:00:00 {host} Microsoft-Windows-PrintService: EventID=307 Document {i}, Invoice.pdf owned by {user} was printed on HP-LJ-4th-Floor` },
+  { id: "sshd-publickey-login", bucket: "clean", why: "A normal key-based SSH login. Using a key is not adding one.",
+    line: `<86>Aug  3 12:00:00 {host} sshd[912]: Accepted publickey for {user} from 10.0.0.{i} port 51234 ssh2: RSA SHA256:9b74c98` },
+  { id: "auditd-known-hosts", bucket: "clean", why: "auditd naming a file in .ssh that is not authorized_keys.",
+    line: `<86>Aug  3 12:00:00 {host} audispd: type=PATH msg=audit(1754220000.{i}:991): item=0 name="/home/{user}/.ssh/known_hosts" nametype=NORMAL` },
 ];

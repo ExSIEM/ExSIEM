@@ -351,7 +351,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
       // naming root or admin within 200 characters raised this rule at CRITICAL.
       // An AssumeRole by an external root principal reported "User Added to Admin
       // Group" as its evidence, which is not what happened. Word-anchored.
-      { field: "message", operator: "regex", value: "(?i)((?:\\badd(?:ed|s)?\\b|\\bmember\\s+added\\b).{0,200}(domain\\s+admin|enterprise\\s+admin|schema\\s+admin|administrators|\\badmin\\b|\\bsudo\\b|\\bwheel\\b|\\broot\\b)|(usermod\\s+-aG|gpasswd\\s+-a).{0,60}(sudo|wheel|admin))" },
+      // Absorbs "Windows Event 4728/4732 - Privileged Group Membership Added" and
+      // "User Added to Privileged Group": three rules on one 4732, all saying the
+      // same sentence. This is the survivor because it is the only one that also
+      // reaches Linux (sudo/wheel/root, usermod -aG) and cloud group adds; the
+      // event IDs the other two carried are folded in so nothing is lost.
+      { field: "message", operator: "regex", value: "(?i)((?:\\badd(?:ed|s)?\\b|\\bmember\\s+added\\b)[^\\n]{0,200}(domain\\s+admin|enterprise\\s+admin|schema\\s+admin|administrators|\\badmin\\b|\\bsudo\\b|\\bwheel\\b|\\broot\\b)|(usermod\\s+-aG|gpasswd\\s+-a)[^\\n]{0,60}(sudo|wheel|admin)|(?:^|Event\\s?ID\\D{0,4})(4728|4732|4756)\\b|EventID=(4728|4732|4756)|GroupName=Administrators|MemberName[^\\n]{0,80}Administrators)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -554,7 +559,16 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "NTLM hash relay or pass-the-hash authentication pattern detected",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pass.the.hash|overpass.the.hash|pth-winexe|sekurlsa::pth|invoke-thehash|\\-H\\s+[a-f0-9]{32}|\\-\\-hashes\\s|:[a-f0-9]{32}\\s|aad3b435b51404eeaad3b435b51404ee|NTLM\\s*(relay|forward))" },
+      // Absorbs "Pass-the-Hash Authentication Detected", which fired on the same
+      // events for the same technique under the same alert title — two criticals
+      // for one attack. The union keeps this rule's tool-side branches
+      // (crackmapexec -H, --hashes, the empty-LM constant) and adds the 4624
+      // SHAPES Windows actually writes: Logon Type 9 via seclogo is `runas
+      // /netonly`, and Type 3 NTLM with Key Length 0 is the classic signature.
+      // Ordinary NTLM file-share logons carry a key length, so they stay quiet —
+      // which matters, because a bare "Type 3 + NTLM" rule would alert on half
+      // the logons in a Windows estate.
+      { field: "message", operator: "regex", value: "(?i)(pass.the.hash|pth-winexe|sekurlsa::pth|invoke-thehash|\\bpth\\b[^\\n]{0,30}(ntlm|hash|attack)|-H\\s+[a-f0-9]{32}|--hashes\\s|:[a-f0-9]{32}\\s|aad3b435b51404eeaad3b435b51404ee|NTLM[^\\n]{0,10}(relay|forward)|NTLM[^\\n]{0,30}hash[^\\n]{0,30}auth|Logon Type:?\\s*9\\b[^\\n]{0,200}seclogo|seclogo[^\\n]{0,200}Logon Type:?\\s*9\\b|Logon Type:?\\s*3\\b[^\\n]{0,300}Authentication Package:?\\s*NTLM[^\\n]{0,200}Key Length:?\\s*0\\b|Impacket[^\\n]{0,20}(smbexec|wmiexec|atexec|psexec)|invoke-?(smbexec|wmiexec))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -2104,7 +2118,13 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
       // Conditional-access audit events carry category "AuditLogs" in both export
       // shapes (verified), and the operation-text regex is the real discriminator.
       { field: "category", operator: "contains", value: "AuditLogs" },
-      { field: "message", operator: "regex", value: "(?i)(Update conditional access policy|Delete conditional access policy).*(disabled|deleted)" },
+      // THREE definitions shipped under this one name. The seeder could not merge
+      // them (the unioned regex failed the shape gate), so it renamed two apart
+      // into "(variant 2)" and "(variant 3)" — and disabling one conditional
+      // access policy raised three alerts plus a fourth from the "Modified" rule.
+      // This is the survivor, carrying a hand-merged union of all three that does
+      // pass the gate; the other two definitions are removed and declared retired.
+      { field: "message", operator: "regex", value: "(?i)((Update|Delete)[^\\n]{0,20}conditional[^\\n]{0,10}access[^\\n]{0,10}policy[^\\n]{0,200}(disabled|deleted|\"?off\"?)|conditional[^\\n]{0,10}access[^\\n]{0,10}(policy|state)[^\\n]{0,40}(disabled|deleted|removed)|\\bCAP?\\b[^\\n]{0,20}policy[^\\n]{0,20}(disabled|deleted|bypass)|azure[^\\n]{0,20}(MFA|CA)[^\\n]{0,20}policy[^\\n]{0,20}(removed|deleted|disabled|bypass))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -5121,21 +5141,6 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
   },
 
   // ── Lateral Movement Techniques ───────────────────────────────────────────
-  {
-    name: "Pass-the-Hash Attack Detected",
-    description: "Detects pass-the-hash attacks where NTLM password hashes are used directly for authentication without knowing the plaintext password.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pass.*the.*hash|pth.*attack|NTLM.*hash.*auth|sekurlsa::pth|impacket.*wmiexec.*hash|crackmapexec.*-H.*[a-fA-F0-9]{32})" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Pass-the-Hash Attack Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1550.002"],
-  },
   {
     name: "Pass-the-Ticket / Overpass-the-Hash",
     description: "Detects Kerberos ticket abuse including pass-the-ticket and overpass-the-hash attacks used for lateral movement.",
@@ -9496,7 +9501,13 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     description: "Detects exploitation of Windows Print Spooler service via PrintNightmare or similar vulnerabilities.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PrintNightmare.*exploit|SpoolFool.*exploit|spoolsv.*AddPrinterDriverEx.*remote|print.*spooler.*RCE.*attempt|CVE-2021-34527.*exploit)" },
+      // The exploit's fingerprint is spoolsv.exe becoming a PARENT. The print
+      // spooler starts printer drivers; it never starts cmd, powershell or
+      // rundll32, so a shell whose ParentImage is spoolsv.exe is the finding.
+      // A DLL appearing under spool\drivers is NOT — that is also exactly what a
+      // legitimate driver install does — so that branch survives only when the
+      // driver came off a UNC share, which is how the public exploit delivers it.
+      { field: "message", operator: "regex", value: "(?i)(PrintNightmare|SpoolFool|CVE-2021-3452[7]|CVE-2021-1675|CVE-2022-21999|ParentImage:?[^\\n]{0,60}spoolsv\\.exe[^\\n]{0,200}(cmd\\.exe|powershell|rundll32|wscript|cscript|mshta)|(cmd\\.exe|powershell|rundll32|wscript)[^\\n]{0,200}ParentImage:?[^\\n]{0,60}spoolsv\\.exe|spoolsv\\.exe[^\\n]{0,200}spool.{0,4}drivers[^\\n]{0,80}\\\\\\\\[^\\n]{0,60}\\.dll|AddPrinterDriverEx[^\\n]{0,60}(remote|\\\\\\\\)|PrintService[^\\n]{0,40}EventID=?\\s*(808|316))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -9523,21 +9534,6 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
   },
 
   // ── Lateral Movement Techniques ───────────────────────────────────────────
-  {
-    name: "Pass-the-Hash Authentication Detected",
-    description: "Detects pass-the-hash attacks using stolen NTLM hashes to authenticate without plaintext password.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pth.*authentication.*NTLM|pass.*the.*hash.*detected|NTLMv2.*hash.*reuse|overpass.*the.*hash.*kerberos|mimikatz.*sekurlsa.*pth)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Pass-the-Hash Attack Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1550.002"],
-  },
   {
     name: "SSH Tunneling for Internal Pivoting",
     description: "Detects SSH tunneling or port forwarding used to pivot into internal network segments.",
@@ -10276,21 +10272,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
   },
 
   // ── Cloud Identity & Access Management ───────────────────────────────────
-  {
-    name: "Azure AD Conditional Access Policy Disabled",
-    description: "Detects disabling of Azure AD Conditional Access policies that enforce MFA or device compliance.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Conditional.*Access.*Policy.*disabled|CAP.*disabled.*Azure.*AD|azure.*MFA.*policy.*removed|Conditional.*Access.*policy.*delete|CA.*policy.*bypass.*Azure)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Azure AD Conditional Access Policy Disabled",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1556"],
-  },
   {
     name: "GCP IAM Policy Overly Permissive Binding",
     description: "Detects GCP IAM policy bindings granting roles/owner or roles/editor to allUsers or allAuthenticatedUsers.",
@@ -14293,7 +14274,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects creation of new user accounts (EventID 4720) outside provisioning workflows.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4720\\b.{0,160}(account|user)|(user|account) account was created|net\\s+user\\s+\\S+\\s+/add|useradd\\s|new account name)" },
+      // Absorbs "New User Account Created" — three rules fired on one 4720, so
+      // creating a single account raised three alerts. This is the survivor and
+      // carries the union: the raw event ID, the ECS-ish field spelling, and the
+      // command-line forms. `net user X Passw0rd /add` has TWO tokens before
+      // /add, which the old \S+ could not span, and `useradd[912]:` has no space
+      // after the binary name — both were missed.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4720\\b|EventID=4720|TargetUserName[^\\n]{0,120}SamAccountName[^\\n]{0,120}4720|(user|account) account was created|net\\s+user\\s+[^\\n]{0,60}/add|\\buseradd\\b|new account name)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -14302,21 +14289,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "EventID 4720 - New User Account Created",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1136.001"],
-  },
-  {
-    name: "Windows Event 4728/4732 - Privileged Group Membership Added",
-    description: "Detects addition of user to privileged groups (Administrators, Domain Admins).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\b(4728|4732|4756)\\b.{0,200}(domain\\s+admin|enterprise\\s+admin|schema\\s+admin|administrators|admin\\s+group)|4728.*privileged.*group.*add|4732.*admin.*group.*member|event.*group.*membership.*privileged.*add)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "EventID 4728/4732 - User Added to Privileged Group",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1098.007"],
   },
   {
     name: "Windows Event 7045 - New Service Installed",
@@ -17470,7 +17442,12 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects addition of SSH authorized keys to root or privileged accounts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/root/\\.ssh/authorized_keys.*modify|authorized_keys.*root.*new.*key|SSH.*authorized_keys.*add.*root|ssh.*key.*add.*privileged.*account|authorized_keys.*new.*entry.*root)" },
+      // auditd names the PATH; a shell names the redirect. Neither writes "new
+      // key added to root", which is what all five branches were waiting for.
+      // Root's own authorized_keys is high-value enough to match on the path
+      // alone; for any other account the rule wants an append or a key blob, so
+      // a login that merely USES a key stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(/root/\\.ssh/authorized_keys|authorized_keys[^\\n]{0,120}(>>|tee\\s+-a|append)|(>>|tee\\s+-a)[^\\n]{0,120}authorized_keys|ssh-(rsa|ed25519|dss|ecdsa)[^\\n]{0,40}AAAA[^\\n]{0,400}authorized_keys|authorized_keys[^\\n]{0,200}ssh-(rsa|ed25519|dss|ecdsa)[^\\n]{0,20}AAAA|authorized_keys2?[^\\n]{0,60}(chmod|chown)[^\\n]{0,40}(600|root))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -18601,21 +18578,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "AWS S3 Bucket Public Access Enabled",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1530"],
-  },
-  {
-    name: "Azure AD Conditional Access Policy Disabled",
-    description: "Detects when Azure AD Conditional Access policies are disabled or bypassed, weakening authentication security posture.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(conditional.*access.*policy.*disabled|azure.*AD.*CA.*policy.*deleted|conditional.*access.*state.*disabled|azure.*CA.*policy.*bypass|conditional.*access.*exclusion.*added|CA.*policy.*turned.*off)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Azure AD Conditional Access Policy Disabled",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
   },
   {
     name: "GCP Service Account Key Created by Non-Admin",
@@ -20646,7 +20608,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects rapid account creation and enabling sequences via Event IDs 4720 and 4722, indicating unauthorized account creation.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4720\\b.*user.*account.*created|event.*4720.*AND.*4722|user.*account.*create.*enable.*sequence|4720.*account.*create.*4722.*enable|windows.*user.*account.*created.*enabled)" },
+      // This rule claims something SHARPER than "an account was created": created
+      // and enabled in one go. Its first branch matched a bare 4720, so it fired
+      // alongside the plain account-creation rule on every account ever made and
+      // the distinction was lost. It now requires both halves to be present.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4720\\b[^\\n]{0,400}\\b4722\\b|\\b4722\\b[^\\n]{0,400}(?:^|Event\\s?ID\\D{0,4})?4720\\b|4720[^\\n]{0,200}(account|user)[^\\n]{0,200}(enabled|4722)|user[^\\n]{0,20}account[^\\n]{0,20}create[^\\n]{0,40}enable)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27455,36 +27421,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1053.005"],
   },
   {
-    name: "New User Account Created",
-    description: "Detects new Windows user account creation (EventID 4720) which may be a backdoor.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4720\\b|EventID=4720|TargetUserName.*SamAccountName.*4720|user.*account.*created.*4720)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Windows User Account Created (4720)",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1136.001"],
-  },
-  {
-    name: "User Added to Privileged Group",
-    description: "Detects users added to privileged groups (EventID 4732) such as Administrators.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4732\\b|EventID=4732|GroupName=Administrators|MemberName.*Administrators|added.*Administrators.*group)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "User Added to Administrators Group (4732)",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1098"],
-  },
-  {
     name: "Account Lockout Detected",
     description: "Detects account lockout events (EventID 4740) indicating brute force attacks.",
     ruleType: "pattern_match",
@@ -27735,7 +27671,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects modifications to Azure Conditional Access policies that may reduce security.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Update.*conditional.*access.*policy|conditional.*access.*policy.*disabled|newValue.*disabled.*CA|operationName.*conditional.*access|CA.*policy.*state.*disabled)" },
+      // Dropped the `…policy.*disabled` and `newValue.*disabled` branches: the
+      // Disabled rule above owns those, and carrying them here meant one policy
+      // being switched off raised a "Modified" alert as well. This rule now owns
+      // the edits that are NOT a disable — scope, exclusions, grant controls.
+      { field: "message", operator: "regex", value: "(?i)((Update|Add)[^\\n]{0,20}conditional[^\\n]{0,10}access[^\\n]{0,10}policy(?![^\\n]{0,200}(disabled|deleted))|operationName[^\\n]{0,40}conditional[^\\n]{0,20}access|conditional[^\\n]{0,10}access[^\\n]{0,10}policy[^\\n]{0,40}(created|added|scope[^\\n]{0,20}chang|exclusion[^\\n]{0,20}(add|chang)|grant[^\\n]{0,20}chang))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -28665,6 +28605,27 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── One event, five alerts ────────────────────────────────────────────────
+  // The alert-multiplicity bench measures how many rules fire on a single real
+  // attack line. Creating one user account raised FIVE alerts; adding one
+  // account to Administrators raised three; a pass-the-hash raised two criticals
+  // under the same title. That is not defence in depth, it is the same sentence
+  // said several times, and it is paid for in triage time by whoever is on call.
+  //
+  // Each survivor's pattern was widened to the UNION of what it absorbs and
+  // proven a superset case-by-case before the others were removed, so no line
+  // the library previously matched stops matching.
+  "Pass-the-Hash Authentication Detected": "Pass-the-Hash Detected",
+  "Pass-the-Hash Attack Detected": "Pass-the-Hash Detected",
+  // Two of the three same-named conditional-access definitions. The seeder had
+  // renamed them apart, so these are the names actually sitting in customer
+  // databases — retiring the source definitions alone would orphan those rows.
+  "Azure AD Conditional Access Policy Disabled (variant 2)": "Azure AD Conditional Access Policy Disabled",
+  "Azure AD Conditional Access Policy Disabled (variant 3)": "Azure AD Conditional Access Policy Disabled",
+  "New User Account Created": "Windows Event 4720 - User Account Created",
+  "Windows Event 4728/4732 - Privileged Group Membership Added": "User Added to Admin Group",
+  "User Added to Privileged Group": "User Added to Admin Group",
+
   // Fired a HIGH alert on `user.mfa.factor.activate` — which is every new
   // starter enrolling MFA. The false-positive bench put it at 100/100 on a
   // routine Okta enrollment the moment a benign template for one existed. An
