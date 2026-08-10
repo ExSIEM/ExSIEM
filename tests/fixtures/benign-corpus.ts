@@ -529,4 +529,24 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: Image: C:\\Windows\\System32\\PING.EXE CommandLine: ping -n 4 fileserver01 User: CORP\\{user}` },
   { id: "systemd-restart-once", bucket: "clean", why: "A service restarted once after a deploy. The crash-loop rule needs the counter in double figures.",
     line: `<14>Aug  3 12:00:00 {host} systemd[1]: nginx.service: Scheduled restart job, restart counter is at 1.` },
+
+  // The routine counterparts of the ninth pass. The MFA one matters most: a user
+  // enrolling their own authenticator is a new starter, and the rule that used to
+  // be aimed at T1098.005 would have alerted on every one of them.
+  { id: "entra-self-mfa-enrol", bucket: "clean", why: "A new starter registering their own authenticator app. Routine every Monday — the rule only wants an ADMIN registering on someone else's account.",
+    line: `{"time":"2026-08-03T12:00:00Z","category":"AuditLogs","properties":{"activityDisplayName":"User registered security info","targetResources":[{"userPrincipalName":"{user}@corp.com"}],"additionalDetails":[{"key":"Method","value":"Authenticator App"}],"result":"success"}}` },
+  { id: "okta-factor-activate", bucket: "clean", why: "Okta MFA enrollment completing for a user — the opposite of factor deactivation.",
+    line: `{"eventType":"user.mfa.factor.activate","actor":{"alternateId":"{user}@corp.com"},"outcome":{"result":"SUCCESS"},"client":{"ipAddress":"10.0.0.{i}"}}` },
+  { id: "chrome-webstore-extension", bucket: "clean", why: "An ordinary extension whose update_url is the Chrome Web Store. Every managed machine has several.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Registry value set: TargetObject: HKLM\\SOFTWARE\\Wow6432Node\\Google\\Chrome\\Extensions\\aapbdbdomjkkjkaonfhkkikfgjllcleb\\update_url Details: https://clients2.google.com/service/update2/crx` },
+  { id: "usb-keyboard-enumerated", bucket: "clean", why: "A USB keyboard enumerating at boot. USB is not storage.",
+    line: `<13>Aug  3 12:00:00 {host} kernel: input: Dell Dell USB Keyboard as /devices/pci0000:00/usb1/1-1/input/input{i}` },
+  { id: "exchange-team-email-pdf", bucket: "clean", why: "An internal mail with a PDF to a dozen colleagues — the negative case for internal spearphishing.",
+    line: `{"CreationTime":"2026-08-03T12:00:00","Operation":"Send","Workload":"Exchange","UserId":"{user}@corp.com","AttachmentName":"Q3-report.pdf","RecipientCount":12}` },
+  { id: "apt-install-ok", bucket: "clean", why: "A package installing normally, signature checks passing silently.",
+    line: `<14>Aug  3 12:00:00 {host} apt: Setting up corp-agent (3.2.{i}) ...` },
+  { id: "dns-established-domain", bucket: "clean", why: "A query for a domain that has existed for years — the negative case for the newly-registered-domain rule.",
+    line: `<14>Aug  3 12:00:00 dns01 named[912]: client 10.0.0.{i}#51234: query: www.microsoft.com IN A + (10.0.0.53)` },
+  { id: "nginx-health-200", bucket: "clean", why: "An ordinary health check. The exhaustion rule needs nginx to say it ran out of something.",
+    line: `<14>Aug  3 12:00:00 {host} nginx: 10.0.0.{i} - - "GET /health HTTP/1.1" 200 2 "-" "kube-probe/1.29"` },
 ];
