@@ -2010,9 +2010,38 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
   const msgField = line.match(/\bMessage[=:\s]*(.*)/i)?.[1];
 
   // Process execution fields (EventID 4688 and similar)
-  const newProcess = line.match(/\b(?:NewProcessName|ProcessName)[=:\s]+([^\s,;<>]+)/i)?.[1];
-  const cmdLine = line.match(/\bCommandLine[=:\s]+(.{0,1000})(?:\s+(?:SubjectUserName|ParentProcess|TokenElevationType|MandatoryLabel)=|$)/i)?.[1]?.trim();
-  const parentProcess = line.match(/\b(?:ParentProcessName|ParentProcessId)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  // ── XML first, then the key=value fallback ────────────────────────────────
+  //
+  // These three were extracted with TEXT-only patterns: `NewProcessName[=:\s]+`
+  // requires =, : or whitespace after the name, but native Windows event XML
+  // writes `<Data Name='NewProcessName'>C:\Windows\System32\net.exe</Data>` —
+  // an apostrophe then '>'. So for every event arriving in the EVTX / Windows
+  // Event Forwarding shape, all three silently failed to match and 4688 reduced
+  // to "[EventID 4688] New process created — user=rharris".
+  //
+  // Process creation is the primary behavioural telemetry on Windows, and the
+  // command line is where the behaviour is: this very corpus record is
+  // `net user administrator /active:yes` — enabling the built-in Administrator
+  // account — and the alert said only that a process was created. Essentially no
+  // process-based detection could fire on XML-sourced Windows events.
+  //
+  // The IpPort extraction directly below already handled both shapes; these were
+  // simply missed, which is why the gap survived: nothing about the code looked
+  // text-only.
+  const xmlData = (re: RegExp): string | undefined => {
+    const v = line.match(re)?.[1];
+    if (v == null) return undefined;
+    // Command lines routinely contain & " ' < >, which the XML escapes.
+    const dec = v.replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
+                 .replace(/&quot;/gi, '"').replace(/&apos;/gi, "'").trim();
+    return dec || undefined;
+  };
+  const newProcess = xmlData(/<Data\s+Name=["'](?:NewProcessName|ProcessName)["']\s*>([^<]*)<\/Data>/i)
+    ?? line.match(/\b(?:NewProcessName|ProcessName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const cmdLine = xmlData(/<Data\s+Name=["']CommandLine["']\s*>([^<]*)<\/Data>/i)
+    ?? line.match(/\bCommandLine[=:\s]+(.{0,1000})(?:\s+(?:SubjectUserName|ParentProcess|TokenElevationType|MandatoryLabel)=|$)/i)?.[1]?.trim();
+  const parentProcess = xmlData(/<Data\s+Name=["'](?:ParentProcessName|ParentProcessId)["']\s*>([^<]*)<\/Data>/i)
+    ?? line.match(/\b(?:ParentProcessName|ParentProcessId)[=:\s]+([^\s,;<>]+)/i)?.[1];
 
   // Source port of the network logon (4624/4625 IpPort). '0' means the
   // logon had no network source — drop it rather than store a fake port.

@@ -263,6 +263,58 @@ async function main(): Promise<void> {
   ok(uaField.length > 0 && uaField.length <= 200, `a long user-agent is capped (${uaField.length} chars)`);
   ok(argsField.length > 0 && argsField.length <= 200, `a long query string is capped (${argsField.length} chars)`);
 
+  // ── Windows 4688: the command line, in the shape Windows actually emits ────
+  //
+  // process/cmdline/parent were extracted with TEXT-only patterns —
+  // `NewProcessName[=:\s]+` needs =, : or whitespace after the name — but native
+  // Windows event XML writes `<Data Name='NewProcessName'>…</Data>`, an
+  // apostrophe then '>'. So every event arriving in the EVTX / Windows Event
+  // Forwarding shape lost all three, and 4688 reduced to
+  // "[EventID 4688] New process created — user=rharris".
+  //
+  // Process creation is the primary behavioural telemetry on Windows and the
+  // command line is where the behaviour is: the corpus record is
+  // `net user administrator /active:yes`, enabling the built-in Administrator
+  // account, reported as "a process was created".
+  const winXml = (cmd: string, proc = "C:\\Windows\\System32\\net.exe") =>
+    `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>` +
+    `<Provider Name='Microsoft-Windows-Security-Auditing'/><EventID>4688</EventID>` +
+    `<Computer>MEMBER-SRV-02.corp.local</Computer></System><EventData>` +
+    `<Data Name='SubjectUserName'>rharris</Data><Data Name='NewProcessId'>0x1a2c</Data>` +
+    `<Data Name='NewProcessName'>${proc}</Data><Data Name='CommandLine'>${cmd}</Data>` +
+    `<Data Name='ParentProcessName'>C:\\Windows\\System32\\cmd.exe</Data></EventData></Event>`;
+
+  const w: any = parseLogLine(winXml("net user administrator /active:yes"));
+  const wMsg = String(w?.message ?? "");
+  console.log(`\n  windows 4688 (XML): ${wMsg}\n`);
+  ok(/cmdline=net user administrator \/active:yes/.test(wMsg),
+    "the command line survives the XML shape — it did not before, so no process rule could fire on EVTX input");
+  ok(/process=C:\\Windows\\System32\\net\.exe/.test(wMsg), "the new process image is present");
+  ok(/parent=C:\\Windows\\System32\\cmd\.exe/.test(wMsg), "the parent process is present");
+  ok(/^\[EventID 4688\] New process created — user=rharris/.test(wMsg),
+    "the original prefix is preserved — the context is appended, not substituted");
+
+  // The key=value shape must keep working; the XML pattern is an addition, not a
+  // replacement.
+  const wKv: any = parseLogLine(
+    "EventID=4688 Computer=SRV1 SubjectUserName=jdoe NewProcessName=C:\\Windows\\System32\\whoami.exe CommandLine=whoami /all");
+  ok(/cmdline=whoami \/all/.test(String(wKv?.message ?? "")),
+    "the key=value shape still extracts the command line (the text fallback is intact)");
+
+  // Command lines routinely contain & " ' < >, which the XML escapes. A rule
+  // looking for `&&` or a quoted path must see the real characters.
+  const wEsc: any = parseLogLine(winXml("cmd.exe /c &quot;whoami&quot; &amp;&amp; net user"));
+  const escMsg = String(wEsc?.message ?? "");
+  ok(/&&/.test(escMsg) && !/&amp;/.test(escMsg),
+    `XML entities in the command line are decoded (got: ${/cmdline=(.*)$/.exec(escMsg)?.[1] ?? "none"})`);
+
+  // Near miss: an event with no process data must not gain empty tokens.
+  const wNone: any = parseLogLine(
+    `<Event><System><EventID>4624</EventID><Computer>SRV1</Computer></System>` +
+    `<EventData><Data Name='TargetUserName'>svc</Data></EventData></Event>`);
+  ok(!/process=|cmdline=|parent=/.test(String(wNone?.message ?? "")),
+    "an event carrying no process data gains no empty process= / cmdline= tokens");
+
   report();
 }
 
