@@ -3,6 +3,40 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.911.0] - 2026-08-10
+
+A permanent guard for the class of defect 2.900.0 uncovered, and one stale docstring that pointed the wrong way.
+
+### Added
+
+- **`tests/comment-references-exist.test.ts` (9) — a comment that says work is HANDLED somewhere must name somewhere real.**
+
+  2.900.0's detection outage had one disguise: a comment. `// Skipped checks are handled by the batch correlation path in processLogBatch()` sat above a `continue` that silently dropped single-event detections, and `processLogBatch` had never been written. A comment cannot be type-checked, so nothing else could have caught it.
+
+  The check now scans `server/`, `shared/`, `agent/`, `client/src/` and `tools/` for comments claiming a **handoff** — "handled by/in/via", "delegated to", "deferred to", "falls back to", "recovered by", "retried by" — to a named function that is defined nowhere in the repository.
+
+  **Verified against the real defect, not just in principle:** reintroducing the original comment into `realtimePipeline.ts` makes the suite fail and name `processLogBatch`. It also self-checks — six probes assert it still flags the original phrasing plus three variants, so a green result cannot come from a matcher that quietly stopped working.
+
+### On the version of this check that was NOT shipped
+
+The obvious design — flag any `someName()` in a comment that is defined nowhere — was written first and measured: **59 findings against 1 real one.** Nearly all of it was legitimate comment content: the ExQL query language being documented (`isnull()`, `tonumber()`, `tostring()`, `isnum()`), Node built-ins, third-party methods.
+
+A gate at that signal-to-noise does not survive. It gets silenced — and the way it gets silenced is somebody adding a *project* name to the allowlist, at which point it guards nothing while still looking green. Matching the actual signature of the failure instead costs some recall and buys a check that will still be trusted in a year.
+
+### Fixed
+
+- **A docstring warned of a hazard the code already handles, in the direction that invites building one** (`server/firewallConnectors.ts`). `applyFirewallAction` was documented as requiring its caller to have pre-validated the IP — *"callers that skip that get no guardrails"* — when the very next line calls `checkBlockTarget` itself. A reader trusting that wording could reasonably conclude a separate pre-validated fast path was needed, which is exactly how an unguarded door to a firewall gets built.
+
+  The guarantee is now stated as verified: `applyToConnector` is private with exactly two callers — this one and the dispatcher — and **both** resolve the target through `checkBlockTarget` first. No path reaches a device with an unchecked IP.
+
+### Checked and found sound — no change made
+
+Recorded because a negative result is worth as much as a fix when the question is "can containment take the site down":
+
+- **Every other handoff claim in the repository is real.** The sweep that found `processLogBatch` surfaced two other project-specific candidates; both check out. `checkGuardrails()` genuinely exists in `agent/exsiem-actions.js` (the comment cites cross-tree code correctly), and `seedDemoAnalysts()` is a historical note explaining code that was deliberately removed.
+- **The firewall guardrails hold.** No path reaches a device with an unchecked IP, as above. `applyFirewallAction` is exported for operator/test use and currently has no callers.
+- **The module-scope notification-suppression timer is fine.** It only logs and clears an in-memory map, touches no database, and `.unref()`s — so per-worker is correct and it cannot hold a process open.
+
 ## [2.910.0] - 2026-08-10
 
 ### Fixed — a mandatory Sentinel column treated as a Trend Micro marker
