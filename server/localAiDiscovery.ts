@@ -30,6 +30,8 @@ import { aiModels } from '@shared/schema';
 import { eq, inArray } from 'drizzle-orm';
 import { createChildLogger } from './logger';
 import { detectHardware } from './hardwareDetector';
+import { routingFieldsFor } from './aiModelFit';
+import { ascendingPriorityFor } from './aiModelCatalog';
 import { guardedFetch } from './lib/ssrfGuard';
 
 const log = createChildLogger('local-ai-discovery');
@@ -333,12 +335,38 @@ export async function registerDiscoveredModels(
   const existingSet = new Set(existingRows.map((r: { name: string }) => r.name));
 
   const gpuAccelerated = hw.hasGpu;
+  const hwFit = {
+    hasGpu: hw.hasGpu,
+    gpuVramGb: (hw.gpus ?? []).reduce((sum, g) => sum + (g.vramMB ?? 0), 0) / 1024,
+    ramGb: (hw.ramMB ?? 0) / 1024,
+  };
   const newRows: any[] = [];
-  const newRowMeta: Array<{ model: string; server: string; endpoint: string }> = [];
+  const newRowMeta: Array<{ model: string; server: string; endpoint: string; tier: string; needsGb: number }> = [];
 
   for (const server of servers) {
     for (const modelName of server.models) {
       if (existingSet.has(modelName)) { skipped++; continue; }
+      // This path recorded NO sizing at all — no modelSize, no quantization, no
+      // contextLength, and `tier`/`minVramGb` left at their schema defaults
+      // ("remote_managed" / 0). aiModelProvider.getModelsForTask exempts
+      // "remote_managed" from the hardware bound as a cloud API, so these local
+      // rows were never fit-checked and sorted last in its smallest-first order.
+      //
+      // vLLM/llama.cpp/LM Studio inventories give a model NAME and little else, so
+      // the size is taken from the name where it states one ("…-8B-Instruct-Q4_K_M",
+      // "llama3:70b"). When the name says nothing, estimateFootprint reports it
+      // cannot size the model and the row keeps the remote_managed default — an
+      // honest "unknown" rather than a fabricated tier.
+      const fromName = /(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*b\b/i.exec(modelName)
+        ? /(\d+(?:\.\d+)?\s*x\s*\d+(?:\.\d+)?\s*b)\b/i.exec(modelName)![1]
+        : /(?:^|[^a-z0-9])(\d+(?:\.\d+)?)\s*b(?![a-z0-9])/i.exec(modelName)?.[1] + "B";
+      const quantFromName = /\b(iq\d[a-z_]*|q\d[a-z0-9_]*|fp?16|bf16|fp?32|[48][-\s]?bit)\b/i.exec(modelName)?.[1];
+      const fit = routingFieldsFor(
+        { modelSize: fromName?.startsWith("undefined") ? null : fromName, quantization: quantFromName, contextLength: 4096 },
+        hwFit,
+      );
+      const sized = fit.footprint.paramsB !== null || fit.footprint.totalGb > 0;
+
       newRows.push({
         name: modelName,
         displayName: `${server.serverType}: ${modelName}`,
@@ -346,14 +374,25 @@ export async function registerDiscoveredModels(
         endpoint: server.inferenceBase,
         tenantId,
         isEnabled: true,
-        priority: 10,
+        // The SAME ascending ranking ollamaDiscovery uses. A flat 10 for every
+        // model put all of them ahead of most catalogued ones and made their
+        // relative order insertion-dependent, so a vLLM 3B could be tried before
+        // a vLLM 32B on the same server.
+        priority: ascendingPriorityFor(modelName, fit.footprint.paramsB),
         maxTokens: 4096,
         temperature: 0.3,
-        description: `Auto-discovered via ${server.serverType} at ${server.endpoint}`,
-        gpuAccelerated,
-        gpuLayers: gpuAccelerated ? -1 : 0,
+        description: `Auto-discovered via ${server.serverType} at ${server.endpoint}`
+          + (sized ? `. Needs ~${fit.minVramGb} GB — ${fit.verdict.reason}.`
+                   : `. Size not stated in the model name — not hardware-classified.`),
+        ...(sized ? { modelSize: fromName, quantization: quantFromName, contextLength: 4096 } : {}),
+        ...(sized ? { tier: fit.tier, minVramGb: fit.minVramGb } : {}),
+        gpuAccelerated: sized ? fit.gpuAccelerated : gpuAccelerated,
+        gpuLayers: sized ? fit.gpuLayers : (gpuAccelerated ? -1 : 0),
       });
-      newRowMeta.push({ model: modelName, server: server.serverType, endpoint: server.endpoint });
+      newRowMeta.push({
+        model: modelName, server: server.serverType, endpoint: server.endpoint,
+        tier: sized ? fit.tier : "remote_managed (unsized)", needsGb: sized ? fit.minVramGb : 0,
+      });
     }
   }
 
@@ -361,7 +400,7 @@ export async function registerDiscoveredModels(
     await db.insert(aiModels).values(newRows).onConflictDoNothing();
     registered = newRows.length;
     for (const meta of newRowMeta) {
-      log.info('Registered model', { model: meta.model, server: meta.server, endpoint: meta.endpoint, gpuAccelerated });
+      log.info('Registered model', { model: meta.model, server: meta.server, endpoint: meta.endpoint, gpuAccelerated, tier: meta.tier, needsGb: meta.needsGb });
     }
   }
 

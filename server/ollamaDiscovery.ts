@@ -23,6 +23,9 @@ import { db } from "./db";
 import { aiModels } from "@shared/schema";
 import { eq, and, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { detectHardware } from "./hardwareDetector";
+import { routingFieldsFor } from "./aiModelFit";
+import { ascendingPriorityFor, qualityForTag, ELECTED_DEFAULT_PRIORITY } from "./aiModelCatalog";
 
 const log = createChildLogger("ollama-discovery");
 
@@ -32,21 +35,6 @@ const OLLAMA_ENDPOINTS = [
   "http://host.docker.internal:11434", // Docker bridge
 ];
 
-// Model quality ranking for auto-selection
-const MODEL_PRIORITY: Record<string, number> = {
-  "llama3.1:70b": 100,
-  "llama3.1:8b": 90,
-  "llama3.2:3b": 85,
-  "qwen2.5:72b": 95,
-  "qwen2.5:7b": 88,
-  "mistral:7b": 87,
-  "mixtral:8x7b": 92,
-  "codellama:34b": 80,
-  "deepseek-coder:33b": 82,
-  "phi3:14b": 83,
-  "gemma2:27b": 86,
-  "gemma2:9b": 84,
-};
 
 interface OllamaModel {
   name: string;
@@ -58,7 +46,7 @@ interface OllamaModel {
   };
 }
 
-async function discoverOllama(): Promise<{ endpoint: string; models: OllamaModel[] } | null> {
+export async function discoverOllama(): Promise<{ endpoint: string; models: OllamaModel[] } | null> {
   for (const endpoint of OLLAMA_ENDPOINTS) {
     try {
       const resp = await fetch(`${endpoint}/api/tags`, {
@@ -81,14 +69,21 @@ function formatModelSize(bytes: number): string {
   return `${bytes}B`;
 }
 
-function getModelPriority(name: string): number {
-  // Check exact match first, then base name
-  if (MODEL_PRIORITY[name]) return MODEL_PRIORITY[name];
-  const base = name.split(":")[0];
-  for (const [key, val] of Object.entries(MODEL_PRIORITY)) {
-    if (key.startsWith(base)) return val;
-  }
-  return 50; // Unknown model gets default priority
+/**
+ * Ascending priority for a discovered model, from the ONE ranking.
+ *
+ * This replaced a local name→score table plus a prefix scan. Both were wrong in
+ * ways that compounded: the scores were on a DESCENDING scale ("higher = better")
+ * written into a column every consumer sorts ASCENDING, so a 24 GB host holding a
+ * 14B, an 8B and a 3B tried the 3B first; and the scan matched any key merely
+ * starting with the requested family, so `qwen2.5:32b` inherited the 72B's score
+ * while `llama3.3:70b` matched nothing and took the unknown default.
+ *
+ * The parameter count Ollama reports is passed through, so an uncatalogued model is
+ * ranked by its actual size rather than by whatever its name happens to prefix.
+ */
+function getModelPriority(name: string, paramsBHint?: number | null): number {
+  return ascendingPriorityFor(name, paramsBHint);
 }
 
 export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
@@ -124,16 +119,50 @@ export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
     : [];
   const existingSet = new Set(existingModels.map((m: any) => m.name));
 
+  // Real hardware, so the routing fields below describe THIS box. Previously the
+  // rows carried `tier` and `minVramGb` at their schema defaults
+  // ("remote_managed" / 0), and aiModelProvider.getModelsForTask exempts
+  // "remote_managed" from the hardware bound as a cloud API — so a discovered
+  // 70B was offered to an 8 GB GPU host, and every local model sorted LAST in
+  // that method's smallest-tier-first ordering.
+  // detectHardware is synchronous (execSync probes, memoised) — not a promise.
+  let hw: ReturnType<typeof detectHardware> | null = null;
+  try { hw = detectHardware(); } catch (err: any) {
+    log.warn("Hardware detection failed — sizing against 0 GB, so every model lands CPU-only", { error: err?.message });
+  }
+  const hwFit = {
+    hasGpu: hw?.hasGpu ?? false,
+    gpuVramGb: (hw?.gpus ?? []).reduce((sum, g) => sum + (g.vramMB ?? 0), 0) / 1024,
+    ramGb: (hw?.ramMB ?? 0) / 1024,
+  };
+
   const newRows: any[] = [];
+  const fitByName = new Map<string, ReturnType<typeof routingFieldsFor>>();
   for (const model of result.models) {
-    const priority = getModelPriority(model.name);
-    if (!bestModel || priority > bestModel.priority) {
+    const paramSize = model.details?.parameter_size || formatModelSize(model.size);
+    const quantization = model.details?.quantization_level || undefined;
+    const fit = routingFieldsFor(
+      { modelSize: paramSize, quantization, contextLength: 4096 },
+      hwFit,
+    );
+    fitByName.set(model.name, fit);
+
+    // One ranking, on the column's own ASCENDING scale, over candidates that
+    // actually run here. Two things were wrong before: the score came from a
+    // separate name→score table on a DESCENDING scale, so the best model sorted
+    // last; and "best" was picked purely by name, so pulling a 70B onto a laptop
+    // made it the default for threat analysis even though it could not run.
+    //
+    // `LOWER wins` — flipping the scale means flipping this comparison, which is
+    // exactly the kind of paired edit that silently inverts a ranking if missed.
+    const paramsBHint = fit.footprint.paramsB;
+    const priority = getModelPriority(model.name, paramsBHint);
+    if (fit.verdict.fits && (!bestModel || priority < bestModel.priority)) {
       bestModel = { name: model.name, priority };
     }
 
     if (existingSet.has(model.name)) continue;
 
-    const paramSize = model.details?.parameter_size || formatModelSize(model.size);
     newRows.push({
       name: model.name,
       tenantId,
@@ -144,11 +173,30 @@ export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
       priority,
       maxTokens: 4096,
       temperature: 0.3,
-      description: `Auto-discovered Ollama model. ${paramSize}, ${model.details?.quantization_level || "default"} quantization.`,
+      description: `Auto-discovered Ollama model. ${paramSize}, ${quantization || "default"} quantization. `
+        + `Needs ~${fit.minVramGb} GB — ${fit.verdict.reason}.`,
       modelSize: paramSize,
-      quantization: model.details?.quantization_level || undefined,
+      quantization,
       contextLength: 4096,
-      gpuAccelerated: false,
+      tier: fit.tier,
+      minVramGb: fit.minVramGb,
+      gpuAccelerated: fit.gpuAccelerated,
+      gpuLayers: fit.gpuLayers,
+    });
+  }
+
+  // Log the sizing for every model, with its inputs, so an operator can check a
+  // tier rather than take it on faith.
+  for (const [name, fit] of fitByName) {
+    log.info(`Sized ${name}`, {
+      tier: fit.tier, needsGb: fit.minVramGb, placement: fit.verdict.placement,
+      fits: fit.verdict.fits, assumptions: fit.footprint.assumptions,
+    });
+  }
+  if (!bestModel && result.models.length > 0) {
+    log.warn("No discovered Ollama model fits this hardware — leaving priorities unchanged", {
+      gpuVramGb: hwFit.gpuVramGb.toFixed(1), ramGb: hwFit.ramGb.toFixed(1),
+      models: [...fitByName].map(([n, f]) => `${n} needs ${f.minVramGb}GB`),
     });
   }
 
@@ -161,7 +209,10 @@ export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
   // Set the best model as highest priority
   if (bestModel) {
     await db.update(aiModels)
-      .set({ priority: 1 }) // Highest priority
+      // 1 is reserved for the elected default, and ascendingPriorityFor floors
+      // everything else at 2, so the elected model cannot tie with a merely
+      // high-quality one and lose on insertion order.
+      .set({ priority: ELECTED_DEFAULT_PRIORITY })
       .where(and(eq(aiModels.modelType, "ollama"), eq(aiModels.tenantId, tenantId), eq(aiModels.name, bestModel.name)));
 
     log.info(`Default AI model set to: ${bestModel.name}`);

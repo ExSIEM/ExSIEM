@@ -22,6 +22,12 @@ CLEAR=true
 TOPN=5
 DB_URL="${DATABASE_URL:-}"
 ENV_FILE=""
+QUERY_TIMEOUT=15
+# Past this many rows the wide windows (5m/1h/24h) and the top-N group-bys stop
+# being answerable in bounded time; at high ingest they are what makes this
+# monitor hang rather than report. Auto-skipped above it — see HEAVY_SQL.
+HEAVY_MAX_ROWS=5000000
+HEAVY_MODE=auto   # auto | always (--full) | never (--light)
 
 RED=$'\033[0;31m'; GRN=$'\033[0;32m'; YEL=$'\033[1;33m'
 BLU=$'\033[0;34m'; DIM=$'\033[2m'; BLD=$'\033[1m'; NC=$'\033[0m'
@@ -40,6 +46,11 @@ OPTIONS
   --no-clear       don't clear the screen; append each refresh
                    (use when piping to a file during a long soak)
   --top <n>        rows in the top-sources/categories tables (default 5)
+  --light          skip the wide windows (5m/1h/24h) and the top-N tables.
+                   Use on a busy install: those scale with TABLE SIZE, so at
+                   high ingest they cannot finish and stall the display.
+  --full           force the wide windows on regardless of table size
+  --timeout <s>    per-query statement timeout (default 15)
   --db <url>       PostgreSQL URL (default: $DATABASE_URL, else the .env below)
   --env <path>     read DATABASE_URL from this .env
                    (default: /opt/exsiem/.env, then ./.env)
@@ -59,6 +70,9 @@ while [[ $# -gt 0 ]]; do
         --json)     JSON=true; shift ;;
         --no-clear) CLEAR=false; shift ;;
         --top)      TOPN="${2:-}"; shift 2 ;;
+        --light)    HEAVY_MODE=never;  shift ;;
+        --full)     HEAVY_MODE=always; shift ;;
+        --timeout)  QUERY_TIMEOUT="${2:-}"; shift 2 ;;
         --db)       DB_URL="${2:-}"; shift 2 ;;
         --env)      ENV_FILE="${2:-}"; shift 2 ;;
         --help|-h)  usage; exit 0 ;;
@@ -95,6 +109,16 @@ if [[ -z "$DB_URL" ]]; then
             || read_db_from_env "$(dirname "${BASH_SOURCE[0]}")/.env" \
             || {
             echo "watch_seclogs: could not find DATABASE_URL." >&2
+            # An install .env is mode 600 and root-owned, so a non-root run
+            # cannot read it and used to fall through to this generic message —
+            # then psql, given no connection string, defaulted to the OS
+            # username and failed with 'role \"<you>\" does not exist', which
+            # explains nothing. Name the real cause.
+            for _f in /opt/exsiem/.env "$(dirname "${BASH_SOURCE[0]}")/.env"; do
+                if [[ -e "$_f" && ! -r "$_f" ]]; then
+                    echo "  $_f exists but is not readable by $(id -un) — run with sudo." >&2
+                fi
+            done
             echo "  Looked at: \$DATABASE_URL, /opt/exsiem/.env, ./.env" >&2
             echo "  Pass one explicitly: --db postgresql://user:pass@host/db" >&2
             echo "  or point at an env file: --env /srv/exsiem/.env" >&2
@@ -111,24 +135,45 @@ export PGCONNECT_TIMEOUT=5
 # the table is large. The total is ESTIMATED above a million rows: an exact
 # count(*) walks the whole table, and a monitor must not become the load it is
 # measuring during a soak.
+# security_logs.timestamp is `timestamp without time zone` holding UTC instants
+# (the app writes JS Dates). Comparing it against a bare now() casts now() to
+# the SERVER's timezone, so on a non-UTC install every window is shifted by the
+# UTC offset: a field box on America/New_York reported ~18,700 EPS for a 10s
+# window that had actually swept the last four hours. `now() at time zone 'UTC'`
+# makes both sides the same clock, whatever the server is set to.
+# Cheap tier — always run. Every window here is bounded by the ingest RATE, not
+# by table size: at 16k EPS the 60s window still only walks ~1M rows via the
+# (tenant_id, timestamp) index. The wide windows live in HEAVY_SQL below.
 SCALAR_SQL="
-SET statement_timeout = '8s';
+SET statement_timeout = '${QUERY_TIMEOUT}s';
 SELECT
-  (SELECT count(*) FROM security_logs WHERE timestamp > now() - interval '10 seconds'),
-  (SELECT count(*) FROM security_logs WHERE timestamp > now() - interval '60 seconds'),
-  (SELECT count(*) FROM security_logs WHERE timestamp > now() - interval '5 minutes'),
-  (SELECT count(*) FROM security_logs WHERE timestamp > now() - interval '1 hour'),
-  (SELECT count(*) FROM security_logs WHERE timestamp > now() - interval '24 hours'),
+  (SELECT count(*) FROM security_logs WHERE timestamp > (now() at time zone 'UTC') - interval '10 seconds'),
+  (SELECT count(*) FROM security_logs WHERE timestamp > (now() at time zone 'UTC') - interval '60 seconds'),
   CASE WHEN c.reltuples > 1000000 THEN c.reltuples::bigint
        ELSE (SELECT count(*) FROM security_logs) END,
   (c.reltuples > 1000000),
+  c.reltuples::bigint,
   (SELECT count(*) FROM alerts),
-  (SELECT count(*) FROM alerts   WHERE created_at > now() - interval '5 minutes'),
+  (SELECT count(*) FROM alerts   WHERE created_at > (now() at time zone 'UTC') - interval '5 minutes'),
   (SELECT count(*) FROM offenses),
-  (SELECT count(*) FROM offenses WHERE created_at > now() - interval '5 minutes'),
+  (SELECT count(*) FROM offenses WHERE created_at > (now() at time zone 'UTC') - interval '5 minutes'),
   (SELECT count(*) FROM ioc_entries),
   (SELECT coalesce(max(timestamp)::text,'-') FROM security_logs)
 FROM pg_class c WHERE c.relname = 'security_logs' AND c.relkind = 'r';
+"
+
+# Heavy tier — the wide windows. These scale with TABLE SIZE, not rate: at 16k
+# EPS a 24-hour count spans well over a billion rows and cannot complete inside
+# any sane timeout. Running them anyway is how this monitor turned into a load
+# generator against the install it was supposed to be watching, and how a
+# statement timeout got misreported as "database unreachable". They are skipped
+# automatically past HEAVY_MAX_ROWS (override with --full, disable with --light).
+HEAVY_SQL="
+SET statement_timeout = '${QUERY_TIMEOUT}s';
+SELECT
+  (SELECT count(*) FROM security_logs WHERE timestamp > (now() at time zone 'UTC') - interval '5 minutes'),
+  (SELECT count(*) FROM security_logs WHERE timestamp > (now() at time zone 'UTC') - interval '1 hour'),
+  (SELECT count(*) FROM security_logs WHERE timestamp > (now() at time zone 'UTC') - interval '24 hours');
 "
 
 # Two columns, not one concatenated expression: `GROUP BY 1` on a value that
@@ -136,10 +181,10 @@ FROM pg_class c WHERE c.relname = 'security_logs' AND c.relkind = 'r';
 # GROUP BY"). -F'|' supplies the separator.
 top_sql() {
     local col="$1"
-    echo "SET statement_timeout = '8s';
+    echo "SET statement_timeout = '${QUERY_TIMEOUT}s';
           SELECT coalesce(${col}, '(none)'), count(*)
           FROM security_logs
-          WHERE timestamp > now() - interval '5 minutes'
+          WHERE timestamp > (now() at time zone 'UTC') - interval '5 minutes'
           GROUP BY 1 ORDER BY 2 DESC LIMIT ${TOPN};"
 }
 
@@ -194,21 +239,61 @@ trap on_exit INT TERM
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
 while true; do
-    row=$(psql "$DB_URL" -tAF'|' -c "$SCALAR_SQL" 2>/dev/null | tail -1)
+    err_file="${TMPDIR:-/tmp}/watch_seclogs.$$.err"
+    row=$(psql "$DB_URL" -tAF'|' -c "$SCALAR_SQL" 2>"$err_file" | tail -1)
     if [[ -z "$row" || "$row" != *"|"* ]]; then
         DB_OK=false
+        err_txt=$(tr -d '\r' < "$err_file" 2>/dev/null | grep -v '^SET$' | head -3)
+        # A statement timeout is NOT an unreachable database. Saying so sent
+        # operators hunting a dead PostgreSQL when the real answer was "this
+        # query cannot finish at your ingest rate — run --light".
+        if grep -qiE 'statement timeout|canceling statement' <<<"$err_txt"; then
+            reason="queries are timing out at ${QUERY_TIMEOUT}s"
+            hint="This install is too busy for the wide windows. Re-run with --light (skips 5m/1h/24h + top-N), or raise --timeout."
+        elif [[ -z "$err_txt" ]]; then
+            reason="database returned no rows"
+            hint="Is this the right DATABASE_URL, and does the security_logs table exist?"
+        elif grep -qiE 'role .* does not exist' <<<"$err_txt"; then
+            reason="PostgreSQL rejected the login"
+            hint="The DATABASE_URL in use has no valid role. If you ran this as a normal user, the install .env was unreadable and psql fell back to your OS username — re-run with sudo."
+        else
+            reason="database unreachable"
+            hint="Is PostgreSQL running? ${err_txt}"
+        fi
         if [[ "$JSON" == true ]]; then
-            echo '{"ok":false,"error":"database unreachable"}'; exit 1
+            printf '{"ok":false,"error":"%s"}\n' "$reason"; rm -f "$err_file"; exit 1
         fi
         [[ "$CLEAR" == true ]] && printf '\033[H\033[2J'
-        echo "${RED}[watch_seclogs] database unreachable${NC} — is PostgreSQL running?"
+        echo "${RED}[watch_seclogs] ${reason}${NC}"
+        echo "${DIM}  ${hint}${NC}"
         echo "${DIM}  retrying every ${INTERVAL}s ... (^C to stop)${NC}"
+        rm -f "$err_file"
         [[ "$ONCE" == true ]] && exit 1
         sleep "$INTERVAL"; continue
     fi
+    rm -f "$err_file"
     DB_OK=true
 
-    IFS='|' read -r c10 c60 c5m c1h c24h total est alerts alerts5 offs offs5 iocs lastts <<<"$row"
+    IFS='|' read -r c10 c60 total est reltuples alerts alerts5 offs offs5 iocs lastts <<<"$row"
+
+    # Decide whether the wide windows are answerable on THIS install.
+    heavy_on=false
+    case "$HEAVY_MODE" in
+        always) heavy_on=true ;;
+        never)  heavy_on=false ;;
+        auto)   [[ "${reltuples:-0}" -le "$HEAVY_MAX_ROWS" ]] && heavy_on=true ;;
+    esac
+    c5m="-"; c1h="-"; c24h="-"
+    if [[ "$heavy_on" == true ]]; then
+        hrow=$(psql "$DB_URL" -tAF'|' -c "$HEAVY_SQL" 2>/dev/null | tail -1)
+        if [[ "$hrow" == *"|"* ]]; then
+            IFS='|' read -r c5m c1h c24h <<<"$hrow"
+        else
+            # Timed out even though the estimate said it should fit — stop
+            # asking for the rest of this run rather than stalling every refresh.
+            HEAVY_MODE=never
+        fi
+    fi
 
     eps=$(awk -v n="${c10:-0}" 'BEGIN{printf "%.1f", n/10}')
     epsint=${eps%.*}
@@ -222,8 +307,9 @@ while true; do
     est_mark=""; [[ "$est" == "t" ]] && est_mark="~"
 
     if [[ "$JSON" == true ]]; then
+        jnum() { [[ "${1:-}" =~ ^[0-9]+$ ]] && printf '%s' "$1" || printf 'null'; }
         printf '{"ok":true,"eps_now":%s,"last_60s":%s,"last_5m":%s,"last_1h":%s,"last_24h":%s,' \
-            "$eps" "${c60:-0}" "${c5m:-0}" "${c1h:-0}" "${c24h:-0}"
+            "$eps" "$(jnum "${c60:-}")" "$(jnum "${c5m:-}")" "$(jnum "${c1h:-}")" "$(jnum "${c24h:-}")"
         printf '"logs_total":%s,"logs_total_estimated":%s,"alerts":%s,"alerts_5m":%s,' \
             "${total:-0}" "$([[ "$est" == "t" ]] && echo true || echo false)" "${alerts:-0}" "${alerts5:-0}"
         printf '"offenses":%s,"offenses_5m":%s,"iocs":%s,"latest_log":"%s"}\n' \
@@ -231,8 +317,11 @@ while true; do
         exit 0
     fi
 
-    top_src=$(top_rows source)
-    top_cat=$(top_rows category)
+    if [[ "$heavy_on" == true ]]; then
+        top_src=$(top_rows source); top_cat=$(top_rows category)
+    else
+        top_src=""; top_cat=""
+    fi
 
     [[ "$CLEAR" == true ]] && printf '\033[H\033[2J'
 
@@ -256,6 +345,14 @@ while true; do
     printf '    last 5m     %8s logs\n'  "$(commas "${c5m:-0}")"
     printf '    last 1h     %8s logs      %slast 24h %s logs%s\n' \
         "$(commas "${c1h:-0}")" "$DIM" "$(commas "${c24h:-0}")" "$NC"
+    if [[ "$heavy_on" != true ]]; then
+        if [[ "$HEAVY_MODE" == never ]]; then
+            printf '    %s(5m/1h/24h + top-N skipped: --light)%s\n' "$DIM" "$NC"
+        else
+            printf '    %s(5m/1h/24h + top-N skipped: ~%s rows is too many to count live; --full to force)%s\n' \
+                "$DIM" "$(commas "${reltuples:-0}")" "$NC"
+        fi
+    fi
     echo ""
     printf '  %sTOTALS%s\n' "$BLD" "$NC"
     printf '    logs stored %s%8s%s%-3s      alerts    %s%6s%s  %s(+%s in 5m)%s\n' \
@@ -274,9 +371,13 @@ while true; do
         printf '    %-18.18s %7s        %-18.18s %7s\n' \
             "$sn" "$([[ -n "$sv" ]] && commas "$sv")" "$cn" "$([[ -n "$cv" ]] && commas "$cv")"
     done
-    [[ -z "$top_src" ]] && printf '    %s(no logs in the last 5 minutes)%s\n' "$DIM" "$NC"
+    if [[ "$heavy_on" != true ]]; then
+        printf '    %s(skipped on this install — see above)%s\n' "$DIM" "$NC"
+    elif [[ -z "$top_src" ]]; then
+        printf '    %s(no logs in the last 5 minutes)%s\n' "$DIM" "$NC"
+    fi
     echo ""
-    printf '  %smonitor %s | +%s logs since start (%s EPS avg) | latest log %s | refresh %ss | ^C exit%s\n' \
+    printf '  %smonitor %s | +%s logs since start (%s EPS avg) | latest log %s UTC | refresh %ss | ^C exit%s\n' \
         "$DIM" "$(hms "$uptime")" "$(commas "$gained")" "$avg" "${lastts:0:19}" "$INTERVAL" "$NC"
 
     [[ "$ONCE" == true ]] && exit 0

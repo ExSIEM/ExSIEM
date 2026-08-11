@@ -526,6 +526,21 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1485", desc: "Azure Key Vault key deleted from a production vault", line: '{"time":"2026-07-02T12:30:00Z","resourceId":"/SUBSCRIPTIONS/1111/RESOURCEGROUPS/PROD-RG/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/PROD-KV","operationName":"KeyDelete","category":"AuditEvent","resultType":"Success","callerIpAddress":"203.0.113.7","identity":{"claim":{"unique_name":"attacker@corp.com"}},"properties":{"id":"https://prod-kv.vault.azure.net/keys/tde-master/9f8e7d"}}' },
   { technique: "T1485", desc: "Azure Key Vault secret purged past recovery", line: '{"time":"2026-07-02T12:31:00Z","resourceId":"/SUBSCRIPTIONS/1111/RESOURCEGROUPS/PROD-RG/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/PROD-KV","operationName":"SecretPurge","category":"AuditEvent","resultType":"Success","callerIpAddress":"203.0.113.7","identity":{"claim":{"unique_name":"attacker@corp.com"}},"properties":{"id":"https://prod-kv.vault.azure.net/secrets/db-password/abc123"}}' },
 
+  // ── Fourteenth pass: settling the conjunction audit's SPLIT list ──────────
+  // The conjunction audit flags multi-condition rules where every condition
+  // matched real traffic but no ONE corpus line matched them all — a multi-stage
+  // detection written as a single-event AND. Eight were flagged. All eight turn
+  // out to WORK: the corpus simply had no line carrying both halves, which is
+  // exactly what the audit says its output means ("SPLIT is evidence, not
+  // proof"). These are the lines that settle it, so the class empties instead of
+  // sitting there looking like eight defects.
+  { technique: "T1098.001", desc: "GCP owner role granted via setIamPolicy", line: '{"protoPayload":{"@type":"type.googleapis.com/google.cloud.audit.AuditLog","serviceName":"cloudresourcemanager.googleapis.com","methodName":"SetIamPolicy","authenticationInfo":{"principalEmail":"attacker@corp.com"},"serviceData":{"policyDelta":{"bindingDeltas":[{"action":"ADD","role":"roles/owner","member":"user:attacker@corp.com"}]}}},"resource":{"type":"project"}}' },
+  { technique: "T1562.007", desc: "GCP firewall rule opened to 0.0.0.0/0", line: '{"protoPayload":{"serviceName":"compute.googleapis.com","methodName":"v1.compute.firewalls.insert","authenticationInfo":{"principalEmail":"attacker@corp.com"},"request":{"name":"allow-all","sourceRanges":["0.0.0.0/0"],"allowed":[{"IPProtocol":"tcp","ports":["22"]}]}}}' },
+  { technique: "T1098.001", desc: "GCP service account key created for persistence", line: '{"protoPayload":{"serviceName":"iam.googleapis.com","methodName":"google.iam.admin.v1.CreateServiceAccountKey","authenticationInfo":{"principalEmail":"attacker@corp.com"},"resourceName":"projects/corp/serviceAccounts/svc@corp.iam.gserviceaccount.com"}}' },
+  { technique: "T1567.002", desc: "GCS bucket opened to allUsers", line: '{"protoPayload":{"serviceName":"storage.googleapis.com","methodName":"storage.buckets.setIamPolicy","authenticationInfo":{"principalEmail":"attacker@corp.com"},"resourceName":"projects/_/buckets/corp-data","serviceData":{"policyDelta":{"bindingDeltas":[{"action":"ADD","role":"roles/storage.objectViewer","member":"allUsers"}]}}}}' },
+  { technique: "T1070.008", desc: "Mailbox emptied in one hard-delete operation", line: '{"CreationTime":"2026-08-03T12:00:00","Operation":"HardDelete","Workload":"Exchange","UserId":"cfo@corp.com","ClientIP":"203.0.113.9","AffectedItems":[{"Subject":"Invoice"}],"ItemCount":412}' },
+  { technique: "T1204.002", desc: "EDR quarantined a malware execution", line: '{"agent":{"hostname":"WIN01"},"threat":{"name":"Trojan:Win32/Emotet","classification":"malware"},"action":"quarantine","category":"malware","severity":"high","filePath":"C:\\\\Users\\\\bob\\\\Downloads\\\\invoice.exe","sha256":"9b74c98"}' },
+
   // ── AWS snapshot exposure, and the root key AWS says never to create ───────
   // "AWS RDS Snapshot Made Public" required only the event name and the word
   // "restore", so it fired on the REVOKE too (now a clean-corpus line) and on a

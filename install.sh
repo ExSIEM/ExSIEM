@@ -1360,6 +1360,17 @@ SQL
              find /etc/postgresql -name pg_hba.conf 2>/dev/null | head -1)
 
     if [[ -n "$ALLOWED_DB_CLIENTS" ]]; then
+        # Discover the port PostgreSQL actually listens on (a second cluster is
+        # commonly on 5433) so the firewall rule below matches reality.
+        local _db_port
+        _db_port=$(sudo -u postgres psql -tAc "SHOW port;" 2>/dev/null | tr -d '[:space:]')
+        [[ "$_db_port" =~ ^[0-9]+$ ]] || _db_port=5432
+        # Is a host firewall active? If so we must also open the DB port per
+        # client — pg_hba alone isn't enough: UFW would drop the packets before
+        # PostgreSQL ever sees them, silently blocking the very nodes we just
+        # whitelisted (the installer opens Nginx/syslog ports but not the DB port).
+        local _ufw_active=false
+        command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active" && _ufw_active=true
         IFS=',' read -ra client_ips <<< "$ALLOWED_DB_CLIENTS"
         for client_ip in "${client_ips[@]}"; do
             client_ip="${client_ip// /}"   # trim whitespace
@@ -1377,6 +1388,13 @@ SQL
                 echo "host    all    all    ${client_ip}    md5" >> "$pg_hba"
                 print_status "pg_hba: allowed ${client_ip}"
             fi
+            # Scope the firewall opening to this client + the DB port only, so it
+            # mirrors pg_hba rather than exposing the port to the world. ufw is
+            # idempotent, so re-runs don't stack duplicate rules.
+            if [[ "$_ufw_active" == true ]]; then
+                ufw allow from "${client_ip}" to any port "${_db_port}" proto tcp >/dev/null 2>&1 \
+                    && print_status "ufw: allowed ${client_ip} → :${_db_port}"
+            fi
         done
     fi
 
@@ -1392,13 +1410,48 @@ SQL
     effective_cache_kb=$(( total_ram_kb * 3 / 4 ))
     local shared_buffers_mb effective_cache_mb
     shared_buffers_mb=$(( shared_buffers_kb / 1024 ))
+    # Cap at 8GB: past that the OS page cache serves better than shared_buffers,
+    # and the extra is taken from what work_mem and the file cache need. Without
+    # this a big-memory host got a huge value here while pg-tune.sh capped its
+    # own — two tuning paths disagreeing about the same setting.
+    (( shared_buffers_mb > 8192 )) && shared_buffers_mb=8192
     effective_cache_mb=$(( effective_cache_kb / 1024 ))
 
-    # Back up original config
+    # Back up original config, keeping only the 5 most recent. Every re-run used
+    # to leave another timestamped copy behind; a field config had 15 of them
+    # beside a postgresql.conf that had itself grown from 29KB to 75KB.
     cp "$pg_conf" "${pg_conf}.bak-$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true
+    ls -1t "${pg_conf}".bak-* 2>/dev/null | tail -n +6 | xargs -r rm -f 2>/dev/null || true
+
+    # Remove any block a PREVIOUS run of this installer appended, so re-running
+    # REPLACES our tuning instead of stacking another copy. Appending blindly is
+    # how a field config accumulated ~15 stacked blocks: PostgreSQL is last-wins
+    # so it still booted, but the file was unauditable and carried stale values
+    # from older installer versions (one had shared_buffers = 30GB on a 32GB
+    # box, written by a pre-cap tuning script). Markers make the block ours to
+    # delete; unmarked legacy blocks are reported below and are overridden by
+    # the fresh block appended after them.
+    sed -i '/^# >>> ExSIEM tuning (managed) >>>$/,/^# <<< ExSIEM tuning (managed) <<<$/d' "$pg_conf" 2>/dev/null || true
+    local _legacy_blocks
+    _legacy_blocks=$(grep -c '^# ── ExSIEM Database Node tuning\|^# ExSIEM SIEM Performance Tuning' "$pg_conf" 2>/dev/null || echo 0)
+    if [[ "${_legacy_blocks:-0}" -gt 0 ]]; then
+        print_warning "postgresql.conf carries ${_legacy_blocks} tuning block(s) from older ExSIEM versions."
+        print_warning "  They are overridden by the block appended now (PostgreSQL is last-wins), but"
+        print_warning "  should be pruned: review $pg_conf and delete the older ExSIEM sections."
+    fi
 
     # Apply settings (append overrides — PostgreSQL uses last-wins for duplicates)
     cat >> "$pg_conf" <<PGCONF
+
+# >>> ExSIEM tuning (managed) >>>
+# Everything between these markers is rewritten on each installer run.
+# Store and compare timestamps in UTC. The app writes UTC instants into
+# `timestamp without time zone` columns; a server on local time makes every
+# `WHERE timestamp > NOW() - interval ...` off by the UTC offset, and makes
+# DB-side defaults disagree with app-inserted values. A SIEM correlating
+# hosts across zones needs one clock, and UTC is it.
+timezone = 'UTC'
+log_timezone = 'UTC'
 
 # ── ExSIEM Database Node tuning (appended by installer) ──────────────────────
 listen_addresses = '*'
@@ -1410,6 +1463,7 @@ maintenance_work_mem = 512MB
 checkpoint_completion_target = 0.9
 wal_buffers = 64MB
 synchronous_commit = off
+# <<< ExSIEM tuning (managed) <<<
 PGCONF
 
     # Restart PostgreSQL to apply all changes

@@ -1561,7 +1561,23 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Replication request from non-DC host detected, indicating potential DCSync credential theft",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DS-Replication-Get-Changes|GetNCChanges|drsuapi|4662.*1131f6aa|mimikatz.*dcsync|dcsync|lsadump::dcsync)" },
+      // Survivor of FOUR DCSync rules (this, a "Domain Replication Request"
+      // twin, and "DCSync Attack Detected" which shipped twice) — one technique,
+      // four criticals on one 4662. The union keeps every real observable: the
+      // extended-right GUIDs 1131f6aa/1131f6ad, the DRSUAPI call, and the tool
+      // names. `dcsync` is word-bounded so it cannot match inside another token.
+      //
+      // The first version of this union shipped DOUBLE-ESCAPED — `\\b4662\\b` in
+      // the source, which the engine reads as a literal backslash. It compiled,
+      // passed the ReDoS shape gate, and matched nothing at all. Two efficacy
+      // scenarios failed on the next run, which is the entire reason they exist:
+      // a pattern that compiles is not a pattern that works.
+      //
+      // A second gap the same run exposed: Windows renders the extended right in
+      // two forms. The GUID-bearing 4662 is one; a collector that resolves the
+      // GUID writes "Properties: Replicating Directory Changes All" and no GUID
+      // at all. Only the twin being folded away had covered that spelling.
+      { field: "message", operator: "regex", value: "(?i)(DS-Replication-Get-Changes(-All)?|Replicating Directory Changes|GetNCChanges|replicateSingleObject|drsuapi|\\b4662\\b[^\\n]{0,400}1131f6a[ad]|1131f6a[ad][^\\n]{0,200}(replicat|4662)|(mimikatz|lsadump)[^\\n]{0,20}::?dcsync|\\bdcsync\\b|impacket[^\\n]{0,20}secretsdump)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1977,8 +1993,16 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
       // "AuditLogs" for AAD role-assignment events (verified), and surfaces the role
       // name from targetResources.modifiedProperties into the message, so the
       // operation+role regex below is the real discriminator.
-      { field: "category", operator: "contains", value: "AuditLogs" },
-      { field: "message", operator: "regex", value: "(?i)(Add member to role|RoleAssignment).*(Global Administrator|Company Administrator|62e90394-69f5-4237-9190-012177145e10)" },
+      // The category condition is gone for the same reason. A tenant that ships
+      // Entra audit as raw JSON — or any line the JSON parser declines — lands in
+      // category "raw", and this rule went quiet on a Global Administrator grant.
+      // The message pattern names the role and the operation; it does not need the
+      // parser to have succeeded as well.
+      // Survivor of THREE rules on one Entra role assignment — this one, "Azure AD
+      // Privileged Role Assignment" and "O365 Global Admin Role Assigned", all
+      // critical, all saying the same sentence. Union covers both field orders and
+      // Privileged Role Administrator, which is the other role worth this alarm.
+      { field: "message", operator: "regex", value: "(?i)((Add member to role|RoleAssignment|roleAssignment)[^\\n]{0,400}(Global Administrator|Company Administrator|Privileged Role Administrator|62e90394-69f5-4237-9190-012177145e10)|(Global Administrator|Company Administrator)[^\\n]{0,300}(Add member to role|RoleAssignment|role[^\\n]{0,10}assign)|(Global|Company|Privileged Role)\\s+Administrator[^\\n]{0,20}(added|granted|assigned)|Role\\.DisplayName[^\\n]{0,60}Global Administrator)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2047,8 +2071,19 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects assignment of primitive IAM roles (roles/owner, roles/editor) in GCP, which grant broad access and violate least-privilege.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "googleapis.com" },
-      { field: "message", operator: "regex", value: "(?i)(SetIamPolicy|projects\\.setIamPolicy).*(roles/owner|roles/editor)" },
+      // `contains "googleapis.com"` looked right and was not. A GCP audit record
+      // that omits `serviceName` — which plenty do — parses with source "gcp",
+      // not the API hostname, so this condition silently switched the rule off
+      // for exactly those lines. Found by folding two firewall rules together:
+      // the one being retired had no source condition, and it was the only
+      // reason a real 0.0.0.0/0 ingress rule was being caught at all.
+      { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
+      // Survivor of the GCP primitive-role pair. The conjunction audit called this
+      // rule SPLIT — every condition matched real traffic but no ONE corpus line
+      // matched them all — and a real setIamPolicy record settled it: the rule
+      // works, the corpus was short. Its twin was prose ("GCP primitive owner role
+      // bind") and is folded in.
+      { field: "message", operator: "regex", value: "(?i)((SetIamPolicy|setIamPolicy)[^\\n]{0,400}(roles/owner|roles/editor)|(roles/owner|roles/editor)[^\\n]{0,200}(SetIamPolicy|bindingDeltas|\"action\"\\s*:\\s*\"ADD\")|GCP[^\\n]{0,20}(primitive[^\\n]{0,10})?owner[^\\n]{0,20}role[^\\n]{0,20}(bind|assign|add))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2063,8 +2098,12 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects creation or modification of GCP firewall rules that allow all ingress traffic from any source.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "googleapis.com" },
-      { field: "message", operator: "regex", value: "(?i)(firewalls\\.insert|firewalls\\.patch).*(0\\.0\\.0\\.0/0|::/0).*(allowed|direction.*INGRESS)" },
+      { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
+      // Survivor of the GCP firewall pair. The old tail also demanded "allowed" or
+      // "direction INGRESS" AFTER the CIDR, which the real audit record puts
+      // BEFORE it — so the precise rule needed the corpus line to be in one
+      // particular field order. Both orders now, and a firewall DELETE stays out.
+      { field: "message", operator: "regex", value: "(?i)((firewalls\\.insert|firewalls\\.patch)[^\\n]{0,400}(0\\.0\\.0\\.0/0|::/0)|(0\\.0\\.0\\.0/0|::/0)[^\\n]{0,300}(firewalls\\.(insert|patch)|IPProtocol|direction[^\\n]{0,20}INGRESS)|sourceRanges[^\\n]{0,40}0\\.0\\.0\\.0/0)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2563,21 +2602,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
   },
 
   // ── Active Directory Advanced Threats ────────────────────────────────────
-  {
-    name: "DCSync Attack Detected",
-    description: "Detects DCSync attacks where adversaries impersonate a domain controller to request password hashes via replication protocols.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DS-Replication-Get-Changes-All|GetNCChanges|replicateSingleObject|drsuapi|mimikatz.*dcsync|impacket.*secretsdump)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "DCSync Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.006"],
-  },
   {
     name: "LDAP Reconnaissance Against Active Directory",
     description: "Detects bulk LDAP queries commonly used for Active Directory reconnaissance to enumerate users, groups, and policies.",
@@ -3985,7 +4009,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects when GCP Cloud Storage buckets are made publicly accessible via allUsers or allAuthenticatedUsers bindings.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "googleapis.com" },
+      { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
       { field: "message", operator: "regex", value: "(?i)(storage\\.buckets\\.setIamPolicy.*(allUsers|allAuthenticatedUsers)|bucket.*public.*iam|gsutil.*acl.*public-read)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -5081,21 +5105,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     mitreTechniqueIds: ["T1190"],
   },
   {
-    name: "Server-Side Request Forgery (SSRF) Attack",
-    description: "Detects SSRF attacks that force the server to make requests to internal resources or metadata services.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ssrf.*detected|169\\.254\\.169\\.254|localhost.*redirect|127\\.0\\.0\\.1.*server.*request|internal.*ip.*server.*fetch|file://.*ssrf|http.*169\\.254)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "SSRF Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "GraphQL Introspection and Abuse",
     description: "Detects GraphQL API abuse including introspection queries for enumeration and deeply nested queries for DoS.",
     ruleType: "pattern_match",
@@ -5660,7 +5669,10 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
       // discriminator, because `dd of=/var/swapfile` and `dd of=backup.iso` are
       // ordinary. The old `dd.*of=/dev/sda.*bs=512` additionally insisted on one
       // specific device name and one specific block size.
-      { field: "message", operator: "regex", value: "(?i)(MBR[^\\n]{0,20}(overwrit|wipe|destroy|corrupt)|\\\\\\\\\\.\\\\PhysicalDrive\\d|RawAccessRead[^\\n]{0,200}(HarddiskVolume|PhysicalDrive)|\\\\Device\\\\Harddisk\\w{0,10}\\d[^\\n]{0,120}(write|wiper|overwrit)|\\bdd\\b[^\\n]{0,60}of=/dev/(sd[a-z]|nvme\\d+n\\d+|vd[a-z]|hd[a-z])\\b|write[^\\n]{0,20}sector\\s*0\\b|(GPT|partition\\s?table)[^\\n]{0,20}(overwrit|destroy|corrupt|wipe)|bootkit[^\\n]{0,10}mbr)" },
+      // Absorbs "Master Boot Record Wiper Detected" — same technique, same
+      // severity, both firing on one dd. Its only branch not already here was the
+      // DeviceIoControl/IOCTL_DISK_MBR path, folded in.
+      { field: "message", operator: "regex", value: "(?i)(MBR[^\\n]{0,20}(overwrit|wipe|destroy|corrupt)|\\\\\\\\\\.\\\\PhysicalDrive\\d|RawAccessRead[^\\n]{0,200}(HarddiskVolume|PhysicalDrive)|\\\\Device\\\\Harddisk\\w{0,10}\\d[^\\n]{0,120}(write|wiper|overwrit)|\\bdd\\b[^\\n]{0,60}of=/dev/(sd[a-z]|nvme\\d+n\\d+|vd[a-z]|hd[a-z])\\b|write[^\\n]{0,20}sector\\s*0\\b|(GPT|partition\\s?table)[^\\n]{0,20}(overwrit|destroy|corrupt|wipe)|bootkit[^\\n]{0,10}mbr|IOCTL_DISK_(SET_DRIVE_LAYOUT|MBR)|DeviceIoControl[^\\n]{0,60}PhysicalDrive)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -7990,7 +8002,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects GCP service account impersonation via iamcredentials.generateAccessToken used to escalate privileges.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "googleapis.com" },
+      { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
       { field: "message", operator: "regex", value: "(?i)(generateAccessToken.*service.*account|iamcredentials.*impersonat|service.*account.*key.*impersonate|gcloud.*impersonate.*service-account)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -9013,21 +9025,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     alertTitle: "Ransomware Active File Encryption Detected",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1486"],
-  },
-  {
-    name: "Master Boot Record Wiper Detected",
-    description: "Detects write operations targeting MBR sectors indicative of wiper malware like WhisperGate or HermeticWiper.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MBR.*overwrite.*sector.*0|dd.*if=.*of=.*\\/dev\\/sda.*count=1|DeviceIoControl.*IOCTL_DISK_MBR|WriteFile.*\\\\\\\\.\\\\PhysicalDrive0|wiper.*MBR.*destroy)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Master Boot Record Wiper Activity Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1561.002"],
   },
   {
     name: "Ransomware Note File Dropped",
@@ -11750,38 +11747,8 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1558.004"],
   },
-  {
-    name: "DCSync Attack - Domain Replication Request",
-    description: "Detects DCSync attacks replicating domain credential data using directory replication APIs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DCSync.*replication.*attack|DRS.*GetNCChanges.*unauth|mimikatz.*lsadump::dcsync|\\b4662\\b.*1131f6aa.*replication|domain.*controller.*replication.*unauth)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "DCSync Attack - Domain Replication Credential Theft",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.006"],
-  },
 
   // ── Office 365 & Microsoft 365 Threats ───────────────────────────────────
-  {
-    name: "O365 Global Admin Role Assigned",
-    description: "Detects assignment of the Global Administrator role in Microsoft 365 tenant.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(O365.*Global.*Admin.*assigned|M365.*Global.*Administrator.*add|Add.*member.*role.*Global.*Administrator|Microsoft.*365.*tenant.*admin.*new|AAD.*GlobalAdmin.*role.*grant)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Microsoft 365 Global Admin Role Granted",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1098.003"],
-  },
   {
     name: "O365 eDiscovery Search by Non-Legal User",
     description: "Detects eDiscovery searches or content searches performed outside of legal/compliance team.",
@@ -17309,21 +17276,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Sub-technique Deep Dive - T1485/T1486 Data Destruction/Encryption ─────
   {
-    name: "Disk Content Wipe via dd Command",
-    description: "Detects use of dd command to overwrite disk partitions or full disks.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dd.*if=.*\\/dev\\/zero.*of=.*\\/dev|dd.*if=.*\\/dev\\/random.*of=.*disk|dd.*wipe.*disk.*destroy|dd.*of=.*\\/dev\\/sda.*bs=|disk.*wipe.*dd.*command)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Disk Content Wipe via dd Command",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1561.001"],
-  },
-  {
     name: "Configuration Data Destruction",
     description: "Detects deletion of critical configuration files that would disrupt services.",
     ruleType: "pattern_match",
@@ -22344,21 +22296,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1098.003"],
   },
   {
-    name: "GCP IAM Binding to Primitive Owner Role",
-    description: "Detects assignment of the GCP primitive 'owner' role giving full project access.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GCP.*IAM.*roles.*owner.*bind|setIamPolicy.*roles.*owner|GCP.*owner.*role.*assign|google.*cloud.*IAM.*owner.*role.*add|GCP.*primitive.*owner.*bind|GCP.*project.*owner.*role.*grant)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "GCP IAM Owner Role Binding Created",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078.004"],
-  },
-  {
     name: "Federated Identity Provider Hijacking",
     description: "Detects unauthorized changes to federated identity provider configurations that could enable account takeover.",
     ruleType: "pattern_match",
@@ -25213,21 +25150,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Batch 81: Active Directory Advanced Attacks ──────────────────────────────
   {
-    name: "DCSync Attack Detected",
-    description: "Detects DCSync replication requests used to extract password hashes from domain controllers",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dcsync|drsuapi.*GetNCChanges|DS-Replication-Get-Changes|mimikatz.*dcsync|secretsdump.*dcsync|replication.*privilege.*abuse|GetChangesAll.*non-DC|4662.*Replicating.*Directory)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "DCSync Attack - Active Directory Replication Abuse",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.006"],
-  },
-  {
     name: "AS-REP Roasting Attack",
     description: "Detects AS-REP roasting — targeting accounts with Kerberos pre-auth disabled",
     ruleType: "pattern_match",
@@ -25410,21 +25332,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Batch 85: GCP Advanced Threats ───────────────────────────────────────────
   {
-    name: "GCP IAM Policy Widened",
-    description: "Detects overly permissive GCP IAM policy changes",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(setIamPolicy.*allUsers|setIamPolicy.*allAuthenticatedUsers|iam.*roles.*owner.*bind|projects\\.setIamPolicy.*editor|gcp.*iam.*admin.*grant|roles/owner.*added|gcp.*policy.*world.*accessible)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "GCP IAM Policy Overly Permissive",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1098"],
-  },
-  {
     name: "GCP Cloud Functions Backdoor",
     description: "Detects GCP Cloud Functions created or modified for malicious purposes",
     ruleType: "pattern_match",
@@ -25597,21 +25504,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   },
 
   // ── Batch 89: Web Application Advanced Attacks ────────────────────────────────
-  {
-    name: "Server-Side Request Forgery (SSRF)",
-    description: "Detects SSRF attacks targeting cloud metadata and internal services",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ssrf.*detect|169\\.254\\.169\\.254.*request|imds.*ssrf|metadata.*service.*external.*request|server.*side.*request.*forgery|aws.*metadata.*ssrf|gcp.*metadata.*ssrf|azure.*metadata.*ssrf|SSRF.*169\\.254)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Server-Side Request Forgery (SSRF) Attack",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
   {
     name: "XML External Entity (XXE) Injection",
     description: "Detects XXE injection attacks in web applications",
@@ -26475,21 +26367,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Azure AD High-Risk Sign-In Detected",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078.004"],
-  },
-  {
-    name: "Azure AD Privileged Role Assignment",
-    description: "Detects assignment of privileged roles (Global Admin, etc.) in Azure Active Directory.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Add member to role.*Global Administrator|AuditLogs.*Global.*Administrator|Role\\.DisplayName.*Global Administrator|azure.*privileged.*role.*assign|newValue.*Global.*Administrator)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Azure AD Privileged Role Assigned",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1098.003"],
   },
   {
     name: "GCP Service Account Key Created",
@@ -27359,7 +27236,17 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects SetIamPolicy calls that modify GCP project-level IAM bindings.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SetIamPolicy|methodName.*SetIamPolicy|gcp.*iam.*policy.*modif|cloudresourcemanager.*SetIamPolicy|roles\\/owner.*gmail)" },
+      // Fired CRITICAL on ANY setIamPolicy — including granting somebody Reports
+      // Reader. A cloud platform emits those constantly, so the rule was a
+      // standing page for routine access management. What makes an IAM change
+      // worth this severity is the ROLE (owner, editor, anything *Admin, the
+      // service-account impersonation pair) or the member being the public.
+      //
+      // That scoping made "GCP IAM Policy Widened" redundant — its whole pattern
+      // was setIamPolicy plus allUsers, owner or editor, which is now a subset of
+      // this one. It is retired rather than kept as a second, quieter alert on
+      // the same line.
+      { field: "message", operator: "regex", value: "(?i)((SetIamPolicy|setIamPolicy)[^\\n]{0,400}(roles/(owner|editor)|allUsers|allAuthenticatedUsers|roles/[a-z]*[Aa]dmin|roles/iam\\.|roles/resourcemanager\\.|serviceAccountUser|serviceAccountTokenCreator)|(allUsers|allAuthenticatedUsers)[^\\n]{0,200}(SetIamPolicy|bindingDeltas)|gcp[^\\n]{0,20}iam[^\\n]{0,20}(owner|admin)[^\\n]{0,20}(grant|bind|add))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27368,21 +27255,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "GCP IAM Policy Modified",
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1098"],
-  },
-  {
-    name: "GCP Firewall Rule Allows Unrestricted Ingress",
-    description: "Detects GCP compute firewall rules that allow all traffic from 0.0.0.0/0.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(compute\\.firewalls\\.insert|sourceRanges.*0\\.0\\.0\\.0\\/0|IPProtocol.*all.*sourceRanges|gcp.*firewall.*0\\.0\\.0\\.0|compute.*firewall.*allow-all)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Configuration Change",
-    alertTitle: "GCP Firewall Allows Unrestricted Inbound",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1562.007"],
   },
 
   // ── Batch 123 – Linux auditd Advanced ────────────────────────────────────
@@ -28385,6 +28257,21 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // the library previously matched stops matching.
   "Pass-the-Hash Authentication Detected": "Pass-the-Hash Detected",
   "Pass-the-Hash Attack Detected": "Pass-the-Hash Detected",
+  "DCSync Attack - Domain Replication Request": "DCSync Attack - Directory Replication Request",
+  "DCSync Attack Detected": "DCSync Attack - Directory Replication Request",
+  "DCSync Attack Detected (variant 2)": "DCSync Attack - Directory Replication Request",
+  "Server-Side Request Forgery (SSRF) Attack": "Server-Side Request Forgery (SSRF)",
+  "Server-Side Request Forgery (SSRF) (variant 2)": "Server-Side Request Forgery (SSRF)",
+  "Master Boot Record Wiper Detected": "Master Boot Record Overwrite",
+  "Disk Content Wipe via dd Command": "Disk Encryption or Wiper Activity",
+  "GCP IAM Policy Widened": "GCP IAM Policy Modified",
+  // Cloud duplicates found by settling the conjunction audit's SPLIT list with
+  // real audit records: three rules on one GCP setIamPolicy, two on one firewall
+  // insert, three on one Entra role assignment.
+  "GCP IAM Binding to Primitive Owner Role": "GCP IAM Binding with Primitive Role",
+  "GCP Firewall Rule Allows Unrestricted Ingress": "GCP Firewall Rule Allowing All Traffic",
+  "Azure AD Privileged Role Assignment": "Azure Global Administrator Role Assigned",
+  "O365 Global Admin Role Assigned": "Azure Global Administrator Role Assigned",
   "NTDS.dit Database Dump Attempt": "NTDS.dit Active Directory Database Theft",
   "AWS CloudTrail Logging Disabled": "AWS CloudTrail Disabled",
   "CloudTrail Logging Disabled in AWS Account": "AWS CloudTrail Disabled",

@@ -711,6 +711,10 @@ async function main() {
   // IOC seeding happens before the stream starts, so the very first salted log
   // already has a matching indicator to hit.
   let iocSeeded = false;
+  // Sticky: a 24h run prints its startup warning once and then scrolls it away,
+  // leaving an operator to conclude the SIEM is broken when the real answer is
+  // that no indicators were ever seeded. Repeat it on every stats line.
+  let iocFailed = false;
   if (cfg.seedIocs) {
     log(`  seeding IOCs into ${cfg.api} ...`);
     const r = await seedIocs(cfg);
@@ -721,9 +725,11 @@ async function main() {
     } else {
       const msg = `IOC seeding failed: ${r.reason || "unknown error"}`;
       if (cfg.requireIocs) fail(msg);
+      iocFailed = true;
       console.error(`[generate_seclogs] WARNING: ${msg}`);
       console.error(`  Continuing WITHOUT seeded indicators — logs still stream, but IOC`);
-      console.error(`  matching will not fire. Re-run with --require-iocs to make this fatal.`);
+      console.error(`  matching will not fire, so IOC-driven offenses will NOT appear.`);
+      console.error(`  Re-run with --require-iocs to make this fatal.`);
     }
   }
 
@@ -788,7 +794,8 @@ async function main() {
         `[soak] ${fmtDuration(elapsed)} elapsed | ${num(sender.sent)} sent | ` +
         `${inst.toFixed(1)} EPS now | ${(sender.sent / Math.max(1, elapsed)).toFixed(1)} EPS avg | ` +
         `campaigns ${stats.campaigns} | ioc-salted ${num(stats.iocSalted)} | ` +
-        `queued ${pending.length} | errors ${sender.errors} | remaining ${fmtDuration(remain)}`
+        `queued ${pending.length} | errors ${sender.errors} | remaining ${fmtDuration(remain)}` +
+        (iocFailed ? `  [!] IOC seeding FAILED at startup — no IOC matches will fire` : "")
       );
     }, cfg.statsInterval * 1000);
   }
@@ -808,6 +815,11 @@ async function main() {
       console.log(`  volume      : ${(sender.bytes / 1048576).toFixed(1)} MiB`);
       console.log(`  campaigns   : ${stats.campaigns}`);
       console.log(`  ioc-salted  : ${num(stats.iocSalted)}${iocSeeded ? " (indicators seeded — expect IOC matches/offenses)" : ""}`);
+    if (iocFailed) {
+      console.log(`  NOTE        : IOC seeding failed at startup, so none of those ${num(stats.iocSalted)} salted`);
+      console.log(`                events had a matching indicator to hit. Fix the API credentials`);
+      console.log(`                (--email/--password against --api) and re-run for IOC offenses.`);
+    }
       if (sender.errors) console.log(`  send errors : ${sender.errors}`);
     }
     // Give UDP callbacks a moment to drain, then exit cleanly.

@@ -186,6 +186,10 @@ import { verifyAgentAction, listDecisions } from './aiAgentGateway';
 import { revokeAgent, clearRevocation, listRevocations, revocationCacheAge } from './aiAgentRevocation';
 import { detectHardware } from './hardwareDetector';
 import { autoDiscoverLocalAi, probeAnyEndpoint, registerDiscoveredModels } from './localAiDiscovery';
+import { recommendModels } from './aiModelRecommender';
+import { MODEL_CATALOG } from './aiModelCatalog';
+import { startModelInstall, getInstallJob, listInstallJobs } from './aiModelInstaller';
+import { autoDiscoverAndRegisterOllama as _autoDiscoverOllamaForInstall } from './ollamaDiscovery';
 import { getFeeds as tiGetFeeds, addFeed as tiAddFeed, removeFeed as tiRemoveFeed, runThreatIntelCycle } from './threatIntelHub';
 import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch, coerceAlertMinResults } from './savedSearches';
 import { getIpReputation, batchIpReputation } from './ipReputationEngine';
@@ -19692,6 +19696,119 @@ Be specific, actionable, and concise. Use security terminology.`;
       routeLog.error(`GET /api/ai/discover-local failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ detected: false, servers: [], models: [] });
     }
+  });
+
+  // ── Which model should THIS box run? ──────────────────────────────────────
+  // Ranks the model catalog against detected hardware. Nothing is benchmarked:
+  // memory comes from published parameter counts and quantisation, speed from
+  // published memory bandwidth divided by bytes-read-per-token. Admin-only and
+  // tenant-scoped because the `installed` flags read the caller's model rows.
+  app.get("/api/ai/model-recommendations", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = ((req as any).tenantId ?? null);
+      const hw = detectHardware();
+      const gpu = hw.gpus?.[0];
+      const installed = new Set(
+        (await storage.getAiModels(tenantId ?? undefined)).map((m: any) => String(m.name)),
+      );
+      const result = recommendModels({
+        hasGpu: hw.hasGpu,
+        // Sum, not max: two 24 GB cards hold a model one cannot. Ollama and vLLM
+        // both shard across visible devices.
+        gpuVramGb: (hw.gpus ?? []).reduce((sum, g) => sum + (g.vramMB ?? 0), 0) / 1024,
+        ramGb: hw.ramMB / 1024,
+        gpuName: gpu?.name ?? null,
+        gpuVendor: gpu?.vendor ?? null,
+        cpuModel: hw.cpu?.model ?? null,
+      }, installed);
+
+      const shape = (r: any) => r && ({
+        tag: r.model.tag,
+        displayName: r.model.displayName,
+        family: r.model.family,
+        paramsB: r.model.paramsB,
+        quantization: r.model.quantization,
+        quality: r.model.quality,
+        goodFor: r.model.goodFor,
+        siemNotes: r.model.siemNotes,
+        downloadGb: r.model.downloadGb,
+        score: r.score === null ? null : Math.round(r.score),
+        subScores: r.subScores,
+        needsGb: Math.round(r.footprint.totalGb * 10) / 10,
+        usableContext: r.usableContext,
+        nativeContext: r.model.contextTokens,
+        tokensPerSec: Math.round(r.speed.tokensPerSec),
+        placement: r.verdict.placement,
+        fits: r.verdict.fits,
+        installed: r.installed,
+        reasons: r.reasons,
+        // Shipped so a number can be checked rather than trusted.
+        assumptions: r.footprint.assumptions.concat([r.speed.basis]),
+      });
+
+      res.json({
+        hardware: {
+          cpu: hw.cpu?.model ?? null,
+          cores: hw.cpu?.cores ?? null,
+          ramGb: +(hw.ramMB / 1024).toFixed(1),
+          gpus: (hw.gpus ?? []).map(g => ({ name: g.name, vendor: g.vendor, vramGb: +((g.vramMB ?? 0) / 1024).toFixed(1) })),
+          bandwidthGBps: Math.round(result.hardware.bandwidth.effectiveGBps),
+          bandwidthBasis: result.hardware.bandwidth.basis,
+        },
+        // The estimates are conservative when the device was not recognised — say
+        // so rather than presenting a floor as a measurement.
+        estimatesAreConservative: result.estimatesAreConservative,
+        weights: result.weights,
+        best: shape(result.best),
+        bestNotInstalled: shape(result.bestNotInstalled),
+        ranked: result.ranked.map(shape),
+        rejected: result.rejected.map(shape),
+        catalogSize: MODEL_CATALOG.length,
+      });
+    } catch (error: any) {
+      routeLog.error(`GET /api/ai/model-recommendations failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to build model recommendations" });
+    }
+  });
+
+  // ── Install a recommended model ───────────────────────────────────────────
+  // POST body: { tag }. The tag is checked against MODEL_CATALOG by EXACT match —
+  // an allowlist, not a pattern — so a name from a browser can never become an
+  // arbitrary registry pull. The Ollama endpoint is discovered, never supplied.
+  app.post("/api/ai/models/install", aiSearchLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tag = typeof req.body?.tag === "string" ? req.body.tag : "";
+      if (!tag) return res.status(400).json({ error: "tag is required" });
+      const tenantId = ((req as any).tenantId ?? null);
+      const started = await startModelInstall(tag, tenantId);
+      if (!started.ok) {
+        const status = started.error === "not_in_catalog" ? 400
+          : started.error === "no_ollama" ? 503
+          : 409;
+        return res.status(status).json({ error: started.message, code: started.error });
+      }
+      res.status(202).json({ job: started.job });
+    } catch (error: any) {
+      routeLog.error(`POST /api/ai/models/install failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to start the model install" });
+    }
+  });
+
+  // Progress for one install. Scoped to the tenant that started it: a job id must
+  // not let one tenant watch another's download, so a foreign id 404s exactly as a
+  // nonexistent one does.
+  app.get("/api/ai/models/install/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    const job = getInstallJob(String(req.params.id), ((req as any).tenantId ?? null));
+    if (!job) return res.status(404).json({ error: "No such install job" });
+    // A completed pull registers the model, so the console reflects it immediately
+    // rather than waiting for the next discovery sweep.
+    if (job.status === "done" && !(job as any)._registered) {
+      (job as any)._registered = true;
+      const tid = (req as any).tenantId;
+      if (tid) await _autoDiscoverOllamaForInstall(tid).catch((e: any) =>
+        routeLog.warn(`Post-install Ollama re-registration failed: ${e?.message ?? String(e)}`));
+    }
+    res.json({ job });
   });
 
   // ── Probe Any AI Endpoint ─────────────────────────────────────────────────

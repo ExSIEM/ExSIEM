@@ -19,6 +19,7 @@ import { apiJson } from "@/lib/queryClient";
 import { Brain, Plus, Settings, Activity, Clock, Zap, ArrowLeft, Server, CheckCircle, XCircle, AlertTriangle, Check } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import ModelRecommendation from "@/components/ModelRecommendation";
 
 const AVAILABLE_CAPABILITIES = [
   { id: "threat_detection", label: "Threat Detection", description: "Identify security threats in logs" },
@@ -764,6 +765,15 @@ export default function AiModelsPage() {
               </DialogContent>
         </Dialog>
       </SIEMNavigation>
+
+      {/* Which model should this box run — sized against detected hardware, and
+          installable from here. Placed ABOVE the model grid deliberately: on a
+          fresh install the grid is empty, and "here is the right model for your
+          machine, shall I fetch it" is the answer to the question an empty page
+          leaves an operator with. */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8">
+        <ModelRecommendation />
+      </div>
 
       {/* Models Grid */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">

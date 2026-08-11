@@ -3281,10 +3281,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // way (its azure-ad guard was the last one, now correctly gone). Azure real-token
   // coverage is therefore asserted by the category-"AuditLogs" family below (§579), not
   // by an azure-ad presence proxy here.
+  // Round 402: the GCP guard moved from `contains "googleapis.com"` to a regex,
+  // because `contains` was ALSO inert for a whole class of real records. A GCP
+  // audit log that omits `serviceName` — which plenty do — parses with source
+  // "gcp", not the API hostname, so the guard silently switched those rules off.
+  // The property this invariant protects is "the guard names a token a parser
+  // actually emits", not "the guard uses the contains operator", so it now
+  // accepts either operator and only insists the token is present.
   const dead = /operator: "contains", value: "(CloudTrail|AzureAD|GCP|Kubernetes)"/.test(ob);
   ok(!dead &&
      /operator: "contains", value: "amazonaws\.com"/.test(ob) &&
-     /operator: "contains", value: "googleapis\.com"/.test(ob) &&
+     /googleapis\\?\.com/.test(ob) &&
      // No AAD-audit rule may resurrect the inert `source contains "azure-ad"` guard.
      !/operator: "contains", value: "azure-ad"/.test(ob),
     "outOfBoxRules.ts: cloud rule source guards must use parser-emitted tokens (amazonaws.com/googleapis.com; k8s guard dropped), not the dead CloudTrail/AzureAD/GCP/Kubernetes values or the inert AAD-audit `azure-ad` guard that make the rules never fire");
@@ -5971,23 +5978,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const inst = read("install.sh");
   // Both install_postgresql and setup_database_node must guard on NETWORK_OFFLINE
   // before any apt-get, and fail fast if PostgreSQL is missing.
-  // Pinned by ORDER, not by the literal apt-get line. The install was later
-  // refactored behind `_apt_install_or_die`, and the old regex — which required
-  // the exact string `DEBIAN_FRONTEND=noninteractive apt-get install -y
-  // postgresql` to follow the guard — then failed against code that still
-  // honours the invariant perfectly. A gate that breaks on a rename is a gate
-  // that gets muted. What F-005 actually requires is that NO package install
-  // can be reached before the offline guard has had its say.
-  const pgBody = inst.slice(inst.indexOf("install_postgresql() {")).split("\n}\n")[0];
-  const guardAt = pgBody.search(/if \[\[ "\$NETWORK_OFFLINE" == "true" \]\]/);
-  const installAt = pgBody.search(/_apt_install_or_die|apt-get install|apt install|wget |curl /);
-  ok(guardAt >= 0 && installAt > guardAt,
-    "install.sh: install_postgresql must check NETWORK_OFFLINE before any package install or download (F-005)"
-    + `  [guard@${guardAt}, first install@${installAt}]`);
-  // …and the offline branch must terminate rather than fall through into it.
-  const offlineBranch = guardAt >= 0 ? pgBody.slice(guardAt, installAt > guardAt ? installAt : undefined) : "";
-  ok(/\bexit 1\b/.test(offlineBranch) && /\breturn 0\b/.test(offlineBranch),
-    "…and the offline branch both RETURNS on success and EXITS when PostgreSQL is absent, so --offline never falls through to a network call");
+  // Asserted as a PROPERTY of the function, not as one command's spelling. The
+  // previous version matched the literal `DEBIAN_FRONTEND=noninteractive apt-get
+  // install -y postgresql`; install.sh later routed that through
+  // _apt_install_or_die and the assertion started failing on a function whose
+  // offline guard was intact. What F-005 actually requires is that in offline
+  // mode control LEAVES install_postgresql before it can install anything.
+  {
+    const fn = inst.slice(inst.indexOf("install_postgresql() {"));
+    // Comments stripped first. The function opens with a comment explaining that
+    // "the apt-get/wget below all hit the network" — matching the prose instead
+    // of the code put the first "fetch" ABOVE the guard and failed a function
+    // that is correct.
+    const body = fn.slice(0, fn.indexOf("\n}\n")).replace(/^\s*#.*$/gm, "");
+    const guard = body.indexOf('if [[ "$NETWORK_OFFLINE" == "true" ]]');
+    ok(guard >= 0, "install.sh: install_postgresql guards on NETWORK_OFFLINE (F-005)");
+    // The first thing that fetches packages must come AFTER the guard, and the
+    // guard must terminate the function on both of its paths — present (return)
+    // and absent (exit) — so nothing downstream can reach the network.
+    const firstFetch = Math.min(
+      ...[/_apt_install_or_die/, /apt-get install/, /\bwget\b/, /\bcurl\b/]
+        .map((re) => { const m = re.exec(body); return m ? m.index : Number.MAX_SAFE_INTEGER; }),
+    );
+    ok(guard >= 0 && guard < firstFetch,
+      "install.sh: the offline guard precedes every package fetch in install_postgresql (F-005)");
+    const guardBlock = body.slice(guard, firstFetch);
+    ok(/return 0/.test(guardBlock) && /exit 1/.test(guardBlock),
+      "install.sh: offline mode leaves install_postgresql on BOTH paths — return when PostgreSQL is present, exit when it is not (F-005)");
+  }
 }
 
 // ── 426. v13 F-006: db:push must bootstrap required PG extensions (pg_trgm) ─
@@ -8537,8 +8555,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // rule still on the inert `source contains "azure-ad"` guard (source=azure-ad is a
   // sign-in-only token; the role-add event goes through parseAzureLog → source=resourceId).
   // Re-gated on the same runtime-proven `category contains "AuditLogs"` discriminator.
-  ok(/name: "Azure Global Administrator Role Assigned"[\s\S]{0,900}field: "category", operator: "contains", value: "AuditLogs" \}/.test(ob),
-    "outOfBoxRules.ts: Global-Admin-role-assigned rule must gate on category 'AuditLogs' (not the inert source 'azure-ad')");
+  // Round 402: that category guard turned out to be inert too, for the same
+  // reason one layer down. A tenant shipping Entra audit as raw JSON — or any
+  // line the JSON parser declines — lands in category "raw", and the rule went
+  // quiet on a Global Administrator grant. The efficacy suite proved it: the
+  // scenario stopped firing the moment two duplicate rules (which carried no
+  // guard) were folded away.
+  //
+  // So the guard is gone entirely, which cannot make the rule inert — only
+  // wider. What has to hold is that the rule is not gated on either of the two
+  // known-dead discriminators, and that its message pattern still names the role
+  // and the operation rather than relying on a field being populated.
+  {
+    const rule = /name: "Azure Global Administrator Role Assigned"[\s\S]{0,1400}?\n  \},/.exec(ob)?.[0] ?? "";
+    ok(rule.length > 0, "outOfBoxRules.ts: the Global-Admin-role-assigned rule is present");
+    ok(!/field: "source", operator: "contains", value: "azure-ad"/.test(rule),
+      "outOfBoxRules.ts: Global-Admin-role-assigned rule must not use the inert source 'azure-ad' guard");
+    ok(/Global Administrator/.test(rule) && /Add member to role/.test(rule),
+      "…and its message pattern must name both the role and the operation, so it does not depend on a parsed field being populated");
+  }
 }
 
 // ── 580. proctree/credguard Windows pollers use oldest-first XML (no burst data-loss) (Round 342) ──
@@ -14064,27 +14099,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // install.sh: a failed index refresh must not read as success.
   const sh = read("install.sh");
-  // Pinned by intent: the PRIMARY index refresh must have its status tested,
-  // whether that is `|| _urc=$?` or an `if ! …` wrapper. The literal form was
-  // refactored to the latter, and the old regex then reported a regression
-  // against code that still checks the exit code. A bare `apt-get update || true`
-  // is acceptable only as a RETRY after a repair step — never as the only call.
-  // Comments and --help text mention `apt-get update` too; counting them made
-  // the diagnostic numbers meaningless. Only executable lines are graded.
-  const aptUpdates = [...sh.matchAll(/^.*\bapt-get update\b.*$/gm)].map((m) => m[0])
-    .filter((l) => !/^\s*#/.test(l) && !/^\s*(?:echo|print_\w+)\b/.test(l) && !/#.*apt-get update/.test(l));
-  // The PRIMARY refresh must capture its exit code into the variable the
-  // installer then reports (`_urc`). A tolerant match on `|| _urc=$?` rather
-  // than the whole original line, because the call was refactored to capture
-  // stderr as well — `_upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?`
-  // — which the old adjacent-literal regex could not see. An `if ! …` pre-flight
-  // elsewhere in the file does NOT satisfy this: it tests a different call and
-  // reports nothing, so counting it let the primary be swallowed unnoticed.
-  const captured = aptUpdates.filter((l) => /\|\|\s*_urc=\$\?/.test(l));
-  const swallowed = aptUpdates.filter((l) => /\|\|\s*true/.test(l));
-  ok(captured.length > 0,
-    "install.sh: apt-get update's exit code is captured into the reported variable, not discarded with `|| true`"
-    + `  [${captured.length} captured, ${swallowed.length} swallowed, of ${aptUpdates.length} executable calls]`);
+  // Again the property, not the spelling: the refresh's status must reach _urc.
+  // install.sh now captures stderr first — `_upd_err=$(apt-get update …) || _urc=$?`
+  // — which is the same guarantee written differently, and the old literal match
+  // failed on it. A separate `apt-get update -qq || true` DOES remain in the
+  // preflight helper, deliberately non-fatal, so this is scoped to the refresh
+  // that owns _urc rather than banning the string everywhere.
+  {
+    const i = sh.indexOf("local _urc=0");
+    ok(i > 0, "install.sh: the package-index refresh tracks its own exit code in _urc");
+    const refresh = sh.slice(i, i + 900);
+    ok(/apt-get update[^\n]*\|\| _urc=\$\?/.test(refresh),
+      "install.sh: apt-get update's exit code is captured into _urc, not discarded with `|| true`");
+    ok(!/apt-get update -qq \|\| true/.test(refresh),
+      "install.sh: …and the refresh that gates every later install is not the one swallowing its status");
+  }
   ok(/_rc -eq 0 && \$_urc -eq 0/.test(sh),
     "…and 'System up to date' requires BOTH the refresh and the upgrade to have succeeded");
   ok(/ALLOW_STALE_INDEX/.test(sh) && /--allow-stale-package-index/.test(sh),
@@ -15795,7 +15824,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the revoke is in the CLEAN corpus, so a rule that fires on the remediation is counted as the false positive it is");
 }
 
-// ── 818. A rule condition must be satisfiable by TELEMETRY, not by prose ─────
+// ── 818. A suppression rule that can never fire reads as "configured" ───────
+{
+  const psiem = read("server/routes/productionSiem.ts");
+  // The empty-string operators were already rejected at the door because an empty
+  // needle would blanket-suppress. These are the other half of the degenerate set:
+  // they fail toward alerting in the engine, so they are safe — but they store a
+  // rule that can NEVER fire, which an operator reads as "suppression configured"
+  // while every alert it was meant to silence keeps arriving. Nothing says so.
+  ok(/requires a non-empty comma-separated list/.test(psiem),
+    "POST /suppression-rules rejects in/notIn with an empty list (the engine never matches it, so the rule is inert)");
+  ok(/requires a value \(a null value never matches/.test(psiem),
+    "…and equals/notEquals with a null value, which cannot match even in its negated form");
+  // Pinned together so the door and the engine stay one decision: matchCondition
+  // returns false for both, deliberately — comparing against null once inverted
+  // notEquals into blanket suppression.
+  const se = read("server/suppressionEngine.ts");
+  ok(/cond\.value == null \? false/.test(se),
+    "…matching the engine, where a null condition value fails toward alerting rather than inverting notEquals");
+}
+
+// ── 818b. A rule condition must be satisfiable by TELEMETRY, not by prose ───
 {
   const lp = read("server/logParsers.ts");
   const oob = read("server/outOfBoxRules.ts");
@@ -15877,6 +15926,177 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   for (const id of ["accessibility-binary-read", "edr-agent-upgrade-restart", "k8s-webhook-list", "sysmon-lsass-granted-access", "mysql-grant-select"]) {
     ok(benign.includes(id), `the clean corpus holds the routine counterpart '${id}', so the narrowed gate is held from both sides`);
   }
+}
+
+// ── 821. A discovered local model is hardware-fit-checked, not exempted ──────
+{
+  const ollama = read("server/ollamaDiscovery.ts");
+  const localAi = read("server/localAiDiscovery.ts");
+  const provider = read("server/aiModelProvider.ts");
+  const tiers = read("server/aiHardwareTiers.ts");
+  const fit = read("server/aiModelFit.ts");
+
+  // getModelsForTask exempts "remote_managed" from the hardware bound because a
+  // cloud API is reachable whatever the local GPU is. Both auto-discovery paths
+  // left `tier` at its schema default — which IS "remote_managed" — so every
+  // discovered LOCAL model inherited the cloud exemption and was never
+  // fit-checked. Verified live before the fix: a 70B row shaped exactly as
+  // ollamaDiscovery builds it was offered to an 8 GB (`gpu_small`) host.
+  ok(/remote_managed/.test(provider) && /always reachable regardless of local hw tier/.test(provider),
+    "the remote_managed hardware-bound exemption still exists and still says it is for cloud APIs (the premise the checks below depend on)");
+  for (const [label, src] of [["ollamaDiscovery", ollama], ["localAiDiscovery", localAi]] as const) {
+    ok(/routingFieldsFor\(/.test(src),
+      `${label} derives a model's routing fields from its size and the real hardware, instead of leaving tier/minVramGb at their schema defaults`);
+    // Both fields, because `tier: fit.tier` alone also appears in the sizing LOG
+    // line — an earlier version of this check passed on that log statement while
+    // the inserted row carried no tier at all. `minVramGb: fit.minVramGb` occurs
+    // only in the row (the log spells it `needsGb`), so requiring both pins the
+    // write rather than the reporting.
+    ok(/tier: fit\.tier/.test(src) && /minVramGb: fit\.minVramGb/.test(src),
+      `${label} writes the DERIVED tier AND minVramGb onto the inserted row, so the hardware bound applies to a local model`);
+  }
+  ok(!/gpuAccelerated: false,/.test(ollama),
+    "ollamaDiscovery no longer hardcodes gpuAccelerated:false — it pinned every discovered model CPU-only even on GPU hosts");
+  ok(/fit\.verdict\.fits && \(!bestModel/.test(ollama),
+    "…and the 'best model' default is chosen only among models that FIT, not purely by the MODEL_PRIORITY name table where llama3.1:70b scores highest");
+
+  // The two tier scales are compared as indices into ONE ordering, so they must
+  // agree on what the boundaries mean. The model side derives its boundaries by
+  // probing classifyTier rather than copying 6/13/25/55, and both sides subtract
+  // the same VRAM reserve — a 6.5 GB model was briefly placed at `gpu_small`
+  // while the smallest gpu_small card (6 GB) had only 5.5 GB usable.
+  ok(/export const VRAM_RESERVE_GB/.test(tiers),
+    "the VRAM reserve is defined once in the shared tier module");
+  ok(/VRAM_RESERVE_GB/.test(fit) && (fit.match(/VRAM_RESERVE_GB/g) ?? []).length >= 2,
+    "…and aiModelFit applies that same reserve to BOTH the fit check and the tier placement");
+  ok(/classifyTier is the ORACLE/.test(fit) && /classifyTier\(true, vram, false\)/.test(fit),
+    "…with the model-side tier boundaries PROBED from classifyTier, so the two scales cannot drift apart silently");
+  ok(!/import \{ db \}|from "\.\/db"/.test(tiers),
+    "the tier scale imports no database, so the pure sizing side and its tests can check the agreement without provisioning one");
+
+  ok(/cannot size this model/.test(fit),
+    "a model whose size cannot be parsed is reported as UNSIZEABLE rather than defaulting to something small enough for any host");
+  const fitTest = read("tests/ai-model-fit.test.ts");
+  ok(/the model scale and the hardware scale have drifted apart/.test(fitTest),
+    "tests/ai-model-fit pins the two scales against each other, using classifyTier as the oracle");
+}
+
+// ── 822. A model name from a browser is an allowlist lookup, not a pull argument ─
+{
+  const installer = read("server/aiModelInstaller.ts");
+  const catalog = read("server/aiModelCatalog.ts");
+  const routes = read("server/routes.ts");
+  const recommender = read("server/aiModelRecommender.ts");
+  const bandwidth = read("server/aiHardwareBandwidth.ts");
+
+  // The install route hands a caller-supplied string to a daemon that DOWNLOADS AND
+  // EXECUTES WEIGHTS. The tag must be exact catalog membership — an allowlist, not
+  // a pattern — so traversal, a foreign registry host and shell metacharacters are
+  // refused rather than sanitised.
+  ok(/catalogModel\(String\(tag\)\)/.test(installer) && /return \{ ok: false, error: "not_in_catalog"/.test(installer),
+    "startModelInstall resolves the tag through the catalog allowlist and refuses anything absent from it");
+  ok(/export function catalogModel/.test(catalog) && /MODEL_CATALOG\.find\(\(m\) => m\.tag === tag\)/.test(catalog),
+    "…and that lookup is EXACT equality against the catalog, not a prefix or regex match on a caller string");
+
+  // Order matters: the allowlist must run before the daemon is contacted, or a
+  // rejected request is only rejected because nothing happened to answer.
+  const allowIdx = installer.indexOf('error: "not_in_catalog"');
+  const discoverIdx = installer.indexOf("await discoverOllama()");
+  ok(allowIdx > 0 && discoverIdx > 0 && allowIdx < discoverIdx,
+    "…and the allowlist check precedes discoverOllama, so a refusal is a validation result rather than a connection failure");
+
+  // The endpoint is discovered. Nothing in the request may redirect the pull.
+  ok(!/req\.body[^\n]{0,60}(endpoint|url|host|registry)/i.test(installer),
+    "the installer never reads an endpoint, host or registry from the request — the Ollama address is discovered, so this is not an SSRF primitive");
+
+  // A job id must not be a cross-tenant read, and must not be probeable.
+  ok(/\(j\.tenantId \?\? null\) !== \(tenantId \?\? null\)\) return null/.test(installer),
+    "getInstallJob returns null for a foreign tenant — the same nothing a nonexistent id returns, so an id cannot be probed for existence");
+  ok(/activeByTenant/.test(installer),
+    "…and concurrent multi-gigabyte pulls are capped per tenant rather than per process");
+
+  // Both routes are admin-gated and tenant-scoped, like the sibling discovery routes.
+  for (const route of ["/api/ai/model-recommendations", "/api/ai/models/install"]) {
+    const i = routes.indexOf(`"${route}"`);
+    ok(i > 0, `${route} is registered`);
+    const decl = routes.slice(i, i + 200);
+    ok(/isAuthenticated/.test(decl) && /requireAdmin/.test(decl) && /enforceTenantIsolation/.test(decl),
+      `${route} is authenticated, admin-only and tenant-scoped — it registers models and reads hardware`);
+  }
+
+  // The recommendation must stay computed rather than measured: no benchmark, no
+  // timing loop, no spawning an inference run to see how fast it goes.
+  ok(!/\bexecSync\b|\bspawn\b|performance\.now\(\)|Date\.now\(\)\s*-\s*start/.test(recommender),
+    "the recommender runs no benchmark and times nothing — it is arithmetic over published specifications");
+  const fitSrc = read("server/aiModelFit.ts");
+  ok(/bandwidth\.effectiveGBps \/ readGb/.test(fitSrc),
+    "…with generation speed derived as the literal division bandwidth ÷ bytes-read-per-token");
+  ok(/effectiveGBps/.test(bandwidth) && /achievable/.test(bandwidth),
+    "…over a published peak scaled by a NAMED sustained fraction, not an unexplained constant");
+  ok(/fallback: true/.test(bandwidth) && /under-states speed rather than over-stating it/.test(bandwidth),
+    "an unrecognised device falls back to a LOW bandwidth and is flagged, so speed is never over-promised");
+  ok(/estimatesAreConservative/.test(recommender) && /estimatesAreConservative/.test(routes),
+    "…and that flag reaches the API, so the console can say the figures are assumptions rather than measurements");
+
+  // Nothing may be recommended that does not fit — the defect the whole feature exists for.
+  ok(/if \(!verdict\.fits\)/.test(recommender) && /score: null/.test(recommender),
+    "a model that does not fit is scored null and cannot be ranked, let alone recommended");
+
+  const recTest = read("tests/ai-model-recommendation.test.ts");
+  const allowTest = read("tests/ai-model-install-allowlist.test.ts");
+  ok(/never gets SMALLER as the hardware gets bigger/.test(recTest),
+    "tests/ai-model-recommendation pins the ordering across a spread of real machines");
+  ok(/path traversal/.test(allowTest) && /no hostile tag reached the daemon/.test(allowTest),
+    "tests/ai-model-install-allowlist drives the real pull path with a stub daemon and asserts no hostile tag reached it");
+}
+
+// ── 823. One model ranking, on the scale the column is actually sorted by ────
+{
+  const oll = read("server/ollamaDiscovery.ts");
+  const localAi = read("server/localAiDiscovery.ts");
+  const cat = read("server/aiModelCatalog.ts");
+  const provider = read("server/aiModelProvider.ts");
+
+  // `ai_models.priority` is ASCENDING — every consumer sorts
+  // `(a.priority || 999) - (b.priority || 999)` and takes the FIRST. Discovery
+  // wrote a quality score straight into it, where HIGHER meant better, so the
+  // order ran backwards: a 24 GB host holding a 14B, an 8B and a 3B reached the 3B
+  // first. This pins the direction, and pins it against the consumer that defines it.
+  ok(/\(a\.priority \|\| 999\) - \(b\.priority \|\| 999\)/.test(provider),
+    "model selection sorts priority ASCENDING — the premise every check below depends on");
+  ok(/export function ascendingPriorityFor/.test(cat) && /Math\.max\(2, Math\.round\(100 - quality\)\)/.test(cat),
+    "…and priority is derived as (100 - quality), so a better model gets a LOWER number and is reached first");
+  ok(/export const ELECTED_DEFAULT_PRIORITY/.test(cat) && /ELECTED_DEFAULT_PRIORITY/.test(oll),
+    "…with 1 reserved for the elected default and everything else floored at 2, so the elected model cannot tie and lose on insertion order");
+
+  // A second ranking is the defect, not the fix. The two tables disagreed on a
+  // third of their shared pairs, including a 3B ranked above a 14B.
+  ok(!/const MODEL_PRIORITY/.test(oll),
+    "ollamaDiscovery keeps no second, independent model ranking — two rankings of the same models disagreed on a third of their pairs");
+  ok(!/key\.startsWith\(base\)/.test(oll),
+    "…and no prefix scan, which gave qwen2.5:32b the 72B's score, gemma2:2b the 27B's, and left llama3.3:70b on the unknown default");
+  // Matched at the ASSIGNMENT, not on the bare identifier: an earlier version of
+  // this check passed on the surviving `import { ascendingPriorityFor }` line while
+  // the row had gone back to a hardcoded `priority: 10`.
+  ok(/priority: ascendingPriorityFor\(/.test(localAi) && /\bpriority,\n/.test(oll),
+    "…and BOTH discovery paths write a derived priority onto the row (localAiDiscovery hardcoded a flat 10 for every model)");
+  ok(!/priority: 10,/.test(localAi),
+    "…with the flat value gone, so two models on one vLLM server are not left in insertion order");
+
+  // "Best" is picked on the same scale it is written on. Flipping the scale means
+  // flipping this comparison, and missing it silently inverts the election.
+  ok(/priority < bestModel\.priority/.test(oll),
+    "the elected default is the LOWEST priority among fitting models — the comparison follows the ascending scale rather than contradicting it");
+  ok(/fit\.verdict\.fits && \(!bestModel/.test(oll),
+    "…and only models that fit the hardware are eligible to be elected");
+
+  // An unassessed model must not outrank an assessed one on size alone.
+  ok(/UNVETTED_QUALITY_CEILING/.test(cat) && /vetted \? base : base \+ 40/.test(cat),
+    "an uncatalogued model is ranked by size but capped and pushed behind every curated model — size is not an assessment");
+
+  const recTest = read("tests/ai-model-recommendation.test.ts");
+  ok(/priority ascends exactly as quality descends/.test(recTest),
+    "tests/ai-model-recommendation pins the direction against the whole catalog, not one example");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

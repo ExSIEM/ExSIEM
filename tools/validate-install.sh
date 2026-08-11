@@ -222,17 +222,28 @@ if [[ -d "$COLD" ]]; then
   if [[ "$owner" == "$SERVICE_USER" ]]; then
     pass "$COLD owned by $SERVICE_USER"
   elif [[ "$FIX_MODE" == true ]]; then
-    chown -R "$SERVICE_USER:$SERVICE_USER" /var/lib/exsiem 2>/dev/null \
-      && fix "chown'd $COLD to $SERVICE_USER" \
-      || fail "$COLD owned by $owner — chown failed"
+    # chown the dir actually being validated ($COLD honours COLD_EXPORT_DIR); for
+    # the default layout also fix the /var/lib/exsiem parent so the service can
+    # traverse into it. Previously this chowned the hardcoded /var/lib/exsiem
+    # regardless — a no-op for a custom COLD_EXPORT_DIR, which stayed root-owned
+    # and unwritable while the check reported success.
+    if chown -R "$SERVICE_USER:$SERVICE_USER" "$COLD" 2>/dev/null; then
+      [[ "$COLD" == /var/lib/exsiem/* ]] && chown "$SERVICE_USER:$SERVICE_USER" /var/lib/exsiem 2>/dev/null
+      fix "chown'd $COLD to $SERVICE_USER"
+    else
+      fail "$COLD owned by $owner — chown failed"
+    fi
   else
     fail "$COLD owned by $owner (expected $SERVICE_USER)"
   fi
 else
   if [[ "$FIX_MODE" == true ]]; then
-    mkdir -p "$COLD" && chown -R "$SERVICE_USER:$SERVICE_USER" /var/lib/exsiem \
-      && fix "created $COLD owned by $SERVICE_USER" \
-      || fail "$COLD missing — mkdir failed"
+    if mkdir -p "$COLD" && chown -R "$SERVICE_USER:$SERVICE_USER" "$COLD" 2>/dev/null; then
+      [[ "$COLD" == /var/lib/exsiem/* ]] && chown "$SERVICE_USER:$SERVICE_USER" /var/lib/exsiem 2>/dev/null
+      fix "created $COLD owned by $SERVICE_USER"
+    else
+      fail "$COLD missing — mkdir failed"
+    fi
   else
     fail "$COLD missing — cold-tier writes will fail"
   fi

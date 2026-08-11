@@ -80,16 +80,49 @@ echo "  max_connections       = $MAX_CONNECTIONS"
 echo "  random_page_cost      = $RANDOM_PAGE_COST"
 echo ""
 
-# Backup original config
+# Backup original config, keeping only the 5 most recent. One backup per run
+# date meant a config edited across months accumulated a dated copy for each.
 cp "$PG_CONF" "${PG_CONF}.bak.$(date +%Y%m%d)"
+ls -1t "${PG_CONF}".bak.* 2>/dev/null | tail -n +6 | xargs -r rm -f 2>/dev/null || true
+
+# Remove the block a PREVIOUS run of this script appended, so re-tuning REPLACES
+# our settings instead of stacking another copy on top. Appending blindly is how
+# a field postgresql.conf grew from 29KB to 75KB across ~15 stacked blocks:
+# PostgreSQL is last-wins so the server still started, but the file became
+# unauditable and kept values from older versions of THIS script — including
+# shared_buffers = 30GB on a 32GB host, from before the 8GB cap below existed.
+# Unmarked legacy blocks are reported (not auto-deleted: we will not remove
+# lines from a config we cannot prove we authored) and are overridden by the
+# fresh block appended after them.
+sed -i '/^# >>> ExSIEM tuning (managed) >>>$/,/^# <<< ExSIEM tuning (managed) <<<$/d' "$PG_CONF" 2>/dev/null || true
+LEGACY_BLOCKS=$(grep -c '^# ExSIEM SIEM Performance Tuning\|^# ── ExSIEM Database Node tuning' "$PG_CONF" 2>/dev/null || echo 0)
+if [[ "${LEGACY_BLOCKS:-0}" -gt 0 ]]; then
+  echo ""
+  echo "  NOTE: $PG_CONF carries ${LEGACY_BLOCKS} tuning block(s) from older ExSIEM versions."
+  echo "        The block written now overrides them (PostgreSQL is last-wins), but they"
+  echo "        should be pruned — review the file and delete the older ExSIEM sections."
+  echo "        Stale blocks can contain values this script no longer produces, e.g."
+  echo "        shared_buffers set to 100% of RAM before it was capped at 8GB."
+  echo ""
+fi
 
 # Apply tuning via appending to conf (PostgreSQL uses last value)
 cat >> "$PG_CONF" << PGCONF
 
+# >>> ExSIEM tuning (managed) >>>
+# Everything between these markers is rewritten on each pg-tune.sh run.
 # ═══════════════════════════════════════════════════════════════
 # ExSIEM SIEM Performance Tuning (auto-generated $(date +%Y-%m-%d))
 # System: ${RAM_GB}GB RAM, $(nproc) CPU cores
 # ═══════════════════════════════════════════════════════════════
+
+# Store and compare timestamps in UTC. The app writes UTC instants into
+# `timestamp without time zone` columns; a server on local time makes every
+# `WHERE timestamp > NOW() - interval ...` off by the UTC offset, and makes
+# DB-side defaults disagree with app-inserted values. A SIEM correlating
+# hosts across zones needs one clock, and UTC is it.
+timezone = 'UTC'
+log_timezone = 'UTC'
 
 # Memory
 shared_buffers = ${SHARED_BUFFERS}
@@ -170,6 +203,7 @@ log_lock_waits = on
 autovacuum_max_workers = $(($(nproc) / 4 > 2 ? $(nproc) / 4 : 2))
 autovacuum_naptime = 15s
 autovacuum_vacuum_cost_delay = 2ms
+# <<< ExSIEM tuning (managed) <<<
 PGCONF
 
 echo "Configuration written to $PG_CONF"

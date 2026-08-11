@@ -620,6 +620,19 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: Image: C:\\Windows\\System32\\msiexec.exe CommandLine: msiexec.exe /i "C:\\Program Files\\Vendor\\setup{i}.msi" /qn` },
   { id: "ec2-home-region-launch", bucket: "clean", why: "An instance launched where the company actually operates.",
     line: `{"eventVersion":"1.08","eventSource":"ec2.amazonaws.com","eventName":"RunInstances","awsRegion":"eu-west-2","userIdentity":{"userName":"{user}"},"requestParameters":{"instanceType":"t3.medium","maxCount":{i}}}` },
+
+  // The routine counterparts of the fourteenth pass — the same cloud APIs doing
+  // the harmless thing, so the source/category scoping is measured rather than
+  // assumed.
+  { id: "gcp-viewer-role-granted", bucket: "clean", why: "A viewer role granted through the same setIamPolicy call. Only the primitive roles (owner/editor) are the finding.",
+    line: `{"protoPayload":{"serviceName":"cloudresourcemanager.googleapis.com","methodName":"SetIamPolicy","authenticationInfo":{"principalEmail":"platform@corp.com"},"serviceData":{"policyDelta":{"bindingDeltas":[{"action":"ADD","role":"roles/viewer","member":"user:{user}@corp.com"}]}}}}` },
+  { id: "gcp-firewall-scoped", bucket: "clean", why: "A firewall rule scoped to the office range — the same API, a real source range.",
+    line: `{"protoPayload":{"serviceName":"compute.googleapis.com","methodName":"v1.compute.firewalls.insert","authenticationInfo":{"principalEmail":"platform@corp.com"},"request":{"name":"office-https-{i}","sourceRanges":["203.0.113.0/24"],"allowed":[{"IPProtocol":"tcp","ports":["443"]}]}}}` },
+  { id: "entra-nonprivileged-role", bucket: "clean", why: "Somebody given Reports Reader. Role assignment is routine; the role is what matters.",
+    line: `{"time":"2026-08-03T12:00:00Z","category":"AuditLogs","properties":{"activityDisplayName":"Add member to role","targetResources":[{"userPrincipalName":"{user}@corp.com","modifiedProperties":[{"displayName":"Role.DisplayName","newValue":"\\"Reports Reader\\""}]}]}}` },
+  { id: "o365-single-delete", bucket: "clean", why: "One message deleted. Mass deletion is the finding, not deletion.",
+    line: `{"CreationTime":"2026-08-03T12:00:00","Operation":"SoftDelete","Workload":"Exchange","UserId":"{user}@corp.com","AffectedItems":[{"Subject":"Newsletter {i}"}],"ItemCount":1}` },
+
   { id: "rds-snapshot-unpublish", bucket: "clean", why: "The REMEDIATION for a public RDS snapshot — revoking the 'all' grant. 'AWS RDS Snapshot Made Public' used to fire on this identically to the grant, so fixing the exposure paged the person who fixed it.",
     line: `{"eventVersion":"1.08","userIdentity":{"type":"IAMUser","userName":"secops"},"eventSource":"rds.amazonaws.com","eventName":"ModifyDBSnapshotAttribute","sourceIPAddress":"10.0.0.{i}","requestParameters":{"dBSnapshotIdentifier":"prod-db-snap","attributeName":"restore","valuesToRemove":["all"]},"eventType":"AwsApiCall"}` },
   { id: "rds-snapshot-unshare", bucket: "clean", why: "Withdrawing a partner account's access to a snapshot — the same event name as the grant, distinguished only by valuesToRemove.",

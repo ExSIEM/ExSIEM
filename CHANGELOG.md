@@ -3,6 +3,199 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.986.0] - 2026-08-11
+
+### Fixed — two more Go/Node parser-parity mis-claims
+
+Continuing the parity cleanup, with the corpus grown by concurrent parser work:
+
+- **CEF address fields.** `go-processor`'s CEF parser assigned `src=`/`dst=`
+  verbatim, while Node's `parseCEF` runs both through `safeIp`. A non-address
+  in either field would land in `SourceIP`/`DestIP` on the firehose lane only —
+  the same class just fixed for FortiGate. Both CEF instances now use
+  `ipOrEmpty` (net.ParseIP); valid addresses pass through untouched.
+- **rspamd verdicts.** A concurrent commit added a Node `rspamd-json` parser
+  (which maps the SIEM user to the message SENDER, `from`, for email-security
+  attribution) and a corpus line. Go's generic JSON parser claimed the same
+  line and grabbed the literal `user` field (the authenticated submitter), so
+  the two lanes disagreed on identity. Go now punts the rspamd shape (a
+  `symbols` map plus `action` and `required_score`) to the Node full chain
+  rather than claim it wrong — the same posture as the existing suricata
+  corroboration gate. Ordinary JSON is unaffected.
+
+Pinned by `TestCEFRejectsNonIP` and `TestRspamdPunts` (which also asserts a
+plain JSON log is still claimed). Parity restored to **1351/1351 agree, 0
+mis-claims**; go-processor vet + tests green; gofmt clean.
+
+## [2.985.0] - 2026-08-11
+
+The recommender added in 2.984.0 brought a curated quality ordering. `ollamaDiscovery` still kept its own name→score table — so there were **two** rankings of the same models, they disagreed on a third of their shared pairs, and the values ran the wrong way for the column they were written into.
+
+### Fixed — two disagreeing model rankings, one of them inverted
+
+Measured across the 36 ordered pairs the two tables shared: **12 inversions**. The name table ranked `llama3.2:3b` (a 3B) **above** `phi3:14b`, `mistral:7b` above `gemma2:27b`, and `llama3.1:8b` above `gemma2:27b`. Two rankings that disagree are not redundancy, they are a coin flip.
+
+Worse, the values ran the **wrong way** for their column. `ai_models.priority` is ascending — every consumer does `sort((a.priority || 999) - (b.priority || 999))[0]`, and the schema says *"1 = highest"* — but the table's scores meant *"higher = better model"*. Verified: on a 24 GB host holding `qwen2.5:14b`, `llama3.1:8b` and `llama3.2:3b`, the sort reached the **3B first** (priorities 95, 90, 85). Only the single model discovery explicitly elected had a correct priority, because that was written separately as `1`; every other row was backwards.
+
+And the fallback lookup scanned for any key whose name merely **starts with** the requested family, taking the first hit in insertion order:
+
+| tag | got | inherited from |
+|---|---|---|
+| `qwen2.5:32b` | 95 | the 72B's score |
+| `qwen2.5:14b` | 95 | likewise |
+| `gemma2:2b` | 86 | the 27B's score |
+| `phi3:3.8b` | 83 | the 14B's score |
+| `llama3.2:1b` | 85 | the 3B's score |
+| `llama3.3:70b` | 50 | matched nothing — unknown default |
+| `qwen2.5-coder:7b` | 50 | likewise |
+
+So the newest and best 70B ranked **below a 1B**.
+
+### Now — one ranking, on the column's own scale
+
+`MODEL_PRIORITY` and the prefix scan are gone. Priority is derived as `max(2, 100 − quality)` — ascending, matching the column — with **1 reserved** for the elected default so a top-quality model cannot tie with it and lose on insertion order. The three models the old table ranked and the catalog did not (`llama3.1:70b`, `codellama:34b`, `deepseek-coder:33b`) are **added** rather than silently demoted to the unvetted fallback. `localAiDiscovery`'s flat `priority: 10` for every model now uses the same function, so two models on one vLLM server are no longer left in insertion order. An uncatalogued model is ranked by its actual parameter count, log-scaled, capped, and pushed behind every curated model — **size is not an assessment**.
+
+The elected-default comparison had to flip with the scale (`priority < best`), which is exactly the paired edit that silently inverts a ranking when missed. Invariant **823** therefore pins the direction against `aiModelProvider`'s own sort rather than a copied constant, and pins the whole catalog's monotonicity rather than one example.
+
+### Fixed — a test that reported a tenant leak that was not there
+
+`ollama-discovery-tenant-scope` bounded the priority `UPDATE` with a fixed **220-character window**, and reported a missing tenant predicate as soon as a comment was added inside `.set({…})` — the predicate was sitting just past the cutoff. Rebounded to the statement; confirmed it still fails when the tenant predicate is genuinely removed, which is the point of it. The same false-positive shape invariant 807 already records for fixed-line windows.
+
+Security gate **2931/0**, ai-model-recommendation **201/0**, ai-model-fit **66/0**, ai-model-install-allowlist **29/0**, harness-hardware **94/0**, ai-local-preference **5/0**, ollama-discovery-tenant-scope **9/0**, tsc clean, build clean.
+## [2.984.0] - 2026-08-11
+
+ExSIEM could size the models an operator already had. It could not answer the question they actually have — *given this box, which model should I be running?* — because that cannot be answered from the models present, only from candidates including ones not yet downloaded. The console now answers it, shows its arithmetic, and offers to fetch the winner.
+
+### Added — model recommendation for the detected hardware, with one-click install
+
+**Nothing is benchmarked.** Generation speed is closed-form: decode reads every weight the forward pass touches exactly once, so
+
+```
+tokens/sec = (memory bandwidth × sustained fraction) ÷ bytes read per token
+```
+
+which is the same physics a timing loop measures. That matters beyond elegance — a SIEM install must not spend minutes of the operator's GPU on a benchmark before it will answer a question.
+
+- **`server/aiHardwareBandwidth.ts`** — published memory bandwidth (bus width × clock, as the vendor states it) for ~50 NVIDIA, AMD and Apple parts, with the two sustained-fraction constants named rather than buried. Ti/Super variants match before their base cards, which have different memory. An unlisted device falls back to a deliberately **low** figure and is **flagged**, so speed is under-stated rather than over-promised — and the console says the figures are assumptions. Apple Silicon routes CPU inference through the GPU table, because unified memory means there is one bandwidth.
+- **`server/aiModelCatalog.ts`** — 15 SIEM-relevant local models. Parameter counts, quantisation and context are **facts** from the model authors; the quality ordering is explicitly a curated **judgement** distilled from published evaluations, and the file says so rather than presenting it as measured. Each entry records what the model is good and bad at for *this* workload — whether it holds a batch of log lines, whether it emits parseable JSON for IOC extraction, whether it invents MITRE technique ids — which a general-purpose leaderboard cannot tell you.
+- **`server/aiModelRecommender.ts`** — ranks the catalog on fit (a **gate**, not a score), speed, quality and context. MoE speed follows **active** parameters while memory follows total, so Mixtral is correctly reported as generating like a 13B while occupying a 47B.
+- **`server/aiModelInstaller.ts`, three routes and a console panel** — the recommendation is actionable. It names the model, shows the arithmetic behind every figure, lists the models that will **not** run and why, and offers a pull with live progress from Ollama's NDJSON stream.
+
+### Security — a model name from a browser is an allowlist lookup
+
+The install route hands a caller-supplied string to a daemon that downloads and executes weights. The tag is **exact catalog membership** — an allowlist, not a pattern — and the check runs **before anything is contacted**, so a refusal is a validation result rather than a connection that happened to fail. The Ollama endpoint is discovered and cannot be influenced by the request, so this is not an SSRF primitive. A job id is not a cross-tenant read: a foreign tenant gets the same nothing a nonexistent id gets, so an id cannot be probed for existence. Pulls are capped one per tenant. Verified by driving the real pull path against a stub daemon with path traversal, a foreign registry host, shell metacharacters, an embedded newline and a case variant — **none reached the daemon**.
+
+### Three scoring bugs, caught by exercising it rather than reasoning about it
+
+A GPU-less host penalised every candidate as a "spill" off a GPU it does not have, which flattened the ranking until a 1B looked competitive with a 14B. Sizing every model at a fixed 32k reported a spill for Llama 3.1 8B on an 8 GB card and handed the recommendation to a 3B — when an operator would simply run it at 16k; the ladder now picks the largest window that fits and scores what was achieved. And context utility is **logarithmic**, not linear: scored linearly a 16k window landed at 43/100, which was the scale being wrong rather than the models.
+
+Invariant 822 pins the security properties, each proven to fail on revert — allowlist weakened to a prefix match, tenant scope dropped from the job read, admin gate removed from the route, a rejected model given a score, and the unknown-GPU fallback reworded to over-promise.
+
+Security gate **2920/0**, ai-model-fit **66/0**, ai-model-recommendation **162/0**, ai-model-install-allowlist **29/0**, harness-hardware **94/0**, ai-local-preference **5/0**, ollama-discovery-tenant-scope **9/0**, tsc clean, client build clean.
+## [2.983.0] - 2026-08-11
+
+A 70B model was offered to an 8 GB GPU host. ExSIEM already detected the hardware and already stored every model's size and quantisation — nothing connected the two, so the routing fields that gate model selection sat at their schema defaults.
+
+### Fixed — local models were never checked against the hardware they were routed to
+
+The default for `ai_models.tier` is `"remote_managed"`, and `aiModelProvider.getModelsForTask` deliberately **exempts** that value from the hardware bound because a cloud API is reachable whatever the local GPU is. Both auto-discovery paths left the field alone, so one default caused three problems:
+
+- a discovered **local** model inherited the cloud exemption — the one check that would stop a 70B on an 8 GB card never applied to it;
+- `remote_managed` sorts last, so a smallest-tier-first ordering **deprioritised exactly the local models** the small-first router exists to prefer;
+- `minVramGb` stayed **0** — a 70B claiming to need no VRAM at all.
+
+Verified live with rows shaped exactly as `ollamaDiscovery` builds them: on an 8 GB (`gpu_small`) host, `getModelsForTask` returned the 70B. Alongside it, `ollamaDiscovery` hardcoded `gpuAccelerated: false` on every model even on GPU hosts, `localAiDiscovery` recorded no size or quantisation at all, and the "best model" default came from a **name→score table** in which `llama3.1:70b` ranks highest — so pulling a 70B onto a laptop made it the default for threat analysis on the strength of its name.
+
+### Added — `server/aiModelFit.ts`, a footprint estimate that ships its inputs
+
+Sizes a model from the three fields already stored: weights (parameters × effective bytes/param for the GGUF type), KV cache (inferred layer geometry, fp16 cache, GQA), and runtime overhead. Both discovery paths now derive `tier`, `minVramGb`, `gpuAccelerated` and `gpuLayers` from it against detected VRAM/RAM, and the best-model default is chosen **only among models that fit** — the curated name ranking still expresses quality, but now over candidates that actually run.
+
+Every footprint carries an `assumptions[]` naming the bytes/param basis, the inferred geometry and the overhead, so a tier can be checked rather than trusted (`ollama ps` reports real resident size; **llmfit** is a useful independent cross-check). Unknown quantisation is treated as fp16, the heaviest common case, because under-estimating hands an operator a model that OOMs or silently spills to CPU while over-estimating only parks it one tier high. Validated against known resident sizes — 3B 2.0 GB, 8B 4.9, mistral-7B 4.4, mixtral 26, 70B 40, 8B-f16 16 — where the estimate is never below the real figure and stays within a usable band above it. A model whose size cannot be parsed reports as **unsizeable** and keeps the `remote_managed` default rather than being placed on hardware nobody checked.
+
+`modelSize` needed care: it holds a parameter count (`"8.0B"`) when Ollama reports one and a **file** size (`"4.7GB"`) when it does not — and below a megabyte `formatModelSize` emits a raw byte count wearing the same `B` suffix, so `"700000000B"` must not read as 700 million billion parameters.
+
+The tier scale moved to `server/aiHardwareTiers.ts`, which imports no database, so the pure sizing side and its tests can reason about it without provisioning one. `aiHarnessProfiler` re-exports all four symbols; no caller changes.
+
+Writing the structural test caught a real inconsistency in the first draft: a 6.5 GB model was placed at `gpu_small` while the smallest `gpu_small` card (6 GB) has 5.5 GB usable after the reserve. The reserve is now defined once and applied to **both** the fit check and the tier placement, and the model-side boundaries are **probed from `classifyTier`** rather than copying 6/13/25/55 — so the two readings of one scale cannot drift apart silently. Invariant 821 pins all of it, each assertion proven to fail on revert (one was first written loosely enough to pass on a log line rather than the inserted row).
+
+Security gate **2900/0**, ai-model-fit **66/0**, harness-hardware **94/0**, ai-local-preference **5/0**, ollama-discovery-tenant-scope **9/0**, efficacy **327/327**, tsc clean.
+## [2.982.0] - 2026-08-11
+
+Fourteenth pass over the untested rule library, driven by the **conjunction audit** this time rather than the vocabulary one. That audit flags multi-condition rules where every condition matched real traffic but no *one* line matched them all — a multi-stage detection written as a single-event AND. Eight were flagged.
+
+### Verified — all eight worked; the corpus was short
+
+Settling them with six real cloud audit records empties the class: **split 8 → 1, satisfiable 62 → 69**. That is what the audit says its own output means ("SPLIT is evidence, not proof"), and it is cheaper to write six log lines than to "fix" eight rules that were never broken. But settling it found two things that *were*.
+
+### Fixed — a source guard that named a token no parser emits (×11)
+
+Eleven cloud rules carried `source contains "googleapis.com"`. That looks exactly right and is wrong for a whole class of real records: **a GCP audit log that omits `serviceName` — plenty do — parses with source `"gcp"`, not the API hostname**, so the guard silently switched those rules off for precisely those lines. It surfaced by accident: folding two firewall rules together, the one being retired had no source condition, and it was the only reason a real `0.0.0.0/0` ingress rule was being caught at all.
+
+The same defect one layer down on Entra. **`Azure Global Administrator Role Assigned`** was gated on `category contains "AuditLogs"` — a previous round moved it there *from* an inert `source: azure-ad` guard, which was right as far as it went. But a tenant shipping Entra audit as raw JSON, or any line the JSON parser declines, lands in category `"raw"`, and the rule went quiet on a Global Administrator grant. The guard is gone; the message pattern names the role and the operation, so it no longer needs the parser to have succeeded as well.
+
+### Fixed — two more false positives the new decoys exposed
+
+- **`GCP IAM Policy Modified`** fired **critical** on *any* `setIamPolicy` — including granting somebody Reports Reader. A cloud platform emits those constantly, so the rule was a standing page for routine access management. It now keys on the role (owner, editor, anything `*Admin`, the service-account impersonation pair) or a public member.
+- **`GCP Compute Firewall Rule Opened`** was `contains compute.firewalls.insert`. "Opened" was doing no work: creating *any* firewall rule raised a **high**, including one correctly scoped to the office range.
+
+### Fixed — twelve more rules folded
+
+Three on one GCP `setIamPolicy`, two on one firewall insert, three on one Entra role assignment, two SSRF rules, two MBR rules, two `dd`-wipe rules. The MBR merge kept the twin's `DeviceIoControl`/`IOCTL_DISK_MBR` branch rather than dropping it silently.
+
+### Fixed — `main` did not compile: five merge-conflict markers were committed
+
+`server/routes/productionSiem.ts` on `main` contains **five unresolved `<<<<<<< HEAD` markers**. Two parallel sessions fixed the same TypeScript error there — seven handlers build a where-clause from a `string | null` tenant id, and the guard that already returned 400 is invisible to the compiler from the query builder — and the merge between them was committed unresolved. `tsc` fails on the file; anything downstream of it fails with it.
+
+Both sides were resolvable and the two approaches differed in a way worth recording:
+
+- one introduced a `tenantPredicate(column, isSuperAdmin, tenantId)` helper that narrows once and **throws** when a non-superadmin has no tenant;
+- the other asserted with `tenantId!` at each of the seven call sites.
+
+The helper side is kept. Its own comment states the reason better than this entry can: returning `undefined` instead of throwing "would drop the tenant filter entirely and hand a tenant-less user every tenant's rows, turning a type error into a tenant-isolation break". `tenantId!` is correct behind today's guard, but it asserts away a null the type still says is possible, and a future refactor of the guard would silently widen the query rather than fail.
+
+This branch had independently written the same helper against the same error before the collision; that version is dropped in favour of the one already on `main`, and only the conflict resolution ships.
+
+### Fixed — two more regression invariants that pinned literals
+
+One required `operator: "contains"` on the GCP guard — the operator that was wrong. One required the category guard that turned out to be inert. Both now assert the property: that the guard names a token a parser actually emits, and that the rule is not gated on either known-dead discriminator. **This is the second release running where a text-pinned invariant passed while the thing it protected was broken.**
+
+### Also fixed while merging — `tests/security-regression.test.ts` had three more
+
+The same breakage, in the gate that is supposed to catch breakage: three committed conflict hunks, so the suite did not parse and every invariant in it was silently not running. Resolved in favour of the property-based side in each case — the same lesson two of these releases have already been about.
+
+And `CHANGELOG.md` carried **2.973.0 twice**, which main's own invariant 815 forbids. Merged under one header with a note, the remedy main used for its earlier collision, so neither release loses its published number.
+
+### Fixed — four DCSync rules on one 4662, and two bugs the fold introduced
+
+One `DS-Replication-Get-Changes` raised four criticals: a "Directory Replication Request" rule, a "Domain Replication Request" twin, and "DCSync Attack Detected" which shipped twice. Folded to one carrying the union — both extended-right GUIDs, the DRSUAPI call and the tool names — with `dcsync` word-bounded so it cannot match inside another token.
+
+The first version of that union shipped **double-escaped**: `\\b4662\\b` in the source, which the regex engine reads as a literal backslash. It compiled, it passed the ReDoS shape gate, and it matched **nothing at all**. Two efficacy scenarios failed on the next run, which is the entire reason they exist — a pattern that compiles is not a pattern that works, and no amount of reading it would have shown that.
+
+The same run exposed a second gap: Windows renders the extended right in **two** forms. The GUID-bearing 4662 is one; a collector that resolves the GUID writes `Properties: Replicating Directory Changes All` and no GUID at all. Only the twin being folded away had ever covered that spelling — exactly the kind of coverage a consolidation silently drops if the merge is not checked case by case.
+
+### Measured
+
+- efficacy 315 → **333** scenarios, **333/333** detected; floor raised
+- conjunction audit **split 8 → 1**, satisfiable 62 → **69**
+- rule ledger PROVEN **369**, UNTESTED 1377 → **1357**, DEAD **0**, NOISY **0**
+- library 1736 → **1728** shipped rules
+- false positives **0.00%** held; benign corpus 202 → **206** templates
+- alert multiplicity **1.64 → 1.65**, coverage 277 → **292**. Stated plainly rather than
+  buried: the mean went UP 0.02 this round. Fifteen rules were folded away here, but seven
+  scenarios landed from a parallel branch onto clusters that predate this work — MOVEit, the
+  AWS access-key family, certutil. Those are the next targets; the trend across the session
+  is 1.75 → 1.65 on 171 → 292 detected coverage.
+- security-regression **2862** invariants pass (three of which were not running until this merge); shipped-rule compile gate 0 failures; tsc clean
+
+
+## [2.981.0] - 2026-08-11
+
+- **Azure Key Vault: a denied secret read is visible again.** `resultType: "Failure"` never matched the `/Failed/` test, so every refusal scored `info`; `resultSignature` is now read, the caller is resolved from the full claim URIs (the person, not the Azure CLI's app id), and deletes/purges outrank reads. `action` deliberately keeps the operation name — the shipped rule `Azure Key Vault Key Deleted` keys on it — now pinned by a test so it is not "corrected" into a verdict.
+- **Sophos Central: `CleanupFailed` reaches the verdict vocabulary.** The one outcome meaning the threat is still live no longer falls through untranslated, and the malware's file path no longer lands in `hostname`.
+- **Ledger:** `winlogbeat` dismissed with its reason recorded — `parseWinlogbeat` is dead, shadowed for every probed event ID by parsers producing strictly better records.
+- **Gate repair:** two independent pairs of unresolved conflict markers were committed to `tests/security-regression.test.ts`, leaving the whole suite unparseable and silently not running. Both resolved keeping every invariant (one duplicate-numbered block renumbered), and the apt-index-refresh check strengthened from "matches somewhere" to "both the primary refresh and its retry capture" — verified by reintroducing the regression and watching it fire.
+- **Build repair:** nine tenant-scoped Drizzle clauses failed `tsc` after the tenancy sweep, narrowed by a real check rather than a non-null assertion.
+
 ## [2.980.0] - 2026-08-11
 
 Eighteenth parser sweep: ten storage/backup formats — the surface ransomware touches before it detonates. The scenario: an account deleting backups and snapshots ahead of encryption, plus the platforms' own anomaly engines firing. Only Veeam routed with its verdict intact.
@@ -148,7 +341,36 @@ Seventeenth parser sweep: ten email-security formats, probed with one coherent s
 
 `coverage_realistic_19.json`: the same phish through Proofpoint TAP, Mimecast TTP, Barracuda ESS, Cisco ESA, Exchange MSGTRK FAIL, Exim receive, Sendmail relay-reject, rspamd reject, amavis quarantine and a DMARC aggregate row. Corpus 3,110 → **3,120**; ratchets **2,577 → 2,582** any / **1,271 → 1,276** realistic (universe 3,854; five new identities). Universe **338/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
 
-## [2.973.0] - 2026-08-09
+## [2.973.1] - 2026-08-09
+
+*(Originally numbered 2.973.0 — two concurrent sessions released under that number; this one is renumbered to keep version history unambiguous.)*
+
+A suppression rule that can never fire still reads as "suppression configured".
+
+### Fixed
+
+- **Two degenerate condition shapes stored an inert rule instead of erroring** (`server/routes/productionSiem.ts`).
+  The create route already rejected `contains`/`startsWith`/`endsWith`/`regex` with an empty value, because an empty needle matches everything and would blanket-suppress a tenant. These are the other half of the degenerate set:
+
+  - `in` / `notIn` with an empty comma list — the engine's `l.length ? … : false` never matches.
+  - `equals` / `notEquals` with a null value — `cond.value == null => false`, so even the negated form cannot match.
+
+  Both are **safe**: they fail toward alerting rather than suppressing. That is precisely why they are worth rejecting at the door. A rule that cannot fire looks identical in the console to one that works — enabled, named, conditions listed — so the operator believes something is being silenced while every alert it was meant to silence keeps arriving, and nothing ever says the rule is inert. An error at creation is a better outcome than a rule that quietly does nothing.
+
+### Added
+
+- Invariant **818** pins both rejections, and pins them together with the engine behaviour they mirror. The engine's `cond.value == null ? false` is deliberate rather than incidental: comparing a string against a jsonb null once inverted `notEquals` into blanket over-suppression, so the door and the matcher have to stay one decision.
+
+### Noted, not caused here
+
+- The gate reports **2 failures** on `install.sh` — `install_postgresql` must check `NETWORK_OFFLINE` before `apt-get`, and `apt-get update`'s exit code is discarded with `|| true`. Both are present on a clean checkout of `main`, verified by re-running the gate on a stashed tree (2849 passed, the same 2 failed). They are not from this change and are left for whoever owns that installer work.
+
+### Also released as 2.973.0 (two sessions, one number)
+
+Two parallel branches both published under 2.973.0. Merged under a single header rather than
+renumbering, so neither set of changes loses its published number; invariant 815 forbids the
+duplicate header that was left behind.
+
 
 A suppression rule that can never fire still reads as "suppression configured".
 
