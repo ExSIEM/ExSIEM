@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.958.0] - 2026-08-11
+
+A cross-tenant IDOR: any tenant admin could lift another tenant's AI-agent kill-switch. Found by a long-tail by-id IDOR audit, confirmed with a two-tenant live probe.
+
+### Security — cross-tenant clear of an AI-agent revocation
+
+- **`DELETE /api/ai-agent/revocations/:id` was not tenant-scoped.** The handler called `clearRevocation(id)`, whose `UPDATE … WHERE id = $id` carried **no tenant predicate** — while the sibling `listRevocations` scopes reads by `tenant_id`. So a tenant admin (`requireAdmin`) could enumerate another tenant's revocation id and clear it, disabling that tenant's AI-agent containment (`run`/`principal`/`agent_type` stop) — a cross-tenant mutation of a live security control, effective immediately (it also purges the in-memory mirror). `clearRevocation` now takes the caller's `{ isSuperAdmin, tenantId }` and enforces the scope **in the UPDATE's WHERE** (no TOCTOU): a tenant admin matches only `tenant_id = <own>`, which also excludes global (`tenant_id IS NULL`) platform-wide stops — those remain superadmin-only, mirroring `assertTenantAccess`. A foreign/global id returns the same 404 a nonexistent id yields.
+
+Verified with a two-tenant live probe: tenant B's admin clearing tenant A's revocation → **404, revocation stays active**; the owner/superadmin still clears it → 200. Regression invariant 805 pins the tenant-scoped clear (source-scan, proven to fail on revert). Security gate **2810/0**, tsc clean, API docs **158/158**.
+
 ## [2.957.0] - 2026-08-11
 
 Two endpoints 500'd on a malformed date instead of handling it. `new Date("notadate")` is a *truthy* Invalid Date, so it slipped past presence checks and blew up downstream. Found by a static date-handling audit, confirmed live.

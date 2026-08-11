@@ -15398,6 +15398,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem ai-log-search: an unparseable before: date token is ignored, not thrown (no 500)");
 }
 
+// ── 805. Clearing an AI-agent revocation is tenant-scoped (cross-tenant IDOR) ─
+// DELETE /api/ai-agent/revocations/:id called clearRevocation(id) with a bare
+// `WHERE id = ${id}` and no tenant predicate, so any tenant admin could
+// enumerate another tenant's revocation id and lift it — disabling another
+// tenant's AI-agent kill-switch (a cross-tenant mutation of a security control).
+// The clear now scopes to the caller's tenant IN SQL (superadmin bypass; a
+// tenant admin matches only tenant_id = its own, which also excludes global
+// null-tenant stops), mirroring assertTenantAccess.
+{
+  const ar = stripComments(read("server/aiAgentRevocation.ts"));
+  ok(/export async function clearRevocation\(\s*id: string,\s*scope: \{ isSuperAdmin\?: boolean; tenantId\?: string \| null \},/.test(ar),
+    "aiAgentRevocation.clearRevocation: takes the caller's tenant scope, not just an id");
+  ok(/if \(!isSuper && !scope\?\.tenantId\) return false;/.test(ar),
+    "aiAgentRevocation.clearRevocation: a non-superadmin with no tenant context clears nothing");
+  ok(/\$\{isSuper \? sql`` : sql`AND tenant_id = \$\{scope\.tenantId\}`\}/.test(ar),
+    "aiAgentRevocation.clearRevocation: the UPDATE is tenant-scoped in SQL (no TOCTOU)");
+  const rt = stripLineComments(read("server/routes.ts"));
+  ok(/clearRevocation\(req\.params\.id, \{\s*isSuperAdmin: !!\(req as any\)\.isSuperAdmin,\s*tenantId: \(req as any\)\.tenantId,/.test(rt),
+    "routes ai-agent revocations DELETE: passes the caller's tenant scope to clearRevocation");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their

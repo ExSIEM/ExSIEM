@@ -19951,7 +19951,15 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   app.delete("/api/ai-agent/revocations/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const cleared = await clearRevocation(req.params.id);
+      // Tenant-scope the clear: without passing the caller's tenant, any admin
+      // could lift ANOTHER tenant's AI-agent revocation (kill-switch) by id —
+      // a cross-tenant mutation of a security control. clearRevocation enforces
+      // the scope in-SQL; a foreign/global id returns false → the same 404 a
+      // nonexistent id yields (matching assertTenantAccess's not-found shape).
+      const cleared = await clearRevocation(req.params.id, {
+        isSuperAdmin: !!(req as any).isSuperAdmin,
+        tenantId: (req as any).tenantId,
+      });
       if (!cleared) return res.status(404).json({ error: "Revocation not found or already cleared" });
       await storage.createSecurityAuditEvent({
         eventType: "ai_agent_revocation_cleared", severity: "medium", source: "ai-agent-containment",
