@@ -4,7 +4,7 @@ import { workerId } from "../cluster";
 import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
 import { createChildLogger } from "../logger";
-import { encryptWebhookEndpoint, decryptWebhookEndpoint } from "../security";
+import { encryptWebhookEndpoint, decryptWebhookEndpoint, requestTenantId } from "../security";
 import { isSafeRegex } from "../customParserEngine";
 import { ALL_AI_SECURITY_RULES, aiRuleCoverage } from "../aiSecurityRules";
 import { batchLogWriter } from "../batchLogWriter";
@@ -267,7 +267,7 @@ async function verifyAlertTenantOwnership(alertId: string, tenantId: string): Pr
 router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const isSuperAdmin = (req as any).isSuperAdmin;
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!isSuperAdmin && !tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -366,7 +366,7 @@ router.post("/log-sources", isAuthenticated, requireAdmin, enforceTenantIsolatio
     // injection / data poisoning. Mirror the compliance-report and EDR-create
     // routes: only a superadmin's body.tenantId is trusted.
     const tenantId = (req as any).isSuperAdmin
-      ? ((req.body?.tenantId as string) || (req as any).tenantId)
+      ? ((req.body?.tenantId as string) || requestTenantId(req))
       : (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
@@ -432,7 +432,7 @@ router.post("/log-sources", isAuthenticated, requireAdmin, enforceTenantIsolatio
 router.patch("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const isSuperAdmin = (req as any).isSuperAdmin;
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const userId = (req.user as any)?.id;
     if (!isSuperAdmin && !tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -490,7 +490,7 @@ router.patch("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIso
 router.delete("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const isSuperAdmin = (req as any).isSuperAdmin;
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const userId = (req.user as any)?.id;
     if (!isSuperAdmin && !tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -1137,7 +1137,7 @@ router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolati
 router.get("/logs", isAuthenticated, requireScope("read:logs"), enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const isSuperAdmin = (req as any).isSuperAdmin;
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!isSuperAdmin && !tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1237,7 +1237,7 @@ router.get("/logs", isAuthenticated, requireScope("read:logs"), enforceTenantIso
 
 router.get("/alerts", isAuthenticated, requireScope("read:alerts"), enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1305,7 +1305,7 @@ router.get("/alerts", isAuthenticated, requireScope("read:alerts"), enforceTenan
 // Clusters alerts by normalised message pattern + category; cached 30 s.
 router.get("/alerts/clustered", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId as string | undefined;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1368,7 +1368,7 @@ router.get("/alerts/clustered", isAuthenticated, enforceTenantIsolation, async (
 
 router.get("/alerts/stats/summary", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1401,7 +1401,7 @@ router.get("/alerts/stats/summary", isAuthenticated, enforceTenantIsolation, asy
 
 router.get("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1434,7 +1434,7 @@ router.get("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req: R
 
 router.post("/alerts", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -1534,14 +1534,54 @@ router.post("/alerts", isAuthenticated, requireAnalyst, enforceTenantIsolation, 
   }
 });
 
+/**
+ * Resolve the tenant to scope a write that addresses ONE alert by id.
+ *
+ * enforceTenantIsolation deliberately sets req.tenantId = null for a superadmin
+ * in the aggregate "All tenants" view: reads there must match every tenant. A
+ * write needs one concrete tenant, and every alert action here answered that
+ * null with 400 "Tenant context required" — so a superadmin who picked "All
+ * tenants" (the only way to see every alert at once, and a view the operator
+ * lands on as soon as they use the switcher) could not acknowledge, resolve,
+ * escalate, annotate or edit ANY alert. Out of the box that reads as the
+ * product being broken.
+ *
+ * In that view the scope belongs to the alert, not the viewer: look the row up
+ * by id and use its own tenant. This grants nothing new — enforceTenantIsolation
+ * only nulls the tenant for a superadmin, whose isSuperAdmin flag already
+ * authorizes any tenant. Every other caller keeps a concrete req.tenantId and
+ * takes the unchanged path, so a non-superadmin can still only ever touch their
+ * own tenant's rows.
+ *
+ * Returns notFound when no alert has that id, so callers answer 404 rather than
+ * a misleading "tenant" error.
+ */
+async function resolveAlertTenant(
+  req: Request,
+  alertId: string,
+): Promise<{ tenantId: string | null; notFound: boolean }> {
+  const reqTenant = (req as any).tenantId as string | null | undefined;
+  if (reqTenant) return { tenantId: reqTenant, notFound: false };
+  if (!(req as any).isSuperAdmin) return { tenantId: null, notFound: false };
+  const [row] = await db
+    .select({ tenantId: alerts.tenantId })
+    .from(alerts)
+    .where(eq(alerts.id, alertId));
+  if (!row) return { tenantId: null, notFound: true };
+  return { tenantId: row.tenantId, notFound: false };
+}
+
 router.patch("/alerts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) {
+      return res.status(404).json({ error: "Alert not found" });
+    }
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
+
     const validation = alertUpdateSchema.safeParse(req.body);
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
@@ -1612,8 +1652,11 @@ router.patch("/alerts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolat
 
 router.post("/alerts/:id/notes", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) {
+      return res.status(404).json({ error: "Alert not found" });
+    }
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1651,7 +1694,7 @@ router.post("/alerts/:id/notes", isAuthenticated, requireAnalyst, enforceTenantI
 
 router.get("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1676,8 +1719,11 @@ router.get("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async (
 
 router.post("/alerts/:id/escalate", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) {
+      return res.status(404).json({ error: "Alert not found" });
+    }
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1728,8 +1774,11 @@ router.post("/alerts/:id/escalate", isAuthenticated, requireAnalyst, enforceTena
 // Quick acknowledge endpoint
 router.post("/alerts/:id/acknowledge", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) {
+      return res.status(404).json({ error: "Alert not found" });
+    }
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1784,8 +1833,11 @@ const alertResolveSchema = z.object({
 
 router.post("/alerts/:id/resolve", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) {
+      return res.status(404).json({ error: "Alert not found" });
+    }
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1928,7 +1980,7 @@ export function computeSlaBreaches(
 // SLA breach checking endpoint
 router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1990,7 +2042,7 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
 // SLA metrics and compliance reporting
 router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -2114,7 +2166,7 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
 
 router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -2211,7 +2263,7 @@ router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, 
 // AI-powered correlation rule generation
 router.post("/correlation-rules/ai-generate", aiSearchLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -2249,7 +2301,7 @@ router.post("/correlation-rules/ai-generate", aiSearchLimiter, isAuthenticated, 
 
 router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -2296,7 +2348,7 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
 
 router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -2352,7 +2404,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
 
 router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -2389,7 +2441,7 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
 // POST /api/siem/correlation-rules/:id/backtest — run rule against historical logs
 router.post("/correlation-rules/:id/backtest", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const ruleId = req.params.id;
     const days = Math.min(Math.max(parseInt(String(req.body?.days ?? 7), 10) || 7, 1), 90);
 
@@ -2630,7 +2682,7 @@ router.get("/mitre/tactics", isAuthenticated, async (req: Request, res: Response
 // Get correlation rules by MITRE technique
 router.get("/mitre/techniques/:techniqueId/rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -2652,7 +2704,7 @@ router.get("/mitre/techniques/:techniqueId/rules", isAuthenticated, enforceTenan
 // Get alerts by MITRE technique
 router.get("/mitre/techniques/:techniqueId/alerts", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -2697,7 +2749,7 @@ router.get("/mitre/techniques/:techniqueId/alerts", isAuthenticated, enforceTena
  */
 router.get("/ai-security/coverage", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
     const shipped = aiRuleCoverage();
@@ -2754,7 +2806,7 @@ router.get("/ai-security/coverage", isAuthenticated, enforceTenantIsolation, asy
 
 router.get("/mitre/coverage", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -3050,7 +3102,7 @@ router.get("/compliance-frameworks/:framework/controls", isAuthenticated, async 
 // Create a compliance report from a framework template
 router.post("/compliance-reports/from-template", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -3112,7 +3164,7 @@ router.post("/compliance-reports/from-template", isAuthenticated, requireContent
 
 router.get("/compliance-reports", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -3129,7 +3181,7 @@ router.get("/compliance-reports", isAuthenticated, enforceTenantIsolation, async
 
 router.post("/compliance-reports", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -3224,7 +3276,7 @@ export async function evaluateComplianceRun(
 
 router.post("/compliance-reports/:id/generate", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -3270,7 +3322,7 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, requireAnalyst,
 
 router.get("/compliance-reports/:id/runs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -3891,7 +3943,7 @@ router.get("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: 
 
 router.post("/sla-configs", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -3922,7 +3974,7 @@ router.post("/sla-configs", isAuthenticated, requireAdmin, enforceTenantIsolatio
 
 router.patch("/sla-configs/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const userId = (req.user as any)?.id;
     const { id } = req.params;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
@@ -3951,7 +4003,7 @@ router.patch("/sla-configs/:id", isAuthenticated, requireAdmin, enforceTenantIso
 
 router.delete("/sla-configs/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const { id } = req.params;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const [deleted] = await db.delete(slaConfigurations)
@@ -3969,7 +4021,7 @@ router.delete("/sla-configs/:id", isAuthenticated, requireAdmin, enforceTenantIs
 router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   // Forward to the real handler by calling the same logic
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     
     const days = Math.min(Math.max(parseInt(req.query.days as string) || 30, 1), 365);
@@ -4178,7 +4230,7 @@ router.get("/system-health", isAuthenticated, requireAdmin, async (req: Request,
 // Real-time operational metrics
 router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -4256,7 +4308,7 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
 // Alert trend analysis over time
 router.get("/metrics/alert-trends", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -4392,7 +4444,7 @@ router.get("/mitre-techniques/:id", isAuthenticated, async (req: Request, res: R
 
 router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -6085,6 +6137,27 @@ router.post("/suppression-rules", isAuthenticated, requireContentDev, enforceTen
     if (emptyMatch) {
       return res.status(400).json({ error: `condition operator "${emptyMatch.operator}" requires a non-empty value (an empty value matches every alert)` });
     }
+    // The rest of the degenerate set. These fail toward alerting in the engine
+    // rather than blanket-suppressing, so they are safe — but they store a rule
+    // that can NEVER fire, which an operator reads as "suppression configured"
+    // while every alert it was meant to silence keeps arriving. An inert rule is
+    // a worse outcome than an error, because nothing ever says so.
+    //   in / notIn : the value is a comma list; empty after trimming => empty list
+    //                => the engine's `l.length ? … : false` never matches.
+    //   equals / notEquals : a null value is `cond.value == null => false`, so even
+    //                the NEGATED form cannot match — deliberately, since comparing
+    //                against null once inverted `notEquals` into blanket suppression.
+    const inertList = conditions.find((c: any) =>
+      (c?.operator === "in" || c?.operator === "notIn") &&
+      String(c?.value ?? "").split(",").map((v: string) => v.trim()).filter(Boolean).length === 0);
+    if (inertList) {
+      return res.status(400).json({ error: `condition operator "${inertList.operator}" requires a non-empty comma-separated list (an empty list never matches, so the rule would never fire)` });
+    }
+    const inertEquals = conditions.find((c: any) =>
+      (c?.operator === "equals" || c?.operator === "notEquals") && (c?.value === undefined || c?.value === null));
+    if (inertEquals) {
+      return res.status(400).json({ error: `condition operator "${inertEquals.operator}" requires a value (a null value never matches, so the rule would never fire)` });
+    }
     // Reject a field the matcher is never handed. The rule-builder's field control
     // is free text, and a field outside the alert shape is worse than inert: with
     // `notExists` it is unconditionally true, so one condition silences the whole
@@ -6244,7 +6317,7 @@ router.post("/detection-rules/test-match", isAuthenticated, enforceTenantIsolati
 
 router.get("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const isSuperAdmin = (req as any).isSuperAdmin;
     if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
     const where = isSuperAdmin
@@ -6261,7 +6334,7 @@ router.get("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, as
 
 router.get("/sla-configs/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const isSuperAdmin = (req as any).isSuperAdmin;
     if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
     const where = isSuperAdmin
@@ -6278,7 +6351,7 @@ router.get("/sla-configs/:id", isAuthenticated, enforceTenantIsolation, async (r
 
 router.get("/suppression-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const rule = (await getSuppressionRules(tenantId)).find((r) => r.id === req.params.id);
     if (!rule) return res.status(404).json({ error: "Suppression rule not found" });

@@ -250,8 +250,22 @@ const AWS_RULES: CloudRule[] = [
     outputCategory: "Data Exposure",
     outputSeverity: "critical",
     conditions: [
-      { field: "message", operator: "contains", value: "ModifyDBSnapshotAttribute" },
-      { field: "message", operator: "contains", value: "restore" },
+      // Aurora is the production default and emits the CLUSTER variant, which no
+      // rule covered at all.
+      { field: "message", operator: "regex", value: "(?i)ModifyDB(?:Cluster)?SnapshotAttribute" },
+      // `contains "restore"` alone matched the whole event class. The restore
+      // attribute is edited to grant AND to revoke, under one eventName, so this
+      // critical alert fired identically on making a snapshot public, on putting
+      // it back private — paging the responder for the remediation itself — and
+      // on sharing it with a single named partner account, which is not public.
+      // "all" is the AWS token that means public; `valuesToAdd` is what separates
+      // the grant from the revoke, and the rule never looked at either.
+      //
+      // Positive `message` conditions search the parser summary AND the raw line
+      // (buildLowerCache), so these accept both renderings — the `key=value`
+      // marker and the raw CloudTrail JSON — rather than depending on either.
+      { field: "message", operator: "regex", value: "(?i)attributeName[\"'\\s:=]{0,4}\"?restore\\b" },
+      { field: "message", operator: "regex", value: "(?i)valuesToAdd[\"'\\s:=\\[]{0,4}\"?all\\b" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-012", threshold: 1 },
     ruleType: "pattern_match",
@@ -259,6 +273,33 @@ const AWS_RULES: CloudRule[] = [
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1537"],
     alertTitle: "AWS RDS Snapshot Made Public",
+  },
+  // 12b. AWS RDS Snapshot Shared With Another Account
+  //
+  // Requiring "all" on cloud-aws-012 above is what makes that rule mean what its
+  // name says — but a snapshot shared with ONE named account used to trip it, so
+  // narrowing it would have DROPPED that coverage entirely rather than correcting
+  // it. Cross-account snapshot sharing is the same T1537 exfiltration path with a
+  // narrower blast radius and a legitimate use (partner/analytics accounts), so it
+  // is its own rule at "high" rather than a critical page.
+  {
+    name: "AWS RDS Snapshot Shared With Another Account",
+    description: "Detects an RDS or Aurora snapshot whose restore attribute is granted to another AWS account — cross-account database exfiltration when the account is not a known partner",
+    outputCategory: "Data Exposure",
+    outputSeverity: "high",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)ModifyDB(?:Cluster)?SnapshotAttribute" },
+      { field: "message", operator: "regex", value: "(?i)attributeName[\"'\\s:=]{0,4}\"?restore\\b" },
+      // A 12-digit AWS account id, not the literal "all" — that is the public
+      // case and belongs to cloud-aws-012, which pages at critical.
+      { field: "message", operator: "regex", value: "(?i)valuesToAdd[\"'\\s:=\\[]{0,4}\"?[0-9]{12}\\b" },
+    ],
+    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-012b", threshold: 1 },
+    ruleType: "pattern_match",
+    timeWindowMinutes: 5,
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1537"],
+    alertTitle: "AWS RDS Snapshot Shared With Another Account",
   },
   // 13. AWS VPC Flow Logs Disabled
   {
@@ -337,6 +378,18 @@ const AWS_RULES: CloudRule[] = [
     conditions: [
       { field: "message", operator: "contains", value: "RunInstances" },
       { field: "source", operator: "contains", value: "amazonaws.com" },
+      // The name says "in a new region"; the conditions said "any instance
+      // launch, anywhere". Every RunInstances in the home region raised this,
+      // which on a normal autoscaling account is continuous. The false-positive
+      // bench put it at 100/100 the moment a benign home-region launch existed.
+      //
+      // A SIEM cannot know which region is "yours" from one event, so this reads
+      // the regions almost nobody uses by accident — the ones that turn up when
+      // somebody is spinning up GPUs on a stolen key. It is a heuristic and the
+      // rule stays medium; a customer whose business IS in ap-east-1 should
+      // tune it, and now has something to tune rather than a rule that fires
+      // on everything.
+      { field: "message", operator: "regex", value: "(?i)\\b(ap-east-1|af-south-1|me-south-1|me-central-1|eu-south-[12]|sa-east-1|ap-southeast-[34]|il-central-1|ap-south-2)\\b" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-017", threshold: 1 },
     ruleType: "pattern_match",

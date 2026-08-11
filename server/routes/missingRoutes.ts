@@ -15,7 +15,7 @@ import { Router, Request, Response } from "express";
 import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
-import { enforceTenantIsolation, apiLimiter, aiSearchLimiter } from "../security";
+import { enforceTenantIsolation, apiLimiter, aiSearchLimiter, requestTenantId } from "../security";
 import { requireAdmin, requireAnalyst, roleAtLeast, invalidatePermissionCache } from "../rbac";
 import { createChildLogger } from "../logger";
 const missingLog = createChildLogger("missing-routes");
@@ -559,7 +559,7 @@ router.get("/audit-events", isAuthenticated, requireAdmin, enforceTenantIsolatio
 router.get("/notifications", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   // Derive notifications from recent high-severity alerts for this user's tenant
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
     const recentAlerts = await db.select({
       id: alerts.id,

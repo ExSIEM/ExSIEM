@@ -3,6 +3,133 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.973.0] - 2026-08-09
+
+A suppression rule that can never fire still reads as "suppression configured".
+
+### Fixed
+
+- **Two degenerate condition shapes stored an inert rule instead of erroring** (`server/routes/productionSiem.ts`).
+  The create route already rejected `contains`/`startsWith`/`endsWith`/`regex` with an empty value, because an empty needle matches everything and would blanket-suppress a tenant. These are the other half of the degenerate set:
+
+  - `in` / `notIn` with an empty comma list — the engine's `l.length ? … : false` never matches.
+  - `equals` / `notEquals` with a null value — `cond.value == null => false`, so even the negated form cannot match.
+
+  Both are **safe**: they fail toward alerting rather than suppressing. That is precisely why they are worth rejecting at the door. A rule that cannot fire looks identical in the console to one that works — enabled, named, conditions listed — so the operator believes something is being silenced while every alert it was meant to silence keeps arriving, and nothing ever says the rule is inert. An error at creation is a better outcome than a rule that quietly does nothing.
+
+### Added
+
+- Invariant **818** pins both rejections, and pins them together with the engine behaviour they mirror. The engine's `cond.value == null ? false` is deliberate rather than incidental: comparing a string against a jsonb null once inverted `notEquals` into blanket over-suppression, so the door and the matcher have to stay one decision.
+
+### Noted, not caused here
+
+- The gate reports **2 failures** on `install.sh` — `install_postgresql` must check `NETWORK_OFFLINE` before `apt-get`, and `apt-get update`'s exit code is discarded with `|| true`. Both are present on a clean checkout of `main`, verified by re-running the gate on a stashed tree (2849 passed, the same 2 failed). They are not from this change and are left for whoever owns that installer work.
+
+## [2.974.0] - 2026-08-11
+
+### Fixed — the Go/Node parser-parity contract was broken (2 mis-claims)
+
+The `parser-parity` CI job (`tools/parity-go-node.mjs`) requires zero
+identity-field disagreements between the firehose lane (`go-processor/`) and
+the Node full chain over the whole corpus. Two lines diverged — the harness
+exits non-zero on any, so the check was red:
+
+- **auditd user attribution.** Go's `parseAuditd` read a bare `kv["uid"]`, so
+  a `SYSCALL` record running as root (`uid=0`) emitted `user="0"` — losing the
+  login user and rendering a bare number that reads like a username. Node
+  deliberately prefers `auid` (the human behind a privilege change), skips the
+  `0xFFFFFFFF` UNSET sentinel, and renders `uid=<n>`. Go now mirrors that
+  exactly: `auid=1001 uid=0` → `user="uid=1001"` on both lanes. This is a real
+  attribution fix on every auditd record, not just the corpus line.
+- **Non-address values in address fields.** `go-processor` did no IP
+  validation, so FortiGate `srcip=` carrying a non-address landed in
+  `SourceIP` verbatim, while Node's `safeIp()` drops it. New `ipOrEmpty()`
+  (net.ParseIP — the same accept set) guards the FortiGate `srcip`/`dstip`
+  mapping; valid addresses pass through untouched, non-addresses become "".
+
+Both pinned by fast in-package Go tests (`TestAuditdUserMirrorsNode`,
+`TestFortiGateRejectsNonIP`) on top of the corpus-wide parity gate. Verified:
+parity **1343/1343 agree, 0 mis-claims**; go-processor vet + tests green;
+gofmt clean.
+
+## [2.972.0] - 2026-08-11
+
+A critical AWS rule fired on the remediation, and another could not fire at all. Found by probing UNTESTED critical rules with real CloudTrail records — the same method that surfaced the Key Vault defect in 2.967.0.
+
+### Fixed — an AWS snapshot grant and its revoke were the same event to every rule
+
+- **`AWS RDS Snapshot Made Public` (critical) paged on the fix.** Its whole condition was the event name plus the word `restore`. The restore attribute is edited to **grant and to revoke** under one `eventName`, so the rule fired identically on exposing a production database, on putting it back private — paging the responder for the remediation itself — and on sharing it with a single named partner account, which is not public at all. It now requires the grant direction (`valuesToAdd`) and AWS's public token `all`, and covers the Aurora **cluster** variant that production uses and no rule matched. Cross-account sharing is kept as its own `high` rule (`AWS RDS Snapshot Shared With Another Account`) rather than dropped — narrowing the critical rule had to *correct* that coverage, not delete it.
+- **`AWS IAM AccessKey Created for Root Account` (critical) never fired.** Every alternative in its regex was **prose a human writes in a report** — "root account AccessKey create", "AWS root API key created". The record CloudTrail actually emits renders as `CreateAccessKey by arn:aws:iam::<id>:root`, which matches none of them: `CreateAccessKey.*root.*account` needs the word "account" *after* "root", and the account number precedes it. The one AWS event this rule exists for did not fire it. It now matches the shape CloudTrail emits (a `:root` ARN on `CreateAccessKey`, which `user/root-admin` does not satisfy), with the prose forms kept for upstream products that pre-label the finding.
+- **`cloudTrailReqMarkers` discarded every `requestParameters` key.** It emitted bare leaf values, so `{attributeName:"restore", valuesToAdd:["all"]}` and `{…, valuesToRemove:["all"]}` both rendered as `req:[… restore all]` — the analyst-facing message for exposing a database and for closing that exposure was byte-for-byte identical, in the alert, in the console and in search. It now keeps `key=value`. Bare-token `contains` matches still hit (`restore` matches `attributeName=restore`, `22` matches `fromPort=22`), so no existing rule loses its match — verified against all three security-group rules.
+
+The rule conditions accept both the `key=value` marker and the raw CloudTrail JSON, since positive `message` conditions search the parser summary **and** the raw line — so they do not depend on either rendering.
+
+Three attack lines added (public grant, Aurora cross-account share, root key) and the two revokes added to the **clean** benign corpus, so a rule that fires on a remediation is counted as the false positive it is. Efficacy floor **315 → 318**, ledger PROVEN **357 → 361**, UNTESTED **1377 → 1372**, NOISY 0, DEAD 0. Regression invariant 817 pins all seven properties, each proven to fail on revert — including one assertion first written loosely enough to pass on its own explanatory comment, now matched against the condition itself.
+
+Security gate **2851/0**, efficacy **318/318**, rule-verification **7/7**, parser-universe **338/0**, false-positive bench **0.00%**, tsc clean.
+## [2.971.0] - 2026-08-11
+
+Thirteenth pass over the untested rule library. Instead of probing techniques and finding vocabulary defects nine at a time, this one took the list the **vocabulary audit already produces** — rules where *every* way to fire runs through a word that names the analyst's conclusion — and wrote a real vendor line for each. Sixteen leads down to ten.
+
+### Fixed — the audit's own worklist
+
+- **`Group Policy Object Modification for Persistence`** wanted "GPO modify unauthorized". Group Policy is edited through the **directory**: Windows logs 5136 against the GPO's own object, and the policy itself lands in SYSVOL as scripts and `Registry.pol`. The most durable domain persistence there is had no working detection.
+- **`DCOM Lateral Movement Detected`** required the word "remote" beside `MMC20.Application`. Sysmon writes the ProgID and nothing else.
+- **`DLL Search Order Hijacking`** waited for a product to have already worked it out and said "hijack". It now reads the load event itself — one of the DLL names attackers plant, loaded from a user-writable directory. Program Files is excluded on purpose: applications legitimately ship their own `dbghelp`, and accusing them would drown the real one.
+- **`Linux Capabilities Abuse`** wanted "capabilities privesc"; `setcap` is the observable and it is one command. Scoped to the capabilities that actually grant root, so `cap_net_bind_service+ep` on nginx — which every web-server package does — stays quiet.
+- **`Lateral Movement via Trusted Binary`** needed the word "lateral" next to each of seven LOLBAS binaries. A command line shows the remote target instead.
+- **`Cloud Resource Created in Unusual Region`** was not vocabulary at all but an over-tight tail: it read the API call and the region correctly, then *also* demanded the words "unexpected" or "first time", which CloudTrail does not supply.
+
+Three of those shipped **twice** under one name, both twins pure vocabulary. Keeping a twin would mean one rule that works and one that never can, alerting under the same name.
+
+### Fixed — two more false positives the new decoys exposed
+
+Both pre-existing, both severe:
+
+- **`Process Masquerading as System Process`** had a branch with **no path test at all** — it matched any line ending in `Image: …\explorer.exe`, which is every explorer start on every machine, at **critical**. A previous fix to this rule had added a comment about lsass-as-target while leaving that branch untouched. 100/100 on clean traffic once a benign System32 DLL-load line existed to catch it.
+- **`AWS EC2 Instance Launched in New Region`** had **no region condition**. Every `RunInstances` raised it, which on an autoscaling account is continuous.
+
+### Fixed — eighteen rules folded into six
+
+Four cryptomining rules on one miner. Four on one `reg save HKLM\SAM`. Four out-of-box rules on one bucket opened to the world. Four on one `xp_cmdshell` — that one shipped **three** times under a single name plus a fourth carrying only half of it. Four log-clearing rules at two severities. Two NTDS, two WMI, three CloudTrail.
+
+Each survivor was widened to the **union** and proven a superset case-by-case first, and each merge turned up something none of its members had:
+
+| gained in the merge | why it matters |
+|---|---|
+| `PutPublicAccessBlock … false` | how an S3 bucket is actually opened up now |
+| `PutEventSelectors … ReadWriteType None` | a CloudTrail left *enabled*, recording nothing |
+| `journalctl --vacuum`, `truncate /var/log` | the Linux half of log clearing |
+| `xp_dirtree \\host\share` | SQL Server coerced into authenticating to an attacker |
+
+### Fixed — two regression invariants that pinned text instead of behaviour
+
+Both broke during the folding, and both were right to fail — but for the wrong reason. Each asserted the **literal pattern text** of a rule, so merging rules broke them while the property they protected still held. Worse, in the masquerading case the pinned literal `(image|process|sourceimage|newprocessname)` was present the entire time the rule was firing on every `explorer.exe` start: the text was there, the property was not. Both invariants now compile the surviving rule's own regex and put a real log line in front of it.
+
+### Not fixed, on purpose
+
+The ten vocabulary leads that remain are ATM jackpotting, medical-device network anomalies, trading-system manipulation, process historians and lab information systems — verticals this product does not serve — plus two that genuinely need correlation state (fallback C2 channel, attacker infrastructure attribution). The source now records which is which.
+
+### Measured
+
+- efficacy 305 → **313** scenarios, **313/313** detected; floor raised
+- rule ledger PROVEN **356**, UNTESTED 1391 → **1378**, DEAD **0**, NOISY **0**
+- library 1758 → **1736** shipped rules
+- vocabulary audit **16 leads → 10**
+- false positives **0.00%** held; benign corpus 196 → **202** templates
+- alert multiplicity **1.66 → 1.64** while detected coverage rose 270 → **275**
+- security-regression **2834** invariants pass; shipped-rule compile gate 0 failures; tsc clean
+
+## [2.970.0] - 2026-08-11
+
+The last of five follow-up audits (secret-leak and bulk-op came back clean; this one didn't). An SSRF regression in the log-gate AI classifier — the sibling code path was already fixed for exactly this, but the gate wasn't.
+
+### Security — SSRF via string-prefix "trusted-local" bypass in the log-gate AI classifier
+
+- **`server/logGate.ts` trusted an AI endpoint by string prefix, not origin.** When a tenant admin's configured `model.endpoint` was deemed "trusted-local", the classifier flips `guardedFetch` into `allowPrivateExceptMetadata` mode (permitting RFC1918/loopback targets). The trust test was `endpoint.startsWith(OLLAMA_BASE_URL)`, so with the documented `OLLAMA_BASE_URL=http://ollama.corp` an endpoint of `http://ollama.corp.attacker.net/v1/chat/completions` passed — the store-time `isPublicFetchUrlSafe` check is satisfied by resolving that host to a public IP, then at classification time the attacker **DNS-rebinds it to an internal 10.x/127.x address**. `guardedFetch`'s connect-time pin then allows the private IP, so the server connects to the internal service and sends the model's `Authorization: Bearer` credential to it — SSRF into private ranges plus outbound credential leak (cloud metadata stays blocked). The trust test now compares **parsed origins** (`new URL(rawBase).origin === new URL(endpoint).origin`), exactly the fix already shipped in `server/aiService.ts`; the exact-host `AI_ALLOWED_LOCAL_HOSTS` branch (already safe) is unchanged.
+
+Verified with a trust-logic unit test: the two prefix-bypass endpoints flip from trusted → blocked while the legitimate exact-origin local-LLM endpoints stay trusted. Regression invariant 816 pins the origin comparison and asserts the `startsWith` bypass is gone (source-scan, proven to fail on revert). Security gate green, tsc clean, API docs **158/158**.
+
 ## [2.969.0] - 2026-08-11
 
 Two different releases claimed one version number, and nothing noticed.
@@ -126,7 +253,6 @@ Sixteenth parser sweep: ten SaaS / collaboration audit formats — where account
 ### Added — 10 realistic SaaS audit records
 
 `coverage_realistic_18.json`: repo.destroy from an offshore IP, GitLab deploy-key add, Bitbucket repository deletion, Jira admin-group membership add, the half-million-row Salesforce export, Workday payment-election write, Zoom auto-recording settings change, Box download of a finance export, Dropbox public share-link on the same file, ServiceNow admin grant. Corpus 3,100 → **3,110**; ratchets **2,572 → 2,577** any / **1,266 → 1,271** realistic (universe 3,849; five new identities). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
-
 ## [2.964.0] - 2026-08-11
 
 - **Defender for Cloud names the parties involved.** The alert type is read before the alert number, `properties.entities` supplies the host / account / address, the kill-chain intent and Active-vs-Dismissed status are carried, and a resource name is no longer the severity default.

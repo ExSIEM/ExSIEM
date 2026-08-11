@@ -2,7 +2,7 @@ import type { Express, Request, Response } from "express";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
-import { enforceTenantIsolation } from "./security";
+import { enforceTenantIsolation, requestTenantId } from "./security";
 import { getVapidPublicKey } from "./webPushService";
 import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 import { createChildLogger } from "./logger";
@@ -50,7 +50,7 @@ export function registerPushRoutes(app: Express): void {
         return res.status(400).json({ message: "Invalid push endpoint" });
       }
 
-      const tenantId = (req as any).tenantId;
+      const tenantId = requestTenantId(req);
       if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
       const userId = req.user?.claims?.sub;
 

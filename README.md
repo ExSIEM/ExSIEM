@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.969.0** | Free & Open Source | Enterprise-Grade Security | **3,856 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.973.0** | Free & Open Source | Enterprise-Grade Security | **3,856 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -133,6 +133,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.966.0 — two sweeps clean, one with four findings.** Direction inversion and verdict inversion came back empty across 1,017 real vendor records. The principal sweep found GCP SCC naming nobody and NXLog Windows events losing every field — and two hits that would have been harmful to "fix": an SQLi payload and a tenant name.
 
+> **Latest (2.973.0) — a suppression rule that can never fire still reads as "suppression configured".** The create route already rejected the empty-string operators, because an empty needle would blanket-suppress a tenant. This is the other half of the degenerate set: `in`/`notIn` with an empty comma list, and `equals`/`notEquals` with a null value. Those are *safe* — the engine fails them toward alerting rather than suppressing — which is exactly why they are worth rejecting at the door. They store a rule the operator believes is silencing something, while every alert it was meant to silence keeps arriving, and nothing anywhere says the rule is inert. An error is a better outcome than a rule that quietly does nothing. Invariant **818** pins both rejections together with the engine behaviour they mirror (`cond.value == null ? false`), which is itself deliberate: comparing against null once inverted `notEquals` into blanket suppression. Noted honestly — the gate currently reports **2 pre-existing failures** on `install.sh` (`NETWORK_OFFLINE` ordering and a discarded `apt-get` exit code) that are present on a clean checkout of `main` and are not from this change; verified by re-running the gate on a stashed tree. See [CHANGELOG.md](CHANGELOG.md).
+
 > **Latest (2.965.0) — the ServiceNow admin grant was mangled, the GitHub repo.destroy was "info", and the 482k-row Salesforce export was invisible.** Sixteenth sweep probed ten SaaS audit formats. ServiceNow `sys_audit` rows fell to the kv-generic fallback, which split raw JSON on spaces — the `user` field contained **half the document**; the new parser files an admin-role INSERT at **error**. GitHub's severity regex knew `delete`/`remove` but not **`destroy`**, and Salesforce export events carry no status, so a `ReportExport` of 482,137 rows of "All Customer Payment Methods" filed at info — bulk exports ≥10k rows now warn with the row count. Four products fell to generic JSON and have dedicated parsers now: GitLab audit (deploy-key adds → warn), Bitbucket audit, Workday (a WRITE to "Maintain Payment Elections" — the payroll-diversion shape — → warn), and Zoom webhooks. Ten realistic records pin the round. Corpus 3,100 → **3,110**; ratchets **2,577** any / **1,271** realistic over 3,849 identities. Gates green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 > **(2.964.0)** **Four verdict fields holding things that are not verdicts, and a critical ransomware detection filed as a warning.** Microsoft Defender for Cloud read `obj.name` — the alert **number** on an ARM resource — ahead of `properties.alertType`, so every message read "MDFC 2517": the alert's identity replaced by its serial number, and that same string written into `action`. The severity default was `compromisedEntity`, a **resource name**, so the level depended on whether a VM happened to be called "vm-high-01". `properties.entities` was never read at all, so a high-severity host compromise named nobody — not the host, not the account, not the `185.220.101.44` it was talking to, all three sitting in the record. **Trellix EDR** pinned `level: "warn"` while `threat.severity` sat in the message unread, so a **CRITICAL Conti ransomware detection** shared a level with a low-severity PUP — and with no `action`, "quarantined" and "detected but still running" produced identical rows. **OpenSCAP** derived its level from `score` alone, and an absent score defaulted to a perfect 100: a STIG report carrying only counts — **41 rules failed**, the worst of them high severity — was filed as routine `info`. **SentinelOne Ranger** wrote `risk=critical` into `action`, putting a risk score where every allow/deny filter reads it as neither; critical and high both landed on `warn`, so the worst finding Ranger can report shared a level with the second-worst. Recorded as a **non-defect**: OpenSCAP's string score (`"42.5"`) was suspected of failing the numeric comparison — it does not, JS coerces for `<`. **Ledger: 40 fixed, 8 open, 1 dismissed** (83% of live defects closed).
 
@@ -156,7 +158,7 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **(2.937.0)** **A decimal encryption type discarded every Kerberos ticket request, and the gate had four invariants that could not fail.** Same shape as the blocked-WAF crash: a throw inside a parser does not lose a field, it discards the whole record. Shippers write `TicketEncryptionType` three ways — hex string (`"0x17"`), decimal number (`23`), decimal string — and `.toLowerCase()` on the number threw, sending the event to `raw`. **A 4769 TGS request for a service account with RC4 is what Kerberoasting looks like**, so any estate whose exporter writes decimals lost the evidence for that detection entirely and silently; decimal 23 is now reported as `0x17`, the spelling every Sigma rule matches. **CyberArk EPM** read the verdict from the wrong field: `event` names the request ("Elevation Request") while the decision lives in `action`/`result`, so a **BLOCKED** elevation of a binary out of a Downloads folder scored `info` with no `action` at all — invisible to every outcome filter, the one question anyone asks of a privilege-management product — and the file hash went with it. **Claroty** kept only one end of the conversation: "Unauthorized PLC Write" named who did it and never what they did it to, the controller that actually moves the plant. Finally, a self-inflicted repair: blocks 789-792 were appended **after** the summary print and the `process.exit(1)` guard, so they executed but their results landed after the count — a failure among them would have exited 0. Invariant **793** now asserts nothing sits past the summary, and it is verified to fire. That also corrects last round's claim: "gate 2,715 → 2,742" was measuring the other agent's additions, not mine. **Ledger: 32 fixed, 16 open, 1 dismissed.** Gate **2,769**.
 
-> **Latest (2.950.0)** — **every CVE rule asked the appliance to name its own CVE.** How an attacker actually gets in: the edge-device CVEs and the exposed-management surfaces. All of them required the **CVE number** in the log line — a FortiGate writes a logid and a msg, an Ivanti writes an op and an arg, sshd writes "Timeout before authentication"; none has ever written "CVE-2024-…", so these rules could fire on a threat-intel feed quoting itself and never on the box being exploited. Rewritten to the request signatures the appliances do emit: `/remote/hostcheck_validate` (Fortinet), the `SESSID` cookie injection (PAN-OS), a trailing segment on `SetupWizard.aspx` (ScreenConnect), the IF-T/TLS `clientCapabilities` overflow (Ivanti), and — for regreSSHion — **hundreds** of pre-auth timeouts from one source, because one is a laptop closing its lid. **Three substring bugs, one costly:** `etw.*disable` matched "N-**etw**-ork Address … not disabled", so a **terminated employee's logon was reported as an AMSI bypass** — wrong incident at critical severity, while the real finding went to nobody. Bare `post` matched inside "postex_ssh", `put` inside "compute". And Cobalt Strike's pipe names, which *are* the signature, only matched if the words "cobalt strike" appeared beside them. **My own fix over-corrected and the bench caught it:** treating "file created" as an upload verb fired on every Sysmon file-creation naming a .exe — 100/100 on clean traffic. Efficacy **281 → 305**, 305/305 detected; PROVEN **342 → 365**; multiplicity **1.68 → 1.66** while coverage rose **248 → 270**; false positives **0.00% held**. Gate 2778/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
+> **Latest (2.971.0)** — **the audit's own worklist, and eighteen rules folded into six.** Instead of probing techniques and finding vocabulary defects nine at a time, this pass took the list the vocabulary audit already produces — rules where *every* way to fire runs through a word naming the analyst's conclusion — and wrote a real vendor line for each. Sixteen leads down to ten. **Group Policy Object Modification** wanted "GPO modify unauthorized"; Group Policy is edited through the *directory* (5136 against the GPO object, scripts and `Registry.pol` in SYSVOL) — the most durable domain persistence there is had no working detection. **DLL Search Order Hijacking** waited to be told "hijack"; it now reads the load event, and excludes Program Files because applications legitimately ship their own `dbghelp`. **Two more false positives the new decoys exposed:** `Process Masquerading` had a branch with **no path test at all** — every `explorer.exe` start, at critical — and `EC2 Instance Launched in New Region` had **no region condition**. **Eighteen rules folded into six:** four on one miner, four on one `reg save HKLM\SAM`, four on one public bucket, four on one `xp_cmdshell`, four log-clearing rules. Each merge turned up something none of its members had — the `PublicAccessBlock` removal, a CloudTrail left *enabled but recording nothing*, the Linux half of log clearing, `xp_dirtree` NTLM coercion. **Two regression invariants broke and were right to** — both pinned pattern *text*, and in one case the pinned literal was present the whole time the rule was firing on every explorer start. Both now compile the rule's regex and put a real line in front of it. Efficacy **305 → 313**, 313/313 detected; multiplicity **1.66 → 1.64** while coverage rose **270 → 275**; false positives **0.00% held**. Gate 2834/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **(2.936.0) — paying down the verification debt the external review rated its largest finding, with real wire lines rather than regex-derived ones.** EX30-002 flagged that 85% of the canonical rule library had never been reached by any scenario, and EX30-003 warned in the same breath that regex-to-example synthetic generation cannot prove semantic correctness. So this batch is 14 **real vendor wire lines** for high/critical techniques the ledger listed UNTESTED: Rubeus kerberoasting, fodhelper UAC bypass, SMB admin-share mount, SharpHound AD enumeration, msiexec remote package, scheduled task in a user-writable path, 7045 service from `C:\Windows\Temp`, `touch -t` timestomping, CloudTrail `AttachRolePolicy`→`AdministratorAccess`, cgroup `release_agent` container escape, Tor exit-node egress, `DROP TABLE customers_pii`, an O365 `New-InboxRule` forwarding externally, and XXE in a SOAP body. **Measured, not asserted:** each was kept only if it actually raised its rule through the real parser+engine path — **PROVEN 299 → 330**, **UNTESTED 1,472 → 1,439**, efficacy **256/256** with the floor raised **242 → 256**. Stated honestly: **1,439 rules remain untested (515 critical, 699 high)** — one batch against a long backlog, and the ledger keeps printing the real number. Also fixed an array hole (`},,` — a JS elided element `tsc` accepts) that crashed the ledger several frames from its cause. Gate **2742/0**. See [CHANGELOG.md](CHANGELOG.md).
 >
@@ -5935,6 +5937,10 @@ echo 'LEEF:2.0|Cisco|ASA|9.14|106023|src=10.1.2.3	dst=203.0.113.45	proto=TCP	spt
 
 **File upload:** Web UI → Log Sources → Upload File (CSV, JSON, NDJSON, CEF, LEEF, plain text).
 
+**No real log sources yet?** Use the bundled generator to stream realistic synthetic
+security logs for hours or days at a controlled rate — see
+[Soak Testing — `generate_seclogs`](#soak-testing--generate_seclogs).
+
 ### 4. Configure an AI model (optional but recommended)
 
 Go to **Settings → AI Models** and add one of:
@@ -5954,6 +5960,160 @@ Navigate to **AI Analyst** and type a natural language query:
 - *"Investigate the SSH brute force from 192.0.2.45"*
 - *"Show me all critical alerts from the last 24 hours"*
 - *"What accounts were targeted in the ransomware scenario?"*
+
+---
+
+## Soak Testing — `generate_seclogs`
+
+`./generate_seclogs` streams realistic, randomly generated security logs into a
+running install over syslog (UDP or TCP) at a controlled rate, for minutes or
+for days. It exists for **long-run soak tests**: proving ingestion, correlation,
+alerting, and retention hold up over a full day of continuous traffic without
+wiring up real log sources first.
+
+It also seeds the **IOC store** on request and then salts the generated logs
+with those exact indicators, so IOC matching fires and raises real offenses.
+
+```bash
+# 2-hour soak at 50 EPS with IOC-driven offenses
+./generate_seclogs --2hrs --eps 50 --iocs --email admin@corp.local --password '...'
+
+# 24-hour overnight soak, backgrounded, output kept for review
+nohup ./generate_seclogs --24hr --eps 100 --iocs \
+  --email admin@corp.local --password '...' > /var/log/exsiem-soak.log 2>&1 &
+
+# See exactly what it emits without sending anything
+./generate_seclogs --30s --eps 5 --dry-run
+```
+
+The installer copies it to the install directory, so on a deployed host it is
+`/opt/exsiem/generate_seclogs`. It needs Node.js 20+, which every install
+already has.
+
+### Options
+
+| Flag | Meaning |
+|------|---------|
+| `--2hrs` `--24hr` `--30m` `--45s` `--7d` | Duration shorthand — `--<number><unit>` |
+| `--duration 2h` | Explicit duration (`s`/`m`/`h`/`d`, or bare seconds) |
+| `--forever` | Run until interrupted |
+| `--eps <n>` | Events per second (default `20`, ceiling `100`) |
+| `--force-eps` | Allow a rate above the 100 EPS ceiling |
+| `--burst-rate <0..1>` | Per-second chance of starting an attack campaign (default `0.02`; `0` disables) |
+| `--host <ip>` / `--port <n>` | Syslog target (default `127.0.0.1:5514`) |
+| `--proto udp\|tcp` | Transport (default `udp`) |
+| `--dry-run` | Print to stdout instead of sending |
+| `--iocs` | Seed indicators via the API, then salt logs with them |
+| `--ioc-count <n>` | Indicators to seed (default `24`) |
+| `--ioc-rate <0..1>` | Fraction of events carrying an indicator (default `0.04`) |
+| `--api <url>` | API base URL (default `http://127.0.0.1:5000`) |
+| `--email` / `--password` | API login for IOC seeding (or `$EXSIEM_EMAIL` / `$EXSIEM_PASSWORD`) |
+| `--require-iocs` | Abort if IOC seeding fails (default: warn and keep streaming) |
+| `--seed <n>` | Deterministic generation |
+| `--stats-interval <s>` | Throughput line cadence (default `15`, `0` = off) |
+| `--quiet` | Suppress the periodic stats line |
+
+The **100 EPS ceiling is deliberate**: the generator runs beside the SIEM during
+a soak, and a runaway rate competes for CPU with the very thing being measured.
+`--force-eps` is the explicit opt-out.
+
+### What it generates
+
+Background traffic models a mid-size enterprise — firewall (UFW and JSON), Linux
+`sshd`/`sudo`/`cron`, Windows security events (4624, 4625, 4672, 4688, 4720,
+4768, 5140), web access logs, DNS, EDR detections, VPN, and CloudTrail.
+
+On top of that noise, six **multi-stage attack campaigns** fire as coherent
+bursts so correlation and threshold rules have real patterns to match:
+
+| Campaign | Shape |
+|----------|-------|
+| SSH brute force | Repeated failures from one source → occasional success → `sudo` escalation → new user → `/etc/shadow` read |
+| Password spray | One source, many accounts, single attempt each → occasional 4624 → 4672 → Domain Admins enumeration |
+| Port sweep | Sequential blocked connections across 12–20 ports from one source |
+| Web attack chain | Scanner UA → traversal → SQLi → shellshock → web-shell upload |
+| C2 beacon | Repeated DNS lookups of a bad domain + small periodic egress → EDR detection |
+| Data exfil | Share access → large sustained outbound transfers |
+
+All external addresses come from the RFC 5737 documentation ranges
+(`203.0.113.0/24`, `198.51.100.0/24`, `192.0.2.0/24`), so synthetic traffic can
+never be confused with — or attributed to — a real host.
+
+### Watching it land — `watch_seclogs`
+
+`./generate_seclogs` reports what it **sent**. `./watch_seclogs` shows what the
+SIEM actually **stored** — a live dashboard of ingest rate, alerts and offenses,
+read straight from PostgreSQL. Run the generator in one terminal and this in
+another:
+
+```bash
+./watch_seclogs                  # live dashboard, refreshes every 2s
+./watch_seclogs --interval 5     # slower refresh
+./watch_seclogs --once           # one snapshot, then exit
+./watch_seclogs --once --json    # machine-readable snapshot for scripts
+```
+
+```
+╔══════════════════════════════════════════════════════════════════╗
+║  ExSIEM — live log ingest                 2026-08-11 06:27:51    ║
+╚══════════════════════════════════════════════════════════════════╝
+
+  INGEST RATE
+    now (10s)       36.3 EPS  ████████████████████████  peak 36 EPS
+    last 60s       1,641 logs
+    last 5m        2,201 logs
+    last 1h        2,201 logs      last 24h 3,601 logs
+
+  TOTALS
+    logs stored    3,601         alerts        73  (+41 in 5m)
+    IOCs              24         offenses      42  (+15 in 5m)
+
+  TOP SOURCES (5m)              TOP CATEGORIES (5m)
+    unknown           380          authentication       978
+    fw-edge-01        321          firewall             610
+    fw-core-01        289          application          201
+```
+
+| Flag | Meaning |
+|------|---------|
+| `--interval <s>` | Refresh interval (default `2`) |
+| `--once` | Print one snapshot and exit |
+| `--json` | JSON output (implies `--once`) |
+| `--no-clear` | Append instead of redrawing — use when piping to a file |
+| `--top <n>` | Rows in the top-sources/categories tables (default `5`) |
+| `--db <url>` | PostgreSQL URL (default `$DATABASE_URL`, else the `.env` below) |
+| `--env <path>` | Read `DATABASE_URL` from this `.env` (default `/opt/exsiem/.env`, then `./.env`) |
+
+It finds the database on its own from the install `.env`, reading only the
+`DATABASE_URL` line rather than sourcing the file — an install `.env` also holds
+session secrets and the cold-master key, and none of that belongs in a monitor's
+environment.
+
+Above a million rows the stored-logs total switches to PostgreSQL's row
+estimate and is marked `~`: an exact `count(*)` walks the whole table, and a
+monitor must not become the load it is measuring. Windowed counts stay exact —
+they ride the `(tenant_id, timestamp)` index.
+
+To record throughput across an overnight soak instead of watching it:
+
+```bash
+./watch_seclogs --no-clear --interval 60 >> /var/log/exsiem-soak-rate.log &
+```
+
+### Built for multi-day runs
+
+Constant memory (the campaign queue is hard-capped), carry-over pacing that
+stays accurate even at low EPS, a throughput line every 15 s, automatic TCP
+reconnect if the SIEM restarts mid-soak, and a clean summary on `SIGINT`/`SIGTERM`.
+
+```
+[soak] 00:00:40 elapsed | 1,592 sent | 39.8 EPS now | 39.8 EPS avg | campaigns 1 |
+       ioc-salted 61 | queued 0 | errors 0 | remaining 00:00:20
+```
+
+Expect the stored event count to be **lower than the sent count** — that is the
+log gate doing its job (dedup, noise filtering, per-source rate limits), not
+lost data.
 
 ---
 
