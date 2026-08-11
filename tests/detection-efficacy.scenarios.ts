@@ -536,4 +536,20 @@ export const SCENARIOS: Scenario[] = [
   // create"); the CloudTrail record renders as `CreateAccessKey by
   // arn:aws:iam::<id>:root` and fired none of its alternatives.
   { technique: "T1098", desc: "AWS root account programmatic access key created", line: '{"eventVersion":"1.08","userIdentity":{"type":"Root","arn":"arn:aws:iam::111122223333:root","accountId":"111122223333"},"eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","sourceIPAddress":"203.0.113.7","responseElements":{"accessKey":{"accessKeyId":"AKIAEXAMPLE","status":"Active","userName":"root"}},"eventType":"AwsApiCall"}' },
+
+  // ── Three techniques that had NO coverage from any rule ────────────────────
+  // Each named rule required an English word no telemetry emits — "replace",
+  // the vendor's brand name instead of its binary, a past participle instead of
+  // a Kubernetes verb — and probing the real shape matched nothing at all.
+  { technique: "T1546.008", desc: "sethc.exe overwritten with cmd.exe — sticky-keys backdoor", line: "<13>Jul  2 12:40:00 WS01 Sysmon: EventID=11 FileCreate: TargetFilename: C:\\Windows\\System32\\sethc.exe Image: C:\\Windows\\System32\\cmd.exe User: CORP\\attacker ProcessId: 4412" },
+  { technique: "T1546.012", desc: "utilman.exe Debugger set via Image File Execution Options", line: "<13>Jul  2 12:41:00 WS01 Sysmon: EventID=13 Registry value set: TargetObject: HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\utilman.exe\\Debugger Details: C:\\Windows\\System32\\cmd.exe Image: C:\\Windows\\reg.exe" },
+  { technique: "T1562.001", desc: "EDR agent process killed with taskkill", line: "<13>Jul  2 12:42:00 WS01 Sysmon: EventID=1 Process Create: Image: C:\\Windows\\System32\\taskkill.exe CommandLine: taskkill /F /IM CSFalconService.exe ParentImage: C:\\Windows\\System32\\cmd.exe User: CORP\\attacker" },
+  { technique: "T1562.001", desc: "Kubernetes admission webhook enforcing pod security deleted", line: '{"kind":"Event","apiVersion":"audit.k8s.io/v1","level":"RequestResponse","verb":"delete","user":{"username":"system:serviceaccount:kube-system:attacker"},"objectRef":{"resource":"validatingwebhookconfigurations","name":"pod-security-webhook","apiGroup":"admissionregistration.k8s.io"},"responseStatus":{"code":200},"sourceIPs":["203.0.113.7"]}' },
+  // 4662 forwarded as human-readable TEXT — the shape where the parser reported
+  // `properties=Control` and could not label the replication pull as DCSync.
+  { technique: "T1003.006", desc: "DCSync — replication rights exercised, forwarded as event text", line: "<13>Jul  2 12:43:00 DC01 Microsoft-Windows-Security-Auditing: EventID=4662 An operation was performed on an object. Subject: Account Name: attacker Account Domain: CORP Object Type: domainDNS Object Name: DC=corp,DC=com Properties: Control Access {1131f6ad-9c07-11d1-f79f-00c04fc2dcd2} Access Mask: 0x100" },
+  // The database rule's `GRANT.*attacker` alternative was a hardcoded test
+  // username; these are the statements the databases actually log.
+  { technique: "T1078.004", desc: "MySQL GRANT ALL PRIVILEGES to a new account", line: "<14>Jul  2 12:44:00 db01 mysqld: Query GRANT ALL PRIVILEGES ON *.* TO 'svc_report'@'%' IDENTIFIED BY 'x' WITH GRANT OPTION" },
+  { technique: "T1078.004", desc: "PostgreSQL role escalated to SUPERUSER", line: "<14>Jul  2 12:45:00 db02 postgres[4412]: statement: ALTER ROLE reporting_user WITH SUPERUSER;" },
 ];

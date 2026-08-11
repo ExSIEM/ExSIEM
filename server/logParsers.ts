@@ -44113,7 +44113,11 @@ function parseWindowsLateralMovement(line: string): NormalizedLog | null {
 //   Sysmon EID 10 (ProcessAccess lsass) or EventID=4661 (SAM access)
 function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  // EVTX XML renders the id as `<EventID>4662</EventID>`, which `EventID[=:\s]`
+  // cannot match — so on the XML shape this specialist declined and the generic
+  // Windows handler claimed the event, losing the DCSync determination below.
+  const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1]
+    ?? line.match(/<EventID(?:\s[^>]*)?>(\d+)<\/EventID>/i)?.[1];
   // Only the high-confidence credential-THEFT events: Sysmon 10 (LSASS handle),
   // 4661/4662 (SAM handle / DCSync replication rights). The routine credential-
   // READ events 5379/5381/5382 are left to the generic parser + WIN_EVENT_MAP,
@@ -44129,7 +44133,13 @@ function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
   const grantedAccess = line.match(/<Data\s+Name=["']GrantedAccess["']>([^<]+)<\/Data>/i)?.[1]
     ?? line.match(/\bGrantedAccess[=:\s]+([^\s,;]+)/i)?.[1];
   const user = line.match(/<Data\s+Name=["'](?:SubjectUserName|TargetUserName)["']>([^<]+)<\/Data>/i)?.[1]
-    ?? line.match(/\b(?:UserName|SubjectUserName|AccountName)[=:\s]+([^\s,;]+)/i)?.[1];
+    ?? line.match(/\b(?:UserName|SubjectUserName|AccountName)[=:\s]+([^\s,;]+)/i)?.[1]
+    // The HUMAN-READABLE Windows rendering (Snare, NXLog text mode) writes
+    // "Account Name:" with a SPACE, which the compound-token alternatives above
+    // cannot match — so a 4662 forwarded as text reported `user=?` and the alert
+    // for the single highest-fidelity AD credential-theft detection could not
+    // name who ran it. First occurrence is the Subject, i.e. the actor.
+    ?? line.match(/\bAccount\s+Name[=:\s]+([^\s,;]+)/i)?.[1];
   const hostname = line.match(/<Computer>([^<]+)<\/Computer>/i)?.[1]
     ?? line.match(/\b(?:Computer|ComputerName)[=:\s]+([^\s,;]+)/i)?.[1];
   const credTime = line.match(/<TimeCreated SystemTime=['"]([^'"]+)['"]/)?.[1]
@@ -44144,7 +44154,18 @@ function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
   const objectType = line.match(/<Data\s+Name=["']ObjectType["']>([^<]+)<\/Data>/i)?.[1]
     ?? line.match(/\bObjectType[=:\s]+([^\s,;]+)/i)?.[1];
   const DCSYNC_GUIDS = /1131f6aa-9c07-11d1-f79f-00c04fc2dcd2|1131f6ad-9c07-11d1-f79f-00c04fc2dcd2|89e95b76-444d-4c62-991a-0facbeda640c/i;
-  const isDcSync = !!props && DCSYNC_GUIDS.test(props);
+  // Testing the GUIDs against the extracted `props` FIELD never worked on any
+  // real rendering. Windows writes `Properties: Control Access {guid}` — a value
+  // WITH SPACES — and the key=value fallback above captures `[^\s;]+`, so `props`
+  // was the single word "Control" and this flag was false for every 4662 ever
+  // ingested. The message said "credential access", the same text a routine
+  // directory read produces, on the one event that proves a domain-wide
+  // credential pull.
+  //
+  // These three GUIDs are globally unique extended-right ids, so their presence
+  // ANYWHERE in a 4662 is the determination — no field boundary to get wrong
+  // across the text, key=value and XML renderings, which all delimit differently.
+  const isDcSync = eid === "4662" && DCSYNC_GUIDS.test(line);
   return {
     timestamp: credTime && !isNaN(new Date(credTime).getTime()) ? new Date(credTime) : new Date(),
     source: hostname ?? "windows-security",
@@ -44153,7 +44174,16 @@ function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
     message: `Windows CredAccess [EID ${eid}]: ${
       isDcSync ? "DCSYNC directory replication" : isLsass ? "LSASS access" : isSam ? "SAM access" : "credential access"
     } source=${sourceImg?.split("\\").pop() ?? "?"} grantedAccess=${grantedAccess ?? "?"} user=${user ?? "?"}${
-      objectType ? ` objectType=${objectType}` : ""}${props ? ` properties=${props.slice(0, 120)}` : ""}`,
+      objectType ? ` objectType=${objectType}` : ""}${
+      // WHICH replication right was exercised, by name. `properties` alone was the
+      // word "Control" (see isDcSync) — true of any Control Access, and so no help
+      // in telling a full DCSync (Get-Changes-All) from the filtered variants.
+      isDcSync ? ` right=${[
+        [/1131f6aa-9c07-11d1-f79f-00c04fc2dcd2/i, "DS-Replication-Get-Changes"],
+        [/1131f6ad-9c07-11d1-f79f-00c04fc2dcd2/i, "DS-Replication-Get-Changes-All"],
+        [/89e95b76-444d-4c62-991a-0facbeda640c/i, "DS-Replication-Get-Changes-In-Filtered-Set"],
+      ].filter(([rx]) => (rx as RegExp).test(line)).map(([, n]) => n).join(",")}`
+        : (props ? ` properties=${props.slice(0, 120)}` : "")}`,
     user: safeUser(user),
     hostname: hostname,
     rawLine: line,
