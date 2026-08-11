@@ -1392,14 +1392,41 @@ SQL
     effective_cache_kb=$(( total_ram_kb * 3 / 4 ))
     local shared_buffers_mb effective_cache_mb
     shared_buffers_mb=$(( shared_buffers_kb / 1024 ))
+    # Cap at 8GB: past that the OS page cache serves better than shared_buffers,
+    # and the extra is taken from what work_mem and the file cache need. Without
+    # this a big-memory host got a huge value here while pg-tune.sh capped its
+    # own — two tuning paths disagreeing about the same setting.
+    (( shared_buffers_mb > 8192 )) && shared_buffers_mb=8192
     effective_cache_mb=$(( effective_cache_kb / 1024 ))
 
-    # Back up original config
+    # Back up original config, keeping only the 5 most recent. Every re-run used
+    # to leave another timestamped copy behind; a field config had 15 of them
+    # beside a postgresql.conf that had itself grown from 29KB to 75KB.
     cp "$pg_conf" "${pg_conf}.bak-$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true
+    ls -1t "${pg_conf}".bak-* 2>/dev/null | tail -n +6 | xargs -r rm -f 2>/dev/null || true
+
+    # Remove any block a PREVIOUS run of this installer appended, so re-running
+    # REPLACES our tuning instead of stacking another copy. Appending blindly is
+    # how a field config accumulated ~15 stacked blocks: PostgreSQL is last-wins
+    # so it still booted, but the file was unauditable and carried stale values
+    # from older installer versions (one had shared_buffers = 30GB on a 32GB
+    # box, written by a pre-cap tuning script). Markers make the block ours to
+    # delete; unmarked legacy blocks are reported below and are overridden by
+    # the fresh block appended after them.
+    sed -i '/^# >>> ExSIEM tuning (managed) >>>$/,/^# <<< ExSIEM tuning (managed) <<<$/d' "$pg_conf" 2>/dev/null || true
+    local _legacy_blocks
+    _legacy_blocks=$(grep -c '^# ── ExSIEM Database Node tuning\|^# ExSIEM SIEM Performance Tuning' "$pg_conf" 2>/dev/null || echo 0)
+    if [[ "${_legacy_blocks:-0}" -gt 0 ]]; then
+        print_warning "postgresql.conf carries ${_legacy_blocks} tuning block(s) from older ExSIEM versions."
+        print_warning "  They are overridden by the block appended now (PostgreSQL is last-wins), but"
+        print_warning "  should be pruned: review $pg_conf and delete the older ExSIEM sections."
+    fi
 
     # Apply settings (append overrides — PostgreSQL uses last-wins for duplicates)
     cat >> "$pg_conf" <<PGCONF
 
+# >>> ExSIEM tuning (managed) >>>
+# Everything between these markers is rewritten on each installer run.
 # ── ExSIEM Database Node tuning (appended by installer) ──────────────────────
 listen_addresses = '*'
 max_connections = 400
@@ -1410,6 +1437,7 @@ maintenance_work_mem = 512MB
 checkpoint_completion_target = 0.9
 wal_buffers = 64MB
 synchronous_commit = off
+# <<< ExSIEM tuning (managed) <<<
 PGCONF
 
     # Restart PostgreSQL to apply all changes
