@@ -3,6 +3,29 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.955.0] - 2026-08-11
+
+Fourteenth parser sweep: ten network-security-monitoring and DNS formats — Zeek (conn TSV, dns JSON, notice JSON), Suricata EVE (alert + dns), BIND9, dnsmasq, Windows DNS debug, Cisco Umbrella, MikroTik. Zeek conn, both Suricata streams, Umbrella and MikroTik routed well. The misses cluster on DNS — the exact telemetry DNS-tunnel and C2-domain detection depends on.
+
+### Fixed — Zeek's alert stream parsed as generic traffic
+
+- **notice.log** is the stream Zeek writes *to be acted on*, and `parseZeekJson` treated it as a conn record: `SSH::Password_Guessing` with "appears to be guessing SSH passwords (seen in 30 connections)" filed at **info**, category network, with the note and message both unread. Notices now file at warn, category ids, with the note as the action and the human-written msg preserved.
+- **dns.log**: the query name — `xj9f3c1b2d8e7a.invoice-payments-secure.example`, a DGA-shaped TXT lookup answering NXDOMAIN — was dropped in favor of `state=TXT`. The message now carries query, qtype and rcode.
+
+### Fixed — three DNS servers that lost time, category or the parser entirely
+
+- **BIND9 query log**: the line's own `09-Aug-2026 14:22:31.847` stamp was ignored; every query filed at ingest time, which breaks DNS-tunnel timeline reconstruction. Parsed now.
+- **dnsmasq** — the DNS server on every branch-office gateway — fell to the generic BSD catch as category "syslog": invisible to DNS dashboards. Dedicated parser now (query/reply/cached/forwarded, client IP, category dns).
+- **Windows DNS Server debug log** fell to `raw`: US-style date, `PACKET` framing and the length-prefixed wire-format name (`(7)invoice-payments-secure(7)example(0)`) all unreadable. New `windows-dns` parser decodes the wire name to dots, reads direction, qtype, rcode and client IP.
+
+### Fixed — Umbrella blocks had no user
+
+- **Cisco Umbrella CSV**: the policy identity was printed into the message but never set as the `user` field, so per-account rollups of DNS blocks came up empty. Set now (IPs excluded).
+
+### Added — 10 realistic NSM/DNS records
+
+`coverage_realistic_16.json`: Zeek conn TSV (5-tuple TSV with SF state), the DGA TXT NXDOMAIN dns.log record, the SSH password-guessing notice, Suricata Cobalt Strike beacon alert (severity 1 → error), Suricata dns query, BIND9 query, dnsmasq branch-gateway query, Windows DNS debug packet, Umbrella C2-category block with identity, MikroTik RDP-bound forward. Corpus 3,080 → **3,090**; ratchets **2,564 → 2,566** any / **1,258 → 1,260** realistic (universe 3,838; dnsmasq and windows-dns are new). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
 ## [2.954.0] - 2026-08-11
 
 Two list endpoints reported a total that a client couldn't trust — one dropped it on cache hits, the other capped it at the page size. Found by a static pagination audit, confirmed live.

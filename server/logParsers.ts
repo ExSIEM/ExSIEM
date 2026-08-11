@@ -4631,8 +4631,12 @@ function parseDNSLog(line: string): NormalizedLog | null {
   // BIND query log: client @0x... 10.0.0.1#12345 (evil.com): query: evil.com IN A
   const bind = line.match(/client.*?(\d+\.\d+\.\d+\.\d+)#(\d+)\s+\(([^)]+)\):\s+query:\s+(\S+)\s+IN\s+(\S+)/);
   if (bind) {
+    // "09-Aug-2026 14:22:31.847" — BIND's own stamp; events filed at ingest
+    // time before, which breaks DNS-tunnel timeline reconstruction.
+    const bts = line.match(/^(\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{4})\s+(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?/);
+    const btsMs = bts ? Date.UTC(+bts[3], "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(bts[2]) / 3, +bts[1], +bts[4], +bts[5], +bts[6], +(bts[7] ?? 0)) : NaN;
     return {
-      timestamp: new Date(),
+      timestamp: isNaN(btsMs) ? new Date() : new Date(btsMs),
       source: "dns-bind",
       level: "info",
       category: "dns",
@@ -4642,6 +4646,25 @@ function parseDNSLog(line: string): NormalizedLog | null {
       protocol: "dns",
       rawLine: line,
       parserUsed: "dns",
+    };
+  }
+
+  // dnsmasq: "dnsmasq[812]: query[A] evil.example from 10.0.0.1"
+  const dm = line.match(/dnsmasq(?:-dhcp)?\[\d+\]:\s+(query|reply|cached|forwarded|config)\[?(\w+)?\]?\s+(\S+)\s+(?:from|to|is)\s+(\S+)/);
+  if (dm) {
+    const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+    const clientIp = dm[1] === "query" ? dm[4] : undefined;
+    return {
+      timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+      source: "dnsmasq",
+      level: "info",
+      category: "dns",
+      message: `DNS ${dm[1]}${dm[2] ? `[${dm[2]}]` : ""}: ${dm[3]}${dm[1] === "query" ? ` from ${dm[4]}` : ` -> ${dm[4]}`}`,
+      sourceIp: safeIp(clientIp),
+      hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+      protocol: "dns",
+      rawLine: line,
+      parserUsed: "dnsmasq",
     };
   }
 
@@ -7975,9 +7998,42 @@ function parseCiscoUmbrellaCSV(line: string): NormalizedLog | null {
     message: `[Umbrella ${isProxy ? "proxy" : "DNS"}] ${action || ""} ${domainOrUrl || ""}${categories ? ` [${categories}]` : ""} identity=${identity || ""}`.substring(0, 400),
     sourceIp: safeIp(internalIp),
     destinationIp: safeIp(isProxy ? fields[5] : externalIp),
+    // The policy identity is the USER the block applies to — it was printed
+    // into the message but never set as a field, so per-account rollups of
+    // Umbrella blocks came up empty.
+    user: identity && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(identity) ? safeUser(identity) : undefined,
     action: action ? action.toLowerCase() : undefined,
     rawLine: line,
     parserUsed: "cisco-umbrella",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Windows DNS Server debug log (dns.log packet capture format)
+//   8/9/2026 2:22:31 PM 0E48 PACKET 000000C7D3A2B440 UDP Rcv 10.44.2.117 8213
+//     Q [0001   D   NOERROR] A (7)invoice-payments-secure(7)example(0)
+//   The question name is length-prefixed wire format; decode it to dots.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseWindowsDNSDebug(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(AM|PM)\s+[0-9A-F]{3,4}\s+PACKET\s+\S+\s+(UDP|TCP)\s+(Rcv|Snd)\s+([0-9a-fA-F.:]+)\s+\S+\s+(Q|R)\s+\[[^\]]*?(\w+)\]\s+(\S+)\s+(.*)$/);
+  if (!m) return null;
+  const hour = (+m[4] % 12) + (m[7] === "PM" ? 12 : 0);
+  const tsMs = Date.UTC(+m[3], +m[1] - 1, +m[2], hour, +m[5], +m[6]);
+  const qname = m[14].trim().replace(/\((\d+)\)/g, (_, n, off) => (off === 0 || Number(n) === 0 ? "" : ".")).replace(/^\.|\.$/g, "")
+    // the replace above turns "(7)a(7)b(0)" into "a.b" — leading marker first
+    ;
+  const rcode = m[12], qtype = m[13], dir = m[9], clientIp = m[10];
+  return {
+    timestamp: new Date(tsMs),
+    source: "windows-dns",
+    level: "info",
+    category: "dns",
+    message: `Windows DNS ${dir === "Rcv" ? "query" : "response"}: ${qname || "?"} ${qtype}${rcode && rcode !== "NOERROR" ? ` rcode=${rcode}` : ""} client=${clientIp}`,
+    sourceIp: safeIp(clientIp),
+    protocol: safeProto(m[8]),
+    rawLine: line,
+    parserUsed: "windows-dns",
   };
 }
 
@@ -40586,15 +40642,25 @@ function parseZeekJson(obj: any): NormalizedLog | null {
   if (!origH && !respH) return null;
   const proto = obj.proto ?? "";
   const respPort = obj["id.resp_p"] ?? obj.id?.resp_p ?? 0;
-  const logType = obj._path ?? (obj.method ? "http" : obj.qtype_name ? "dns" : "conn");
-  const action = obj.conn_state ?? obj.method ?? obj.qtype_name ?? "seen";
-  const lvl: "error" | "warn" | "info" = /REJ|RSTO|OTH|S0/i.test(String(obj.conn_state ?? "")) ? "warn" : "info";
+  const isNotice = typeof obj.note === "string";
+  const query = typeof obj.query === "string" ? obj.query : undefined;
+  const logType = obj._path ?? (isNotice ? "notice" : obj.method ? "http" : query || obj.qtype_name ? "dns" : "conn");
+  const action = isNotice ? obj.note : obj.conn_state ?? obj.method ?? obj.qtype_name ?? "seen";
+  // notice.log IS Zeek's alert stream — SSH::Password_Guessing at "info"
+  // with the note unread meant the one log written to be acted on wasn't.
+  const lvl: "error" | "warn" | "info" = isNotice ? "warn"
+    : /REJ|RSTO|OTH|S0/i.test(String(obj.conn_state ?? "")) ? "warn" : "info";
+  const msg = isNotice
+    ? `Zeek notice ${obj.note}: ${obj.msg ?? ""} src=${origH}`.trim()
+    : query
+      ? `Zeek dns query=${query}${obj.qtype_name ? ` type=${obj.qtype_name}` : ""}${obj.rcode_name ? ` rcode=${obj.rcode_name}` : ""} src=${origH}`
+      : `Zeek [${logType}] uid=${uid} src=${origH} dst=${respH}:${respPort} proto=${proto} state=${action}`;
   return {
     timestamp: ts ? new Date(Number(ts) * 1000) : new Date(),
     source: "zeek",
     level: lvl,
-    category: "network",
-    message: `Zeek [${logType}] uid=${uid} src=${origH} dst=${respH}:${respPort} proto=${proto} state=${action}`,
+    category: isNotice ? "ids" : "network",
+    message: msg,
     sourceIp: safeIp(origH),
     destinationIp: safeIp(respH),
     port: safePort(Number(respPort) || undefined),
@@ -99036,8 +99102,14 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     if (parsed) return _memoHit(parseWebAccessLog, parsed);
   }
 
+  // 16a. Windows DNS Server debug log (US-date + PACKET + wire-format name)
+  if (trimmed.includes(" PACKET ") || /\sPACKET\s{2}/.test(trimmed)) {
+    const parsed = parseWindowsDNSDebug(trimmed);
+    if (parsed) return _memoHit(parseWindowsDNSDebug, parsed);
+  }
+
   // 16. DNS server logs
-  if (/query:|IN\s+(A|AAAA|MX|TXT|CNAME|NS)\b/.test(trimmed)) {
+  if (/query:|query\[|dnsmasq\[|IN\s+(A|AAAA|MX|TXT|CNAME|NS)\b/.test(trimmed)) {
     const parsed = parseDNSLog(trimmed);
     if (parsed) return _memoHit(parseDNSLog, parsed);
   }
