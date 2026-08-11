@@ -3,6 +3,176 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+<<<<<<< HEAD
+=======
+## [2.980.0] - 2026-08-11
+
+Eighteenth parser sweep: ten storage/backup formats — the surface ransomware touches before it detonates. The scenario: an account deleting backups and snapshots ahead of encryption, plus the platforms' own anomaly engines firing. Only Veeam routed with its verdict intact.
+
+### Fixed — the backup-deletion actor was invisible
+
+- **NetApp ONTAP EMS**: `wafl.snap.delete` — a snapshot deletion — filed at info with the audit tail (`Requested by admin_amcguire from 10.44.2.117 via ontapi`) never read. Destructive EMS events (snap delete, volume destroy, snapmirror break) now file at warn with actor, source IP and action `delete`.
+- **Synology DSM** and **QNAP QuLog**: both NAS connection logs fell to the generic BSD catch at info — `deleted file [FIN-SQL-01-full-backup.vbk]` with no user field. Dedicated parsers read user, source IP, protocol, the touched file, and file deletions at warn.
+- **Dell PowerScale/Isilon** protocol audit fell to generic JSON — userName, clientIpAddr and the delete of a backup file all unread. New `powerscale-json` parser (denied operations → warn).
+
+### Fixed — three ransomware-anomaly engines nobody could hear
+
+- **Rubrik Radar**: "482,137 files encrypted since the last snapshot. Suspected ransomware activity." — generic JSON, no object name, no category. New `rubrik-json`: Critical → error, category anomaly.
+- **Cohesity**: `kCritical` — the k-prefixed enum defeats generic severity detection, so a **DataLock violation attempt** (expiring immutable snapshots early, by name) filed at **info**. New `cohesity-json`: kCritical → error, the violating user extracted from the description.
+- **Commvault**: the file-activity anomaly (482k files renamed to `.locked`) parsed at error but with client, subsystem and description unread. New `commvault-json`: category anomaly, client as hostname.
+
+### Fixed — disks and pools failing silently
+
+- **smartd**: `FAILED SMART self-check. BACK UP DATA NOW!` — info, via the BSD catch. Now error.
+- **ZFS zed**: `vdev_state=FAULTED` on a pool — info. Now error (DEGRADED → warn).
+
+### Fixed — main was red on tsc
+
+- The tenancy sweep from the concurrent session passed a `string | null` tenant id into five `eq()` calls in `server/routes/productionSiem.ts`; each site already guards non-null at runtime, so the fix is the repo's existing guarded-assertion convention.
+
+### Added — 10 realistic storage/backup records
+
+`coverage_realistic_20.json`. Corpus 3,120 → **3,130**; ratchets **2,582 → 2,589** any / **1,276 → 1,285** realistic; placeholder-only ceiling tightens **1,306 → 1,304** (universe 3,861; eight new identities). Universe **338/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
+## [2.979.0] - 2026-08-11
+
+Four rules required English words no telemetry emits, so the techniques they name were uncovered — and one of them fired on the wrong event class instead. Found by probing UNTESTED critical rules with real vendor records; of seven probed, three fired and four did not.
+
+### Fixed — four rules that required prose no telemetry emits
+
+- **`Accessibility Features Binary Replacement` needed the word "replace".** Sysmon reports the sticky-keys backdoor as `EventID=11 FileCreate TargetFilename: …\sethc.exe`, and the IFEO variant as a registry write to `…\Image File Execution Options\utilman.exe\Debugger`. Probed against both real shapes the rule fired on neither — and the **file replacement had no coverage from any other rule either**. It now keys on the accessibility binary being *written* or given a Debugger, with the trusted-installer paths that legitimately rewrite them (WinSxS, servicing, TrustedInstaller) excluded rather than matched on prose.
+- **`Antivirus Process Tampering` named the vendor, not the binary.** Its concrete alternatives were `taskkill.*crowdstrike` and friends, but a kill command names the process: `taskkill /F /IM CSFalconService.exe` matched nothing here or in any other rule. Killing the EDR agent is the step that makes the rest of an intrusion unobservable, and it was uncovered. Now listed by the process/service names the agents actually run under, across `taskkill` / `Stop-Process` / `Stop-Service` / `sc` / `net stop` / `pskill`.
+- **`Admission Webhook Modification` paired the API kind with a past participle.** A Kubernetes audit event carries a `verb` and the resource as a lowercase plural — `"verb":"delete"`, `"resource":"validatingwebhookconfigurations"` — never "modified" or "change". Deleting the admission webhook that enforces pod security was invisible, which is the point of deleting it. `get`/`list`/`watch` stay excluded: reading a webhook config is what every reconcile loop does.
+- **`Database Privilege Escalation` contained a hardcoded red-team username.** One alternative was `GRANT.*attacker`, and with `.*` bridging any distance, a **Windows** credential-access event reading `… grantedAccess=? user=attacker …` raised "Database Privilege Escalation via GRANT" at **critical**. The word "grant" inside `grantedAccess` is not a SQL GRANT, and the literal name of a test account is not a detection. Both `.*`-dependent alternatives are replaced with the statements MySQL, PostgreSQL/RDS and MSSQL actually log, bounded so they cannot bridge fields.
+
+### Fixed — the DCSync determination never worked on any log rendering
+
+`parseWindowsCredentialAccess` tested the three replication-right GUIDs against a `props` field captured as `[^\s;]+`. Windows writes `Properties: Control Access {guid}` — a value **with spaces** — so `props` was the single word "Control" and the DCSync flag was **false for every 4662 ever ingested**: the message read "credential access", the same text a routine directory read produces, on the one event that proves a domain-wide credential pull. Those GUIDs are globally unique extended-right ids, so their presence anywhere in a 4662 is now the determination — no field boundary to get wrong across the three renderings, which all delimit differently — and the message names *which* right was exercised. Two related losses on the same path: the human-readable `Account Name:` rendering (Snare/NXLog text) now resolves the actor, where the alert previously said `user=?`; and the EVTX XML `<EventID>` form now reaches this specialist instead of the generic handler that cannot make the determination.
+
+Seven attack lines and five adversarial clean lines added — including a Sysmon `GrantedAccess` event, the exact shape behind the database cross-fire. Efficacy floor **318 → 325**, UNTESTED **1372 → 1366**, NOISY 0, DEAD 0, false-positive bench **0.00%**. Regression invariant 818 pins all of it, each assertion proven to fail on revert.
+
+Two process notes worth recording. A first draft of the EDR pattern ran to 734 characters, which `isSafeRegexShape` **rejects** — and a rejected regex compiles to nothing, so the rule would have shipped enabled and inert, the exact failure this change set out to fix; 818 now pins every one of these patterns under that ceiling. And two assertions were first written loosely enough to pass on their own explanatory comments, so all of 818 reads extracted condition *values*, never the surrounding body.
+
+Security gate **2878/0**, efficacy **325/325**, rule-verification **7/7**, parser-universe **338/0**, parser detection-subject **61/0**, tsc clean.
+## [2.978.0] - 2026-08-11
+
+Continuing the create/update validation-asymmetry sweep into the custom log-parser API.
+
+### Fixed — custom-parser PATCH stored an uncompilable regex with a 200
+
+- **`PATCH /api/custom-parsers/:id` validated regex shape but not compilability.** `isSafeRegex` is a lexical ReDoS/shape check that does **not** compile the pattern. `POST /custom-parsers` runs it AND `new RegExp(...)`, rejecting an uncompilable pattern with 400; the PATCH path ran only `isSafeRegex`, so a syntactically-invalid-but-safe-shaped regex (`(unbalanced`, `[a-`) was stored with a **200 success response**. `compileParser` then silently **drops** the parser at hot-reload (it returns null on the compile throw), so a content-dev's edit reported success while killing the parser — it stopped matching anything with no error surfaced. PATCH now runs the same `new RegExp(...)` compile check for `detectRegex` and every field regex, matching create.
+
+Verified live: PATCH with `detectRegex:"(unbalanced"` or a field regex `"[a-"` → 400 (was 200); a ReDoS-shaped `(a+)+$` stays rejected; a valid pattern still 200s. Regression invariant 819 pins both compile-check sites (source-scan, proven to fail on revert); tsc clean for this change, API docs **158/158**. (Pre-existing `install.sh` F-005 invariants and `productionSiem.ts` type errors are red on `main` from the parallel tenancy sweep, which has acknowledged them for a separate fix.)
+
+## [2.977.0] - 2026-08-11
+
+A sixth invariant sweep, and a repair to two gates that had gone stale on `main`.
+
+### The sweep
+
+**Which real vendor records land on a CATCH-ALL parser when a dedicated parser for that vendor exists?** A record degraded to generic syslog gets `source: "syslog"`, so every rule scoped to that product is silent on it — and the vendor's own fields are never extracted. The check derives its vendor tokens from the parser names in the codebase, so it cannot invent a vendor that has no parser.
+
+**One hit across 1,037 real records**, and it was a real gap:
+
+- **nginx ingress ERROR logs fell through to the generic syslog catch-all.** Only the access log (CLF) was handled, and nginx's error log is a completely different shape — `2026/08/08 12:45:17 [error] 41#41: *8821 upstream timed out … client: 198.51.100.77, server: siem.corp.example, upstream: "http://10.244.1.9:5000/…"`. The anchored CLF match failed, so the half of an ingress feed an operator actually watches — upstream timeouts, 502s, connection refused — arrived with no client, no upstream, no server name and no ingress attribution. It now yields the client IP, the upstream host **and port**, the server name, the request, nginx's own severity, and nginx's own `YYYY/MM/DD` clock (which `new Date` will not take unaided). The CLF branch is untouched; the error branch runs only when the CLF anchor fails.
+
+### Two stale gates on main
+
+`main` was failing its own security gate on two `install.sh` invariants. Both were **stale literals, not code regressions** — the same class already fixed twice this session for the Cortex XDR gates:
+
+- **F-005 (`--offline` must not apt-get PostgreSQL)** required the exact string `DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql` to follow the offline guard. The install was later refactored behind `_apt_install_or_die`, so the regex failed against code that honours the invariant perfectly. It is now pinned by **order**: no package install or download may be reachable before the offline guard, and the offline branch must both `return 0` on success and `exit 1` when PostgreSQL is absent.
+- **The apt-get index refresh** required `apt-get update -qq || _urc=$?` adjacently. The call was refactored to capture stderr too — `_upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?` — which the adjacent-literal regex could not see.
+
+A gate that breaks on a rename is a gate that gets muted, which is why both were rewritten rather than the code bent to match them.
+
+### Verification
+
+Four mutations against the nginx branch, three against the rewritten gates — all caught, but **three needed a second attempt, and the reasons are worth recording**:
+
+- Replacing nginx's clock with `new Date()` passed, because the syslog header carried the *same* time and `parseLogLine`'s backfill rescued it. Rewritten with a line whose relay header is 14 minutes later than the app clock — which is the realistic case anyway.
+- Swallowing the primary `apt-get update` passed twice: first because I mutated a *pre-flight* refresh rather than either of the two primary sites, and then because my "intent" rewrite of the gate accepted any checked call anywhere in the file, including that pre-flight. The gate now pins the `_urc` capture specifically — the construct that actually reports the failure.
+
+Gate 2852/0, smoke 13308/0, parser-universe 338/0, `test:health` 7/7 suites, `tsc` clean, `bash -n install.sh` clean.
+
+## [2.976.0] - 2026-08-11
+
+The cloud-rule seeder was the only out-of-box seeder without an advisory lock. Duplicate detection rules are duplicate alerts.
+
+### Fixed
+
+- **`seedCloudDetectionRules` seeded without a lock** (`server/cloudDetectionRules.ts`).
+
+  Its three siblings each take a dedicated PostgreSQL advisory lock before seeding — `outOfBoxRules` (15204669), `outOfBoxAgentRules` (15204670), `outOfBoxPlaybooks` (15204671). This one took none, and it is the only unguarded member of the set.
+
+  The dedup is a read-then-insert: SELECT the `sigmaId`s this tenant already has, insert the difference. Two workers running it concurrently both read before either commits, both compute the same "missing" set, and both insert it. `onConflictDoNothing()` cannot save that — `correlation_rules` has exactly **one** unique index, the primary key on `id`, and every row is built with a fresh `randomUUID()`, so the conflict target can never collide. The clause was decorative.
+
+  `routes.ts` fans this out across every tenant at boot on **every worker**, so an N-worker cluster duplicated all 50 cloud rules per tenant. A duplicate correlation rule is a duplicate ALERT: one "S3 Bucket Made Public" event raising N identical offenses, during exactly the cloud-compromise scenario the rule exists to catch. A live database was found carrying 28 copies of single rules and 21,778 excess rows.
+
+  Now takes lock **15204672** on a pinned client, releases it in a `finally`, and skips rather than blocks when another worker holds it.
+
+- **The dedup query failed OPEN** (same file).
+  The existence SELECT ended in `.catch(() => [])`. That SELECT is the only thing preventing a re-insert, and an empty result *means* "this tenant has none of these rules yet" — so swallowing a failure did not degrade gracefully, it asserted the opposite of what was known and re-inserted all 50. A connection reset, a statement timeout, or a future `sigmaId` containing a comma or brace (which would malform the hand-built array literal) all reached it. It now throws, aborting the seed: the next boot retries and nothing was written.
+
+- **Installs that already ran unlocked now repair themselves.**
+  The lock stops new duplication and does nothing for the copies already in the field, which would have stayed noisy forever. Each seed now collapses duplicate rows per `sigmaId`, keeping the **oldest** (the id any existing offense or tuning already references). Only rows untouched since creation are withdrawn — the same 2-second rule this file's self-heal already uses — so a customer-tuned copy is never destroyed.
+
+### Verification
+
+`tests/cloud-rule-seed-concurrency.test.ts` — 25 assertions, all passing against a **live PostgreSQL**, not a structural claim about the source. Eight concurrent seeders against one tenant produce 49 rows and zero duplicate names.
+
+The negative control is the point: with the lock reverted, the same eight seeders produce **392 rows** — exactly 8x — and 49 duplicated names. The defect is reproduced, not argued.
+
+Also measured: a deliberately damaged install (two copies of everything) collapses back to one copy on the next seed; a duplicate whose `updated_at` is an hour past `created_at` **survives**, so the repair never deletes edited content; and seeding one tenant leaves a neighbour tenant's 50 rows untouched. That last one is a destructive statement against the table holding every customer's detection content, and "scoped by construction" deserved a measurement rather than a reading.
+
+`npm run test:gate` 2854 passed, 0 failed. `tsc --noEmit` reports 5 errors, all pre-existing on pristine `main` in `server/routes/productionSiem.ts` (a `string | null` tenantId that TypeScript cannot narrow through a compound guard) and none of them in this change — verified by stashing this work and re-running, which gives the identical 5. Fixed separately rather than folded in here.
+
+## [2.975.0] - 2026-08-11
+
+Seventeenth parser sweep: ten email-security formats, probed with one coherent scenario — a spoofed invoice-phish with a trojan attachment — run through every gateway a mail path crosses. Proofpoint, Exim and Sendmail routed cleanly. The rest is the worst-routing family any sweep has found, including two thefts by parsers from entirely different product categories.
+
+### Fixed — two cross-category thefts
+
+- **Cisco ESA mail logs were claimed by the McAfee ePO parser** — because ESA *names its AV engine* ("verdict using engine: McAfee"). A `MALICIOUS` verdict with quarantine action filed as "McAfee event" at info with an ingest timestamp. The ePO parser now declines ESA's MID/ICID framing, and the ESA parser itself was taught what it never read: the engine verdict (**MALICIOUS → error**), the line's own ctime stamp, and category email_threat.
+- **rspamd verdicts were claimed by the JFrog Artifactory parser** — `subject`+`action`+`user` matches an artifact-repo event *and* a mail-filter verdict. A 16.8-point PHISHING reject rendered as "Artifactory: reject on Overdue invoice". JFrog now declines records carrying rspamd's `symbols`/`required_score`, and a dedicated `rspamd-json` parser reads the score, the top-scoring symbols, sender, IP and subject.
+
+### Fixed — amavis mangled by a CSV sniffer
+
+- **amavisd-new verdicts** were claimed by the message-trace CSV parser: a BSD-syslog line with an '@' and six commas satisfied its sniffer, and the parsed `user` field contained `203.0.113.99]:51820 [203.0.113.99] <billing@...> -> <amcguire@...>`. The CSV parser now declines syslog-framed lines outright, and a dedicated `amavis` parser reads Blocked/Passed, INFECTED (→ **error**), the malware name, both addresses and the quarantine action.
+
+### Added — three parsers and a schema catch
+
+- **Mimecast TTP** (`mimecast-json` via a new TTP-shape handler): URL Protect blocks with `scanResult: malicious` fell to generic JSON; the existing Mimecast parser only knew the MTA-log shape.
+- **Barracuda ESS** (`barracuda-json`): recipient verdicts (`blocked`/`av`/trojan name) fell to generic JSON; AV blocks file at error.
+- **DMARC aggregate records** (`dmarc-json`): 4,821 spoofed messages rejected by policy — dkim=fail spf=fail from one source — fell to generic JSON at info; ≥100 fully-failed messages now warn.
+- **Exchange MSGTRK**: verified the positional parser handles the modern schema (network-message-id column present, quoted subject, FAIL → warn) — the corpus now pins it.
+
+### Added — 10 realistic email-security records
+
+`coverage_realistic_19.json`: the same phish through Proofpoint TAP, Mimecast TTP, Barracuda ESS, Cisco ESA, Exchange MSGTRK FAIL, Exim receive, Sendmail relay-reject, rspamd reject, amavis quarantine and a DMARC aggregate row. Corpus 3,110 → **3,120**; ratchets **2,577 → 2,582** any / **1,271 → 1,276** realistic (universe 3,854; five new identities). Universe **338/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
+## [2.973.0] - 2026-08-09
+
+A suppression rule that can never fire still reads as "suppression configured".
+
+### Fixed
+
+- **Two degenerate condition shapes stored an inert rule instead of erroring** (`server/routes/productionSiem.ts`).
+  The create route already rejected `contains`/`startsWith`/`endsWith`/`regex` with an empty value, because an empty needle matches everything and would blanket-suppress a tenant. These are the other half of the degenerate set:
+
+  - `in` / `notIn` with an empty comma list — the engine's `l.length ? … : false` never matches.
+  - `equals` / `notEquals` with a null value — `cond.value == null => false`, so even the negated form cannot match.
+
+  Both are **safe**: they fail toward alerting rather than suppressing. That is precisely why they are worth rejecting at the door. A rule that cannot fire looks identical in the console to one that works — enabled, named, conditions listed — so the operator believes something is being silenced while every alert it was meant to silence keeps arriving, and nothing ever says the rule is inert. An error at creation is a better outcome than a rule that quietly does nothing.
+
+### Added
+
+- Invariant **818** pins both rejections, and pins them together with the engine behaviour they mirror. The engine's `cond.value == null ? false` is deliberate rather than incidental: comparing a string against a jsonb null once inverted `notEquals` into blanket over-suppression, so the door and the matcher have to stay one decision.
+
+### Noted, not caused here
+
+- The gate reports **2 failures** on `install.sh` — `install_postgresql` must check `NETWORK_OFFLINE` before `apt-get`, and `apt-get update`'s exit code is discarded with `|| true`. Both are present on a clean checkout of `main`, verified by re-running the gate on a stashed tree (2849 passed, the same 2 failed). They are not from this change and are left for whoever owns that installer work.
+
+>>>>>>> origin/main
 ## [2.974.0] - 2026-08-11
 
 ### Fixed — the Go/Node parser-parity contract was broken (2 mis-claims)

@@ -11371,7 +11371,17 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized modifications to Kubernetes admission webhooks used for policy enforcement.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ValidatingWebhookConfiguration.*modified|MutatingWebhookConfiguration.*change|admission.*webhook.*delete.*unauth|k8s.*webhook.*bypass.*security|admission.*controller.*webhook.*tamper)" },
+      // The alternatives paired the API kind with an English past participle
+      // ("modified", "change", "delete unauth"). A Kubernetes audit event has
+      // neither: it carries a `verb` and the resource as a LOWERCASE PLURAL —
+      //   "verb":"delete", "objectRef":{"resource":"validatingwebhookconfigurations"}
+      // Probed against that exact shape the rule did not fire, and nothing else
+      // covered it — so deleting the admission webhook that enforces pod security
+      // was invisible, which is the point of deleting it.
+      //
+      // `get`/`list`/`watch` are deliberately excluded: reading a webhook config is
+      // what every controller and `kubectl get` does.
+      { field: "message", operator: "regex", value: "(?i)((?:create|delete|update|patch|replace)[^\\n]{0,200}(?:validating|mutating)webhookconfiguration|(?:validating|mutating)webhookconfigurations?[^\\n]{0,120}(?:deleted|removed|updated|patched)|admission.*webhook.*delete.*unauth|admission.*controller.*webhook.*tamper)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -21252,7 +21262,27 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects attempts to terminate, suspend, or tamper with antivirus/EDR processes to disable security tooling.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AV.*process.*kill|EDR.*process.*terminate|antivirus.*service.*stop.*force|security.*process.*tamper|TerminateProcess.*AV.*detect|taskkill.*crowdstrike|taskkill.*sentinelone|taskkill.*defender)" },
+      // The three concrete alternatives named the VENDOR ("taskkill crowdstrike"),
+      // but a kill command names the BINARY — `taskkill /F /IM CSFalconService.exe`
+      // — so probing a real Sysmon process-create for exactly that matched nothing,
+      // here or in any other rule. Killing the EDR agent is the step that makes the
+      // rest of an intrusion unobservable, and it was uncovered.
+      //
+      // Listed by the process/service names the agents actually run under, across
+      // the kill verbs an operator has available (taskkill, PowerShell
+      // Stop-Process/Stop-Service, sc stop/delete, net stop, wmic … delete).
+      // The three concrete alternatives named the VENDOR ("taskkill crowdstrike"),
+      // but a kill command names the BINARY — `taskkill /F /IM CSFalconService.exe`
+      // — so probing a real Sysmon process-create for exactly that matched nothing,
+      // here or in any other rule. Killing the EDR agent is the step that makes the
+      // rest of an intrusion unobservable, and it was uncovered.
+      //
+      // Listed by the process/service names the agents actually run under, across
+      // the kill verbs an operator has. Kept under the runtime shape gate's 500-char
+      // ceiling on purpose: a first draft ran to 734 chars, which isSafeRegexShape
+      // REJECTS, and a rejected regex compiles to nothing — the rule would have
+      // shipped enabled and inert, the exact failure this edit set out to fix.
+      { field: "message", operator: "regex", value: "(?i)((?:taskkill|stop-(?:process|service)|sc (?:stop|delete|config)|net stop|pskill)[^\\n]{0,120}(?:csfalcon|csagent|sentinelagent|cylancesvc|cbdefense|carbonblack|xagt|windefend|msmpeng|mssense|sophos|savservice|mcshield|ekrn|tmccsf|elastic-agent|osqueryd|wazuh)|EDR.*process.*terminate|antivirus.*service.*stop.*force|security.*process.*tamper)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -21775,7 +21805,21 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects replacement of accessibility feature binaries (sethc.exe, utilman.exe) used to create backdoor shells.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sethc\\.exe.*replace|utilman\\.exe.*replace|osk\\.exe.*replace.*cmd|magnify\\.exe.*replace|accessibility.*binary.*replace|sethc.*cmd.*replace|sticky.*keys.*backdoor)" },
+      // Every alternative required the word "replace" (or "backdoor") to appear in
+      // the log. Nothing emits that: Sysmon reports the replacement as
+      //   EventID=11 FileCreate TargetFilename: C:\Windows\System32\sethc.exe
+      //                         Image: C:\Windows\System32\cmd.exe
+      // and the IFEO variant as a registry write to
+      //   …\Image File Execution Options\utilman.exe\Debugger
+      // Probed against both real shapes, this rule fired on neither, and the file
+      // replacement had NO coverage from any other rule either.
+      //
+      // The signal is the accessibility binary being WRITTEN or given a Debugger —
+      // not any mention of it, since these binaries are read constantly. The
+      // trusted-installer paths that legitimately rewrite them (servicing,
+      // WinSxS, Windows\Temp) are excluded rather than matched on prose.
+      { field: "message", operator: "regex", value: "(?i)((?:filecreate|createfile|targetfilename|written|overwrit)[^\\n]{0,200}(?:sethc|utilman|osk|magnify|displayswitch|atbroker)\\.exe|(?:sethc|utilman|osk|magnify|displayswitch|atbroker)\\.exe[^\\n]{0,120}\\\\debugger|image file execution options[^\\n]{0,80}(?:sethc|utilman|osk|magnify|displayswitch|atbroker)\\.exe|accessibility.*binary.*replace|sticky.*keys.*backdoor)" },
+      { field: "message", operator: "not_regex", value: "(?i)(winsxs|servicing[\\\\/]packages|trustedinstaller|\\\\windows\\\\softwaredistribution)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27802,7 +27846,16 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects database GRANT ALL or privilege escalation commands.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GRANT ALL PRIVILEGES|GRANT.*ALL.*TABLES.*schema|privilege.*escalation.*database|GRANT.*attacker|GRANT.*ALL.*PUBLIC.*TO)" },
+      // `GRANT.*attacker` was a hardcoded TEST USERNAME in a shipped critical
+      // single-event rule, and `.*` let it bridge any distance — so a Windows
+      // credential-access event reading
+      //   "… grantedAccess=? user=attacker …"
+      // raised "Database Privilege Escalation via GRANT" at critical. The word
+      // "grant" inside `grantedAccess` is not a SQL GRANT, and the literal name of
+      // a red-team account is not a detection. Both alternatives that depended on
+      // unbounded `.*` are replaced with the statements the databases actually log
+      // (MySQL, PostgreSQL/RDS, MSSQL), bounded so they cannot bridge fields.
+      { field: "message", operator: "regex", value: "(?i)(grant all privileges|grant all on all tables|grant[^\\n]{0,60}with grant option|alter role[^\\n]{0,60}superuser|alter server role[^\\n]{0,24}sysadmin[^\\n]{0,24}add member|sp_addsrvrolemember[^\\n]{0,48}sysadmin|grant (?:rds_superuser|pg_execute_server_program|db_owner|dba) to|grant[^\\n]{0,40}all[^\\n]{0,20}to public|privilege.*escalation.*database)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

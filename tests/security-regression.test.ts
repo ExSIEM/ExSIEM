@@ -5971,6 +5971,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const inst = read("install.sh");
   // Both install_postgresql and setup_database_node must guard on NETWORK_OFFLINE
   // before any apt-get, and fail fast if PostgreSQL is missing.
+<<<<<<< HEAD
   // Asserted as a PROPERTY of the function, not as one command's spelling. The
   // previous version matched the literal `DEBIAN_FRONTEND=noninteractive apt-get
   // install -y postgresql`; install.sh later routed that through
@@ -5999,6 +6000,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ok(/return 0/.test(guardBlock) && /exit 1/.test(guardBlock),
       "install.sh: offline mode leaves install_postgresql on BOTH paths — return when PostgreSQL is present, exit when it is not (F-005)");
   }
+=======
+  // Pinned by ORDER, not by the literal apt-get line. The install was later
+  // refactored behind `_apt_install_or_die`, and the old regex — which required
+  // the exact string `DEBIAN_FRONTEND=noninteractive apt-get install -y
+  // postgresql` to follow the guard — then failed against code that still
+  // honours the invariant perfectly. A gate that breaks on a rename is a gate
+  // that gets muted. What F-005 actually requires is that NO package install
+  // can be reached before the offline guard has had its say.
+  const pgBody = inst.slice(inst.indexOf("install_postgresql() {")).split("\n}\n")[0];
+  const guardAt = pgBody.search(/if \[\[ "\$NETWORK_OFFLINE" == "true" \]\]/);
+  const installAt = pgBody.search(/_apt_install_or_die|apt-get install|apt install|wget |curl /);
+  ok(guardAt >= 0 && installAt > guardAt,
+    "install.sh: install_postgresql must check NETWORK_OFFLINE before any package install or download (F-005)"
+    + `  [guard@${guardAt}, first install@${installAt}]`);
+  // …and the offline branch must terminate rather than fall through into it.
+  const offlineBranch = guardAt >= 0 ? pgBody.slice(guardAt, installAt > guardAt ? installAt : undefined) : "";
+  ok(/\bexit 1\b/.test(offlineBranch) && /\breturn 0\b/.test(offlineBranch),
+    "…and the offline branch both RETURNS on success and EXITS when PostgreSQL is absent, so --offline never falls through to a network call");
+>>>>>>> origin/main
 }
 
 // ── 426. v13 F-006: db:push must bootstrap required PG extensions (pg_trgm) ─
@@ -14075,6 +14095,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // install.sh: a failed index refresh must not read as success.
   const sh = read("install.sh");
+<<<<<<< HEAD
   // Again the property, not the spelling: the refresh's status must reach _urc.
   // install.sh now captures stderr first — `_upd_err=$(apt-get update …) || _urc=$?`
   // — which is the same guarantee written differently, and the old literal match
@@ -14090,6 +14111,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ok(!/apt-get update -qq \|\| true/.test(refresh),
       "install.sh: …and the refresh that gates every later install is not the one swallowing its status");
   }
+=======
+  // Pinned by intent: the PRIMARY index refresh must have its status tested,
+  // whether that is `|| _urc=$?` or an `if ! …` wrapper. The literal form was
+  // refactored to the latter, and the old regex then reported a regression
+  // against code that still checks the exit code. A bare `apt-get update || true`
+  // is acceptable only as a RETRY after a repair step — never as the only call.
+  // Comments and --help text mention `apt-get update` too; counting them made
+  // the diagnostic numbers meaningless. Only executable lines are graded.
+  const aptUpdates = [...sh.matchAll(/^.*\bapt-get update\b.*$/gm)].map((m) => m[0])
+    .filter((l) => !/^\s*#/.test(l) && !/^\s*(?:echo|print_\w+)\b/.test(l) && !/#.*apt-get update/.test(l));
+  // The PRIMARY refresh must capture its exit code into the variable the
+  // installer then reports (`_urc`). A tolerant match on `|| _urc=$?` rather
+  // than the whole original line, because the call was refactored to capture
+  // stderr as well — `_upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?`
+  // — which the old adjacent-literal regex could not see. An `if ! …` pre-flight
+  // elsewhere in the file does NOT satisfy this: it tests a different call and
+  // reports nothing, so counting it let the primary be swallowed unnoticed.
+  const captured = aptUpdates.filter((l) => /\|\|\s*_urc=\$\?/.test(l));
+  const swallowed = aptUpdates.filter((l) => /\|\|\s*true/.test(l));
+  ok(captured.length > 0,
+    "install.sh: apt-get update's exit code is captured into the reported variable, not discarded with `|| true`"
+    + `  [${captured.length} captured, ${swallowed.length} swallowed, of ${aptUpdates.length} executable calls]`);
+>>>>>>> origin/main
   ok(/_rc -eq 0 && \$_urc -eq 0/.test(sh),
     "…and 'System up to date' requires BOTH the refresh and the upgrade to have succeeded");
   ok(/ALLOW_STALE_INDEX/.test(sh) && /--allow-stale-package-index/.test(sh),
@@ -15521,6 +15565,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logGate: the string-prefix startsWith trust bypass is removed");
 }
 
+// ── 819. custom-parser PATCH compiles the regex, exactly as create does ──────
+// isSafeRegex is a lexical shape/ReDoS check that does NOT compile the pattern.
+// POST /custom-parsers runs `new RegExp(...)` and 400s on a throw; PATCH ran only
+// isSafeRegex, so an uncompilable-but-safe-shaped regex ("(unbalanced", "[a-")
+// was stored with a 200, and compileParser then silently DROPS the parser at
+// hot-reload — the edit reports success while killing the parser. PATCH must run
+// the same compile check for detectRegex AND each field regex.
+{
+  const fr = stripComments(read("server/routes/featureRoutes.ts"));
+  // Scope to the PATCH handler body.
+  const at = fr.indexOf('router.patch("/custom-parsers/:id"');
+  const body = at >= 0 ? fr.slice(at, at + 1600) : "";
+  ok(/try \{ new RegExp\(parsed\.data\.detectRegex\); \} catch/.test(body),
+    "featureRoutes custom-parsers PATCH: detectRegex is compile-checked (new RegExp in try/catch)");
+  ok(/try \{ new RegExp\(rule\.regex\); \} catch/.test(body),
+    "featureRoutes custom-parsers PATCH: each field regex is compile-checked");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their
@@ -15782,6 +15844,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the revoke is in the CLEAN corpus, so a rule that fires on the remediation is counted as the false positive it is");
 }
 
+<<<<<<< HEAD
 // ── 818. A suppression rule that can never fire reads as "configured" ───────
 {
   const psiem = read("server/routes/productionSiem.ts");
@@ -15800,6 +15863,90 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const se = read("server/suppressionEngine.ts");
   ok(/cond\.value == null \? false/.test(se),
     "…matching the engine, where a null condition value fails toward alerting rather than inverting notEquals");
+=======
+// ── 818. A rule condition must be satisfiable by TELEMETRY, not by prose ─────
+{
+  const lp = read("server/logParsers.ts");
+  const oob = read("server/outOfBoxRules.ts");
+  // The cap is READ FROM SOURCE rather than imported: importing
+  // customParserEngine pulls in server/db.ts, and this gate must run with no
+  // database. Reading it also means lowering the cap in source is reflected here
+  // instead of drifting from a copied number.
+  const shapeCap = Number(/if \(pattern\.length > (\d+)\) return false;/
+    .exec(read("server/customParserEngine.ts"))?.[1] ?? 0);
+  ok(shapeCap > 0, `isSafeRegexShape's length ceiling was located in source (${shapeCap}) — a failed parse would make the shape checks below vacuous`);
+
+  // ── DCSync: the determination never worked on any real rendering ───────────
+  // Windows writes `Properties: Control Access {guid}` — a value WITH SPACES —
+  // and the extractor captured `[^\s;]+`, so `props` was the single word
+  // "Control" and the DCSync flag was false for every 4662 ever ingested. The
+  // three GUIDs are globally unique extended-right ids, so their presence
+  // anywhere in a 4662 is the determination, with no field boundary to get
+  // wrong across the text / key=value / XML renderings.
+  ok(/const isDcSync = eid === "4662" && DCSYNC_GUIDS\.test\(line\)/.test(lp),
+    "the DCSync determination tests the replication GUIDs against the whole 4662, not a space-truncated `props` field that was always the word 'Control'");
+  ok(/<EventID\(\?:\\s\[\^>\]\*\)\?>\(\\d\+\)<\\\/EventID>/.test(lp),
+    "…and the credential-access specialist reads the EVTX XML `<EventID>` form, so the XML shape is not handed to the generic handler that cannot make that determination");
+  ok(/\\bAccount\\s\+Name\[=:\\s\]\+/.test(lp),
+    "…and the human-readable 'Account Name:' rendering (Snare/NXLog text) resolves the actor, so the alert can say who ran it");
+
+  // ── Three techniques that had NO coverage from any rule ────────────────────
+  // Each named rule required an English word no telemetry emits. Assertions are
+  // written against the SHAPE the log carries, so restoring a prose-only gate
+  // fails here.
+  const ruleBody = (name: string) => {
+    const i = oob.indexOf(`name: "${name}"`);
+    return i < 0 ? "" : oob.slice(i, oob.indexOf("alertTitle", i));
+  };
+  // CONDITION VALUES ONLY — never the surrounding body. A `!/…/` assertion run
+  // against the body passes or fails on the explanatory COMMENT next to the
+  // condition, which is how an earlier check in invariant 817 came to pass on its
+  // own prose. Everything below that asserts a pattern is present or absent reads
+  // this, so the comments cannot satisfy or break it.
+  const condVals = (body: string) =>
+    [...body.matchAll(/operator: "(?:not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)]
+      .map((m) => m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, ""));
+  const acc = ruleBody("Accessibility Features Binary Replacement");
+  const accV = condVals(acc).join("\n");
+  ok(/filecreate\|createfile\|targetfilename/i.test(accV),
+    "the accessibility-backdoor rule keys on the binary being WRITTEN (Sysmon FileCreate), not on the word 'replace' that nothing emits");
+  ok(/image file execution options/i.test(accV) && /not_regex/.test(acc),
+    "…covers the IFEO Debugger variant, and excludes the trusted-installer paths that legitimately rewrite those binaries");
+
+  const avV = condVals(ruleBody("Antivirus Process Tampering")).join("\n");
+  ok(/csfalcon/i.test(avV) && /msmpeng/i.test(avV),
+    "the EDR-tamper rule names the agent BINARIES (CSFalconService, MsMpEng) — a kill command names the binary, never the vendor");
+
+  const whV = condVals(ruleBody("Admission Webhook Modification")).join("\n");
+  ok(/webhookconfiguration/i.test(whV) && /delete\|update\|patch/i.test(whV),
+    "the admission-webhook rule keys on a Kubernetes VERB plus the lowercase-plural resource, which is what an audit event carries");
+
+  // ── A hardcoded test username in a shipped critical rule ──────────────────
+  const dbV = condVals(ruleBody("Database Privilege Escalation")).join("\n");
+  ok(!/attacker/i.test(dbV),
+    "the database privilege-escalation rule no longer matches the literal red-team username 'attacker' — with `.*` bridging, `grantedAccess=? user=attacker` on a WINDOWS event raised a critical DATABASE alert");
+  ok(/sp_addsrvrolemember|alter server role/i.test(dbV) && /superuser/i.test(dbV),
+    "…and matches the statements MySQL/PostgreSQL/MSSQL actually log instead");
+
+  // Every regex here must pass the runtime shape gate. A rejected regex compiles
+  // to NOTHING, so an over-long pattern ships the rule enabled and inert — which
+  // is what a 734-char first draft of the EDR rule would have done.
+  for (const label of ["Accessibility Features Binary Replacement", "Antivirus Process Tampering",
+                       "Admission Webhook Modification", "Database Privilege Escalation"] as const) {
+    const vals = condVals(ruleBody(label));
+    ok(vals.length > 0, `${label}: the regex extractor found conditions — a zero parse would make the shape check vacuous`);
+    const tooLong = vals.filter((v) => v.length > shapeCap).map((v) => v.length);
+    ok(tooLong.length === 0,
+      `${label}: every condition is within isSafeRegexShape's ${shapeCap}-char ceiling (over: ${tooLong.join(", ") || "none"}) — a rejected regex compiles to nothing and the rule would ship enabled and inert`);
+    const broken = vals.filter((v) => { try { new RegExp(v, "i"); return false; } catch { return true; } });
+    ok(broken.length === 0, `${label}: every condition compiles as a JS regex (${broken.length} broken)`);
+  }
+
+  const benign = read("tests/fixtures/benign-corpus.ts");
+  for (const id of ["accessibility-binary-read", "edr-agent-upgrade-restart", "k8s-webhook-list", "sysmon-lsass-granted-access", "mysql-grant-select"]) {
+    ok(benign.includes(id), `the clean corpus holds the routine counterpart '${id}', so the narrowed gate is held from both sides`);
+  }
+>>>>>>> 30fe7e7 (fix(detection): four rules that required prose no telemetry emits)
 }
 
 console.log("\n═══════════════════════════════════════════════════");

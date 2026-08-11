@@ -3065,6 +3065,10 @@ function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // XML format from ePO syslog: <EPOEvent ...> or contains McAfee/Trellix identifiers
   const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|ENS |Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line);
   if (!isMcAfee) return null;
+  // Cisco ESA mail logs NAME their AV engine ("verdict using engine: McAfee")
+  // — that word made this parser claim the gateway's mail log and file a
+  // MALICIOUS verdict at info. The MID/ICID pair is ESA's own framing.
+  if (/\bMID \d+\b/.test(line) && /\bICID \d+\b/.test(line)) return null;
 
   // Extract fields from XML-style or KV-style McAfee logs
   // A QUOTED threat name containing spaces was truncated at the first space:
@@ -5840,6 +5844,10 @@ function parseMessageTraceCSV(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   // Must have email-like fields and comma separation
   if (!line.includes("@") || line.split(",").length < 6) return null;
+  // A BSD-syslog-framed line (amavis, postfix) can carry an '@' and six commas,
+  // and the column sniffer then stuffed half the line into `user`. Real trace
+  // CSV rows never start with a syslog timestamp.
+  if (/^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s/.test(line)) return null;
   // Skip header row
   if (/^Organization,MessageId|^"Organization","MessageId"|^SenderAddress,RecipientAddress/i.test(line)) return null;
   // On-premises Exchange message tracking (MSGTRK) is a DIFFERENT, positional
@@ -6261,6 +6269,150 @@ function parseSysmon(line: string): NormalizedLog | null {
     // an IOC so detection rules and threat-intel enrichment can pivot on it.
     iocs: hash ? [`${hash.length === 64 ? "sha256" : hash.length === 40 ? "sha1" : "md5"}:${hash.toLowerCase()}`] : undefined,
     rawLine: line, parserUsed: "sysmon",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-1a. Synology DSM connection log
+//   "Connection: User [amcguire] from [10.44.2.117] via [SMB] accessed shared
+//    folder [finance_backups] and deleted file [backup.vbk]."
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSynology(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/User \[([^\]]+)\] from \[([0-9a-fA-F.:]+)\] via \[(\w+)\]\s+(.*)$/);
+  if (!m) return null;
+  const body = m[4];
+  const destructive = /deleted|removed|renamed/i.test(body);
+  const file = body.match(/(?:file|folder) \[([^\]]+)\]\.?$/)?.[1];
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "synology",
+    level: destructive ? "warn" : "info",
+    category: "storage",
+    message: `Synology ${m[3]}: ${m[1]} ${body}`.substring(0, 400),
+    sourceIp: safeIp(m[2]),
+    user: safeUser(m[1]),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    application: file,
+    action: /deleted/i.test(body) ? "delete" : /renamed/i.test(body) ? "modify" : "access",
+    protocol: safeProto(m[3]),
+    rawLine: line,
+    parserUsed: "synology",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-1b. QNAP QuLog connection log
+//   "qulogd[1201]: conn log: Users: amcguire, Source IP: 10.44.2.117, ...
+//    Accessed resources: path, Action: Delete"
+// ══════════════════════════════════════════════════════════════════════════════
+function parseQnap(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/qulogd\[|conn log:|QNAP/i.test(line)) return null;
+  const user = line.match(/\bUsers?:\s*([^,]+),/i)?.[1]?.trim();
+  const srcIp = line.match(/\bSource IP:\s*([0-9a-fA-F.:]+)/i)?.[1];
+  const act = line.match(/\bAction:\s*(\w+)/i)?.[1];
+  const res = line.match(/\bAccessed resources?:\s*([^,]+),/i)?.[1]?.trim();
+  if (!user && !act) return null;
+  const destructive = /delete|remove|rename/i.test(act ?? "");
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "qnap",
+    level: destructive ? "warn" : "info",
+    category: "storage",
+    message: `QNAP ${act ?? "access"}: ${user ?? "?"}${res ? ` on ${res}` : ""}`.substring(0, 400),
+    sourceIp: safeIp(srcIp),
+    user: safeUser(user),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    application: res,
+    action: act?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "qnap",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-1c. smartd disk-health reports
+//   "smartd[812]: Device: /dev/sda [SAT], SMART Failure: FAILED SMART self-check..."
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSmartd(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/smartd\[\d+\]:\s+Device:\s+(\S+)\s+(?:\[[^\]]*\],?\s*)?(.*)$/);
+  if (!m) return null;
+  const body = m[2];
+  const failed = /SMART Failure|FAILED|Currently unreadable|Offline uncorrectable/i.test(body);
+  const warn = /prefail|Temperature.*(?:exceed|limit)|pending sector/i.test(body);
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "smartd",
+    level: failed ? "error" : warn ? "warn" : "info",
+    category: "storage",
+    message: `smartd ${m[1]}: ${body}`.substring(0, 400),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    application: m[1],
+    rawLine: line,
+    parserUsed: "smartd",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-1d. ZFS event daemon (zed)
+//   "zed[1201]: eid=48213 class=statechange pool='tank' vdev=... vdev_state=FAULTED"
+// ══════════════════════════════════════════════════════════════════════════════
+function parseZfsZed(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/zed\[\d+\]:\s+eid=/.test(line)) return null;
+  const cls = line.match(/\bclass=([\w.]+)/)?.[1];
+  const pool = line.match(/\bpool='?([^'\s]+)'?/)?.[1];
+  const vdevState = line.match(/\bvdev_state=(\w+)/)?.[1];
+  const bad = /FAULTED|UNAVAIL|REMOVED/i.test(vdevState ?? "") || /data_corruption|checksum|io_failure/i.test(cls ?? "");
+  const degraded = /DEGRADED/i.test(vdevState ?? "");
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "zfs",
+    level: bad ? "error" : degraded ? "warn" : "info",
+    category: "storage",
+    message: `ZFS ${cls ?? "event"}${pool ? ` pool=${pool}` : ""}${vdevState ? ` vdev_state=${vdevState}` : ""}`.substring(0, 400),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    application: pool,
+    rawLine: line,
+    parserUsed: "zfs-zed",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-2. amavisd-new content-filter verdicts
+//   "amavis[48213]: (48213-01) Blocked INFECTED (Trojan.X) {DiscardedInbound,
+//    Quarantined}, [ip]:port [ip] <from> -> <to>, quarantine: ..."
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAmavis(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/amavis(?:d)?\[\d+\]:\s+\([\d-]+\)\s+(Passed|Blocked)\s+(INFECTED|SPAM(?:MY)?|BANNED|BAD-HEADER|UNCHECKED|CLEAN)\s*(?:\(([^)]+)\))?/i);
+  if (!m) return null;
+  const blocked = /^Blocked$/i.test(m[1]);
+  const kind = m[2].toUpperCase();
+  const threat = m[3];
+  const from = line.match(/<([^<>]+@[^<>]+)>\s*->/)?.[1];
+  const to = line.match(/->\s*<([^<>]+@[^<>]+)>/)?.[1];
+  const srcIp = line.match(/\[(\d{1,3}(?:\.\d{1,3}){3})\]:\d+/)?.[1];
+  const quarantined = /Quarantined|quarantine:/i.test(line);
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "amavis",
+    level: kind === "INFECTED" ? "error" : blocked ? "warn" : "info",
+    category: kind === "INFECTED" ? "email_threat" : "email",
+    message: `amavis ${m[1]} ${kind}${threat ? ` (${threat})` : ""}${from ? ` from=${from}` : ""}${to ? ` to=${to}` : ""}${quarantined ? " quarantined" : ""}`,
+    sourceIp: safeIp(srcIp),
+    user: safeUser(from),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    action: quarantined ? "quarantine" : blocked ? "block" : "allow",
+    rawLine: line,
+    parserUsed: "amavis",
   };
 }
 
@@ -8266,11 +8418,18 @@ function parseCiscoESA(line: string): NormalizedLog | null {
   if (!/\bMID\s+\d+\b|\bICID\s+\d+\b|ironport|esa/i.test(line)) return null;
   const isThreat = /threat|virus|spam|graymail|outbreak|block|quarantine|reject/i.test(line);
   const emailM = line.match(/(?:From|To):\s*<?([^\s>]+@[^\s>]+)>?/i);
+  // An explicit engine verdict outranks the keyword heuristic: "Antivirus:
+  // MALICIOUS ... action: quarantined" was filing at warn with the verdict,
+  // threat name and the line's own ctime stamp all unread.
+  const verdict = line.match(/\bAntivirus:\s*(\w+)/i)?.[1] ?? line.match(/\b(?:Outbreak|AMP|CASE)\s+verdict:?\s*(\w+)/i)?.[1];
+  const isMalicious = /MALICIOUS|POSITIVE|VIRAL/i.test(verdict ?? "");
+  const ct = line.match(/^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})\b/);
+  const ctMs = ct ? Date.UTC(+ct[6], "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(ct[1]) / 3, +ct[2], +ct[3], +ct[4], +ct[5]) : NaN;
   return {
-    timestamp: new Date(),
+    timestamp: isNaN(ctMs) ? new Date() : new Date(ctMs),
     source: "cisco-esa",
-    level: isThreat ? "warn" : "info",
-    category: "email",
+    level: isMalicious ? "error" : isThreat ? "warn" : "info",
+    category: isMalicious ? "email_threat" : "email",
     message: line.replace(/^\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+/, "").substring(0, 400),
     // ICID connection lines log the local listener in parens
     // ("interface Data 1 (10.1.1.10)") and the remote relay after
@@ -9619,7 +9778,50 @@ function parseNginxIngress(line: string): NormalizedLog | null {
   // anchor was written for, which is the form that actually reaches a SIEM.
   const body = _extSyslogBody(line).replace(/^[\w.-]+(?:\[\d+\])?:\s+/, "");
   const m = body.match(/^(\S+)\s+-\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+)/);
-  if (!m) return null;
+  // Only the ACCESS log (CLF) was handled. nginx's ERROR log is a completely
+  // different shape —
+  //   2026/08/08 12:45:17 [error] 41#41: *8821 upstream timed out (110: …)
+  //   while reading response header from upstream, client: 198.51.100.77,
+  //   server: siem.corp.example, request: "GET /api/search HTTP/1.1",
+  //   upstream: "http://10.244.1.9:5000/…", host: "siem.corp.example"
+  // — so the anchored CLF match failed and every ingress error fell through to
+  // the generic syslog catch-all. That is the half of an ingress feed an
+  // operator actually watches (upstream timeouts, 502s, connection refused),
+  // and it arrived with source="syslog": no client IP, no upstream, no server
+  // name, and invisible to every rule scoped to the ingress controller.
+  // Stump Industries, LLC
+  if (!m) {
+    const err = body.match(/^(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(\w+)\]\s+\d+#\d+:\s*(.*)$/s);
+    if (!err) return null;
+    const detail = err[3];
+    const client = detail.match(/\bclient:\s*((?:\d{1,3}\.){3}\d{1,3})/)?.[1];
+    const server = detail.match(/\bserver:\s*([^\s,]+)/)?.[1];
+    const request = detail.match(/\brequest:\s*"([^"]{0,300})"/)?.[1];
+    const upstream = detail.match(/\bupstream:\s*"?(?:https?:\/\/)?((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?/);
+    const reason = detail.split(/,\s*client:/)[0].trim();
+    const sev = err[2].toLowerCase();
+    return {
+      // nginx writes `YYYY/MM/DD HH:MM:SS`, which `new Date` will not take.
+      timestamp: new Date(err[1].replace(/\//g, "-").replace(" ", "T") + "Z"),
+      source: "nginx-ingress",
+      level: sev === "emerg" || sev === "alert" || sev === "crit" || sev === "error" ? "error"
+        : sev === "warn" ? "warn" : "info",
+      category: "webserver",
+      message: `[${sev}] ${reason}`.slice(0, 400),
+      sourceIp: safeIp(client),
+      destinationIp: safeIp(upstream?.[1]),
+      port: safePort(upstream?.[2]),
+      protocol: "http",
+      hostname: server,
+      fields: {
+        ...(request ? { requestUrl: request.split(/\s+/)[1] ?? request, httpMethod: request.split(/\s+/)[0] } : {}),
+        ...(upstream?.[1] ? { upstream: `${upstream[1]}${upstream[2] ? ":" + upstream[2] : ""}` } : {}),
+        nginxLevel: sev,
+      },
+      rawLine: line,
+      parserUsed: "nginx-ingress",
+    };
+  }
   const status = parseInt(m[6]);
   return {
     // CLF bracket date "10/Oct/2000:13:55:36 -0700" isn't parseable by `new Date`
@@ -15237,14 +15439,21 @@ function parseNetAppOntapExtSyslog(line: string): NormalizedLog | null {
   const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
   const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  // EMS audit tail: "... Requested by admin_amcguire from 10.44.2.117 via ontapi."
+  // — the actor and address of a snapshot/volume deletion were never read, and
+  // wafl.snap.delete / volume.destroy (ransomware prep) filed at info.
+  const reqBy = line.match(/Requested by (\S+) from (\d{1,3}(?:\.\d{1,3}){3})/i);
+  const destructive = /\b(?:wafl\.snap\.delete|snap(?:shot)?[. ]delete|volume\.destroy|vol[. ]destroy|snapmirror\.break)\b/i.test(line);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "NetApp ONTAP",
-    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
+    level: destructive ? "warn" : sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
-    sourceIp: safeIp(srcMatch?.[1]),
+    sourceIp: safeIp(reqBy?.[2] ?? srcMatch?.[1]),
+    user: safeUser(reqBy?.[1]),
+    action: destructive ? "delete" : undefined,
     rawLine: line,
     parserUsed: "parseNetAppOntapExtSyslog",
   };
@@ -36424,6 +36633,190 @@ function parseArgoCDJson(obj: any): NormalizedLog | null {
   };
 }
 
+// Rubrik event JSON (Radar anomaly / event series)
+//   { "eventType": "AnomalyDetection", "objectName": "...", "severity": "Critical",
+//     "eventInfo": "Radar detected ... encrypted ...", "time": "..." }
+function parseRubrikEventJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.eventType !== "string" || typeof obj?.eventInfo !== "string") return null;
+  if (obj?.eventSeriesId === undefined && obj?.clusterId === undefined) return null;
+  const sev = String(obj.severity ?? "");
+  const anomaly = /Anomaly|Ransomware|ThreatHunt/i.test(obj.eventType);
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "rubrik",
+    level: /critical/i.test(sev) ? "error" : /warning/i.test(sev) || anomaly ? "warn" : "info",
+    category: anomaly ? "anomaly" : "backup",
+    message: `Rubrik ${obj.eventType}${obj.objectName ? ` on ${obj.objectName}` : ""}: ${obj.eventInfo}`.substring(0, 400),
+    hostname: typeof obj.objectName === "string" ? obj.objectName : undefined,
+    action: anomaly ? "detect" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "rubrik-json",
+  };
+}
+
+// Cohesity alert JSON (k-prefixed enums defeat generic severity detection)
+//   { "alertCode": "CE...", "alertSeverity": "kCritical", "alertName": "...",
+//     "alertDescription": "...", "latestTimestampUsecs": N }
+function parseCohesityAlertJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.alertCode !== "string" || typeof obj?.alertSeverity !== "string") return null;
+  if (!/^k/.test(obj.alertSeverity) && obj?.latestTimestampUsecs === undefined) return null;
+  const sev = obj.alertSeverity.replace(/^k/, "");
+  const usecs = obj.latestTimestampUsecs;
+  const desc = String(obj.alertDescription ?? obj.alertName ?? "");
+  const actor = desc.match(/\bby user (\S+)/i)?.[1];
+  const security = /security/i.test(String(obj.alertCategory ?? "")) || /datalock|violation|anomal|ransom/i.test(desc);
+  return {
+    timestamp: typeof usecs === "number" ? new Date(usecs / 1000) : new Date(),
+    source: "cohesity",
+    level: /critical/i.test(sev) ? "error" : /warning/i.test(sev) ? "warn" : "info",
+    category: security ? "security" : "backup",
+    message: `Cohesity ${obj.alertName ?? obj.alertCode} [${sev}]: ${desc}`.substring(0, 400),
+    hostname: typeof obj.clusterName === "string" ? obj.clusterName : undefined,
+    user: safeUser(actor),
+    action: security ? "detect" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cohesity-json",
+  };
+}
+
+// Dell PowerScale / Isilon protocol-audit JSON
+//   { "protocol": "smb2", "zoneName": "...", "userName": "DOM\\user",
+//     "clientIpAddr": "...", "eventType": "delete", "fileName": "/ifs/..." }
+function parsePowerScaleJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.protocol !== "string" || typeof obj?.eventType !== "string") return null;
+  if (obj?.clientIpAddr === undefined || (obj?.zoneName === undefined && obj?.isilonNodeId === undefined)) return null;
+  const destructive = /delete|unlink|rename/i.test(obj.eventType);
+  const denied = typeof obj.ntStatus === "number" && obj.ntStatus !== 0;
+  return {
+    timestamp: typeof obj.timestamp === "number" ? new Date(obj.timestamp * 1000) : new Date(),
+    source: "powerscale",
+    level: denied ? "warn" : "info",
+    category: "storage",
+    message: `PowerScale ${obj.protocol} ${obj.eventType}${denied ? " DENIED" : ""}: ${obj.fileName ?? ""} by ${obj.userName ?? "?"}`.substring(0, 400),
+    sourceIp: safeIp(obj.clientIpAddr),
+    user: safeUser(typeof obj.userName === "string" ? obj.userName : undefined),
+    application: typeof obj.fileName === "string" ? obj.fileName : undefined,
+    action: destructive ? "delete" : denied ? "fail" : "access",
+    protocol: safeProto(obj.protocol),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "powerscale-json",
+  };
+}
+
+// Commvault event JSON
+//   { "eventCode": "19:1266", "severity": "Critical", "subsystem": "...",
+//     "description": "Anomaly in the file activity ... Possible ransomware attack.",
+//     "clientName": "...", "timeSource": N }
+function parseCommvaultEventJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.eventCode !== "string" || typeof obj?.description !== "string") return null;
+  if (obj?.subsystem === undefined && obj?.jobId === undefined) return null;
+  const sev = String(obj.severity ?? "");
+  const anomaly = /anomal|ransom/i.test(obj.description) || /CvStatAnalysis/i.test(String(obj.subsystem ?? ""));
+  return {
+    timestamp: typeof obj.timeSource === "number" ? new Date(obj.timeSource * 1000) : new Date(),
+    source: "commvault",
+    level: /critical/i.test(sev) ? "error" : /warning|major/i.test(sev) ? "warn" : "info",
+    category: anomaly ? "anomaly" : "backup",
+    message: `Commvault ${obj.eventCode}${obj.clientName ? ` [${obj.clientName}]` : ""}: ${obj.description}`.substring(0, 400),
+    hostname: typeof obj.clientName === "string" ? obj.clientName : undefined,
+    action: anomaly ? "detect" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "commvault-json",
+  };
+}
+
+// Mimecast TTP (URL Protect / Attachment Protect) JSON
+//   { "userEmailAddress": "...", "url": "...", "ttpDefinition": "...",
+//     "action": "block", "scanResult": "malicious", "sendingIp": "..." }
+function parseMimecastTTPJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.userEmailAddress !== "string") return null;
+  if (obj?.ttpDefinition === undefined && obj?.scanResult === undefined) return null;
+  const bad = /malicious|phish/i.test(String(obj.scanResult ?? "")) || /block/i.test(String(obj.action ?? ""));
+  return {
+    timestamp: obj.date ? new Date(obj.date) : new Date(),
+    source: "mimecast",
+    level: bad ? "warn" : "info",
+    category: "email_threat",
+    message: `Mimecast ${obj.ttpDefinition ?? "TTP"}: ${obj.scanResult ?? ""} ${obj.action ?? ""}${obj.url ? ` url=${obj.url}` : ""} to=${obj.userEmailAddress}${obj.fromUserEmailAddress ? ` from=${obj.fromUserEmailAddress}` : ""}`.substring(0, 400),
+    sourceIp: safeIp(obj.sendingIp),
+    user: safeUser(obj.userEmailAddress),
+    action: typeof obj.action === "string" ? obj.action.toLowerCase() : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "mimecast-json",
+  };
+}
+
+// Barracuda Email Security Gateway/Service JSON
+//   { "src_ip": "...", "hdr_from": "...", "recipients": [{"action":"blocked","reason":"av",...}] }
+function parseBarracudaESSJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.hdr_from !== "string" || !Array.isArray(obj?.recipients)) return null;
+  const r0 = obj.recipients[0] ?? {};
+  const blocked = /block|reject|quarantine/i.test(String(r0.action ?? r0.delivered ?? ""));
+  const threat = r0.reason_extra ?? undefined;
+  const isAv = /^av$/i.test(String(r0.reason ?? ""));
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "barracuda",
+    level: isAv ? "error" : blocked ? "warn" : "info",
+    category: isAv ? "email_threat" : "email",
+    message: `Barracuda ${r0.action ?? "processed"}${r0.reason ? ` (${r0.reason}${threat ? `: ${threat}` : ""})` : ""} from=${obj.hdr_from} to=${obj.hdr_to ?? r0.email ?? ""}${obj.subject ? ` subj="${obj.subject}"` : ""}`.substring(0, 400),
+    sourceIp: safeIp(obj.src_ip),
+    user: safeUser(obj.hdr_to ?? r0.email),
+    action: blocked ? "block" : "allow",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "barracuda-json",
+  };
+}
+
+// rspamd milter verdict JSON
+//   { "action": "reject", "symbols": {...}, "score": 16.8, "required_score": 15.0,
+//     "from": "...", "ip": "...", "subject": "..." }
+function parseRspamdJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.action !== "string" || typeof obj?.symbols !== "object" || obj?.symbols === null) return null;
+  if (obj?.required_score === undefined && obj?.score === undefined) return null;
+  const bad = /reject|discard|quarantine/i.test(obj.action) || /add.header|rewrite/i.test(obj.action);
+  const topSymbols = Object.entries(obj.symbols as Record<string, any>)
+    .filter(([, v]) => typeof v?.score === "number" && v.score > 1)
+    .sort((a, b) => (b[1].score ?? 0) - (a[1].score ?? 0))
+    .slice(0, 3).map(([k, v]) => `${k}(${v.score})`).join(",");
+  return {
+    timestamp: new Date(),
+    source: "rspamd",
+    level: /reject|discard/i.test(obj.action) ? "warn" : bad ? "warn" : "info",
+    category: "email_threat",
+    message: `rspamd ${obj.action} score=${obj.score}/${obj.required_score}${topSymbols ? ` [${topSymbols}]` : ""}${obj.from ? ` from=${obj.from}` : ""}${obj.subject ? ` subj="${obj.subject}"` : ""}`.substring(0, 400),
+    sourceIp: safeIp(obj.ip),
+    user: safeUser(typeof obj.from === "string" ? obj.from : undefined),
+    action: /reject|discard/i.test(obj.action) ? "block" : obj.action.replace(/\s+/g, "_"),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "rspamd-json",
+  };
+}
+
+// DMARC aggregate-report record JSON (parsed RUA XML)
+//   { "policy_published": {"domain","p"}, "record": {"row": {"source_ip","count",
+//     "policy_evaluated": {"disposition","dkim","spf"}}} }
+function parseDmarcReportJson(obj: any): NormalizedLog | null {
+  const row = obj?.record?.row;
+  if (!obj?.policy_published?.domain || !row?.policy_evaluated) return null;
+  const pe = row.policy_evaluated;
+  const failed = /fail/i.test(String(pe.dkim ?? "")) && /fail/i.test(String(pe.spf ?? ""));
+  const rejected = /reject|quarantine/i.test(String(pe.disposition ?? ""));
+  const count = Number(row.count ?? 0);
+  const endTs = obj.report_metadata?.date_range?.end;
+  return {
+    timestamp: typeof endTs === "number" ? new Date(endTs * 1000) : new Date(),
+    source: "dmarc",
+    level: failed && count >= 100 ? "warn" : "info",
+    category: "email_security",
+    message: `DMARC ${pe.disposition ?? "none"} for ${obj.record?.identifiers?.header_from ?? obj.policy_published.domain}: ${count} msgs from ${row.source_ip ?? "?"} dkim=${pe.dkim ?? "?"} spf=${pe.spf ?? "?"}`,
+    sourceIp: safeIp(row.source_ip),
+    action: rejected ? "block" : "allow",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "dmarc-json",
+  };
+}
+
 // GitLab audit-event JSON (audit_json.log)
 //   { "author_name": "...", "entity_type": "Project", "ip_address": "...",
 //     "custom_message": "Added deploy key", "entity_path": "acme/api", "time": "..." }
@@ -43931,7 +44324,11 @@ function parseWindowsLateralMovement(line: string): NormalizedLog | null {
 //   Sysmon EID 10 (ProcessAccess lsass) or EventID=4661 (SAM access)
 function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  // EVTX XML renders the id as `<EventID>4662</EventID>`, which `EventID[=:\s]`
+  // cannot match — so on the XML shape this specialist declined and the generic
+  // Windows handler claimed the event, losing the DCSync determination below.
+  const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1]
+    ?? line.match(/<EventID(?:\s[^>]*)?>(\d+)<\/EventID>/i)?.[1];
   // Only the high-confidence credential-THEFT events: Sysmon 10 (LSASS handle),
   // 4661/4662 (SAM handle / DCSync replication rights). The routine credential-
   // READ events 5379/5381/5382 are left to the generic parser + WIN_EVENT_MAP,
@@ -43947,7 +44344,13 @@ function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
   const grantedAccess = line.match(/<Data\s+Name=["']GrantedAccess["']>([^<]+)<\/Data>/i)?.[1]
     ?? line.match(/\bGrantedAccess[=:\s]+([^\s,;]+)/i)?.[1];
   const user = line.match(/<Data\s+Name=["'](?:SubjectUserName|TargetUserName)["']>([^<]+)<\/Data>/i)?.[1]
-    ?? line.match(/\b(?:UserName|SubjectUserName|AccountName)[=:\s]+([^\s,;]+)/i)?.[1];
+    ?? line.match(/\b(?:UserName|SubjectUserName|AccountName)[=:\s]+([^\s,;]+)/i)?.[1]
+    // The HUMAN-READABLE Windows rendering (Snare, NXLog text mode) writes
+    // "Account Name:" with a SPACE, which the compound-token alternatives above
+    // cannot match — so a 4662 forwarded as text reported `user=?` and the alert
+    // for the single highest-fidelity AD credential-theft detection could not
+    // name who ran it. First occurrence is the Subject, i.e. the actor.
+    ?? line.match(/\bAccount\s+Name[=:\s]+([^\s,;]+)/i)?.[1];
   const hostname = line.match(/<Computer>([^<]+)<\/Computer>/i)?.[1]
     ?? line.match(/\b(?:Computer|ComputerName)[=:\s]+([^\s,;]+)/i)?.[1];
   const credTime = line.match(/<TimeCreated SystemTime=['"]([^'"]+)['"]/)?.[1]
@@ -43962,7 +44365,18 @@ function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
   const objectType = line.match(/<Data\s+Name=["']ObjectType["']>([^<]+)<\/Data>/i)?.[1]
     ?? line.match(/\bObjectType[=:\s]+([^\s,;]+)/i)?.[1];
   const DCSYNC_GUIDS = /1131f6aa-9c07-11d1-f79f-00c04fc2dcd2|1131f6ad-9c07-11d1-f79f-00c04fc2dcd2|89e95b76-444d-4c62-991a-0facbeda640c/i;
-  const isDcSync = !!props && DCSYNC_GUIDS.test(props);
+  // Testing the GUIDs against the extracted `props` FIELD never worked on any
+  // real rendering. Windows writes `Properties: Control Access {guid}` — a value
+  // WITH SPACES — and the key=value fallback above captures `[^\s;]+`, so `props`
+  // was the single word "Control" and this flag was false for every 4662 ever
+  // ingested. The message said "credential access", the same text a routine
+  // directory read produces, on the one event that proves a domain-wide
+  // credential pull.
+  //
+  // These three GUIDs are globally unique extended-right ids, so their presence
+  // ANYWHERE in a 4662 is the determination — no field boundary to get wrong
+  // across the text, key=value and XML renderings, which all delimit differently.
+  const isDcSync = eid === "4662" && DCSYNC_GUIDS.test(line);
   return {
     timestamp: credTime && !isNaN(new Date(credTime).getTime()) ? new Date(credTime) : new Date(),
     source: hostname ?? "windows-security",
@@ -43971,7 +44385,16 @@ function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
     message: `Windows CredAccess [EID ${eid}]: ${
       isDcSync ? "DCSYNC directory replication" : isLsass ? "LSASS access" : isSam ? "SAM access" : "credential access"
     } source=${sourceImg?.split("\\").pop() ?? "?"} grantedAccess=${grantedAccess ?? "?"} user=${user ?? "?"}${
-      objectType ? ` objectType=${objectType}` : ""}${props ? ` properties=${props.slice(0, 120)}` : ""}`,
+      objectType ? ` objectType=${objectType}` : ""}${
+      // WHICH replication right was exercised, by name. `properties` alone was the
+      // word "Control" (see isDcSync) — true of any Control Access, and so no help
+      // in telling a full DCSync (Get-Changes-All) from the filtered variants.
+      isDcSync ? ` right=${[
+        [/1131f6aa-9c07-11d1-f79f-00c04fc2dcd2/i, "DS-Replication-Get-Changes"],
+        [/1131f6ad-9c07-11d1-f79f-00c04fc2dcd2/i, "DS-Replication-Get-Changes-All"],
+        [/89e95b76-444d-4c62-991a-0facbeda640c/i, "DS-Replication-Get-Changes-In-Filtered-Set"],
+      ].filter(([rx]) => (rx as RegExp).test(line)).map(([, n]) => n).join(",")}`
+        : (props ? ` properties=${props.slice(0, 120)}` : "")}`,
     user: safeUser(user),
     hostname: hostname,
     rawLine: line,
@@ -51626,6 +52049,10 @@ function parseJFrogArtifactoryJson(obj: any): NormalizedLog | null {
   const repo = obj?.repo ?? obj?.repository;
   if (!subject || !action) return null;
   if (!user && !repo) return null;
+  // rspamd verdicts also carry subject/action/user — but with a symbols map
+  // and required_score no artifact record has. Declining keeps a PHISHING
+  // reject from rendering as "Artifactory: reject".
+  if (obj?.symbols !== undefined || obj?.required_score !== undefined) return null;
   const isRisky = /delete|override|overwrite|deploy.*malicious|blocked/i.test(action);
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
@@ -62931,6 +63358,14 @@ function parseJSON(line: string): NormalizedLog | null {
     const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
     const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
     const typesenseJ = parseTypesenseJson(obj); if (typesenseJ) return typesenseJ;
+    const rubrikEvJ = parseRubrikEventJson(obj); if (rubrikEvJ) return rubrikEvJ;
+    const cohesityAlJ = parseCohesityAlertJson(obj); if (cohesityAlJ) return cohesityAlJ;
+    const powerscaleJ = parsePowerScaleJson(obj); if (powerscaleJ) return powerscaleJ;
+    const commvaultEvJ = parseCommvaultEventJson(obj); if (commvaultEvJ) return commvaultEvJ;
+    const mimecastTtpJ = parseMimecastTTPJson(obj); if (mimecastTtpJ) return mimecastTtpJ;
+    const barracudaJ = parseBarracudaESSJson(obj); if (barracudaJ) return barracudaJ;
+    const rspamdJ = parseRspamdJson(obj); if (rspamdJ) return rspamdJ;
+    const dmarcJ = parseDmarcReportJson(obj); if (dmarcJ) return dmarcJ;
     const gitlabAuditJ = parseGitLabAuditJson(obj); if (gitlabAuditJ) return gitlabAuditJ;
     const bitbucketAudJ = parseBitbucketAuditJson(obj); if (bitbucketAudJ) return bitbucketAudJ;
     const workdayJ = parseWorkdayJson(obj); if (workdayJ) return workdayJ;
@@ -107829,6 +108264,32 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7562083)||NG.has(7369327)||NG.has(6711662))) { /*lit:scc_finding,product,findingclass*/ const parsed = parseGcpSccFindingsJson(trimmed); if (parsed) return _memoHit(parseGcpSccFindingsJson, parsed); }
   if ((NG.has(7563620)||NG.has(6709612))) { /*lit:sidekick,falcosidekick*/ const parsed = parseFalcoSidekickVizSyslog(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizSyslog, parsed); }
   if ((NG.has(6709612)||NG.has(7369327))) { /*lit:falco_sidekick_viz,product,falcosidekick*/ const parsed = parseFalcoSidekickVizJson(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizJson, parsed); }
+
+  // 269a-0a. NAS / disk-health daemons — BSD-framed shapes the generic catch
+  // filed at info (deleted backup files, FAILED disks, FAULTED pools).
+  if (/User \[[^\]]+\] from \[/.test(trimmed)) {
+    const parsed = parseSynology(trimmed);
+    if (parsed) return _memoHit(parseSynology, parsed);
+  }
+  if (trimmed.includes("qulogd[") || trimmed.includes("conn log:")) {
+    const parsed = parseQnap(trimmed);
+    if (parsed) return _memoHit(parseQnap, parsed);
+  }
+  if (trimmed.includes("smartd[")) {
+    const parsed = parseSmartd(trimmed);
+    if (parsed) return _memoHit(parseSmartd, parsed);
+  }
+  if (/zed\[\d+\]:/.test(trimmed)) {
+    const parsed = parseZfsZed(trimmed);
+    if (parsed) return _memoHit(parseZfsZed, parsed);
+  }
+
+  // 269a-0. Cisco ESA mail log + amavis verdicts — both were being claimed by
+  // wrong parsers (ePO on the AV engine name; the CSV sniffer on commas).
+  if (trimmed.includes("amavis")) {
+    const parsed = parseAmavis(trimmed);
+    if (parsed) return _memoHit(parseAmavis, parsed);
+  }
 
   // 269a-1. macOS Santa and Munki — pipe-kv and version-string shapes the
   // generic kv/BSD fallbacks mangle (trailing pipes; versions read as IPs).

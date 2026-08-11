@@ -132,6 +132,43 @@ async function main() {
       "…and the fields past character 500 are still extracted, because the sweep now reads the line as received rather than the parser's shortened copy");
   }
 
+  console.log("\n=== a vendor record is not degraded to the generic catch-all ===");
+  {
+    // nginx's ERROR log is a completely different shape from its access log,
+    // and only the CLF form was handled — so the half of an ingress feed an
+    // operator actually watches (upstream timeouts, 502s, connection refused)
+    // fell through to the syslog catch-all with source="syslog": no client, no
+    // upstream, no server name, and invisible to every ingress-scoped rule.
+    const err: any = (parseLogLine as any)(
+      "Aug  8 12:45:17 node-1 nginx_ingress: 2026/08/08 12:45:17 [error] 41#41: *8821 upstream timed out "
+      + '(110: Connection timed out) while reading response header from upstream, client: 198.51.100.77, '
+      + 'server: siem.corp.example, request: "GET /api/search?q=failed HTTP/1.1", '
+      + 'upstream: "http://10.244.1.9:5000/api/search?q=failed", host: "siem.corp.example"');
+    ok(err?.parserUsed === "nginx-ingress",
+      "an nginx ingress ERROR line is claimed by the ingress parser rather than falling through to the generic syslog catch-all");
+    ok(err?.sourceIp === "198.51.100.77" && err?.destinationIp === "10.244.1.9" && err?.port === 5000,
+      "…and it yields the client and the upstream it failed to reach, which is what makes an upstream timeout actionable");
+    ok(err?.level === "error" && err?.hostname === "siem.corp.example",
+      "…graded from nginx's own [error] tag, and attributed to the server name it was serving");
+    // The syslog relay stamps its own header, and it drifts from the app's
+    // clock. This case makes them DIFFER on purpose: with the two equal, the
+    // parseLogLine backfill rescues a parser that ignored nginx's clock
+    // entirely, so the assertion proved nothing.
+    const skewed: any = (parseLogLine as any)(
+      "Aug  8 12:59:02 node-1 nginx_ingress: 2026/08/08 12:45:17 [error] 41#41: *8821 upstream timed out "
+      + '(110: Connection timed out) while reading response header from upstream, client: 198.51.100.77, '
+      + 'server: siem.corp.example, upstream: "http://10.244.1.9:5000/x"');
+    ok(skewed?.timestamp instanceof Date && skewed.timestamp.toISOString() === "2026-08-08T12:45:17.000Z",
+      `…and the time is nginx's own YYYY/MM/DD clock — which \`new Date\` will not take unaided — not the relay's header, which here is 14 minutes later  [got ${skewed?.timestamp instanceof Date ? skewed.timestamp.toISOString() : skewed?.timestamp}]`);
+
+    // The access-log form must keep working — the branch is additive.
+    const clf: any = (parseLogLine as any)(
+      'Aug  8 12:45:17 node-1 nginx-ingress: 198.51.100.77 - jdoe [08/Aug/2026:12:45:17 +0000] '
+      + '"GET /api/x HTTP/1.1" 502 1234');
+    ok(clf?.parserUsed === "nginx-ingress" && clf?.sourceIp === "198.51.100.77" && clf?.level === "error",
+      "…and the CLF access-log form is unchanged: the error branch runs only when the CLF anchor fails");
+  }
+
   console.log("\n=== corpus-wide: no real record names a principal and yields none ===");
   {
     const lines: Array<{ label: string; line: string }> = [];
