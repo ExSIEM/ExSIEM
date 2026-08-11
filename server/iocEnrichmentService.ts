@@ -202,7 +202,14 @@ async function queryAbuseIPDB(ip: string): Promise<Partial<EnrichmentResult> | n
 
     if (score >= 80) tags.push('high-abuse');
     if (score >= 50) tags.push('reported-abuse');
-    if ((data['isWhitelisted'] as boolean)) return null; // whitelisted — skip
+    // Whitelisted is an AUTHORITATIVE clean answer, not a transient failure —
+    // null here means "429/5xx/timeout, re-query soon" and triggered the 60s
+    // degraded TTL, so every whitelisted IP (CDN/corporate egress, exactly what
+    // the background worker sees most) was re-queried roughly once a minute
+    // forever. Return a clean success so it caches for the full TTL.
+    if ((data['isWhitelisted'] as boolean)) {
+      return { malicious: false, confidence: 0, sources: ['AbuseIPDB'], tags: ['whitelisted'], country };
+    }
 
     return {
       malicious: score >= 50,
@@ -229,7 +236,12 @@ async function queryVirusTotal(indicator: string, type: 'ip' | 'domain' | 'hash'
     ip: `ip_addresses/${encodeURIComponent(indicator)}`,
     domain: `domains/${encodeURIComponent(indicator)}`,
     hash: `files/${encodeURIComponent(indicator)}`,
-    url: `urls/${encodeURIComponent(indicator)}`,
+    // VT v3 /urls/{id} takes the URL *identifier* — unpadded URL-safe base64 of
+    // the URL — never the percent-encoded URL itself, which VT 404s for EVERY
+    // input. Since 404 is read as "not in VT → not malicious" below, the old
+    // path reported known-bad URLs clean, and the doomed call was re-issued on
+    // each 60s degraded-TTL expiry, burning quota forever.
+    url: `urls/${Buffer.from(indicator, 'utf8').toString('base64url')}`,
   };
 
   const path = pathMap[type];
