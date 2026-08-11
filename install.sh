@@ -1427,6 +1427,14 @@ SQL
 
 # >>> ExSIEM tuning (managed) >>>
 # Everything between these markers is rewritten on each installer run.
+# Store and compare timestamps in UTC. The app writes UTC instants into
+# `timestamp without time zone` columns; a server on local time makes every
+# `WHERE timestamp > NOW() - interval ...` off by the UTC offset, and makes
+# DB-side defaults disagree with app-inserted values. A SIEM correlating
+# hosts across zones needs one clock, and UTC is it.
+timezone = 'UTC'
+log_timezone = 'UTC'
+
 # ── ExSIEM Database Node tuning (appended by installer) ──────────────────────
 listen_addresses = '*'
 max_connections = 400

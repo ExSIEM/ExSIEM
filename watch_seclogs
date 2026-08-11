@@ -135,22 +135,28 @@ export PGCONNECT_TIMEOUT=5
 # the table is large. The total is ESTIMATED above a million rows: an exact
 # count(*) walks the whole table, and a monitor must not become the load it is
 # measuring during a soak.
+# security_logs.timestamp is `timestamp without time zone` holding UTC instants
+# (the app writes JS Dates). Comparing it against a bare now() casts now() to
+# the SERVER's timezone, so on a non-UTC install every window is shifted by the
+# UTC offset: a field box on America/New_York reported ~18,700 EPS for a 10s
+# window that had actually swept the last four hours. `now() at time zone 'UTC'`
+# makes both sides the same clock, whatever the server is set to.
 # Cheap tier — always run. Every window here is bounded by the ingest RATE, not
 # by table size: at 16k EPS the 60s window still only walks ~1M rows via the
 # (tenant_id, timestamp) index. The wide windows live in HEAVY_SQL below.
 SCALAR_SQL="
 SET statement_timeout = '${QUERY_TIMEOUT}s';
 SELECT
-  (SELECT count(*) FROM security_logs WHERE timestamp > now() - interval '10 seconds'),
-  (SELECT count(*) FROM security_logs WHERE timestamp > now() - interval '60 seconds'),
+  (SELECT count(*) FROM security_logs WHERE timestamp > (now() at time zone 'UTC') - interval '10 seconds'),
+  (SELECT count(*) FROM security_logs WHERE timestamp > (now() at time zone 'UTC') - interval '60 seconds'),
   CASE WHEN c.reltuples > 1000000 THEN c.reltuples::bigint
        ELSE (SELECT count(*) FROM security_logs) END,
   (c.reltuples > 1000000),
   c.reltuples::bigint,
   (SELECT count(*) FROM alerts),
-  (SELECT count(*) FROM alerts   WHERE created_at > now() - interval '5 minutes'),
+  (SELECT count(*) FROM alerts   WHERE created_at > (now() at time zone 'UTC') - interval '5 minutes'),
   (SELECT count(*) FROM offenses),
-  (SELECT count(*) FROM offenses WHERE created_at > now() - interval '5 minutes'),
+  (SELECT count(*) FROM offenses WHERE created_at > (now() at time zone 'UTC') - interval '5 minutes'),
   (SELECT count(*) FROM ioc_entries),
   (SELECT coalesce(max(timestamp)::text,'-') FROM security_logs)
 FROM pg_class c WHERE c.relname = 'security_logs' AND c.relkind = 'r';
@@ -165,9 +171,9 @@ FROM pg_class c WHERE c.relname = 'security_logs' AND c.relkind = 'r';
 HEAVY_SQL="
 SET statement_timeout = '${QUERY_TIMEOUT}s';
 SELECT
-  (SELECT count(*) FROM security_logs WHERE timestamp > now() - interval '5 minutes'),
-  (SELECT count(*) FROM security_logs WHERE timestamp > now() - interval '1 hour'),
-  (SELECT count(*) FROM security_logs WHERE timestamp > now() - interval '24 hours');
+  (SELECT count(*) FROM security_logs WHERE timestamp > (now() at time zone 'UTC') - interval '5 minutes'),
+  (SELECT count(*) FROM security_logs WHERE timestamp > (now() at time zone 'UTC') - interval '1 hour'),
+  (SELECT count(*) FROM security_logs WHERE timestamp > (now() at time zone 'UTC') - interval '24 hours');
 "
 
 # Two columns, not one concatenated expression: `GROUP BY 1` on a value that
@@ -178,7 +184,7 @@ top_sql() {
     echo "SET statement_timeout = '${QUERY_TIMEOUT}s';
           SELECT coalesce(${col}, '(none)'), count(*)
           FROM security_logs
-          WHERE timestamp > now() - interval '5 minutes'
+          WHERE timestamp > (now() at time zone 'UTC') - interval '5 minutes'
           GROUP BY 1 ORDER BY 2 DESC LIMIT ${TOPN};"
 }
 
@@ -371,7 +377,7 @@ while true; do
         printf '    %s(no logs in the last 5 minutes)%s\n' "$DIM" "$NC"
     fi
     echo ""
-    printf '  %smonitor %s | +%s logs since start (%s EPS avg) | latest log %s | refresh %ss | ^C exit%s\n' \
+    printf '  %smonitor %s | +%s logs since start (%s EPS avg) | latest log %s UTC | refresh %ss | ^C exit%s\n' \
         "$DIM" "$(hms "$uptime")" "$(commas "$gained")" "$avg" "${lastts:0:19}" "$INTERVAL" "$NC"
 
     [[ "$ONCE" == true ]] && exit 0

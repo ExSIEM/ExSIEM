@@ -215,9 +215,27 @@ const IDLE_TX_TIMEOUT_MS = Math.max(5_000, parseInt(process.env.DB_IDLE_TX_TIMEO
 // is what a diagnosis actually turns on.
 const APP_NAME = (role: string) => `exsiem-${role}`;
 
-const DURABLE_POOL_OPTIONS = '-c synchronous_commit=on';
+// Every connection speaks UTC.
+//
+// security_logs.timestamp is `timestamp without time zone` and the app writes
+// JS Dates into it, so the stored instants are UTC. `NOW()` in a session whose
+// timezone is local yields LOCAL wall-clock, and comparing the two silently
+// shifts every window by the UTC offset. On a field install running
+// America/New_York that made `WHERE timestamp > NOW() - INTERVAL '10 minutes'`
+// match the last FOUR HOURS AND ten minutes — the ingest health check, the
+// hourly rollup refresher, the asset-risk 30-day scans and the IOC 7-day
+// enrichment window were all reading the wrong range, and a 10-second rate
+// probe reported ~18,000 EPS on an idle system.
+//
+// Pinning the session timezone fixes all of them at once, with no query
+// rewrites, and makes DB-side defaults (`defaultNow()` on the timestamp
+// columns) agree with what the app inserts instead of differing by the offset.
+// UTC is also simply the right choice for a SIEM: correlation across hosts in
+// different zones has to share one clock.
+const UTC_POOL_OPTION = '-c timezone=UTC';
+const DURABLE_POOL_OPTIONS = `-c synchronous_commit=on ${UTC_POOL_OPTION}`;
 const INGEST_FAST_COMMIT = process.env.INGEST_FAST_COMMIT === "true";
-const COPY_POOL_OPTIONS = INGEST_FAST_COMMIT ? '-c synchronous_commit=off' : DURABLE_POOL_OPTIONS;
+const COPY_POOL_OPTIONS = INGEST_FAST_COMMIT ? `-c synchronous_commit=off ${UTC_POOL_OPTION}` : DURABLE_POOL_OPTIONS;
 if (INGEST_FAST_COMMIT) {
   dbConnLog.warn(
     "[DB] INGEST_FAST_COMMIT=true — the bulk-log COPY pool acknowledges commits before the WAL is on disk. " +
@@ -379,6 +397,18 @@ if (isNeon) {
     idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS * 2,
     application_name: APP_NAME("copy"),
   });
+}
+
+// Belt-and-braces: the options string above covers the node-postgres pools at
+// startup; this catches any pool (e.g. the Neon driver) that does not forward
+// it, at the cost of one statement per NEW physical connection.
+function _pinSessionUtc(p: any, label: string) {
+  try {
+    p?.on?.("connect", (client: any) => {
+      client?.query?.("SET TIME ZONE 'UTC'")?.catch?.((e: any) =>
+        dbConnLog.warn(`[DB] could not pin ${label} session to UTC: ${e?.message ?? e}`));
+    });
+  } catch { /* pool without an event emitter — options string already applied */ }
 }
 
 // Dedicated interactive pool + drizzle instance (session store + health ping).
@@ -567,6 +597,13 @@ export async function readQuery<T>(fn: (d: typeof db) => Promise<T>): Promise<T>
     },
   );
 }
+
+// Applied once every pool exists, so no driver is left on the host's local
+// timezone (see UTC_POOL_OPTION above for why this matters).
+_pinSessionUtc(pool, "main");
+_pinSessionUtc(copyPool, "copy");
+_pinSessionUtc(interactivePool, "interactive");
+_pinSessionUtc(replicaPool, "replica");
 
 export { pool, db, copyPool, replicaPool, interactivePool, interactiveDb };
 
