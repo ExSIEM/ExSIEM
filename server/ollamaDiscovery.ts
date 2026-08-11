@@ -23,6 +23,8 @@ import { db } from "./db";
 import { aiModels } from "@shared/schema";
 import { eq, and, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { detectHardware } from "./hardwareDetector";
+import { routingFieldsFor } from "./aiModelFit";
 
 const log = createChildLogger("ollama-discovery");
 
@@ -124,16 +126,45 @@ export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
     : [];
   const existingSet = new Set(existingModels.map((m: any) => m.name));
 
+  // Real hardware, so the routing fields below describe THIS box. Previously the
+  // rows carried `tier` and `minVramGb` at their schema defaults
+  // ("remote_managed" / 0), and aiModelProvider.getModelsForTask exempts
+  // "remote_managed" from the hardware bound as a cloud API — so a discovered
+  // 70B was offered to an 8 GB GPU host, and every local model sorted LAST in
+  // that method's smallest-tier-first ordering.
+  // detectHardware is synchronous (execSync probes, memoised) — not a promise.
+  let hw: ReturnType<typeof detectHardware> | null = null;
+  try { hw = detectHardware(); } catch (err: any) {
+    log.warn("Hardware detection failed — sizing against 0 GB, so every model lands CPU-only", { error: err?.message });
+  }
+  const hwFit = {
+    hasGpu: hw?.hasGpu ?? false,
+    gpuVramGb: (hw?.gpus ?? []).reduce((sum, g) => sum + (g.vramMB ?? 0), 0) / 1024,
+    ramGb: (hw?.ramMB ?? 0) / 1024,
+  };
+
   const newRows: any[] = [];
+  const fitByName = new Map<string, ReturnType<typeof routingFieldsFor>>();
   for (const model of result.models) {
+    const paramSize = model.details?.parameter_size || formatModelSize(model.size);
+    const quantization = model.details?.quantization_level || undefined;
+    const fit = routingFieldsFor(
+      { modelSize: paramSize, quantization, contextLength: 4096 },
+      hwFit,
+    );
+    fitByName.set(model.name, fit);
+
+    // The curated name ranking still expresses model QUALITY, but it now only
+    // ranks candidates that actually run here. `llama3.1:70b` scores highest in
+    // MODEL_PRIORITY, so pulling a 70B onto a laptop used to make it the default
+    // for threat analysis purely on name.
     const priority = getModelPriority(model.name);
-    if (!bestModel || priority > bestModel.priority) {
+    if (fit.verdict.fits && (!bestModel || priority > bestModel.priority)) {
       bestModel = { name: model.name, priority };
     }
 
     if (existingSet.has(model.name)) continue;
 
-    const paramSize = model.details?.parameter_size || formatModelSize(model.size);
     newRows.push({
       name: model.name,
       tenantId,
@@ -144,11 +175,30 @@ export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
       priority,
       maxTokens: 4096,
       temperature: 0.3,
-      description: `Auto-discovered Ollama model. ${paramSize}, ${model.details?.quantization_level || "default"} quantization.`,
+      description: `Auto-discovered Ollama model. ${paramSize}, ${quantization || "default"} quantization. `
+        + `Needs ~${fit.minVramGb} GB — ${fit.verdict.reason}.`,
       modelSize: paramSize,
-      quantization: model.details?.quantization_level || undefined,
+      quantization,
       contextLength: 4096,
-      gpuAccelerated: false,
+      tier: fit.tier,
+      minVramGb: fit.minVramGb,
+      gpuAccelerated: fit.gpuAccelerated,
+      gpuLayers: fit.gpuLayers,
+    });
+  }
+
+  // Log the sizing for every model, with its inputs, so an operator can check a
+  // tier rather than take it on faith.
+  for (const [name, fit] of fitByName) {
+    log.info(`Sized ${name}`, {
+      tier: fit.tier, needsGb: fit.minVramGb, placement: fit.verdict.placement,
+      fits: fit.verdict.fits, assumptions: fit.footprint.assumptions,
+    });
+  }
+  if (!bestModel && result.models.length > 0) {
+    log.warn("No discovered Ollama model fits this hardware — leaving priorities unchanged", {
+      gpuVramGb: hwFit.gpuVramGb.toFixed(1), ramGb: hwFit.ramGb.toFixed(1),
+      models: [...fitByName].map(([n, f]) => `${n} needs ${f.minVramGb}GB`),
     });
   }
 

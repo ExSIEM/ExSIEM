@@ -15928,6 +15928,59 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 }
 
+// ── 821. A discovered local model is hardware-fit-checked, not exempted ──────
+{
+  const ollama = read("server/ollamaDiscovery.ts");
+  const localAi = read("server/localAiDiscovery.ts");
+  const provider = read("server/aiModelProvider.ts");
+  const tiers = read("server/aiHardwareTiers.ts");
+  const fit = read("server/aiModelFit.ts");
+
+  // getModelsForTask exempts "remote_managed" from the hardware bound because a
+  // cloud API is reachable whatever the local GPU is. Both auto-discovery paths
+  // left `tier` at its schema default — which IS "remote_managed" — so every
+  // discovered LOCAL model inherited the cloud exemption and was never
+  // fit-checked. Verified live before the fix: a 70B row shaped exactly as
+  // ollamaDiscovery builds it was offered to an 8 GB (`gpu_small`) host.
+  ok(/remote_managed/.test(provider) && /always reachable regardless of local hw tier/.test(provider),
+    "the remote_managed hardware-bound exemption still exists and still says it is for cloud APIs (the premise the checks below depend on)");
+  for (const [label, src] of [["ollamaDiscovery", ollama], ["localAiDiscovery", localAi]] as const) {
+    ok(/routingFieldsFor\(/.test(src),
+      `${label} derives a model's routing fields from its size and the real hardware, instead of leaving tier/minVramGb at their schema defaults`);
+    // Both fields, because `tier: fit.tier` alone also appears in the sizing LOG
+    // line — an earlier version of this check passed on that log statement while
+    // the inserted row carried no tier at all. `minVramGb: fit.minVramGb` occurs
+    // only in the row (the log spells it `needsGb`), so requiring both pins the
+    // write rather than the reporting.
+    ok(/tier: fit\.tier/.test(src) && /minVramGb: fit\.minVramGb/.test(src),
+      `${label} writes the DERIVED tier AND minVramGb onto the inserted row, so the hardware bound applies to a local model`);
+  }
+  ok(!/gpuAccelerated: false,/.test(ollama),
+    "ollamaDiscovery no longer hardcodes gpuAccelerated:false — it pinned every discovered model CPU-only even on GPU hosts");
+  ok(/fit\.verdict\.fits && \(!bestModel/.test(ollama),
+    "…and the 'best model' default is chosen only among models that FIT, not purely by the MODEL_PRIORITY name table where llama3.1:70b scores highest");
+
+  // The two tier scales are compared as indices into ONE ordering, so they must
+  // agree on what the boundaries mean. The model side derives its boundaries by
+  // probing classifyTier rather than copying 6/13/25/55, and both sides subtract
+  // the same VRAM reserve — a 6.5 GB model was briefly placed at `gpu_small`
+  // while the smallest gpu_small card (6 GB) had only 5.5 GB usable.
+  ok(/export const VRAM_RESERVE_GB/.test(tiers),
+    "the VRAM reserve is defined once in the shared tier module");
+  ok(/VRAM_RESERVE_GB/.test(fit) && (fit.match(/VRAM_RESERVE_GB/g) ?? []).length >= 2,
+    "…and aiModelFit applies that same reserve to BOTH the fit check and the tier placement");
+  ok(/classifyTier is the ORACLE/.test(fit) && /classifyTier\(true, vram, false\)/.test(fit),
+    "…with the model-side tier boundaries PROBED from classifyTier, so the two scales cannot drift apart silently");
+  ok(!/import \{ db \}|from "\.\/db"/.test(tiers),
+    "the tier scale imports no database, so the pure sizing side and its tests can check the agreement without provisioning one");
+
+  ok(/cannot size this model/.test(fit),
+    "a model whose size cannot be parsed is reported as UNSIZEABLE rather than defaulting to something small enough for any host");
+  const fitTest = read("tests/ai-model-fit.test.ts");
+  ok(/the model scale and the hardware scale have drifted apart/.test(fitTest),
+    "tests/ai-model-fit pins the two scales against each other, using classifyTier as the oracle");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

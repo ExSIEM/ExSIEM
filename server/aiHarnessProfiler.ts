@@ -18,13 +18,13 @@ import { statfs } from "fs/promises";
 
 const log = createChildLogger("ai-harness-profiler");
 
-export type HardwareTier =
-  | "cpu_small"
-  | "gpu_small"
-  | "gpu_medium"
-  | "gpu_large"
-  | "enterprise_large"
-  | "remote_managed";
+// The tier SCALE lives in aiHardwareTiers, which imports no database — so the
+// pure sizing side (aiModelFit) and its tests can reason about it without
+// provisioning one. Re-exported here so every existing import keeps working.
+export type { HardwareTier } from "./aiHardwareTiers";
+export { TIER_ORDER, tierIndex, classifyTier } from "./aiHardwareTiers";
+import type { HardwareTier } from "./aiHardwareTiers";
+import { TIER_ORDER, tierIndex, classifyTier } from "./aiHardwareTiers";
 
 export interface HarnessHardwareProfile {
   hostname: string;
@@ -44,18 +44,6 @@ export interface HarnessHardwareProfile {
 
 // Tier thresholds matching spec section 8.3
 // Exported so tests can call directly without going through the full profiler.
-export function classifyTier(
-  gpuAvailable: boolean,
-  gpuVramGb: number,
-  multiGpu: boolean
-): HardwareTier {
-  if (!gpuAvailable) return "cpu_small";
-  if (multiGpu || gpuVramGb > 55) return "enterprise_large";
-  if (gpuVramGb >= 25) return "gpu_large";
-  if (gpuVramGb >= 13) return "gpu_medium";
-  if (gpuVramGb >= 6) return "gpu_small";
-  return "cpu_small";
-}
 
 let _cached: HarnessHardwareProfile | null = null;
 let _cachedAt = 0;
@@ -251,16 +239,4 @@ export function invalidateHardwareCache(): void {
 }
 
 // Tier ordering for comparisons (lower index = smaller/cheaper)
-export const TIER_ORDER: HardwareTier[] = [
-  "cpu_small",
-  "gpu_small",
-  "gpu_medium",
-  "gpu_large",
-  "enterprise_large",
-  "remote_managed",
-];
 
-export function tierIndex(tier: string): number {
-  const idx = TIER_ORDER.indexOf(tier as HardwareTier);
-  return idx === -1 ? TIER_ORDER.length : idx;
-}
