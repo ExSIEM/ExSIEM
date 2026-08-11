@@ -225,8 +225,8 @@ func parseCEF(line string) *ParsedLog {
 		Level:      level,
 		Category:   "security",
 		Message:    msg,
-		SourceIP:   kv["src"],
-		DestIP:     kv["dst"],
+		SourceIP:   ipOrEmpty(kv["src"]),
+		DestIP:     ipOrEmpty(kv["dst"]),
 		Port:       atoiPort(kv["dpt"]),
 		Protocol:   normProto(kv["proto"]),
 		User:       kv["suser"],
@@ -315,8 +315,8 @@ func parseLEEF(line string) *ParsedLog {
 		Level:      kvLevel(kv),
 		Category:   "security",
 		Message:    msg,
-		SourceIP:   kv["src"],
-		DestIP:     kv["dst"],
+		SourceIP:   ipOrEmpty(kv["src"]),
+		DestIP:     ipOrEmpty(kv["dst"]),
 		Port:       atoiPort(firstNonEmpty(kv["dstPort"], kv["dpt"])),
 		Protocol:   normProto(kv["proto"]),
 		User:       kv["usrName"],
@@ -753,6 +753,23 @@ func parseJSON(line string) *ParsedLog {
 			Timestamp: ts, Source: source, Level: level,
 			Category: category, Message: name,
 			SourceIP: ip, User: uid, ParserUsed: "cloudtrail", RawLine: line,
+		}
+	}
+
+	// rspamd milter verdict — a specialized email-security format the Node full
+	// chain has a dedicated parser for (parseRspamdJson), which maps the SIEM
+	// "user" to the message SENDER (`from`), not the literal `user` field (the
+	// authenticated submitter). Generic JSON below would grab `user` verbatim and
+	// disagree with Node on identity — a parity-contract mis-claim. The signature
+	// is unmistakable (a `symbols` map plus `action` and `required_score`), so
+	// punt it to Node rather than claim it wrong. Same posture as the suricata
+	// corroboration gate above: the firehose lane claims only what it can render
+	// identically to the reference chain.
+	if _, ok := obj["symbols"].(map[string]interface{}); ok {
+		_, hasAction := obj["action"].(string)
+		_, hasReq := obj["required_score"]
+		if hasAction && hasReq {
+			return nil
 		}
 	}
 

@@ -151,6 +151,39 @@ func TestFortiGateRejectsNonIP(t *testing.T) {
 	}
 }
 
+// CEF src=/dst= carry addresses; the Node parseCEF runs both through safeIp, so
+// the firehose CEF parser must reject non-addresses too or the lanes disagree.
+// Same class as the FortiGate case, a separate code path (parser.go parseCEF).
+func TestCEFRejectsNonIP(t *testing.T) {
+	p := Parse("CEF:0|Vendor|Product|1.0|100|test|5|src=notanip dst=10.0.0.8 dpt=443")
+	if p.ParserUsed != "cef" {
+		t.Fatalf("parserUsed = %q, want cef", p.ParserUsed)
+	}
+	if p.SourceIP != "" {
+		t.Errorf("sourceIP = %q, want empty (non-address rejected)", p.SourceIP)
+	}
+	if p.DestIP != "10.0.0.8" {
+		t.Errorf("destIP = %q, want 10.0.0.8 (a real address must pass through)", p.DestIP)
+	}
+}
+
+// An rspamd milter verdict must PUNT (parserUsed=="raw"), not be claimed by the
+// generic JSON parser. Node has a dedicated parser that maps the SIEM user to
+// the sender (`from`); the generic JSON lane would grab the literal `user` and
+// disagree on identity. The punt is gated on rspamd's signature so ordinary
+// JSON is unaffected.
+func TestRspamdPunts(t *testing.T) {
+	line := `{"action":"reject","symbols":{"PHISHING":{"score":8.5}},"score":16.8,"required_score":15.0,"user":"amcguire@acme.example","ip":"203.0.113.99","from":"billing@vendor-invoices.example"}`
+	if p := Parse(line); p.ParserUsed != "raw" {
+		t.Fatalf("rspamd verdict claimed as %q, want raw (punt to Node's specialized parser); user=%q", p.ParserUsed, p.User)
+	}
+	// A plain JSON app log with none of the rspamd signature must STILL be claimed
+	// — the punt must not swallow ordinary JSON.
+	if p := Parse(`{"level":"error","message":"db timeout","user":"svc"}`); p.ParserUsed != "json" {
+		t.Fatalf("ordinary JSON should be claimed as json, got %q", p.ParserUsed)
+	}
+}
+
 // A line no parser claims must still punt (ParserUsed=="raw") — the punt lane
 // depends on this signal; a vendor parser that claims garbage would silently
 // bypass the Node full chain.

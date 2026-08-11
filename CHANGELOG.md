@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.986.0] - 2026-08-11
+
+### Fixed — two more Go/Node parser-parity mis-claims
+
+Continuing the parity cleanup, with the corpus grown by concurrent parser work:
+
+- **CEF address fields.** `go-processor`'s CEF parser assigned `src=`/`dst=`
+  verbatim, while Node's `parseCEF` runs both through `safeIp`. A non-address
+  in either field would land in `SourceIP`/`DestIP` on the firehose lane only —
+  the same class just fixed for FortiGate. Both CEF instances now use
+  `ipOrEmpty` (net.ParseIP); valid addresses pass through untouched.
+- **rspamd verdicts.** A concurrent commit added a Node `rspamd-json` parser
+  (which maps the SIEM user to the message SENDER, `from`, for email-security
+  attribution) and a corpus line. Go's generic JSON parser claimed the same
+  line and grabbed the literal `user` field (the authenticated submitter), so
+  the two lanes disagreed on identity. Go now punts the rspamd shape (a
+  `symbols` map plus `action` and `required_score`) to the Node full chain
+  rather than claim it wrong — the same posture as the existing suricata
+  corroboration gate. Ordinary JSON is unaffected.
+
+Pinned by `TestCEFRejectsNonIP` and `TestRspamdPunts` (which also asserts a
+plain JSON log is still claimed). Parity restored to **1351/1351 agree, 0
+mis-claims**; go-processor vet + tests green; gofmt clean.
+
 ## [2.985.0] - 2026-08-11
 
 The recommender added in 2.984.0 brought a curated quality ordering. `ollamaDiscovery` still kept its own name→score table — so there were **two** rankings of the same models, they disagreed on a third of their shared pairs, and the values ran the wrong way for the column they were written into.
