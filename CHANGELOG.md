@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.959.0] - 2026-08-11
+
+Defense-in-depth from the same bulk-mutation audit that confirmed the rest of the id-array paths are tenant-scoped: one storage helper wasn't safe on its own.
+
+### Hardened — `setNetworkSegmentsParent` now scopes its batch UPDATE by tenant
+
+- **`storage.setNetworkSegmentsParent(ids, parentId)` ran `UPDATE … WHERE id IN (ids)` with no tenant predicate.** It is **not exploitable today** — its only caller (the admin CSV segment import) passes ids of segments it just created in the caller's own tenant — but the method must be safe on its own so a future caller can't turn it into a mass cross-tenant parent-rewrite. It now takes an optional `tenantId` and, when given one, scopes the batch UPDATE with `AND tenant_id = <caller>` (a foreign id in the set is simply not updated), and the CSV importer passes the caller's tenant. This is the same "safe on its own" discipline the sibling `deleteNetworkSegment` already follows.
+
+Verified live: the CSV hierarchy import still links children to their parent within the tenant (success=2, child.parentSegmentId → parent.id). Regression invariant 806 pins the tenant-scoped UPDATE (source-scan, proven to fail on revert). Security gate **2813/0**, tsc clean, API docs **158/158**.
+
 ## [2.958.0] - 2026-08-11
 
 A cross-tenant IDOR: any tenant admin could lift another tenant's AI-agent kill-switch. Found by a long-tail by-id IDOR audit, confirmed with a two-tenant live probe.

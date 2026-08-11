@@ -9517,7 +9517,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       for (const [parentId, childIds] of Array.from(childIdsByParent.entries())) {
         try {
-          await storage.setNetworkSegmentsParent(childIds, parentId);
+          await storage.setNetworkSegmentsParent(childIds, parentId, user?.tenantId ?? undefined);
         } catch (error: any) {
           routeLog.error(`Failed to set parent ${parentId} for ${childIds.length} segments: ${error?.message ?? String(error)}`, { stack: error?.stack });
         }

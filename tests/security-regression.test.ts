@@ -15419,6 +15419,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes ai-agent revocations DELETE: passes the caller's tenant scope to clearRevocation");
 }
 
+// ── 806. setNetworkSegmentsParent scopes its batch UPDATE by tenant ──────────
+// Defense-in-depth: the batch `id IN (…)` parent-rewrite had no tenant predicate.
+// Not reachable cross-tenant today (its only caller passes ids of segments it
+// just created in its own tenant), but the method must be safe on its own so a
+// future caller can't turn it into a mass cross-tenant parent-rewrite — the same
+// "safe on its own" discipline the sibling deleteNetworkSegment already follows.
+{
+  const st = stripComments(read("server/storage.ts"));
+  ok(/async setNetworkSegmentsParent\(ids: string\[\], parentId: string, tenantId\?: string\)/.test(st),
+    "storage setNetworkSegmentsParent: accepts a tenant scope");
+  ok(/tenantId\s*\?\s*and\(inArray\(networkSegments\.id, ids\), eq\(networkSegments\.tenantId, tenantId\)\)/.test(st),
+    "storage setNetworkSegmentsParent: scopes the batch UPDATE by tenant when given one");
+  const rt2 = stripLineComments(read("server/routes.ts"));
+  ok(/setNetworkSegmentsParent\(childIds, parentId, user\?\.tenantId \?\? undefined\)/.test(rt2),
+    "routes network-segments import: passes the caller's tenant to setNetworkSegmentsParent");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their
