@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.978.0] - 2026-08-11
+
+Continuing the create/update validation-asymmetry sweep into the custom log-parser API.
+
+### Fixed — custom-parser PATCH stored an uncompilable regex with a 200
+
+- **`PATCH /api/custom-parsers/:id` validated regex shape but not compilability.** `isSafeRegex` is a lexical ReDoS/shape check that does **not** compile the pattern. `POST /custom-parsers` runs it AND `new RegExp(...)`, rejecting an uncompilable pattern with 400; the PATCH path ran only `isSafeRegex`, so a syntactically-invalid-but-safe-shaped regex (`(unbalanced`, `[a-`) was stored with a **200 success response**. `compileParser` then silently **drops** the parser at hot-reload (it returns null on the compile throw), so a content-dev's edit reported success while killing the parser — it stopped matching anything with no error surfaced. PATCH now runs the same `new RegExp(...)` compile check for `detectRegex` and every field regex, matching create.
+
+Verified live: PATCH with `detectRegex:"(unbalanced"` or a field regex `"[a-"` → 400 (was 200); a ReDoS-shaped `(a+)+$` stays rejected; a valid pattern still 200s. Regression invariant 819 pins both compile-check sites (source-scan, proven to fail on revert); tsc clean for this change, API docs **158/158**. (Pre-existing `install.sh` F-005 invariants and `productionSiem.ts` type errors are red on `main` from the parallel tenancy sweep, which has acknowledged them for a separate fix.)
+
 ## [2.977.0] - 2026-08-11
 
 A sixth invariant sweep, and a repair to two gates that had gone stale on `main`.

@@ -15531,6 +15531,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logGate: the string-prefix startsWith trust bypass is removed");
 }
 
+// ── 819. custom-parser PATCH compiles the regex, exactly as create does ──────
+// isSafeRegex is a lexical shape/ReDoS check that does NOT compile the pattern.
+// POST /custom-parsers runs `new RegExp(...)` and 400s on a throw; PATCH ran only
+// isSafeRegex, so an uncompilable-but-safe-shaped regex ("(unbalanced", "[a-")
+// was stored with a 200, and compileParser then silently DROPS the parser at
+// hot-reload — the edit reports success while killing the parser. PATCH must run
+// the same compile check for detectRegex AND each field regex.
+{
+  const fr = stripComments(read("server/routes/featureRoutes.ts"));
+  // Scope to the PATCH handler body.
+  const at = fr.indexOf('router.patch("/custom-parsers/:id"');
+  const body = at >= 0 ? fr.slice(at, at + 1600) : "";
+  ok(/try \{ new RegExp\(parsed\.data\.detectRegex\); \} catch/.test(body),
+    "featureRoutes custom-parsers PATCH: detectRegex is compile-checked (new RegExp in try/catch)");
+  ok(/try \{ new RegExp\(rule\.regex\); \} catch/.test(body),
+    "featureRoutes custom-parsers PATCH: each field regex is compile-checked");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their
