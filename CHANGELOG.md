@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.964.0] - 2026-08-11
+
+Sixteenth parser sweep: ten SaaS / collaboration audit formats — where account takeover and insider exfil actually leave their tracks. GitHub, Jira, Box, Dropbox and Salesforce routed to their vendor parsers already. The finds were four products on generic JSON, one mangled by the kv fallback, and two severity gaps on the exact events an investigation pivots on.
+
+### Fixed — a ServiceNow admin-role grant, mangled
+
+- **ServiceNow `sys_audit` rows** were claimed by the kv-generic fallback, which split the raw JSON text on spaces — the parsed `user` field contained half the document (`svc_deploy","user":"amcguire","sys_id":"9f3c...`). New `servicenow-audit-json` parser; an INSERT into `sys_user_has_role` granting **admin files at error**, other privilege-table writes at warn, with the actor, checkpoint and new value read.
+
+### Fixed — two severity gaps on pivot events
+
+- **GitHub `repo.destroy`** filed at info — the level regex knew `delete`/`remove` but not `destroy`, and never looked at `operation_type: "remove"`. Both escalate now.
+- **Salesforce `ReportExport`** of **482,137 rows** of "All Customer Payment Methods" filed at info — export events carry no status, and status was the only severity signal. ReportExport/DataExport/BulkApiRequest at ≥10k rows now file at warn with the row count and report name in the message.
+
+### Added — four SaaS parsers for shapes that fell to generic JSON
+
+- **GitLab audit** (`gitlab-audit-json`): author, IP, entity path; risky messages (deploy key added, token, unprotect, impersonation) → warn.
+- **Bitbucket audit** (`bitbucket-audit-json`): epochSecond+nano timestamp, affected objects; delete/permission/key actions → warn.
+- **Workday** (`workday-json`): a **WRITE to "Maintain Payment Elections"** — the payroll-diversion shape — files at warn; account, IP and target descriptor read.
+- **Zoom webhooks** (`zoom-json` via a new webhook-shape handler): operator and event read; sign-in/out map to login/logout, updates to modify.
+
+### Added — 10 realistic SaaS audit records
+
+`coverage_realistic_18.json`: repo.destroy from an offshore IP, GitLab deploy-key add, Bitbucket repository deletion, Jira admin-group membership add, the half-million-row Salesforce export, Workday payment-election write, Zoom auto-recording settings change, Box download of a finance export, Dropbox public share-link on the same file, ServiceNow admin grant. Corpus 3,100 → **3,110**; ratchets **2,572 → 2,577** any / **1,266 → 1,271** realistic (universe 3,849; five new identities). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
 ## [2.963.0] - 2026-08-11
 
 Fifteenth parser sweep: ten macOS / MDM / browser-management formats — the fleet-security surface. osquery routed cleanly. Everything else needed work, and the pattern was sharp: **every Apple-fleet security product either fell to a generic parser or filed its detection at info.**
