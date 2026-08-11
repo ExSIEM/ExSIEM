@@ -3065,6 +3065,10 @@ function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // XML format from ePO syslog: <EPOEvent ...> or contains McAfee/Trellix identifiers
   const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|ENS |Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line);
   if (!isMcAfee) return null;
+  // Cisco ESA mail logs NAME their AV engine ("verdict using engine: McAfee")
+  // — that word made this parser claim the gateway's mail log and file a
+  // MALICIOUS verdict at info. The MID/ICID pair is ESA's own framing.
+  if (/\bMID \d+\b/.test(line) && /\bICID \d+\b/.test(line)) return null;
 
   // Extract fields from XML-style or KV-style McAfee logs
   // A QUOTED threat name containing spaces was truncated at the first space:
@@ -3883,14 +3887,28 @@ const CT_EVASION = /^(StopLogging|DeleteTrail|UpdateTrail|PutEventSelectors|Dele
 function cloudTrailReqMarkers(obj: any): string {
   if (!obj?.requestParameters || !REQ_MARKER_EVENTS.has(obj.eventName)) return "";
   const vals: string[] = [];
-  const walk = (v: any, depth: number): void => {
+  // The walk used to emit bare LEAF VALUES and throw every key away. For the two
+  // events in this set that is not a cosmetic loss — it erases the direction of
+  // the change. ModifyDBSnapshotAttribute carries the grant in `valuesToAdd` and
+  // the revoke in `valuesToRemove` under one eventName, so
+  //   {attributeName:"restore", valuesToAdd:["all"]}       → req:[… restore all]
+  //   {attributeName:"restore", valuesToRemove:["all"]}    → req:[… restore all]
+  // came out byte-for-byte identical. Making a snapshot public and putting it
+  // back private were the same event to every rule downstream, and so was
+  // sharing it with one named partner account. Keeping `key=value` restores the
+  // only discriminator there is. `contains` matches on the bare token still hit
+  // (`restore` matches `attributeName=restore`, `22` matches `fromPort=22`), so
+  // no existing rule loses its match.
+  const walk = (v: any, key: string, depth: number): void => {
     if (depth > 6 || vals.length > 24 || v == null) return;
-    if (Array.isArray(v)) { for (const e of v) walk(e, depth + 1); return; }
-    if (typeof v === "object") { for (const k of Object.keys(v)) walk(v[k], depth + 1); return; }
+    if (Array.isArray(v)) { for (const e of v) walk(e, key, depth + 1); return; }
+    if (typeof v === "object") { for (const k of Object.keys(v)) walk(v[k], k, depth + 1); return; }
     const s = String(v);
-    if (s && s.length <= 40) vals.push(s);
+    // `items` is AWS's array wrapper, not a field name — it would label every
+    // nested scalar `items=…` and say nothing.
+    if (s && s.length <= 40) vals.push(key && key !== "items" ? `${key}=${s}` : s);
   };
-  walk(obj.requestParameters, 0);
+  walk(obj.requestParameters, "", 0);
   return vals.length ? ` req:[${vals.join(" ")}]`.slice(0, 240) : "";
 }
 
@@ -5826,6 +5844,10 @@ function parseMessageTraceCSV(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   // Must have email-like fields and comma separation
   if (!line.includes("@") || line.split(",").length < 6) return null;
+  // A BSD-syslog-framed line (amavis, postfix) can carry an '@' and six commas,
+  // and the column sniffer then stuffed half the line into `user`. Real trace
+  // CSV rows never start with a syslog timestamp.
+  if (/^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s/.test(line)) return null;
   // Skip header row
   if (/^Organization,MessageId|^"Organization","MessageId"|^SenderAddress,RecipientAddress/i.test(line)) return null;
   // On-premises Exchange message tracking (MSGTRK) is a DIFFERENT, positional
@@ -6247,6 +6269,38 @@ function parseSysmon(line: string): NormalizedLog | null {
     // an IOC so detection rules and threat-intel enrichment can pivot on it.
     iocs: hash ? [`${hash.length === 64 ? "sha256" : hash.length === 40 ? "sha1" : "md5"}:${hash.toLowerCase()}`] : undefined,
     rawLine: line, parserUsed: "sysmon",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-2. amavisd-new content-filter verdicts
+//   "amavis[48213]: (48213-01) Blocked INFECTED (Trojan.X) {DiscardedInbound,
+//    Quarantined}, [ip]:port [ip] <from> -> <to>, quarantine: ..."
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAmavis(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/amavis(?:d)?\[\d+\]:\s+\([\d-]+\)\s+(Passed|Blocked)\s+(INFECTED|SPAM(?:MY)?|BANNED|BAD-HEADER|UNCHECKED|CLEAN)\s*(?:\(([^)]+)\))?/i);
+  if (!m) return null;
+  const blocked = /^Blocked$/i.test(m[1]);
+  const kind = m[2].toUpperCase();
+  const threat = m[3];
+  const from = line.match(/<([^<>]+@[^<>]+)>\s*->/)?.[1];
+  const to = line.match(/->\s*<([^<>]+@[^<>]+)>/)?.[1];
+  const srcIp = line.match(/\[(\d{1,3}(?:\.\d{1,3}){3})\]:\d+/)?.[1];
+  const quarantined = /Quarantined|quarantine:/i.test(line);
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "amavis",
+    level: kind === "INFECTED" ? "error" : blocked ? "warn" : "info",
+    category: kind === "INFECTED" ? "email_threat" : "email",
+    message: `amavis ${m[1]} ${kind}${threat ? ` (${threat})` : ""}${from ? ` from=${from}` : ""}${to ? ` to=${to}` : ""}${quarantined ? " quarantined" : ""}`,
+    sourceIp: safeIp(srcIp),
+    user: safeUser(from),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    action: quarantined ? "quarantine" : blocked ? "block" : "allow",
+    rawLine: line,
+    parserUsed: "amavis",
   };
 }
 
@@ -8252,11 +8306,18 @@ function parseCiscoESA(line: string): NormalizedLog | null {
   if (!/\bMID\s+\d+\b|\bICID\s+\d+\b|ironport|esa/i.test(line)) return null;
   const isThreat = /threat|virus|spam|graymail|outbreak|block|quarantine|reject/i.test(line);
   const emailM = line.match(/(?:From|To):\s*<?([^\s>]+@[^\s>]+)>?/i);
+  // An explicit engine verdict outranks the keyword heuristic: "Antivirus:
+  // MALICIOUS ... action: quarantined" was filing at warn with the verdict,
+  // threat name and the line's own ctime stamp all unread.
+  const verdict = line.match(/\bAntivirus:\s*(\w+)/i)?.[1] ?? line.match(/\b(?:Outbreak|AMP|CASE)\s+verdict:?\s*(\w+)/i)?.[1];
+  const isMalicious = /MALICIOUS|POSITIVE|VIRAL/i.test(verdict ?? "");
+  const ct = line.match(/^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})\b/);
+  const ctMs = ct ? Date.UTC(+ct[6], "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(ct[1]) / 3, +ct[2], +ct[3], +ct[4], +ct[5]) : NaN;
   return {
-    timestamp: new Date(),
+    timestamp: isNaN(ctMs) ? new Date() : new Date(ctMs),
     source: "cisco-esa",
-    level: isThreat ? "warn" : "info",
-    category: "email",
+    level: isMalicious ? "error" : isThreat ? "warn" : "info",
+    category: isMalicious ? "email_threat" : "email",
     message: line.replace(/^\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+/, "").substring(0, 400),
     // ICID connection lines log the local listener in parens
     // ("interface Data 1 (10.1.1.10)") and the remote relay after
@@ -36410,6 +36471,98 @@ function parseArgoCDJson(obj: any): NormalizedLog | null {
   };
 }
 
+// Mimecast TTP (URL Protect / Attachment Protect) JSON
+//   { "userEmailAddress": "...", "url": "...", "ttpDefinition": "...",
+//     "action": "block", "scanResult": "malicious", "sendingIp": "..." }
+function parseMimecastTTPJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.userEmailAddress !== "string") return null;
+  if (obj?.ttpDefinition === undefined && obj?.scanResult === undefined) return null;
+  const bad = /malicious|phish/i.test(String(obj.scanResult ?? "")) || /block/i.test(String(obj.action ?? ""));
+  return {
+    timestamp: obj.date ? new Date(obj.date) : new Date(),
+    source: "mimecast",
+    level: bad ? "warn" : "info",
+    category: "email_threat",
+    message: `Mimecast ${obj.ttpDefinition ?? "TTP"}: ${obj.scanResult ?? ""} ${obj.action ?? ""}${obj.url ? ` url=${obj.url}` : ""} to=${obj.userEmailAddress}${obj.fromUserEmailAddress ? ` from=${obj.fromUserEmailAddress}` : ""}`.substring(0, 400),
+    sourceIp: safeIp(obj.sendingIp),
+    user: safeUser(obj.userEmailAddress),
+    action: typeof obj.action === "string" ? obj.action.toLowerCase() : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "mimecast-json",
+  };
+}
+
+// Barracuda Email Security Gateway/Service JSON
+//   { "src_ip": "...", "hdr_from": "...", "recipients": [{"action":"blocked","reason":"av",...}] }
+function parseBarracudaESSJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.hdr_from !== "string" || !Array.isArray(obj?.recipients)) return null;
+  const r0 = obj.recipients[0] ?? {};
+  const blocked = /block|reject|quarantine/i.test(String(r0.action ?? r0.delivered ?? ""));
+  const threat = r0.reason_extra ?? undefined;
+  const isAv = /^av$/i.test(String(r0.reason ?? ""));
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "barracuda",
+    level: isAv ? "error" : blocked ? "warn" : "info",
+    category: isAv ? "email_threat" : "email",
+    message: `Barracuda ${r0.action ?? "processed"}${r0.reason ? ` (${r0.reason}${threat ? `: ${threat}` : ""})` : ""} from=${obj.hdr_from} to=${obj.hdr_to ?? r0.email ?? ""}${obj.subject ? ` subj="${obj.subject}"` : ""}`.substring(0, 400),
+    sourceIp: safeIp(obj.src_ip),
+    user: safeUser(obj.hdr_to ?? r0.email),
+    action: blocked ? "block" : "allow",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "barracuda-json",
+  };
+}
+
+// rspamd milter verdict JSON
+//   { "action": "reject", "symbols": {...}, "score": 16.8, "required_score": 15.0,
+//     "from": "...", "ip": "...", "subject": "..." }
+function parseRspamdJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.action !== "string" || typeof obj?.symbols !== "object" || obj?.symbols === null) return null;
+  if (obj?.required_score === undefined && obj?.score === undefined) return null;
+  const bad = /reject|discard|quarantine/i.test(obj.action) || /add.header|rewrite/i.test(obj.action);
+  const topSymbols = Object.entries(obj.symbols as Record<string, any>)
+    .filter(([, v]) => typeof v?.score === "number" && v.score > 1)
+    .sort((a, b) => (b[1].score ?? 0) - (a[1].score ?? 0))
+    .slice(0, 3).map(([k, v]) => `${k}(${v.score})`).join(",");
+  return {
+    timestamp: new Date(),
+    source: "rspamd",
+    level: /reject|discard/i.test(obj.action) ? "warn" : bad ? "warn" : "info",
+    category: "email_threat",
+    message: `rspamd ${obj.action} score=${obj.score}/${obj.required_score}${topSymbols ? ` [${topSymbols}]` : ""}${obj.from ? ` from=${obj.from}` : ""}${obj.subject ? ` subj="${obj.subject}"` : ""}`.substring(0, 400),
+    sourceIp: safeIp(obj.ip),
+    user: safeUser(typeof obj.from === "string" ? obj.from : undefined),
+    action: /reject|discard/i.test(obj.action) ? "block" : obj.action.replace(/\s+/g, "_"),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "rspamd-json",
+  };
+}
+
+// DMARC aggregate-report record JSON (parsed RUA XML)
+//   { "policy_published": {"domain","p"}, "record": {"row": {"source_ip","count",
+//     "policy_evaluated": {"disposition","dkim","spf"}}} }
+function parseDmarcReportJson(obj: any): NormalizedLog | null {
+  const row = obj?.record?.row;
+  if (!obj?.policy_published?.domain || !row?.policy_evaluated) return null;
+  const pe = row.policy_evaluated;
+  const failed = /fail/i.test(String(pe.dkim ?? "")) && /fail/i.test(String(pe.spf ?? ""));
+  const rejected = /reject|quarantine/i.test(String(pe.disposition ?? ""));
+  const count = Number(row.count ?? 0);
+  const endTs = obj.report_metadata?.date_range?.end;
+  return {
+    timestamp: typeof endTs === "number" ? new Date(endTs * 1000) : new Date(),
+    source: "dmarc",
+    level: failed && count >= 100 ? "warn" : "info",
+    category: "email_security",
+    message: `DMARC ${pe.disposition ?? "none"} for ${obj.record?.identifiers?.header_from ?? obj.policy_published.domain}: ${count} msgs from ${row.source_ip ?? "?"} dkim=${pe.dkim ?? "?"} spf=${pe.spf ?? "?"}`,
+    sourceIp: safeIp(row.source_ip),
+    action: rejected ? "block" : "allow",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "dmarc-json",
+  };
+}
+
 // GitLab audit-event JSON (audit_json.log)
 //   { "author_name": "...", "entity_type": "Project", "ip_address": "...",
 //     "custom_message": "Added deploy key", "entity_path": "acme/api", "time": "..." }
@@ -51612,6 +51765,10 @@ function parseJFrogArtifactoryJson(obj: any): NormalizedLog | null {
   const repo = obj?.repo ?? obj?.repository;
   if (!subject || !action) return null;
   if (!user && !repo) return null;
+  // rspamd verdicts also carry subject/action/user — but with a symbols map
+  // and required_score no artifact record has. Declining keeps a PHISHING
+  // reject from rendering as "Artifactory: reject".
+  if (obj?.symbols !== undefined || obj?.required_score !== undefined) return null;
   const isRisky = /delete|override|overwrite|deploy.*malicious|blocked/i.test(action);
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
@@ -62917,6 +63074,10 @@ function parseJSON(line: string): NormalizedLog | null {
     const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
     const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
     const typesenseJ = parseTypesenseJson(obj); if (typesenseJ) return typesenseJ;
+    const mimecastTtpJ = parseMimecastTTPJson(obj); if (mimecastTtpJ) return mimecastTtpJ;
+    const barracudaJ = parseBarracudaESSJson(obj); if (barracudaJ) return barracudaJ;
+    const rspamdJ = parseRspamdJson(obj); if (rspamdJ) return rspamdJ;
+    const dmarcJ = parseDmarcReportJson(obj); if (dmarcJ) return dmarcJ;
     const gitlabAuditJ = parseGitLabAuditJson(obj); if (gitlabAuditJ) return gitlabAuditJ;
     const bitbucketAudJ = parseBitbucketAuditJson(obj); if (bitbucketAudJ) return bitbucketAudJ;
     const workdayJ = parseWorkdayJson(obj); if (workdayJ) return workdayJ;
@@ -107815,6 +107976,13 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7562083)||NG.has(7369327)||NG.has(6711662))) { /*lit:scc_finding,product,findingclass*/ const parsed = parseGcpSccFindingsJson(trimmed); if (parsed) return _memoHit(parseGcpSccFindingsJson, parsed); }
   if ((NG.has(7563620)||NG.has(6709612))) { /*lit:sidekick,falcosidekick*/ const parsed = parseFalcoSidekickVizSyslog(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizSyslog, parsed); }
   if ((NG.has(6709612)||NG.has(7369327))) { /*lit:falco_sidekick_viz,product,falcosidekick*/ const parsed = parseFalcoSidekickVizJson(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizJson, parsed); }
+
+  // 269a-0. Cisco ESA mail log + amavis verdicts — both were being claimed by
+  // wrong parsers (ePO on the AV engine name; the CSV sniffer on commas).
+  if (trimmed.includes("amavis")) {
+    const parsed = parseAmavis(trimmed);
+    if (parsed) return _memoHit(parseAmavis, parsed);
+  }
 
   // 269a-1. macOS Santa and Munki — pipe-kv and version-string shapes the
   // generic kv/BSD fallbacks mangle (trailing pipes; versions read as IPs).

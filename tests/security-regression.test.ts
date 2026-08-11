@@ -5978,7 +5978,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const inst = read("install.sh");
   // Both install_postgresql and setup_database_node must guard on NETWORK_OFFLINE
   // before any apt-get, and fail fast if PostgreSQL is missing.
-  ok(/install_postgresql\(\)\s*\{[\s\S]*?if \[\[ "\$NETWORK_OFFLINE" == "true" \]\][\s\S]*?DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql/.test(inst),
+  // The install was refactored behind _apt_install_or_die (which itself runs
+  // DEBIAN_FRONTEND=noninteractive apt-get install); accept either spelling —
+  // the invariant is the NETWORK_OFFLINE guard preceding the install call.
+  ok(/install_postgresql\(\)\s*\{[\s\S]*?if \[\[ "\$NETWORK_OFFLINE" == "true" \]\][\s\S]*?(?:DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql|_apt_install_or_die postgresql)/.test(inst),
     "install.sh: install_postgresql must check NETWORK_OFFLINE before apt-get (F-005)");
 }
 
@@ -14073,7 +14076,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // install.sh: a failed index refresh must not read as success.
   const sh = read("install.sh");
-  ok(/apt-get update -qq \|\| _urc=\$\?/.test(sh),
+  // Now also captures stderr for the repo-quarantine path:
+  //   _upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?
+  ok(/apt-get update -qq[^\n]*\|\| _urc=\$\?/.test(sh),
     "install.sh: apt-get update's exit code is captured, not discarded with `|| true`");
   ok(/_rc -eq 0 && \$_urc -eq 0/.test(sh),
     "…and 'System up to date' requires BOTH the refresh and the upgrade to have succeeded");
@@ -15723,6 +15728,68 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const clPkgVersion = JSON.parse(read("package.json")).version;
   ok(clHeaders[0] === clPkgVersion,
     `the newest CHANGELOG entry (${clHeaders[0]}) is the released version (${clPkgVersion}) — invariant 315 pins VERSION/package.json/README to each other; this extends the same source of truth to the file that says what shipped`);
+}
+
+// ── 817. A CloudTrail grant and its revoke are not the same event ────────────
+{
+  const lp = read("server/logParsers.ts");
+  const cdr = read("server/cloudDetectionRules.ts");
+  const oob = read("server/outOfBoxRules.ts");
+
+  // cloudTrailReqMarkers walked requestParameters and emitted bare LEAF VALUES,
+  // discarding every key. ModifyDBSnapshotAttribute carries the grant in
+  // `valuesToAdd` and the revoke in `valuesToRemove` under ONE eventName, so
+  // both rendered as `req:[… restore all]` — identical text for exposing a
+  // production database and for closing that exposure.
+  const rm = lp.slice(lp.indexOf("function cloudTrailReqMarkers"));
+  const rmBody = rm.slice(0, rm.indexOf("\n}\n") + 3);
+  ok(/vals\.push\(key && key !== "items" \? `\$\{key\}=\$\{s\}` : s\)/.test(rmBody),
+    "cloudTrailReqMarkers keeps the KEY with each value — the only thing that distinguishes a grant from a revoke under one event name");
+
+  // The critical rule required the event name and the word "restore" and nothing
+  // else, so it paged on the remediation and called a one-account share "public".
+  const pub = cdr.slice(cdr.indexOf('name: "AWS RDS Snapshot Made Public"'));
+  const pubBody = pub.slice(0, pub.indexOf("alertTitle"));
+  // Matched against the CONDITION, not the surrounding prose: an earlier version
+  // of this check passed on the explanatory comment alone, which would have let
+  // the condition be deleted while the invariant stayed green.
+  ok(/operator: "regex", value: "[^"]*valuesToAdd/.test(pubBody),
+    "…and the 'Made Public' rule requires the GRANT direction, so revoking public access does not page the responder who revoked it");
+  ok(/\\"\?all/.test(pubBody),
+    "…and requires AWS's public token \"all\", so a share with one named account is not reported as public");
+  ok(/ModifyDB\(\?:Cluster\)\?SnapshotAttribute/.test(pubBody),
+    "…and covers the Aurora CLUSTER variant, which production uses and no rule matched");
+  ok(cdr.includes('name: "AWS RDS Snapshot Shared With Another Account"'),
+    "…with cross-account sharing kept as its own rule, so narrowing the critical one corrected the coverage instead of dropping it");
+
+  // Every alternative in the root-key rule was prose a human writes in a report.
+  const root = oob.slice(oob.indexOf('name: "AWS IAM AccessKey Created for Root Account"'));
+  ok(/createaccesskey\[\^\\\\n\]\{0,160\}:root\\\\b/.test(root.slice(0, 2000)),
+    "the AWS root access-key rule matches the shape CloudTrail actually emits (a `:root` ARN on CreateAccessKey), not only prose descriptions of the finding");
+
+  const benign = read("tests/fixtures/benign-corpus.ts");
+  ok(/rds-snapshot-unpublish/.test(benign) && /valuesToRemove/.test(benign),
+    "…and the revoke is in the CLEAN corpus, so a rule that fires on the remediation is counted as the false positive it is");
+}
+
+// ── 818. A suppression rule that can never fire reads as "configured" ───────
+{
+  const psiem = read("server/routes/productionSiem.ts");
+  // The empty-string operators were already rejected at the door because an empty
+  // needle would blanket-suppress. These are the other half of the degenerate set:
+  // they fail toward alerting in the engine, so they are safe — but they store a
+  // rule that can NEVER fire, which an operator reads as "suppression configured"
+  // while every alert it was meant to silence keeps arriving. Nothing says so.
+  ok(/requires a non-empty comma-separated list/.test(psiem),
+    "POST /suppression-rules rejects in/notIn with an empty list (the engine never matches it, so the rule is inert)");
+  ok(/requires a value \(a null value never matches/.test(psiem),
+    "…and equals/notEquals with a null value, which cannot match even in its negated form");
+  // Pinned together so the door and the engine stay one decision: matchCondition
+  // returns false for both, deliberately — comparing against null once inverted
+  // notEquals into blanket suppression.
+  const se = read("server/suppressionEngine.ts");
+  ok(/cond\.value == null \? false/.test(se),
+    "…matching the engine, where a null condition value fails toward alerting rather than inverting notEquals");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

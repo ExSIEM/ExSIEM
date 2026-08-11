@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.971.0** | Free & Open Source | Enterprise-Grade Security | **3,856 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.976.0** | Free & Open Source | Enterprise-Grade Security | **3,856 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -119,6 +119,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
+> **Latest (2.975.0) — the mail-gateway verdict was claimed by the ePO parser, because ESA names its AV engine.** Seventeenth sweep ran one spoofed invoice-phish through ten email-security formats. Two cross-category thefts: **Cisco ESA logs went to the McAfee parser** on the words "engine: McAfee" — a MALICIOUS quarantine verdict filed as "McAfee event" at info — and **rspamd verdicts went to JFrog Artifactory** on `subject`+`action`+`user` — a 16.8-point PHISHING reject rendered as "Artifactory: reject". amavis was mangled by the message-trace CSV sniffer (a syslog line with six commas; the `user` field held addresses, brackets and ports). New parsers for Mimecast TTP, Barracuda ESS (AV block → error), rspamd and DMARC aggregates (4,821 spoofed mails ≥ warn); the ESA parser now reads the verdict it always dropped (MALICIOUS → error) plus its own ctime stamp. Ten realistic records pin the same phish across every hop. Corpus 3,110 → **3,120**; ratchets **2,582** any / **1,276** realistic over 3,854 identities. Gates green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
+
 > **(2.926.0)** **Four shadowed parsers fixed — including a Cobalt Strike C2 detection that arrived as a URL-encoded log name — and the unfixed-defect count becomes derived instead of remembered.** Google ships every service through one Cloud Logging envelope, and the generic audit reader sits ~44k lines ahead of the per-service parsers, so each was dead for its own vendor's traffic (the same structural shadowing already fixed in the Azure family). A CRITICAL Cloud IDS command-and-control finding — both endpoints, port and protocol present in the record — reached storage with `message="ids.googleapis.com%2Fthreat"` and **no addresses at all**; nothing a network rule keys on survived. Artifact Registry lost *which* package was deleted (two deletions read identically) and scored a package deletion as routine `info`; BeyondCorp lost which zero-trust connection was torn down. `parseGCPAuditLog` now defers to the three, and block 3v asserts a plain GCS audit event still belongs to the generic reader. Separately, **IBM QRadar** has two parsers and the first claims every record `/siem/offenses` actually returns: it emitted **no `action`** — the verdict field 225 shipped rule predicates key on — and dropped `status`, so an offence already investigated and **CLOSED** arrived byte-identical to a live one and got re-worked. It now carries the verdict, disposition, severity/credibility/relevance, event count and assignee (in `fields`, not `user` — the analyst who owns the case is not the actor in the event). Finally, `docs/PARSER_DEFECT_LEDGER.json` holds one record per adversarially-confirmed defect and **block 3t derives the counts on every run**: the tally reported last round was 26, and deriving it from the record gave 20 — parser-functions-changed had been conflated with defects-fixed, and the error only ever moved in the flattering direction. `OPEN_CEILING` is a one-way ratchet, so accepting new debt is now a decision rather than a number that quietly grows. **Ledger: 24 fixed, 24 open, 1 dismissed.** Also corrected the README/docs parser count (3,864 → 3,859) left stale by the HIDS-parser removal, and the two coverage floors it broke.
 
 > **(2.928.0)** **Five parsers that could not see their own vendor — including a remote device wipe that reached storage with no user, no host and no verdict.** The MDM gates were all universal: Ivanti EPMM claimed on `id` + `operatingSystem` + `complianceState`, Jamf on a bare `serialNumber`. Those describe every MDM, EDR and asset tool on the market, so whichever ran first took every MDM record on the wire — a Dell **Windows** laptop enrolled in Microsoft Intune arrived first as Ivanti EPMM and then as **Jamf**, a product that only manages Apple estates, each time with the device name replaced by the enrolment GUID and the user empty. Intune could not claim it back, because none of its four parsers match what Microsoft Graph actually returns: `deviceManagement/auditEvents` uses `activity`/`activityResult`/`actor.userPrincipalName`/`resources[]` while the gate demanded `targetResources` (the **Azure AD** audit shape), so an admin-ordered device **Wipe** fell through to the generic JSON reader — the entire record as the message and Microsoft's `componentName` leaking in as ExSIEM's category. The destructive-operation test also looked only for the past tense ("Wiped"), which Graph never writes. **CrowdStrike RTR** dropped `CommandString`: `runscript -CloudFile='CollectMemory'` and `runscript -CloudFile='ExfilData'` were the same record — the one field separating incident response from an insider abusing the IR tool — with no `action`, so nothing could tell a refused command from one that ran. **ThousandEyes** gated on snake_case markers while the API is camelCase throughout; the sibling parser gates on the camelCase names, so two parsers for one vendor disagreed about that vendor's own field names and this one matched nothing that arrives. **Ledger: 27 fixed, 21 open, 1 dismissed.**
@@ -132,6 +134,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > **v2.948.0 — nine records that declared critical and were graded info.** `level` is the first thing every alert rule filters on, so a stated-critical event graded `info` is not dropped — it is simply never surfaced. Among them: an EternalBlue drop, the xz backdoor, a regreSSHion RCE, and a failing CIS control that reported "0 failed, 0 passed".
 
 > **v2.966.0 — two sweeps clean, one with four findings.** Direction inversion and verdict inversion came back empty across 1,017 real vendor records. The principal sweep found GCP SCC naming nobody and NXLog Windows events losing every field — and two hits that would have been harmful to "fix": an SQLi payload and a tenant name.
+
+> **Latest (2.973.0) — a suppression rule that can never fire still reads as "suppression configured".** The create route already rejected the empty-string operators, because an empty needle would blanket-suppress a tenant. This is the other half of the degenerate set: `in`/`notIn` with an empty comma list, and `equals`/`notEquals` with a null value. Those are *safe* — the engine fails them toward alerting rather than suppressing — which is exactly why they are worth rejecting at the door. They store a rule the operator believes is silencing something, while every alert it was meant to silence keeps arriving, and nothing anywhere says the rule is inert. An error is a better outcome than a rule that quietly does nothing. Invariant **818** pins both rejections together with the engine behaviour they mirror (`cond.value == null ? false`), which is itself deliberate: comparing against null once inverted `notEquals` into blanket suppression. Noted honestly — the gate currently reports **2 pre-existing failures** on `install.sh` (`NETWORK_OFFLINE` ordering and a discarded `apt-get` exit code) that are present on a clean checkout of `main` and are not from this change; verified by re-running the gate on a stashed tree. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.965.0) — the ServiceNow admin grant was mangled, the GitHub repo.destroy was "info", and the 482k-row Salesforce export was invisible.** Sixteenth sweep probed ten SaaS audit formats. ServiceNow `sys_audit` rows fell to the kv-generic fallback, which split raw JSON on spaces — the `user` field contained **half the document**; the new parser files an admin-role INSERT at **error**. GitHub's severity regex knew `delete`/`remove` but not **`destroy`**, and Salesforce export events carry no status, so a `ReportExport` of 482,137 rows of "All Customer Payment Methods" filed at info — bulk exports ≥10k rows now warn with the row count. Four products fell to generic JSON and have dedicated parsers now: GitLab audit (deploy-key adds → warn), Bitbucket audit, Workday (a WRITE to "Maintain Payment Elections" — the payroll-diversion shape — → warn), and Zoom webhooks. Ten realistic records pin the round. Corpus 3,100 → **3,110**; ratchets **2,577** any / **1,271** realistic over 3,849 identities. Gates green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 > **(2.964.0)** **Four verdict fields holding things that are not verdicts, and a critical ransomware detection filed as a warning.** Microsoft Defender for Cloud read `obj.name` — the alert **number** on an ARM resource — ahead of `properties.alertType`, so every message read "MDFC 2517": the alert's identity replaced by its serial number, and that same string written into `action`. The severity default was `compromisedEntity`, a **resource name**, so the level depended on whether a VM happened to be called "vm-high-01". `properties.entities` was never read at all, so a high-severity host compromise named nobody — not the host, not the account, not the `185.220.101.44` it was talking to, all three sitting in the record. **Trellix EDR** pinned `level: "warn"` while `threat.severity` sat in the message unread, so a **CRITICAL Conti ransomware detection** shared a level with a low-severity PUP — and with no `action`, "quarantined" and "detected but still running" produced identical rows. **OpenSCAP** derived its level from `score` alone, and an absent score defaulted to a perfect 100: a STIG report carrying only counts — **41 rules failed**, the worst of them high severity — was filed as routine `info`. **SentinelOne Ranger** wrote `risk=critical` into `action`, putting a risk score where every allow/deny filter reads it as neither; critical and high both landed on `warn`, so the worst finding Ranger can report shared a level with the second-worst. Recorded as a **non-defect**: OpenSCAP's string score (`"42.5"`) was suspected of failing the numeric comparison — it does not, JS coerces for `<`. **Ledger: 40 fixed, 8 open, 1 dismissed** (83% of live defects closed).
@@ -5935,6 +5939,10 @@ echo 'LEEF:2.0|Cisco|ASA|9.14|106023|src=10.1.2.3	dst=203.0.113.45	proto=TCP	spt
 
 **File upload:** Web UI → Log Sources → Upload File (CSV, JSON, NDJSON, CEF, LEEF, plain text).
 
+**No real log sources yet?** Use the bundled generator to stream realistic synthetic
+security logs for hours or days at a controlled rate — see
+[Soak Testing — `generate_seclogs`](#soak-testing--generate_seclogs).
+
 ### 4. Configure an AI model (optional but recommended)
 
 Go to **Settings → AI Models** and add one of:
@@ -5954,6 +5962,160 @@ Navigate to **AI Analyst** and type a natural language query:
 - *"Investigate the SSH brute force from 192.0.2.45"*
 - *"Show me all critical alerts from the last 24 hours"*
 - *"What accounts were targeted in the ransomware scenario?"*
+
+---
+
+## Soak Testing — `generate_seclogs`
+
+`./generate_seclogs` streams realistic, randomly generated security logs into a
+running install over syslog (UDP or TCP) at a controlled rate, for minutes or
+for days. It exists for **long-run soak tests**: proving ingestion, correlation,
+alerting, and retention hold up over a full day of continuous traffic without
+wiring up real log sources first.
+
+It also seeds the **IOC store** on request and then salts the generated logs
+with those exact indicators, so IOC matching fires and raises real offenses.
+
+```bash
+# 2-hour soak at 50 EPS with IOC-driven offenses
+./generate_seclogs --2hrs --eps 50 --iocs --email admin@corp.local --password '...'
+
+# 24-hour overnight soak, backgrounded, output kept for review
+nohup ./generate_seclogs --24hr --eps 100 --iocs \
+  --email admin@corp.local --password '...' > /var/log/exsiem-soak.log 2>&1 &
+
+# See exactly what it emits without sending anything
+./generate_seclogs --30s --eps 5 --dry-run
+```
+
+The installer copies it to the install directory, so on a deployed host it is
+`/opt/exsiem/generate_seclogs`. It needs Node.js 20+, which every install
+already has.
+
+### Options
+
+| Flag | Meaning |
+|------|---------|
+| `--2hrs` `--24hr` `--30m` `--45s` `--7d` | Duration shorthand — `--<number><unit>` |
+| `--duration 2h` | Explicit duration (`s`/`m`/`h`/`d`, or bare seconds) |
+| `--forever` | Run until interrupted |
+| `--eps <n>` | Events per second (default `20`, ceiling `100`) |
+| `--force-eps` | Allow a rate above the 100 EPS ceiling |
+| `--burst-rate <0..1>` | Per-second chance of starting an attack campaign (default `0.02`; `0` disables) |
+| `--host <ip>` / `--port <n>` | Syslog target (default `127.0.0.1:5514`) |
+| `--proto udp\|tcp` | Transport (default `udp`) |
+| `--dry-run` | Print to stdout instead of sending |
+| `--iocs` | Seed indicators via the API, then salt logs with them |
+| `--ioc-count <n>` | Indicators to seed (default `24`) |
+| `--ioc-rate <0..1>` | Fraction of events carrying an indicator (default `0.04`) |
+| `--api <url>` | API base URL (default `http://127.0.0.1:5000`) |
+| `--email` / `--password` | API login for IOC seeding (or `$EXSIEM_EMAIL` / `$EXSIEM_PASSWORD`) |
+| `--require-iocs` | Abort if IOC seeding fails (default: warn and keep streaming) |
+| `--seed <n>` | Deterministic generation |
+| `--stats-interval <s>` | Throughput line cadence (default `15`, `0` = off) |
+| `--quiet` | Suppress the periodic stats line |
+
+The **100 EPS ceiling is deliberate**: the generator runs beside the SIEM during
+a soak, and a runaway rate competes for CPU with the very thing being measured.
+`--force-eps` is the explicit opt-out.
+
+### What it generates
+
+Background traffic models a mid-size enterprise — firewall (UFW and JSON), Linux
+`sshd`/`sudo`/`cron`, Windows security events (4624, 4625, 4672, 4688, 4720,
+4768, 5140), web access logs, DNS, EDR detections, VPN, and CloudTrail.
+
+On top of that noise, six **multi-stage attack campaigns** fire as coherent
+bursts so correlation and threshold rules have real patterns to match:
+
+| Campaign | Shape |
+|----------|-------|
+| SSH brute force | Repeated failures from one source → occasional success → `sudo` escalation → new user → `/etc/shadow` read |
+| Password spray | One source, many accounts, single attempt each → occasional 4624 → 4672 → Domain Admins enumeration |
+| Port sweep | Sequential blocked connections across 12–20 ports from one source |
+| Web attack chain | Scanner UA → traversal → SQLi → shellshock → web-shell upload |
+| C2 beacon | Repeated DNS lookups of a bad domain + small periodic egress → EDR detection |
+| Data exfil | Share access → large sustained outbound transfers |
+
+All external addresses come from the RFC 5737 documentation ranges
+(`203.0.113.0/24`, `198.51.100.0/24`, `192.0.2.0/24`), so synthetic traffic can
+never be confused with — or attributed to — a real host.
+
+### Watching it land — `watch_seclogs`
+
+`./generate_seclogs` reports what it **sent**. `./watch_seclogs` shows what the
+SIEM actually **stored** — a live dashboard of ingest rate, alerts and offenses,
+read straight from PostgreSQL. Run the generator in one terminal and this in
+another:
+
+```bash
+./watch_seclogs                  # live dashboard, refreshes every 2s
+./watch_seclogs --interval 5     # slower refresh
+./watch_seclogs --once           # one snapshot, then exit
+./watch_seclogs --once --json    # machine-readable snapshot for scripts
+```
+
+```
+╔══════════════════════════════════════════════════════════════════╗
+║  ExSIEM — live log ingest                 2026-08-11 06:27:51    ║
+╚══════════════════════════════════════════════════════════════════╝
+
+  INGEST RATE
+    now (10s)       36.3 EPS  ████████████████████████  peak 36 EPS
+    last 60s       1,641 logs
+    last 5m        2,201 logs
+    last 1h        2,201 logs      last 24h 3,601 logs
+
+  TOTALS
+    logs stored    3,601         alerts        73  (+41 in 5m)
+    IOCs              24         offenses      42  (+15 in 5m)
+
+  TOP SOURCES (5m)              TOP CATEGORIES (5m)
+    unknown           380          authentication       978
+    fw-edge-01        321          firewall             610
+    fw-core-01        289          application          201
+```
+
+| Flag | Meaning |
+|------|---------|
+| `--interval <s>` | Refresh interval (default `2`) |
+| `--once` | Print one snapshot and exit |
+| `--json` | JSON output (implies `--once`) |
+| `--no-clear` | Append instead of redrawing — use when piping to a file |
+| `--top <n>` | Rows in the top-sources/categories tables (default `5`) |
+| `--db <url>` | PostgreSQL URL (default `$DATABASE_URL`, else the `.env` below) |
+| `--env <path>` | Read `DATABASE_URL` from this `.env` (default `/opt/exsiem/.env`, then `./.env`) |
+
+It finds the database on its own from the install `.env`, reading only the
+`DATABASE_URL` line rather than sourcing the file — an install `.env` also holds
+session secrets and the cold-master key, and none of that belongs in a monitor's
+environment.
+
+Above a million rows the stored-logs total switches to PostgreSQL's row
+estimate and is marked `~`: an exact `count(*)` walks the whole table, and a
+monitor must not become the load it is measuring. Windowed counts stay exact —
+they ride the `(tenant_id, timestamp)` index.
+
+To record throughput across an overnight soak instead of watching it:
+
+```bash
+./watch_seclogs --no-clear --interval 60 >> /var/log/exsiem-soak-rate.log &
+```
+
+### Built for multi-day runs
+
+Constant memory (the campaign queue is hard-capped), carry-over pacing that
+stays accurate even at low EPS, a throughput line every 15 s, automatic TCP
+reconnect if the SIEM restarts mid-soak, and a clean summary on `SIGINT`/`SIGTERM`.
+
+```
+[soak] 00:00:40 elapsed | 1,592 sent | 39.8 EPS now | 39.8 EPS avg | campaigns 1 |
+       ioc-salted 61 | queued 0 | errors 0 | remaining 00:00:20
+```
+
+Expect the stored event count to be **lower than the sent count** — that is the
+log gate doing its job (dedup, noise filtering, per-source rate limits), not
+lost data.
 
 ---
 

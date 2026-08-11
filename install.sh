@@ -74,6 +74,8 @@ AI_ENDPOINTS=""
 INGEST_NODE_IPS=""
 ALLOWED_DB_CLIENTS=""
 OFFLINE_MODE=false      # phone-home suppression (written to config as EXSIEM_OFFLINE)
+PURGE_BROKEN_DKMS=false # standing consent to remove a third-party DKMS package whose
+                        # failing module build has wedged dpkg (see _warn_stale_dkms_modules)
 ALLOW_STALE_INDEX=false # proceed when `apt-get update` fails, using whatever package
                         # index is already on disk. Off by default: a failed refresh
                         # makes every later apt install a gamble, and the resulting
@@ -116,6 +118,7 @@ parse_args() {
             --offline)       OFFLINE_MODE=true; NETWORK_OFFLINE=true; shift ;;  # true air-gapped: no phone-home AND no network ops
             --no-phone-home) OFFLINE_MODE=true; shift ;;  # suppress phone-home/registration only (network still used for install)
             --allow-stale-package-index) ALLOW_STALE_INDEX=true; shift ;;  # continue when apt-get update fails
+            --purge-broken-dkms) PURGE_BROKEN_DKMS=true; shift ;;  # consent to remove a DKMS package that has wedged dpkg
             --yes|-y)        ASSUME_YES=true;    shift ;;  # non-interactive mode
             --pull)          FORCE_PULL=true;    shift ;;  # ignore local source; fetch latest from GitHub
             --manager-ip)    MANAGER_IP="$2";        shift 2 ;;
@@ -140,6 +143,12 @@ parse_args() {
                 echo "  --allow-stale-package-index  Continue when 'apt-get update' fails, using the"
                 echo "                            package index already on disk. Packages may be"
                 echo "                            outdated, including missing security updates."
+                echo "  --purge-broken-dkms       If a third-party DKMS module (e.g. a leftover"
+                echo "                            VirtualBox) has wedged dpkg — kernel packages stuck"
+                echo "                            half-configured because the module fails to build —"
+                echo "                            remove the package shipping that module so the"
+                echo "                            install can proceed. Without this flag the installer"
+                echo "                            asks interactively, or stops with instructions."
                 echo "  --offline                 True air-gapped install: makes ZERO outbound"
                 echo "                            calls — skips apt update/upgrade, Node download,"
                 echo "                            and PM2 install (fails fast if Node 22 is not"
@@ -329,6 +338,98 @@ check_ubuntu() {
 }
 
 # ── Pre-flight checks ──────────────────────────────────────────────────────────
+# Third-party DKMS kernel modules (classic case: a VirtualBox left over from
+# this machine's desktop days) try to rebuild on every kernel update. When one
+# can't build against the newest installed kernel, every apt operation this
+# installer runs prints alarming multi-line "dkms autoinstall ... fail!" blocks
+# — foreign noise that lands mid-install and reads like an ExSIEM failure. It
+# is NOT: ExSIEM installs no kernel modules and no DKMS packages. Surface the
+# situation once, up front, with the removal command — and never touch the
+# module ourselves, since on some hosts (a hypervisor, a GPU box with out-of-
+# tree drivers) it is load-bearing software only the operator may remove.
+_warn_stale_dkms_modules() {
+    command -v dkms &>/dev/null || return 0
+    local _dkms_out _newest_kernel _m _stale=""
+    _dkms_out=$(dkms status 2>/dev/null || true)
+    [[ -n "$_dkms_out" ]] || return 0
+    _newest_kernel=$(find /lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort -V | tail -1)
+    [[ -n "$_newest_kernel" ]] || return 0
+    for _m in $(cut -d'/' -f1 <<<"$_dkms_out" | cut -d',' -f1 | sort -u); do
+        grep -E "^${_m}[/,]" <<<"$_dkms_out" | grep -F "$_newest_kernel" | grep -q 'installed' \
+            || _stale+="${_m} "
+    done
+    [[ -n "$_stale" ]] || return 0
+    print_warning "DKMS kernel module(s) not built for kernel ${_newest_kernel}: ${_stale}— third-party host software, NOT installed by or needed for ExSIEM."
+    print_warning "  Expect 'dkms autoinstall ... fail!' blocks in the apt output below; they do NOT stop this install."
+    print_warning "  If unneeded, remove before/after installing (e.g. VirtualBox: apt purge 'virtualbox*' && rm -rf /var/lib/dkms/virtualbox)."
+
+    # Escalation: on some hosts the failing build doesn't stay cosmetic — the
+    # kernel packages' own postinst runs the DKMS build, the build's failure
+    # fails the postinst, and the kernel packages get stuck half-configured.
+    # From then on EVERY 'apt-get install' on the host (PostgreSQL, nginx, …)
+    # exits non-zero until the state is cleared, so proceeding would abort the
+    # install partway with the real cause buried pages back. Detect that state
+    # now and clear it with the operator's consent (interactive yes or
+    # --purge-broken-dkms), removing ONLY the package shipping the broken
+    # module. Without consent: stop before mutating the host, with the fix.
+    local _audit
+    _audit=$(dpkg --audit 2>/dev/null || true)
+    { [[ -n "$_audit" ]] && grep -qE 'linux-(image|headers)' <<<"$_audit"; } || return 0
+
+    print_error "The package system is wedged: kernel packages cannot finish configuring because the '${_stale% }' DKMS build fails on kernel ${_newest_kernel}."
+    print_error "Until this is cleared, every package this installer needs (PostgreSQL, nginx, ...) will fail to install."
+
+    local _consent=no _reply=""
+    if [[ "$PURGE_BROKEN_DKMS" == "true" ]]; then
+        _consent=yes
+    elif [[ -t 0 ]]; then
+        read -rp "  Remove the broken DKMS package(s) for [${_stale% }] now to unblock the install? [y/N]: " _reply || _reply=""
+        [[ "$_reply" =~ ^[Yy] ]] && _consent=yes
+    fi
+    if [[ "$_consent" != "yes" ]]; then
+        print_error "Fix manually, then re-run the installer:"
+        for _m in $_stale; do
+            echo "    sudo apt purge -y '${_m}*' && sudo rm -rf /var/lib/dkms/${_m}" >&2
+        done
+        echo "    sudo dpkg --configure -a" >&2
+        echo "  (or re-run this installer with --purge-broken-dkms to have it do exactly that)" >&2
+        exit 1
+    fi
+    # Order matters on a wedged host. apt itself is blocked here: an
+    # 'apt-get purge' would first try to configure the stuck kernel packages,
+    # whose postinst re-runs the failing DKMS build, and abort before removing
+    # anything. So: (1) unregister the module from DKMS — the hooks then have
+    # nothing to build; (2) dpkg --configure -a now completes, unwedging dpkg;
+    # (3) only then purge the owning package through a working apt.
+    for _m in $_stale; do
+        rm -rf "/var/lib/dkms/${_m}"
+    done
+    dpkg --configure -a 2>/dev/null || true
+    for _m in $_stale; do
+        # Resolve the package shipping this module: <module>-dkms by
+        # convention, else whoever owns the module source under /usr/src.
+        local _own_pkg=""
+        if dpkg -s "${_m}-dkms" &>/dev/null; then
+            _own_pkg="${_m}-dkms"
+        else
+            _own_pkg=$(dpkg -S /usr/src/"${_m}"-* 2>/dev/null | head -1 | cut -d: -f1) || true
+        fi
+        if [[ -n "$_own_pkg" ]]; then
+            print_status "Purging ${_own_pkg} (ships the broken '${_m}' DKMS module)..."
+            DEBIAN_FRONTEND=noninteractive apt-get purge -y "$_own_pkg" 2>&1 | tail -5 || true
+        fi
+    done
+    dpkg --configure -a 2>/dev/null || true
+    if [[ -z "$(dpkg --audit 2>/dev/null)" ]]; then
+        print_success "Package system unwedged: broken DKMS module(s) removed, kernel packages configured."
+    else
+        print_error "dpkg still reports broken packages after removing the DKMS module(s):"
+        dpkg --audit >&2 2>/dev/null || true
+        print_error "Resolve with 'sudo dpkg --configure -a', then re-run the installer."
+        exit 1
+    fi
+}
+
 preflight_checks() {
     print_step "Pre-flight checks"
 
@@ -363,6 +464,8 @@ preflight_checks() {
         print_success "RAM: ${ram_mb}MB"
     fi
 
+    _warn_stale_dkms_modules
+
     # Ensure required tools are present. In --offline (air-gap) mode we must make
     # ZERO outbound calls and change NOTHING on the host before offline_preflight
     # gets its say — so we do NOT apt-install here. Any missing base tool is left
@@ -379,7 +482,15 @@ preflight_checks() {
             print_warning "Offline mode: missing base tools (${missing[*]}) will be reported by the offline preflight — not installing."
         else
             print_status "Installing: ${missing[*]}"
-            apt-get update -qq || true
+            # Non-fatal refresh, but self-heal stale installer-managed repos
+            # (leftover TimescaleDB/NodeSource entries from a previous run)
+            # so the tool install below isn't gambling on a poisoned index.
+            local _pf_err=""
+            if ! _pf_err=$(apt-get update -qq 2>&1 >/dev/null); then
+                if _quarantine_broken_managed_repos "$_pf_err"; then
+                    apt-get update -qq || true
+                fi
+            fi
             apt-get install -y "${missing[@]}" -qq
         fi
     fi
@@ -753,6 +864,47 @@ _wait_for_dpkg_lock() {
     done
 }
 
+# Install packages or die LOUDLY. Under `set -e` a bare `apt-get install`
+# failure kills the script with no message at all — the operator sees raw
+# dpkg errors and then a shell prompt (exactly how a wedged-dpkg host
+# presented in the field). Name the failed step and the likeliest cause.
+_apt_install_or_die() {
+    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" -qq; then
+        print_error "Package install failed: $* (see the apt/dpkg errors above)."
+        print_error "If those errors mention kernel packages or dkms, a broken third-party DKMS module has wedged dpkg."
+        print_error "Fix with 'sudo dpkg --configure -a' — or just re-run this installer: pre-flight detects that state and offers to clear it (see --purge-broken-dkms)."
+        exit 1
+    fi
+}
+
+# Quarantine installer-managed third-party apt repos whose entries break
+# `apt-get update`. A previous (possibly interrupted or since-uninstalled) run
+# can leave /etc/apt/sources.list.d/{timescaledb,nodesource}.list behind with a
+# missing, empty, or rotated signing key — apt then fails EVERY subsequent
+# `apt-get update` on the host with NO_PUBKEY / "not signed", which used to
+# abort a re-install at the very first metadata refresh with a misleading
+# "fix connectivity" message. Both repo files are re-created with freshly
+# fetched keys later in this install (Node.js / PostgreSQL steps), so removing
+# a broken one here is always safe. Takes the failed update's output on stdin
+# context via $1; returns 0 if anything was removed (caller should retry).
+_quarantine_broken_managed_repos() {
+    local _apt_err="$1"
+    local _fixed=false
+    if grep -qE 'packagecloud\.io/timescale' <<<"$_apt_err" \
+        && [[ -e /etc/apt/sources.list.d/timescaledb.list ]]; then
+        print_warning "Removing broken TimescaleDB apt repo left by a previous run (re-added with a fresh signing key during the PostgreSQL step)."
+        rm -f /etc/apt/sources.list.d/timescaledb.list /etc/apt/keyrings/timescaledb.gpg
+        _fixed=true
+    fi
+    if grep -qE 'deb\.nodesource\.com' <<<"$_apt_err" \
+        && [[ -e /etc/apt/sources.list.d/nodesource.list ]]; then
+        print_warning "Removing broken NodeSource apt repo left by a previous run (re-added with a fresh signing key during the Node.js step)."
+        rm -f /etc/apt/sources.list.d/nodesource.list /etc/apt/keyrings/nodesource.gpg
+        _fixed=true
+    fi
+    [[ "$_fixed" == "true" ]]
+}
+
 update_system() {
     print_step "System packages"
     # True offline (--offline): make ZERO outbound calls. apt update/upgrade both hit the
@@ -782,16 +934,26 @@ update_system() {
     # with --allow-stale-package-index, which is deliberately explicit: the risk is
     # installing packages from an index that may be months old, including missing
     # security updates.
-    local _urc=0
-    apt-get update -qq || _urc=$?
+    local _urc=0 _upd_err=""
+    # -qq keeps success silent; stderr is captured so a failure can be (a) shown
+    # and (b) inspected for stale installer-managed repos (see quarantine above).
+    _upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?
+    if [[ $_urc -ne 0 ]] && _quarantine_broken_managed_repos "$_upd_err"; then
+        print_status "Retrying package index refresh without the broken repo(s)..."
+        _urc=0
+        _upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?
+    fi
     if [[ $_urc -ne 0 ]]; then
+        [[ -n "$_upd_err" ]] && printf '%s\n' "$_upd_err" >&2
         if [[ "$ALLOW_STALE_INDEX" == "true" ]]; then
             print_warning "apt-get update failed (exit $_urc) — continuing with the package index already on disk because --allow-stale-package-index was given. Packages may be outdated and may be missing security updates."
         else
             print_error "apt-get update failed (exit $_urc): the package index could not be refreshed."
             echo "  Every package install below would use whatever index is already on disk," >&2
             echo "  which is how a mirror/DNS outage turns into a confusing PostgreSQL failure" >&2
-            echo "  much later in the install. Fix connectivity, or re-run with:" >&2
+            echo "  much later in the install. If the error above names a third-party repository" >&2
+            echo "  (not an Ubuntu mirror), remove its file from /etc/apt/sources.list.d/ and" >&2
+            echo "  re-run. For mirror/DNS problems, fix connectivity, or re-run with:" >&2
             echo "    --offline                     air-gapped install, skips apt entirely" >&2
             echo "    --allow-stale-package-index   proceed with the cached index anyway" >&2
             exit 1
@@ -1022,7 +1184,7 @@ install_postgresql() {
         print_error "Pre-install these before re-running with --offline: postgresql postgresql-contrib postgresql-client"
         exit 1
     fi
-    DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-contrib postgresql-client -qq
+    _apt_install_or_die postgresql postgresql-contrib postgresql-client
     svc_start postgresql
     svc_enable postgresql
     if ! wait_for_postgres; then
@@ -1030,25 +1192,54 @@ install_postgresql() {
     fi
     print_success "PostgreSQL $(psql --version | awk '{print $3}') running"
 
-    # TimescaleDB (optional — improves query performance at scale)
-    # Ubuntu 24.04 deprecates apt-key; use signed-by with a dearmored key in /etc/apt/keyrings/
-    # (falls back gracefully on older releases that still accept the legacy form).
+    # TimescaleDB (optional — improves query performance at scale).
+    # Ubuntu 24.04 removed apt-key entirely, so the repo is ONLY ever added with
+    # a signed-by keyring — there is deliberately no unsigned fallback: an
+    # unsigned (or keyless) entry in sources.list.d breaks every later
+    # `apt-get update` on the host with NO_PUBKEY, including future re-runs of
+    # this installer. TimescaleDB is optional; a working apt is not.
     log "Installing TimescaleDB extension..."
     apt-get install -y gnupg postgresql-common apt-transport-https lsb-release wget 2>/dev/null || true
     install -d -m 0755 /etc/apt/keyrings 2>/dev/null || true
     local _tsdb_keyring="/etc/apt/keyrings/timescaledb.gpg"
-    if wget --quiet -O- https://packagecloud.io/timescale/timescaledb/gpgkey 2>/dev/null \
-        | gpg --dearmor 2>/dev/null > "$_tsdb_keyring"; then
+    local _tsdb_list="/etc/apt/sources.list.d/timescaledb.list"
+    local _tsdb_key_tmp
+    _tsdb_key_tmp=$(mktemp)
+    local _tsdb_repo_ok=false
+    # Fetch → validate → dearmor → move, all via temp files. The old
+    # `wget | gpg --dearmor > keyring` created the keyring file even when the
+    # fetch failed, leaving an empty keyring behind that poisoned apt forever.
+    if wget --quiet -O "$_tsdb_key_tmp" https://packagecloud.io/timescale/timescaledb/gpgkey 2>/dev/null \
+        && [[ -s "$_tsdb_key_tmp" ]] \
+        && gpg --dearmor --yes -o "${_tsdb_keyring}.tmp" "$_tsdb_key_tmp" 2>/dev/null \
+        && [[ -s "${_tsdb_keyring}.tmp" ]]; then
+        mv "${_tsdb_keyring}.tmp" "$_tsdb_keyring"
+        chmod 644 "$_tsdb_keyring"
         echo "deb [signed-by=${_tsdb_keyring}] https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" \
-            > /etc/apt/sources.list.d/timescaledb.list
+            > "$_tsdb_list"
+        # Prove apt accepts the repo NOW (key actually matches what the repo is
+        # signed with, release is supported, packagecloud reachable). If not,
+        # take the repo back out and restore a working index rather than leave
+        # a time bomb for every later apt operation and the next install run.
+        if apt-get update -qq 2>/dev/null; then
+            _tsdb_repo_ok=true
+        else
+            print_warning "TimescaleDB apt repository failed verification after adding — removing it and continuing without TimescaleDB."
+            rm -f "$_tsdb_list" "$_tsdb_keyring"
+            apt-get update -qq 2>/dev/null || true
+        fi
     else
-        # Legacy fallback (defensive only — Ubuntu 24.04+ always ships dearmor)
-        echo "deb https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" \
-            > /etc/apt/sources.list.d/timescaledb.list
-        wget --quiet -O - https://packagecloud.io/timescale/timescaledb/gpgkey \
-            | apt-key add - 2>/dev/null || true
+        rm -f "${_tsdb_keyring}.tmp" 2>/dev/null || true
+        # Also clear any stale entry from a previous run so it can't break the
+        # host's apt after this install finishes.
+        rm -f "$_tsdb_list"
+        print_warning "Could not fetch/verify the TimescaleDB signing key — skipping TimescaleDB (PostgreSQL runs fine without it)."
     fi
-    apt-get update -qq 2>/dev/null || true
+    rm -f "$_tsdb_key_tmp" 2>/dev/null || true
+    if [[ "$_tsdb_repo_ok" != "true" ]]; then
+        log "TimescaleDB installation skipped (will use standard PostgreSQL)"
+        return 0
+    fi
     # Detect installed PostgreSQL major version to select matching TimescaleDB package
     local _pg_major
     _pg_major=$(psql --version 2>/dev/null | awk '{print $3}' | cut -d. -f1)
@@ -1099,7 +1290,7 @@ setup_database_node() {
         fi
     else
     # Install PostgreSQL + contrib + TimescaleDB if available
-    DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-contrib postgresql-client -qq
+    _apt_install_or_die postgresql postgresql-contrib postgresql-client
 
     # Try to install TimescaleDB (non-fatal if unavailable)
     local pg_ver
@@ -1260,7 +1451,7 @@ EOF
 # ── Nginx ──────────────────────────────────────────────────────────────────────
 install_nginx() {
     print_step "Nginx"
-    DEBIAN_FRONTEND=noninteractive apt-get install -y nginx -qq
+    _apt_install_or_die nginx
     svc_start nginx
     svc_enable nginx
 

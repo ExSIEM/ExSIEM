@@ -2,7 +2,7 @@ import { sql, eq } from "drizzle-orm";
 import { db } from "./db";
 import { correlationRules } from "@shared/schema";
 import { isAuthenticated } from "./auth";
-import { enforceTenantIsolation } from "./security";
+import { enforceTenantIsolation, requestTenantId } from "./security";
 import { CacheService } from "./cacheService";
 import { createChildLogger } from "./logger";
 import type { Express, Request, Response } from "express";
@@ -599,7 +599,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
   // GET /api/mitre-coverage
   app.get("/api/mitre-coverage", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
-      const tenantId: string = (req as any).tenantId;
+      const tenantId = requestTenantId(req);
       if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
       const cache = CacheService.getInstance();
@@ -704,7 +704,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
   // GET /api/mitre-coverage/gaps
   app.get("/api/mitre-coverage/gaps", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
-      const tenantId: string = (req as any).tenantId;
+      const tenantId = requestTenantId(req);
       if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
       const cache = CacheService.getInstance();
@@ -778,7 +778,7 @@ export function registerMitreCoverageRoutes(app: Express): void {
   // GET /api/mitre-coverage/export
   app.get("/api/mitre-coverage/export", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
-      const tenantId: string = (req as any).tenantId;
+      const tenantId = requestTenantId(req);
       if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
       const stats = await computeCoverage(tenantId);
       // This CSV is the artefact an auditor reads. "Covered,Yes" for a technique

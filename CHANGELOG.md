@@ -3,6 +3,126 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.976.0] - 2026-08-11
+
+The cloud-rule seeder was the only out-of-box seeder without an advisory lock. Duplicate detection rules are duplicate alerts.
+
+### Fixed
+
+- **`seedCloudDetectionRules` seeded without a lock** (`server/cloudDetectionRules.ts`).
+
+  Its three siblings each take a dedicated PostgreSQL advisory lock before seeding — `outOfBoxRules` (15204669), `outOfBoxAgentRules` (15204670), `outOfBoxPlaybooks` (15204671). This one took none, and it is the only unguarded member of the set.
+
+  The dedup is a read-then-insert: SELECT the `sigmaId`s this tenant already has, insert the difference. Two workers running it concurrently both read before either commits, both compute the same "missing" set, and both insert it. `onConflictDoNothing()` cannot save that — `correlation_rules` has exactly **one** unique index, the primary key on `id`, and every row is built with a fresh `randomUUID()`, so the conflict target can never collide. The clause was decorative.
+
+  `routes.ts` fans this out across every tenant at boot on **every worker**, so an N-worker cluster duplicated all 50 cloud rules per tenant. A duplicate correlation rule is a duplicate ALERT: one "S3 Bucket Made Public" event raising N identical offenses, during exactly the cloud-compromise scenario the rule exists to catch. A live database was found carrying 28 copies of single rules and 21,778 excess rows.
+
+  Now takes lock **15204672** on a pinned client, releases it in a `finally`, and skips rather than blocks when another worker holds it.
+
+- **The dedup query failed OPEN** (same file).
+  The existence SELECT ended in `.catch(() => [])`. That SELECT is the only thing preventing a re-insert, and an empty result *means* "this tenant has none of these rules yet" — so swallowing a failure did not degrade gracefully, it asserted the opposite of what was known and re-inserted all 50. A connection reset, a statement timeout, or a future `sigmaId` containing a comma or brace (which would malform the hand-built array literal) all reached it. It now throws, aborting the seed: the next boot retries and nothing was written.
+
+- **Installs that already ran unlocked now repair themselves.**
+  The lock stops new duplication and does nothing for the copies already in the field, which would have stayed noisy forever. Each seed now collapses duplicate rows per `sigmaId`, keeping the **oldest** (the id any existing offense or tuning already references). Only rows untouched since creation are withdrawn — the same 2-second rule this file's self-heal already uses — so a customer-tuned copy is never destroyed.
+
+### Verification
+
+`tests/cloud-rule-seed-concurrency.test.ts` — 25 assertions, all passing against a **live PostgreSQL**, not a structural claim about the source. Eight concurrent seeders against one tenant produce 49 rows and zero duplicate names.
+
+The negative control is the point: with the lock reverted, the same eight seeders produce **392 rows** — exactly 8x — and 49 duplicated names. The defect is reproduced, not argued.
+
+Also measured: a deliberately damaged install (two copies of everything) collapses back to one copy on the next seed; a duplicate whose `updated_at` is an hour past `created_at` **survives**, so the repair never deletes edited content; and seeding one tenant leaves a neighbour tenant's 50 rows untouched. That last one is a destructive statement against the table holding every customer's detection content, and "scoped by construction" deserved a measurement rather than a reading.
+
+`npm run test:gate` 2854 passed, 0 failed. `tsc --noEmit` reports 5 errors, all pre-existing on pristine `main` in `server/routes/productionSiem.ts` (a `string | null` tenantId that TypeScript cannot narrow through a compound guard) and none of them in this change — verified by stashing this work and re-running, which gives the identical 5. Fixed separately rather than folded in here.
+
+## [2.975.0] - 2026-08-11
+
+Seventeenth parser sweep: ten email-security formats, probed with one coherent scenario — a spoofed invoice-phish with a trojan attachment — run through every gateway a mail path crosses. Proofpoint, Exim and Sendmail routed cleanly. The rest is the worst-routing family any sweep has found, including two thefts by parsers from entirely different product categories.
+
+### Fixed — two cross-category thefts
+
+- **Cisco ESA mail logs were claimed by the McAfee ePO parser** — because ESA *names its AV engine* ("verdict using engine: McAfee"). A `MALICIOUS` verdict with quarantine action filed as "McAfee event" at info with an ingest timestamp. The ePO parser now declines ESA's MID/ICID framing, and the ESA parser itself was taught what it never read: the engine verdict (**MALICIOUS → error**), the line's own ctime stamp, and category email_threat.
+- **rspamd verdicts were claimed by the JFrog Artifactory parser** — `subject`+`action`+`user` matches an artifact-repo event *and* a mail-filter verdict. A 16.8-point PHISHING reject rendered as "Artifactory: reject on Overdue invoice". JFrog now declines records carrying rspamd's `symbols`/`required_score`, and a dedicated `rspamd-json` parser reads the score, the top-scoring symbols, sender, IP and subject.
+
+### Fixed — amavis mangled by a CSV sniffer
+
+- **amavisd-new verdicts** were claimed by the message-trace CSV parser: a BSD-syslog line with an '@' and six commas satisfied its sniffer, and the parsed `user` field contained `203.0.113.99]:51820 [203.0.113.99] <billing@...> -> <amcguire@...>`. The CSV parser now declines syslog-framed lines outright, and a dedicated `amavis` parser reads Blocked/Passed, INFECTED (→ **error**), the malware name, both addresses and the quarantine action.
+
+### Added — three parsers and a schema catch
+
+- **Mimecast TTP** (`mimecast-json` via a new TTP-shape handler): URL Protect blocks with `scanResult: malicious` fell to generic JSON; the existing Mimecast parser only knew the MTA-log shape.
+- **Barracuda ESS** (`barracuda-json`): recipient verdicts (`blocked`/`av`/trojan name) fell to generic JSON; AV blocks file at error.
+- **DMARC aggregate records** (`dmarc-json`): 4,821 spoofed messages rejected by policy — dkim=fail spf=fail from one source — fell to generic JSON at info; ≥100 fully-failed messages now warn.
+- **Exchange MSGTRK**: verified the positional parser handles the modern schema (network-message-id column present, quoted subject, FAIL → warn) — the corpus now pins it.
+
+### Added — 10 realistic email-security records
+
+`coverage_realistic_19.json`: the same phish through Proofpoint TAP, Mimecast TTP, Barracuda ESS, Cisco ESA, Exchange MSGTRK FAIL, Exim receive, Sendmail relay-reject, rspamd reject, amavis quarantine and a DMARC aggregate row. Corpus 3,110 → **3,120**; ratchets **2,577 → 2,582** any / **1,271 → 1,276** realistic (universe 3,854; five new identities). Universe **338/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
+## [2.973.0] - 2026-08-09
+
+A suppression rule that can never fire still reads as "suppression configured".
+
+### Fixed
+
+- **Two degenerate condition shapes stored an inert rule instead of erroring** (`server/routes/productionSiem.ts`).
+  The create route already rejected `contains`/`startsWith`/`endsWith`/`regex` with an empty value, because an empty needle matches everything and would blanket-suppress a tenant. These are the other half of the degenerate set:
+
+  - `in` / `notIn` with an empty comma list — the engine's `l.length ? … : false` never matches.
+  - `equals` / `notEquals` with a null value — `cond.value == null => false`, so even the negated form cannot match.
+
+  Both are **safe**: they fail toward alerting rather than suppressing. That is precisely why they are worth rejecting at the door. A rule that cannot fire looks identical in the console to one that works — enabled, named, conditions listed — so the operator believes something is being silenced while every alert it was meant to silence keeps arriving, and nothing ever says the rule is inert. An error at creation is a better outcome than a rule that quietly does nothing.
+
+### Added
+
+- Invariant **818** pins both rejections, and pins them together with the engine behaviour they mirror. The engine's `cond.value == null ? false` is deliberate rather than incidental: comparing a string against a jsonb null once inverted `notEquals` into blanket over-suppression, so the door and the matcher have to stay one decision.
+
+### Noted, not caused here
+
+- The gate reports **2 failures** on `install.sh` — `install_postgresql` must check `NETWORK_OFFLINE` before `apt-get`, and `apt-get update`'s exit code is discarded with `|| true`. Both are present on a clean checkout of `main`, verified by re-running the gate on a stashed tree (2849 passed, the same 2 failed). They are not from this change and are left for whoever owns that installer work.
+
+## [2.974.0] - 2026-08-11
+
+### Fixed — the Go/Node parser-parity contract was broken (2 mis-claims)
+
+The `parser-parity` CI job (`tools/parity-go-node.mjs`) requires zero
+identity-field disagreements between the firehose lane (`go-processor/`) and
+the Node full chain over the whole corpus. Two lines diverged — the harness
+exits non-zero on any, so the check was red:
+
+- **auditd user attribution.** Go's `parseAuditd` read a bare `kv["uid"]`, so
+  a `SYSCALL` record running as root (`uid=0`) emitted `user="0"` — losing the
+  login user and rendering a bare number that reads like a username. Node
+  deliberately prefers `auid` (the human behind a privilege change), skips the
+  `0xFFFFFFFF` UNSET sentinel, and renders `uid=<n>`. Go now mirrors that
+  exactly: `auid=1001 uid=0` → `user="uid=1001"` on both lanes. This is a real
+  attribution fix on every auditd record, not just the corpus line.
+- **Non-address values in address fields.** `go-processor` did no IP
+  validation, so FortiGate `srcip=` carrying a non-address landed in
+  `SourceIP` verbatim, while Node's `safeIp()` drops it. New `ipOrEmpty()`
+  (net.ParseIP — the same accept set) guards the FortiGate `srcip`/`dstip`
+  mapping; valid addresses pass through untouched, non-addresses become "".
+
+Both pinned by fast in-package Go tests (`TestAuditdUserMirrorsNode`,
+`TestFortiGateRejectsNonIP`) on top of the corpus-wide parity gate. Verified:
+parity **1343/1343 agree, 0 mis-claims**; go-processor vet + tests green;
+gofmt clean.
+
+## [2.972.0] - 2026-08-11
+
+A critical AWS rule fired on the remediation, and another could not fire at all. Found by probing UNTESTED critical rules with real CloudTrail records — the same method that surfaced the Key Vault defect in 2.967.0.
+
+### Fixed — an AWS snapshot grant and its revoke were the same event to every rule
+
+- **`AWS RDS Snapshot Made Public` (critical) paged on the fix.** Its whole condition was the event name plus the word `restore`. The restore attribute is edited to **grant and to revoke** under one `eventName`, so the rule fired identically on exposing a production database, on putting it back private — paging the responder for the remediation itself — and on sharing it with a single named partner account, which is not public at all. It now requires the grant direction (`valuesToAdd`) and AWS's public token `all`, and covers the Aurora **cluster** variant that production uses and no rule matched. Cross-account sharing is kept as its own `high` rule (`AWS RDS Snapshot Shared With Another Account`) rather than dropped — narrowing the critical rule had to *correct* that coverage, not delete it.
+- **`AWS IAM AccessKey Created for Root Account` (critical) never fired.** Every alternative in its regex was **prose a human writes in a report** — "root account AccessKey create", "AWS root API key created". The record CloudTrail actually emits renders as `CreateAccessKey by arn:aws:iam::<id>:root`, which matches none of them: `CreateAccessKey.*root.*account` needs the word "account" *after* "root", and the account number precedes it. The one AWS event this rule exists for did not fire it. It now matches the shape CloudTrail emits (a `:root` ARN on `CreateAccessKey`, which `user/root-admin` does not satisfy), with the prose forms kept for upstream products that pre-label the finding.
+- **`cloudTrailReqMarkers` discarded every `requestParameters` key.** It emitted bare leaf values, so `{attributeName:"restore", valuesToAdd:["all"]}` and `{…, valuesToRemove:["all"]}` both rendered as `req:[… restore all]` — the analyst-facing message for exposing a database and for closing that exposure was byte-for-byte identical, in the alert, in the console and in search. It now keeps `key=value`. Bare-token `contains` matches still hit (`restore` matches `attributeName=restore`, `22` matches `fromPort=22`), so no existing rule loses its match — verified against all three security-group rules.
+
+The rule conditions accept both the `key=value` marker and the raw CloudTrail JSON, since positive `message` conditions search the parser summary **and** the raw line — so they do not depend on either rendering.
+
+Three attack lines added (public grant, Aurora cross-account share, root key) and the two revokes added to the **clean** benign corpus, so a rule that fires on a remediation is counted as the false positive it is. Efficacy floor **315 → 318**, ledger PROVEN **357 → 361**, UNTESTED **1377 → 1372**, NOISY 0, DEAD 0. Regression invariant 817 pins all seven properties, each proven to fail on revert — including one assertion first written loosely enough to pass on its own explanatory comment, now matched against the condition itself.
+
+Security gate **2851/0**, efficacy **318/318**, rule-verification **7/7**, parser-universe **338/0**, false-positive bench **0.00%**, tsc clean.
 ## [2.971.0] - 2026-08-11
 
 Thirteenth pass over the untested rule library. Instead of probing techniques and finding vocabulary defects nine at a time, this one took the list the **vocabulary audit already produces** — rules where *every* way to fire runs through a word that names the analyst's conclusion — and wrote a real vendor line for each. Sixteen leads down to ten.

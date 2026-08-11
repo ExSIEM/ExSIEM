@@ -437,6 +437,8 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1562.001", desc: "Endpoint agent config edited on the host, outside a server push", line: "<13>Jul  2 11:18:00 lnx01 exsiem-agent: Agent self-protection: local agent-config.json changed — enableRootcheck true→false, enableKernelTelemetry true→false" },
   { technique: "T1562.001", desc: "Endpoint agent stopped with no service-manager or upgrade to account for it", line: "<13>Jul  2 11:19:00 lnx01 exsiem-agent: Agent self-protection: received SIGKILL stop signal — UNEXPECTED, possible tamper" },
   { technique: "T1562.001", desc: "Endpoint agent's previous run left no clean-shutdown marker", line: "<13>Jul  2 11:20:00 lnx01 exsiem-agent: Agent self-protection: previous run terminated unexpectedly — no clean-shutdown marker (possible kill -9 or crash)" },
+  { technique: "T1565.001", desc: "Endpoint agent discarded security events it can never resend", line: "<11>Jul  2 11:28:00 web01 exsiem-agent: Agent event loss: 4120 events discarded and unrecoverable — the disk spool could not be written (disk full, read-only filesystem, or permissions)" },
+  { technique: "T1565.001", desc: "Agent reconnects and reports the loss that happened during the outage", line: "<11>Jul  2 11:29:00 web01 exsiem-agent: Log delivery restored — disk spool fully drained — but 4120 events were discarded and unrecoverable during the outage" },
   { technique: "T1552.005", desc: "Instance metadata reachable without a session token (IMDSv1)", line: "<13>Jul  2 11:22:00 ec2-web01 exsiem-agent: Cloud posture: EC2 instance i-0a1b2c3d4e5f has IMDSv1 ENABLED (metadata reachable without a session token) — an SSRF could steal the 'app-prod-role' role credentials. Set HttpTokens=required (IMDSv2-only)." },
 
   // ── Twelfth pass: how an attacker gets IN ─────────────────────────────────
@@ -537,4 +539,16 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1567.002", desc: "GCS bucket opened to allUsers", line: '{"protoPayload":{"serviceName":"storage.googleapis.com","methodName":"storage.buckets.setIamPolicy","authenticationInfo":{"principalEmail":"attacker@corp.com"},"resourceName":"projects/_/buckets/corp-data","serviceData":{"policyDelta":{"bindingDeltas":[{"action":"ADD","role":"roles/storage.objectViewer","member":"allUsers"}]}}}}' },
   { technique: "T1070.008", desc: "Mailbox emptied in one hard-delete operation", line: '{"CreationTime":"2026-08-03T12:00:00","Operation":"HardDelete","Workload":"Exchange","UserId":"cfo@corp.com","ClientIP":"203.0.113.9","AffectedItems":[{"Subject":"Invoice"}],"ItemCount":412}' },
   { technique: "T1204.002", desc: "EDR quarantined a malware execution", line: '{"agent":{"hostname":"WIN01"},"threat":{"name":"Trojan:Win32/Emotet","classification":"malware"},"action":"quarantine","category":"malware","severity":"high","filePath":"C:\\\\Users\\\\bob\\\\Downloads\\\\invoice.exe","sha256":"9b74c98"}' },
+
+  // ── AWS snapshot exposure, and the root key AWS says never to create ───────
+  // "AWS RDS Snapshot Made Public" required only the event name and the word
+  // "restore", so it fired on the REVOKE too (now a clean-corpus line) and on a
+  // one-account share. Requiring the public grant is what makes the two lines
+  // below the rule's proof rather than its whole event class.
+  { technique: "T1537", desc: "RDS snapshot restore attribute granted to all — publicly exposed", line: '{"eventVersion":"1.08","userIdentity":{"type":"IAMUser","userName":"attacker"},"eventSource":"rds.amazonaws.com","eventName":"ModifyDBSnapshotAttribute","sourceIPAddress":"203.0.113.7","requestParameters":{"dBSnapshotIdentifier":"prod-db-snap","attributeName":"restore","valuesToAdd":["all"]},"eventType":"AwsApiCall"}' },
+  { technique: "T1537", desc: "Aurora cluster snapshot shared to an unrecognized AWS account", line: '{"eventVersion":"1.08","userIdentity":{"type":"IAMUser","userName":"attacker"},"eventSource":"rds.amazonaws.com","eventName":"ModifyDBClusterSnapshotAttribute","sourceIPAddress":"203.0.113.7","requestParameters":{"dBClusterSnapshotIdentifier":"prod-cluster-snap","attributeName":"restore","valuesToAdd":["999988887777"]},"eventType":"AwsApiCall"}' },
+  // The critical rule for this event matched only PROSE ("root account AccessKey
+  // create"); the CloudTrail record renders as `CreateAccessKey by
+  // arn:aws:iam::<id>:root` and fired none of its alternatives.
+  { technique: "T1098", desc: "AWS root account programmatic access key created", line: '{"eventVersion":"1.08","userIdentity":{"type":"Root","arn":"arn:aws:iam::111122223333:root","accountId":"111122223333"},"eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","sourceIPAddress":"203.0.113.7","responseElements":{"accessKey":{"accessKeyId":"AKIAEXAMPLE","status":"Active","userName":"root"}},"eventType":"AwsApiCall"}' },
 ];

@@ -632,4 +632,9 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"time":"2026-08-03T12:00:00Z","category":"AuditLogs","properties":{"activityDisplayName":"Add member to role","targetResources":[{"userPrincipalName":"{user}@corp.com","modifiedProperties":[{"displayName":"Role.DisplayName","newValue":"\\"Reports Reader\\""}]}]}}` },
   { id: "o365-single-delete", bucket: "clean", why: "One message deleted. Mass deletion is the finding, not deletion.",
     line: `{"CreationTime":"2026-08-03T12:00:00","Operation":"SoftDelete","Workload":"Exchange","UserId":"{user}@corp.com","AffectedItems":[{"Subject":"Newsletter {i}"}],"ItemCount":1}` },
+
+  { id: "rds-snapshot-unpublish", bucket: "clean", why: "The REMEDIATION for a public RDS snapshot — revoking the 'all' grant. 'AWS RDS Snapshot Made Public' used to fire on this identically to the grant, so fixing the exposure paged the person who fixed it.",
+    line: `{"eventVersion":"1.08","userIdentity":{"type":"IAMUser","userName":"secops"},"eventSource":"rds.amazonaws.com","eventName":"ModifyDBSnapshotAttribute","sourceIPAddress":"10.0.0.{i}","requestParameters":{"dBSnapshotIdentifier":"prod-db-snap","attributeName":"restore","valuesToRemove":["all"]},"eventType":"AwsApiCall"}` },
+  { id: "rds-snapshot-unshare", bucket: "clean", why: "Withdrawing a partner account's access to a snapshot — the same event name as the grant, distinguished only by valuesToRemove.",
+    line: `{"eventVersion":"1.08","userIdentity":{"type":"IAMUser","userName":"secops"},"eventSource":"rds.amazonaws.com","eventName":"ModifyDBSnapshotAttribute","sourceIPAddress":"10.0.0.{i}","requestParameters":{"dBSnapshotIdentifier":"reporting-snap","attributeName":"restore","valuesToRemove":["999988887777"]},"eventType":"AwsApiCall"}` },
 ];

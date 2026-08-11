@@ -1064,11 +1064,21 @@ remove_dependencies() {
         fi
     done
 
-    # Remove NodeSource repository (current and legacy paths)
+    # Remove NodeSource repository (current and legacy paths). install.sh
+    # writes the keyring to /etc/apt/keyrings/nodesource.gpg; the
+    # /usr/share/keyrings paths cover older installer versions.
     rm -f /etc/apt/sources.list.d/nodesource.list \
           /etc/apt/sources.list.d/nodesource*.list \
+          /etc/apt/keyrings/nodesource.gpg \
           /usr/share/keyrings/nodesource.gpg \
           /usr/share/keyrings/nodesource-archive-keyring.gpg 2>/dev/null || true
+
+    # Remove the TimescaleDB repository added by install.sh. Leaving it behind
+    # broke the NEXT install: once its signing key rotated or the keyring was
+    # gone, the very first `apt-get update` of a re-install failed with
+    # NO_PUBKEY and aborted before any package could be installed.
+    rm -f /etc/apt/sources.list.d/timescaledb.list \
+          /etc/apt/keyrings/timescaledb.gpg 2>/dev/null || true
     
     # Remove PostgreSQL (carefully)
     if command -v psql &>/dev/null; then
