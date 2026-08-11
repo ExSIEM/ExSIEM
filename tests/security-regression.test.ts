@@ -15630,6 +15630,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "the rule covers every destructive Key Vault operation its description claims — key/secret/certificate, delete AND the irreversible purge");
 }
 
+// ── 815. CHANGELOG version headers are unique, and the newest one IS the release
+{
+  // Two sessions publishing on the same day both write `## [X] - DATE` as the
+  // newest header. Git sees an identical line as common context, so the two
+  // release BODIES merge underneath it and the file ends up carrying the same
+  // version twice — which reads clean in a diff and means the changelog can no
+  // longer say what is in a build. Two versions were already duplicated this way
+  // (2.924.0 and 2.946.0) before anything checked.
+  const changelog = read("CHANGELOG.md");
+  const clHeaders = [...changelog.matchAll(/^## \[(\d+\.\d+\.\d+)\] - /gm)].map((m) => m[1]);
+  ok(clHeaders.length > 10,
+    `CHANGELOG.md parses as a release list (${clHeaders.length} entries) — a zero parse would make both checks below vacuous`);
+
+  const clSeen = new Set<string>();
+  const clDupes = [...new Set(clHeaders.filter((v) => (clSeen.has(v) ? true : (clSeen.add(v), false))))];
+  ok(clDupes.length === 0,
+    `no version appears twice in CHANGELOG.md (duplicated: ${clDupes.join(", ") || "none"}) — a repeated header means two different releases claim one number`);
+
+  // The newest entry must be THIS release. A version bump that forgets the
+  // changelog, and a changelog entry cut under a number the merge later renamed,
+  // both land here.
+  const clPkgVersion = JSON.parse(read("package.json")).version;
+  ok(clHeaders[0] === clPkgVersion,
+    `the newest CHANGELOG entry (${clHeaders[0]}) is the released version (${clPkgVersion}) — invariant 315 pins VERSION/package.json/README to each other; this extends the same source of truth to the file that says what shipped`);
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
