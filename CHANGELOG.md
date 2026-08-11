@@ -3,6 +3,47 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.977.0] - 2026-08-11
+
+Fourteenth pass over the untested rule library, driven by the **conjunction audit** this time rather than the vocabulary one. That audit flags multi-condition rules where every condition matched real traffic but no *one* line matched them all — a multi-stage detection written as a single-event AND. Eight were flagged.
+
+### Verified — all eight worked; the corpus was short
+
+Settling them with six real cloud audit records empties the class: **split 8 → 1, satisfiable 62 → 69**. That is what the audit says its own output means ("SPLIT is evidence, not proof"), and it is cheaper to write six log lines than to "fix" eight rules that were never broken. But settling it found two things that *were*.
+
+### Fixed — a source guard that named a token no parser emits (×11)
+
+Eleven cloud rules carried `source contains "googleapis.com"`. That looks exactly right and is wrong for a whole class of real records: **a GCP audit log that omits `serviceName` — plenty do — parses with source `"gcp"`, not the API hostname**, so the guard silently switched those rules off for precisely those lines. It surfaced by accident: folding two firewall rules together, the one being retired had no source condition, and it was the only reason a real `0.0.0.0/0` ingress rule was being caught at all.
+
+The same defect one layer down on Entra. **`Azure Global Administrator Role Assigned`** was gated on `category contains "AuditLogs"` — a previous round moved it there *from* an inert `source: azure-ad` guard, which was right as far as it went. But a tenant shipping Entra audit as raw JSON, or any line the JSON parser declines, lands in category `"raw"`, and the rule went quiet on a Global Administrator grant. The guard is gone; the message pattern names the role and the operation, so it no longer needs the parser to have succeeded as well.
+
+### Fixed — two more false positives the new decoys exposed
+
+- **`GCP IAM Policy Modified`** fired **critical** on *any* `setIamPolicy` — including granting somebody Reports Reader. A cloud platform emits those constantly, so the rule was a standing page for routine access management. It now keys on the role (owner, editor, anything `*Admin`, the service-account impersonation pair) or a public member.
+- **`GCP Compute Firewall Rule Opened`** was `contains compute.firewalls.insert`. "Opened" was doing no work: creating *any* firewall rule raised a **high**, including one correctly scoped to the office range.
+
+### Fixed — twelve more rules folded
+
+Three on one GCP `setIamPolicy`, two on one firewall insert, three on one Entra role assignment, two SSRF rules, two MBR rules, two `dd`-wipe rules. The MBR merge kept the twin's `DeviceIoControl`/`IOCTL_DISK_MBR` branch rather than dropping it silently.
+
+### Fixed — main's `tsc` break, and the two wrong ways to fix it
+
+`server/routes/productionSiem.ts` did not compile: seven handlers build a where-clause from a `string | null` tenant id, and the guard that already returned 400 is not visible to the compiler from the query builder. Both obvious repairs are wrong for a multi-tenant SIEM — `tenantId!` asserts away a null the type says is possible, and folding `!tenantId` into the superadmin arm of the ternary would return an **unscoped** query if the entry guard were ever changed, a cross-tenant read introduced by a refactor nobody would connect to that line. One `tenantScopeFilter` helper now narrows once and *throws* rather than widening, and all seven call sites use it.
+
+### Fixed — two more regression invariants that pinned literals
+
+One required `operator: "contains"` on the GCP guard — the operator that was wrong. One required the category guard that turned out to be inert. Both now assert the property: that the guard names a token a parser actually emits, and that the rule is not gated on either known-dead discriminator. **This is the second release running where a text-pinned invariant passed while the thing it protected was broken.**
+
+### Measured
+
+- efficacy 315 → **326** scenarios, **326/326** detected; floor raised
+- conjunction audit **split 8 → 1**, satisfiable 62 → **69**
+- rule ledger PROVEN **365**, UNTESTED 1377 → **1363**, DEAD **0**, NOISY **0**
+- library 1736 → **1730** shipped rules
+- false positives **0.00%** held; benign corpus 202 → **206** templates
+- alert multiplicity **1.64 → 1.63** while detected coverage rose 277 → **287**
+- security-regression **2856** invariants pass; shipped-rule compile gate 0 failures; tsc clean
+
 ## [2.976.0] - 2026-08-11
 
 The cloud-rule seeder was the only out-of-box seeder without an advisory lock. Duplicate detection rules are duplicate alerts.
