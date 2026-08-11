@@ -467,15 +467,25 @@ setInterval(async () => {
 // even when workers finish after the 5-second reporting window.
 let _dbgReceived  = 0;
 let _dbgWorkerOk  = 0;
-let _dbgGatePass  = 0;
+// Entries handed TO the gate. Named _dbgGatePass and printed as "gatePass"
+// until a field bundle made the cost obvious: it counts what ENTERED the gate,
+// not what survived it, so a line reading `gatePass=380 enqueued=235` looks
+// like 380 passed and 145 vanished somewhere unnamed. The gate had simply
+// dropped them as noise/duplicates — the single most common reason an operator
+// asks "why is the SIEM not retaining my logs". Report the drop explicitly.
+let _dbgGateIn    = 0;
+let _dbgGateDrop  = 0;
 let _dbgEnqueued  = 0;
 let _dbgPending   = 0;  // number of processBatch calls still running
 
 setInterval(() => {
   if (_dbgReceived > 0 || _dbgWorkerOk > 0) {
+    const _gatePct = _dbgGateIn > 0
+      ? ` (${((_dbgGateDrop / _dbgGateIn) * 100).toFixed(0)}% of gated)` : "";
     sysLog.info(
       `[Syslog diag] received=${_dbgReceived} workerOk=${_dbgWorkerOk}` +
-      ` gatePass=${_dbgGatePass} enqueued=${_dbgEnqueued}` +
+      ` gateIn=${_dbgGateIn} gateDropped=${_dbgGateDrop}${_gatePct}` +
+      ` enqueued=${_dbgEnqueued}` +
       ` pending=${_dbgPending}` +
       ` tenantFail=${syslogDropStats.tenantLookupFailed}` +
       ` bwDropped=${syslogDropStats.batchWriterDropped}`,
@@ -483,7 +493,7 @@ setInterval(() => {
     // Only reset counters when no processBatch calls are still in flight.
     // If workers are still running, keep accumulating so we get accurate totals.
     if (_dbgPending === 0) {
-      _dbgReceived = _dbgWorkerOk = _dbgGatePass = _dbgEnqueued = 0;
+      _dbgReceived = _dbgWorkerOk = _dbgGateIn = _dbgGateDrop = _dbgEnqueued = 0;
       syslogDropStats.tenantLookupFailed = 0;
     } else {
       // Partial reset: clear received (already counted) but preserve workerOk etc.
@@ -667,14 +677,14 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
   if (cachedRules !== null) {
     const batch: any[] = [];
     for (const e of entries) {
-      _dbgGatePass++;
+      _dbgGateIn++;
       const gate = gateLogSync(
         { raw: e.raw, source: e.hostname, isNoise: e.isNoise, parsedOk: e.parsedOk,
           parsedMessage: e.parsedMessage, parsedFields: e.parsedFields, parserUsed: e.parserUsed,
           effectiveLevel: e.effectiveLevel, effectiveCategory: e.effectiveCategory, score: e.score },
         tenantId, cachedRules,
       );
-      if (gate.action === 'drop') continue;
+      if (gate.action === 'drop') { _dbgGateDrop++; continue; }
       batch.push({
         tenantId,
         source:          e.hostname,

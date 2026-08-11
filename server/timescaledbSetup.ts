@@ -26,6 +26,30 @@ export async function setupTimescaleDB(): Promise<void> {
       return;
     }
 
+    // 1b. Available is NOT the same as loadable. pg_available_extensions lists
+    // what is present on disk, and the timescaledb package usually is once the
+    // installer has run — but the extension additionally REQUIRES being listed
+    // in shared_preload_libraries. Creating it without that does not return a
+    // polite error: PostgreSQL raises a FATAL ("extension \"timescaledb\" must
+    // be preloaded") which TERMINATES the backend. With one call per cluster
+    // worker, every start wrote a burst of connection-killing FATALs into the
+    // PostgreSQL log — a field bundle showed them recurring for days on an
+    // install where timescaledb had never been preloaded at all. Check first
+    // and skip quietly, telling the operator exactly how to enable it.
+    const preload = await db.execute(sql`
+      SELECT current_setting('shared_preload_libraries', true) AS libs
+    `);
+    const preloadRows = preload as unknown as { libs: string | null }[];
+    const libs = preloadRows?.[0]?.libs ?? "";
+    if (!/(^|[,\s])timescaledb([,\s]|$)/.test(libs)) {
+      log.warn(
+        "TimescaleDB is installed but not in shared_preload_libraries — skipping hypertable setup. " +
+        "To enable it: add timescaledb to shared_preload_libraries in postgresql.conf and restart PostgreSQL. " +
+        "Standard PostgreSQL is used until then (no data is affected).",
+      );
+      return;
+    }
+
     // 2. Create the extension
     await db.execute(sql`CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE`);
 
