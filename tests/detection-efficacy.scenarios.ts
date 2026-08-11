@@ -491,4 +491,12 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1552.007", desc: "Kubernetes service-account token read from a pod", line: "<85>Jul  2 12:05:00 k8s-node01 audit: type=SYSCALL comm=\"cat\" exe=/bin/cat success=yes path=/var/run/secrets/kubernetes.io/serviceaccount/token pod=web-7f9 ns=prod" },
   { technique: "T1610", desc: "Unauthenticated kubelet API exec on port 10250", line: '<14>Jul  2 12:06:00 k8s-node01 kubelet: 203.0.113.7 - - "POST /run/prod/web-7f9/web HTTP/1.1" 200 anonymous kubelet api unauthenticated request to 10250' },
   { technique: "T1190", desc: "NoSQL injection via $where javascript operator", line: '<14>Jul  2 12:07:00 web01 nginx: 203.0.113.7 - - [02/Jul/2026:12:07:00 +0000] "POST /api/login HTTP/1.1" 200 331 body="{\"user\":{\"$where\":\"function(){return true}\"}} nosql inject"' },
+
+  // ── Proof for two rules whose gates were tightened ─────────────────────────
+  // Both rules previously matched ordinary traffic (see CHANGELOG): the STS one
+  // matched every EC2/Lambda instance-profile AssumeRole, and the PAM one matched
+  // every Linux `pam_unix` line. Tightening a gate must not cost its proof, so
+  // these are the genuine techniques the narrowed patterns now require.
+  { technique: "T1548.005", desc: "AWS STS role chaining — an assumed-role session assumes another role", line: '{"eventVersion":"1.08","eventSource":"sts.amazonaws.com","eventName":"AssumeRole","userIdentity":{"type":"AssumedRole","arn":"arn:aws:sts::111122223333:assumed-role/pivot-role/sess-1"},"requestParameters":{"roleArn":"arn:aws:iam::111122223333:role/admin-role"},"sourceIPAddress":"203.0.113.7"}' },
+  { technique: "T1555.005", desc: "Shared privileged account password retrieved from a PAM safe", line: "<14>Jul  2 12:20:00 pam01 CyberArk Vault: Password retrieved from safe SharedAdmins account=svc_domain_admin user=attacker@corp.com reason=none dual_control=bypassed" },
 ];
