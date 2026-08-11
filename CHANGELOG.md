@@ -3,6 +3,18 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.967.0] - 2026-08-11
+
+A critical cloud rule that shipped enabled could not fire, and the Azure Key Vault operations behind it reached no parser at all. Found by a field-satisfiability sweep: does each non-message rule condition match ANY value that field takes across the parser corpus, the attack lines and the benign corpus? Seven of 100 analyzable conditions were unsatisfiable; six were corpus gaps (verified satisfiable against hand-built vendor records), and the seventh was two defects stacked.
+
+### Fixed — Azure Key Vault destruction was unparsed, and its critical rule inert
+
+- **Eight of ten Key Vault operations reached no Azure parser.** `parseAzureLog` defers **every** `MICROSOFT.KEYVAULT` record to `parseAzureKeyVaultJson`, but that parser's own gate was a hand-picked six operation names. The two gates disagreed, and everything in the gap fell through **both** into the generic JSON handler: source `json`, no user, no caller IP, no action, level `info`, message = the raw blob. The gap was not obscure — it was the destructive and exfiltration half of the API: `KeyDelete`, `SecretDelete`, `SecretPurge`, `KeyBackup`, `KeyImport`, `VaultDelete`, `CertificateDelete`, `KeySign`. A secret **read** was parsed; wiping the vault was not. The parser now accepts the same Key Vault resourceId the deferral keys on, so no record can be handed over and then declined.
+- **`Azure Key Vault Key Deleted` (critical) could not fire.** The Azure cloud rules were migrated off a dead `source` token onto `action contains <operationName>`, because `source` is a bare vendor label. This parser was the lone holdout: it put the allow/deny **decision** on `action`. So on the only path that reaches the rule, `action` was the literal string `"allow"` — the rule was live, enabled, and unable to match anything. `action` now carries the operationName like every other Azure parser (`parseAzureLog`, `parseAzureBlobJson`); the outcome stays on `level` (warn on failure) and spelled out in the message as `result=`. The condition is widened to the destruction set the rule's own description already claimed — key, secret **and** certificate, delete **and** the irreversible purge — rather than the single operation it named.
+
+Verified end to end: all ten Key Vault operations now parse with `action=<operation>`; both new attack lines raise the rule. Efficacy floor **307 → 309**, ledger PROVEN **366 → 367**, NOISY 0, DEAD 0, `accumulatesOnBenign` unchanged at 9 — putting the operationName on `action` pulls in no benign matches. Regression invariant 814 pins all four properties, each proven to fail on revert.
+
+Security gate **2833/0**, efficacy **309/309**, rule-verification **7/7**, parser-universe **312/0**, parser detection-subject **61/0**, tsc clean.
 ## [2.966.0] - 2026-08-11
 
 Three more invariant sweeps over the corpus. Two came back **clean**, which is reported here as a result rather than quietly dropped, and the third found two real defects plus two that would have been actively harmful to "fix".
