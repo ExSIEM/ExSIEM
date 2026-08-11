@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.988.0] - 2026-08-11
+
+- **A MAC address is no longer a SentinelOne Ranger marker.** An Armis medical infusion pump was being reported as a Ranger device with Ranger's own fields empty; a genuine Ranger record still parses, and a numeric `riskLevel` of 10 is now the highest severity rather than the lowest.
+- **Armis alerts name the device and the policy.** The gate had been widened to accept the `deviceIds` reference form while the body still read only the nested `device` object, so alerts rendered `device=? type=? category=?`; `policyTitle` was dropped entirely.
+- **The generic JSON fallback no longer donates a vendor's taxonomy** (choke point, all unclaimed records). `category` is now a pass-list against the house vocabulary — an unrecognised vendor string falls back to the default instead of becoming an ExSIEM category — with case and separators normalised.
+- **Ledger, evidence-backed:** `asimily-json` dismissed (a realistic ultrasound vulnerability alert parses correctly); `ruckus-smartzone-json` and `parseClarotyXDomeAssetSyslog` stay open with proof their traffic is lost, deliberately not "fixed" on guessed field names — that is how the mis-attribution defects already in this ledger were made.
+- Two new gate invariants (825, 826). Gate 2,952.
+
 ## [2.987.0] - 2026-08-11
 
 Probed ten Linux and cloud-native techniques with the records auditd and the Kubernetes audit log actually emit. Seven were covered. Three were not — and one of those was worse than a miss.
