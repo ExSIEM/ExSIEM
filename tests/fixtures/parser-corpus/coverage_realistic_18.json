@@ -1,6 +1,6 @@
 [
   {
-    "label": "github-audit",
+    "label": "github-audit-repo-destroy",
     "line": "{\"@timestamp\":1786198951847,\"action\":\"repo.destroy\",\"actor\":\"amcguire\",\"actor_ip\":\"203.0.113.99\",\"actor_location\":{\"country_code\":\"IS\"},\"org\":\"acme-corp\",\"repo\":\"acme-corp/payments-api\",\"created_at\":1786198951847,\"operation_type\":\"remove\",\"_document_id\":\"9f3c1b2d8e7a\"}",
     "wantSourceIp": "203.0.113.99",
     "wantFields": {

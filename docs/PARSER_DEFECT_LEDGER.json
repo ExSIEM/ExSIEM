@@ -84,8 +84,9 @@
     {
       "id": "asimily-json",
       "severity": "medium",
-      "status": "open",
-      "hasRealisticFixture": false
+      "status": "dismissed",
+      "hasRealisticFixture": false,
+      "note": "Not reproducible on a realistic record: a GE Vivid ultrasound vulnerability alert (alert_type/device/device_class/ip_address/cve_id/severity/risk_score/mds_score) routes to asimily-json and yields source=asimily, level=error, the CVE, the department and the device name. The gate was tightened earlier in this session and the parser is correct for the shape the product emits."
     },
     {
       "id": "parseTwingateJson",
@@ -200,7 +201,8 @@
       "id": "ruckus-smartzone-json",
       "severity": "medium",
       "status": "open",
-      "hasRealisticFixture": false
+      "hasRealisticFixture": false,
+      "note": "Confirmed lost, not merely imperfect: a realistic SmartZone client-auth failure (eventType/apMac/apName/clientMac/ssid/zoneName/reason) falls through to the generic JSON reader. The gate requires smartzone_version, a field the product does not emit and which nothing in this repo produces. Not fixed here because the exact SmartZone JSON schema could not be grounded, and a gate widened on guessed field names is how the mis-attribution defects in this ledger were created."
     },
     {
       "id": "parseOpenSCAPJson",
@@ -273,7 +275,8 @@
       "id": "parseClarotyXDomeAssetSyslog",
       "severity": "low",
       "status": "open",
-      "hasRealisticFixture": false
+      "hasRealisticFixture": false,
+      "note": "Confirmed lost: a realistic xDome asset record (asset_id/asset_name/asset_type/ip_address/risk_score/insecure_protocols/purdue_level) falls through to the generic JSON reader. Six Claroty xDome parsers exist and none claims it; each gates on an invented literal marker. Same reason for not guessing a fix as ruckus-smartzone-json."
     },
     {
       "id": "parseArmisOTAssetJson",
@@ -298,6 +301,27 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": false
+    },
+    {
+      "id": "generic-json-category-leak",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Choke point: the generic JSON fallbacks passed obj.category through verbatim, so every unclaimed record donated its vendor taxonomy to ExSIEM (Medical Devices, AuditEvent, Enrollment, Firewall Deny). Now a pass-list."
+    },
+    {
+      "id": "parseSentinelOneRangerJson-mac-gate",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A bare macAddress was accepted as a Ranger marker, so an Armis medical infusion pump was reported as a SentinelOne Ranger device. Numeric riskLevel 10 also scored info."
+    },
+    {
+      "id": "armis-json-body-not-widened",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The gate was widened to accept the deviceIds reference form; the body still read only the nested device object, so the alert rendered device=? type=? category=? with the reference unread. policyTitle was dropped entirely."
     }
   ]
 }

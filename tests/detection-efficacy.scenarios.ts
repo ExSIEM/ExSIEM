@@ -439,6 +439,7 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1562.001", desc: "Endpoint agent's previous run left no clean-shutdown marker", line: "<13>Jul  2 11:20:00 lnx01 exsiem-agent: Agent self-protection: previous run terminated unexpectedly — no clean-shutdown marker (possible kill -9 or crash)" },
   { technique: "T1565.001", desc: "Endpoint agent discarded security events it can never resend", line: "<11>Jul  2 11:28:00 web01 exsiem-agent: Agent event loss: 4120 events discarded and unrecoverable — the disk spool could not be written (disk full, read-only filesystem, or permissions)" },
   { technique: "T1565.001", desc: "Agent reconnects and reports the loss that happened during the outage", line: "<11>Jul  2 11:29:00 web01 exsiem-agent: Log delivery restored — disk spool fully drained — but 4120 events were discarded and unrecoverable during the outage" },
+  { technique: "T1489", desc: "Endpoint containment failed — the host was never isolated", line: "<11>Jul  2 11:30:00 web01 exsiem-agent: Active response isolate-host -> failed: Command failed: netsh advfirewall set allprofiles state on (exit 1) — the endpoint is NOT contained" },
   { technique: "T1552.005", desc: "Instance metadata reachable without a session token (IMDSv1)", line: "<13>Jul  2 11:22:00 ec2-web01 exsiem-agent: Cloud posture: EC2 instance i-0a1b2c3d4e5f has IMDSv1 ENABLED (metadata reachable without a session token) — an SSRF could steal the 'app-prod-role' role credentials. Set HttpTokens=required (IMDSv2-only)." },
 
   // ── Twelfth pass: how an attacker gets IN ─────────────────────────────────
@@ -587,4 +588,12 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1098.002", desc: "Full access granted on the chief executive's mailbox", line: '{"CreationTime":"2026-08-03T12:00:00","Operation":"Add-MailboxPermission","Workload":"Exchange","UserId":"attacker@corp.com","Parameters":[{"Name":"Identity","Value":"ceo@corp.com"},{"Name":"User","Value":"attacker@corp.com"},{"Name":"AccessRights","Value":"FullAccess"}]}' },
   { technique: "T1609", desc: "kubectl exec into a production pod", line: '{"kind":"Event","verb":"create","objectRef":{"resource":"pods","subresource":"exec","namespace":"production","name":"api-7d9f"},"user":{"username":"system:serviceaccount:default:builder"},"sourceIPs":["203.0.113.9"],"requestURI":"/api/v1/namespaces/production/pods/api-7d9f/exec?command=sh&stdin=true","responseStatus":{"code":101}}' },
   { technique: "T1542.003", desc: "Bootkit — EFI boot entry repointed", line: '<13>Aug  3 12:00:00 WIN01 Sysmon: Process Create: Image: C:\\\\Windows\\\\System32\\\\bcdedit.exe CommandLine: bcdedit /set {bootmgr} path \\\\EFI\\\\Microsoft\\\\Boot\\\\bootmgfw_evil.efi  &  bcdedit /set {default} bootstatuspolicy ignoreallfailures' },
+
+  // ── Linux privilege escalation and persistence, as auditd reports them ──────
+  // Each of these named rules required an English word no log emits — "modified",
+  // "new", "malicious" — so none fired on the real record. The sudoers case was
+  // worse than a miss: the passwd/shadow rules listed /etc/sudoers in their own
+  // gate, so the alert an operator received said /etc/passwd had been touched.
+  { technique: "T1548.003", desc: "sudoers.d entry granting NOPASSWD ALL", line: "<85>Jul  2 12:50:00 web01 auditd: type=SYSCALL msg=audit(1751457000.1:43): arch=c000003e syscall=257 success=yes exe=\"/usr/bin/tee\" comm=\"tee\" name=\"/etc/sudoers.d/99-attacker\" uid=0 auid=1001 key=\"sudoers_change\"" },
+  { technique: "T1543.002", desc: "systemd service unit written for persistence", line: "<85>Jul  2 12:51:00 web01 auditd: type=SYSCALL msg=audit(1751457060.1:42): arch=c000003e syscall=257 success=yes exe=\"/usr/bin/vim\" key=\"systemd_persistence\" comm=\"vim\" name=\"/etc/systemd/system/backdoor.service\" uid=0 auid=1001" },
 ];

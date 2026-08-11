@@ -86,11 +86,21 @@ function getModelPriority(name: string, paramsBHint?: number | null): number {
   return ascendingPriorityFor(name, paramsBHint);
 }
 
-export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
+export async function autoDiscoverAndRegisterOllama(
+  tenantId: string,
+  // A discovery result the caller already fetched (handleOllamaDiscovery probes
+  // to build its response). Passing it avoids a second network probe whose model
+  // list could differ from the one actually registered.
+  prefetched?: { endpoint: string; models: OllamaModel[] } | null,
+): Promise<{
   found: boolean;
   endpoint?: string;
   modelsRegistered: number;
   defaultModel?: string;
+  // Hardware-hinted priority per discovered model, on the ascending scale the
+  // rows were written with — so callers echo the stored ranking instead of
+  // recomputing it without the parameter-count hint (which can disagree).
+  modelPriorities: Record<string, number>;
 }> {
   // Scope every write to the requesting tenant. This route is reached by a
   // per-tenant admin, so discovered models — and the "best model → priority 1"
@@ -99,11 +109,11 @@ export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
   // the isNull(tenantId) union) and re-prioritized every ollama model of that name
   // across all tenants, so one tenant's admin mutated the AI model config all
   // tenants see.
-  const result = await discoverOllama();
+  const result = prefetched ?? await discoverOllama();
 
   if (!result) {
     log.info("Ollama not detected — AI will use API models or rule-based fallback");
-    return { found: false, modelsRegistered: 0 };
+    return { found: false, modelsRegistered: 0, modelPriorities: {} };
   }
 
   log.info(`Ollama found at ${result.endpoint} with ${result.models.length} models`);
@@ -138,6 +148,7 @@ export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
 
   const newRows: any[] = [];
   const fitByName = new Map<string, ReturnType<typeof routingFieldsFor>>();
+  const modelPriorities: Record<string, number> = {};
   for (const model of result.models) {
     const paramSize = model.details?.parameter_size || formatModelSize(model.size);
     const quantization = model.details?.quantization_level || undefined;
@@ -157,6 +168,7 @@ export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
     // exactly the kind of paired edit that silently inverts a ranking if missed.
     const paramsBHint = fit.footprint.paramsB;
     const priority = getModelPriority(model.name, paramsBHint);
+    modelPriorities[model.name] = priority;
     if (fit.verdict.fits && (!bestModel || priority < bestModel.priority)) {
       bestModel = { name: model.name, priority };
     }
@@ -168,7 +180,15 @@ export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
       tenantId,
       displayName: `Ollama: ${model.name} (${paramSize})`,
       modelType: "ollama",
-      endpoint: `${result.endpoint}/api/generate`,
+      // OpenAI-compatible base, matching localAiDiscovery's withV1 convention:
+      // every consumer of ai_models.endpoint (aiModelProvider.getBaseUrl →
+      // OpenAI SDK, aiService, logGate, the test-connection route) appends
+      // /chat/completions-style paths to it. The previous value,
+      // `${endpoint}/api/generate` (Ollama's NATIVE completion route), made
+      // every one of those POST to .../api/generate/v1/chat/completions → 404,
+      // so each model registered here failed all inference and even "Test
+      // Connection" — routes.ts literally warns users against this exact shape.
+      endpoint: `${result.endpoint}/v1`,
       isEnabled: true,
       priority,
       maxTokens: 4096,
@@ -201,21 +221,42 @@ export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
   }
 
   if (newRows.length > 0) {
-    await db.insert(aiModels).values(newRows).onConflictDoNothing();
-    registered = newRows.length;
-    log.info(`Registered ${registered} new Ollama model(s)`);
+    // Count what was ACTUALLY inserted, not what was attempted. ai_models.name is
+    // globally unique (not per-tenant), so a name already registered platform-wide
+    // (startup auto-discovery, tenantId null) or by another tenant makes
+    // onConflictDoNothing swallow the row — and the old `registered =
+    // newRows.length` then reported "Registered N new model(s)" for zero inserts.
+    const insertedRows = await db.insert(aiModels).values(newRows)
+      .onConflictDoNothing().returning({ name: aiModels.name });
+    registered = insertedRows.length;
+    if (registered < newRows.length) {
+      const insertedSet = new Set(insertedRows.map((r: { name: string }) => r.name));
+      log.warn(`${newRows.length - registered} model(s) not registered — name already taken platform-wide or by another tenant (ai_models.name is globally unique)`, {
+        skipped: newRows.map(r => r.name).filter(n => !insertedSet.has(n)),
+      });
+    }
+    if (registered > 0) log.info(`Registered ${registered} new Ollama model(s)`);
   }
 
   // Set the best model as highest priority
   if (bestModel) {
-    await db.update(aiModels)
+    const elected = await db.update(aiModels)
       // 1 is reserved for the elected default, and ascendingPriorityFor floors
       // everything else at 2, so the elected model cannot tie with a merely
       // high-quality one and lose on insertion order.
       .set({ priority: ELECTED_DEFAULT_PRIORITY })
-      .where(and(eq(aiModels.modelType, "ollama"), eq(aiModels.tenantId, tenantId), eq(aiModels.name, bestModel.name)));
+      .where(and(eq(aiModels.modelType, "ollama"), eq(aiModels.tenantId, tenantId), eq(aiModels.name, bestModel.name)))
+      .returning({ id: aiModels.id });
 
-    log.info(`Default AI model set to: ${bestModel.name}`);
+    if (elected.length > 0) {
+      log.info(`Default AI model set to: ${bestModel.name}`);
+    } else {
+      // No row matched: the best-fit model's name belongs to another tenant (or
+      // platform-wide), so this tenant has no row to promote. Say so instead of
+      // logging a default that was never set.
+      log.warn(`Could not set ${bestModel.name} as default — no ai_models row for this tenant (name owned platform-wide or by another tenant)`);
+      bestModel = null;
+    }
   }
 
   return {
@@ -223,6 +264,7 @@ export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
     endpoint: result.endpoint,
     modelsRegistered: registered,
     defaultModel: bestModel?.name,
+    modelPriorities,
   };
 }
 
@@ -238,7 +280,10 @@ export async function handleOllamaDiscovery(tenantId: string): Promise<any> {
     };
   }
 
-  const registered = await autoDiscoverAndRegisterOllama(tenantId);
+  // Reuse the probe above — a second discoverOllama() here could return a
+  // different model list, and recomputing priority without the parameter-count
+  // hint reported a ranking that disagreed with the stored rows.
+  const registered = await autoDiscoverAndRegisterOllama(tenantId, result);
 
   return {
     found: true,
@@ -246,7 +291,7 @@ export async function handleOllamaDiscovery(tenantId: string): Promise<any> {
     availableModels: result.models.map(m => ({
       name: m.name,
       size: formatModelSize(m.size),
-      priority: getModelPriority(m.name),
+      priority: registered.modelPriorities[m.name] ?? getModelPriority(m.name),
     })),
     registered: registered.modelsRegistered,
     defaultModel: registered.defaultModel,

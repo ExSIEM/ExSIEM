@@ -472,7 +472,7 @@ export async function buildReport(opts = {}) {
         ? (p.queryable === false ? redact(String(p.error))
           : `${p.backends}/${p.maxConnections} backends · idle-in-txn ${p.idleInTxn} · longest txn ${p.longestXactSec}s · deadlocks ${p.deadlocks} · db ${Math.round((p.dbBytes ?? 0) / MB)}MB · up since ${p.postmasterStart} · query ${p.queryLatencyMs}ms`)
         : `${p.host}:${p.port} — ${redact(String(p.error))}`],
-    ["redis", r.reachable ? "up" : "DOWN",
+    ["redis", r.reachable ? "up" : (r.configured === false ? "not configured" : "DOWN"),
       r.reachable ? `${r.version ?? "?"} · ${r.connectedClients ?? "?"} clients · ${Math.round((r.usedMemoryBytes ?? 0) / MB)}MB · evicted ${r.evictedKeys ?? 0} · rejected ${r.rejectedConnections ?? 0} · up ${r.uptimeSec}s`
                   : `${r.host}:${r.port} — ${redact(String(r.error))}`],
     ["clickhouse", c.configured ? (c.reachable ? "up" : "DOWN") : "not configured",

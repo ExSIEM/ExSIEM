@@ -28,11 +28,37 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      # Before `npm ci`, and deliberately not in Node. When package.json carries
+      # conflict markers, Node refuses to start at all
+      # (ERR_INVALID_PACKAGE_CONFIG), so a TypeScript guard for it can never run
+      # — verified by reproducing the incident that shipped exactly that to
+      # main. `npm ci` would also fail, but on a JSON parse error deep in npm's
+      # own output; grep and python3 do not read package.json at all, so they
+      # still work when the repo is otherwise unusable and can say plainly which
+      # file is broken and why.
+      - name: 'Repo integrity (pre-flight: no conflict markers, package.json parses)'
+        run: |
+          set -eu
+          if grep -rn --line-number -E '^<{7} ' \
+               --include='*.ts' --include='*.tsx' --include='*.js' --include='*.cjs' \
+               --include='*.mjs' --include='*.json' --include='*.md' --include='*.sh' \
+               --include='*.yml' --include='*.yaml' --include='*.sql' \
+               --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist \
+               --exclude='repo-integrity.test.ts' . ; then
+            echo "::error::unresolved merge conflict markers are committed (see above)"
+            exit 1
+          fi
+          python3 -c "import json,sys; d=json.load(open('package.json')); \
+            l=json.load(open('package-lock.json')); v=open('VERSION').read().strip(); \
+            bad=[n for n,g in (('package.json',d['version']),('package-lock.json',l['version']),('package-lock.json packages[\"\"]',l['packages']['']['version'])) if g!=v]; \
+            sys.exit(0) if not bad else sys.exit('VERSION is %s but %s disagree' % (v, ', '.join(bad)))"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Repo integrity (version surfaces, changelog collisions, corpus labels)
+        run: npx tsx tests/repo-integrity.test.ts
       - name: Security regression invariants (authz / SSRF / injection / detection)
         run: npx tsx tests/security-regression.test.ts
       - name: Notification chat-injection guards (mrkdwn / markdown escaping)
@@ -377,6 +403,8 @@ jobs:
         run: npx tsx tests/agent-event-loss-reported.test.ts
       - name: A missing tenant fails closed (tenantPredicate throws rather than silently unscoping a query)
         run: npx tsx tests/tenant-predicate-fail-closed.test.ts
+      - name: A containment that did not take is loud (agent grades its own outcome; a rule fires; success stays quiet)
+        run: npx tsx tests/containment-failure-is-loud.test.ts
       - name: Signed add-on (sidecar) distribution manifest (canonical/sha256/HMAC, download whitelist)
         run: npx tsx tests/agent-addons.test.ts
       - name: Agent installer generation (identity embed, Node auto-download server-first + checksum, shell bash -n, Windows escaping, injection resistance, .deb)

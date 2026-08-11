@@ -473,6 +473,31 @@ async function ensureTablesOnce(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_community_shares_received
         ON community_shares (tenant_id, is_received)
     `);
+
+    // The arbiter for this module's three ON CONFLICT DO NOTHING inserts.
+    // Without a unique constraint those clauses were dead — re-sharing an IOC
+    // (or automation re-detecting one) inserted a full duplicate row every
+    // time, and the contribution counters inflated with it. Existing installs
+    // may already hold duplicates, which would make CREATE UNIQUE INDEX fail —
+    // dedup first, but only on the boot where the index doesn't exist yet.
+    const idxExists: any = await tx.execute(sql`
+      SELECT 1 FROM pg_indexes WHERE indexname = 'uq_community_shares_identity'
+    `);
+    if (((idxExists.rows ?? idxExists) as any[]).length === 0) {
+      await tx.execute(sql`
+        DELETE FROM community_shares a
+        USING community_shares b
+        WHERE a.ctid > b.ctid
+          AND a.tenant_id = b.tenant_id
+          AND a.ioc_type = b.ioc_type
+          AND a.ioc_value_hash = b.ioc_value_hash
+          AND COALESCE(a.is_received, FALSE) = COALESCE(b.is_received, FALSE)
+      `);
+      await tx.execute(sql`
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_community_shares_identity
+          ON community_shares (tenant_id, ioc_type, ioc_value_hash, COALESCE(is_received, FALSE))
+      `);
+    }
     });
   } catch (err: any) {
     log.warn(`ensureTables partial error (likely already exists): ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -661,7 +686,7 @@ export async function shareIOC(iocEntry: any, tenantId: string): Promise<ShareOu
     const installId = config.installation_id ?? "unknown";
 
     // Insert locally as a contributed entry
-    await db.execute(sql`
+    const shareIns: any = await db.execute(sql`
       INSERT INTO community_shares (
         tenant_id, ioc_type, ioc_value, ioc_value_hash,
         threat_level, tags, malware_family,
@@ -682,14 +707,19 @@ export async function shareIOC(iocEntry: any, tenantId: string): Promise<ShareOu
         ${installId}
       )
       ON CONFLICT DO NOTHING
+      RETURNING id
     `);
 
-    // Update contribution counter
-    await db.execute(sql`
-      UPDATE community_feed_config
-      SET total_contributed = total_contributed + 1, updated_at = NOW()
-      WHERE tenant_id = ${tenantId}
-    `);
+    // Count the contribution only when a row was actually inserted — re-sharing
+    // an already-shared IOC used to bump total_contributed on every call, so
+    // the counter stopped reflecting distinct indicators.
+    if (((shareIns.rows ?? shareIns) as any[]).length > 0) {
+      await db.execute(sql`
+        UPDATE community_feed_config
+        SET total_contributed = total_contributed + 1, updated_at = NOW()
+        WHERE tenant_id = ${tenantId}
+      `);
+    }
 
     // Simulate POST to a real community endpoint (graceful fallback)
     try {
@@ -781,6 +811,8 @@ export async function syncCommunityFeed(tenantId: string): Promise<{ received: n
 
     // Simulate receiving a small batch of "new" IOCs from remote
     const newBatchSize = Math.floor(Math.random() * 8) + 2; // 2–9 new IOCs per sync
+    // Conflict-swallowed inserts must not count as received.
+    let actuallyReceived = 0;
     const recentTypes: IocType[] = ["ip", "domain", "hash_sha256", "url"];
     const recentFamilies = ["Emotet", "Qakbot", "BlackCat", "LockBit", "AsyncRAT"];
     const recentLevels: ThreatLevel[] = ["critical", "critical", "high", "high", "medium"];
@@ -811,7 +843,7 @@ export async function syncCommunityFeed(tenantId: string): Promise<{ received: n
       const anonValue = anonymizeValue(syntheticValue, iocType, "partial");
       const valueHash = sha256(syntheticValue);
 
-      await db.execute(sql`
+      const syncIns: any = await db.execute(sql`
         INSERT INTO community_shares (
           tenant_id, ioc_type, ioc_value, ioc_value_hash,
           threat_level, tags, malware_family,
@@ -831,19 +863,21 @@ export async function syncCommunityFeed(tenantId: string): Promise<{ received: n
           ${anonId}, TRUE
         )
         ON CONFLICT DO NOTHING
+        RETURNING id
       `);
+      if (((syncIns.rows ?? syncIns) as any[]).length > 0) actuallyReceived++;
     }
 
     await db.execute(sql`
       UPDATE community_feed_config
       SET last_sync_at = NOW(),
-          total_received = total_received + ${newBatchSize},
+          total_received = total_received + ${actuallyReceived},
           updated_at = NOW()
       WHERE tenant_id = ${tenantId}
     `);
 
-    log.debug(`Community sync complete for ${tenantId}: +${newBatchSize} IOCs`);
-    return { received: newBatchSize };
+    log.debug(`Community sync complete for ${tenantId}: +${actuallyReceived} IOCs`);
+    return { received: actuallyReceived };
   } catch (err: any) {
     log.error(`syncCommunityFeed error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return { received: 0 };

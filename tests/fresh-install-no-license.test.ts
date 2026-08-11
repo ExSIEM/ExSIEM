@@ -105,7 +105,8 @@ console.log("\n=== /license is an optional support page, not a wall ===");
   for (const needle of WALL_COPY) {
     ok(!page.includes(needle), `license.tsx does not carry wall copy "${needle}"`);
   }
-  const shell = read("client/src/components/AppShell.tsx");
+  // The nav catalogue (sidebar + ⌘K global search) lives in lib/navigation.ts.
+  const shell = read("client/src/lib/navigation.ts");
   ok(/href: "\/license"/.test(shell) && /Support Access/.test(shell),
     "it is reached from the nav as 'Support Access', behind a role gate");
 }

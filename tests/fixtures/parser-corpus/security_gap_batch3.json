@@ -1,6 +1,6 @@
 [
   {
-    "label": "mvision-casb-share",
+    "label": "mvision-casb-share-cloudapp",
     "line": "{\"mvision_casb\": true, \"casb_policy\": \"External Sharing\", \"cloud_app\": \"Box\", \"actor\": \"mallory@corp.com\", \"target\": \"outside@evil.test\", \"fileName\": \"Q3-Forecast.xlsx\", \"action\": \"blocked\", \"severity\": \"high\", \"src_ip\": \"203.0.113.9\", \"timestamp\": \"2026-08-03T10:00:00Z\"}"
   },
   {

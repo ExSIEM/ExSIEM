@@ -3,6 +3,164 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.990.0] - 2026-08-11
+
+### Fixed — four network feeds dropped the destination port
+
+A corpus-wide sweep asked one question of every parser: does a record that
+spells a destination port (`dstport` / `dstPort` / `destinationPort` /
+`dest_port`) come back with `NormalizedLog.port` set? Four said no. A network
+record without a port cannot answer "which service did this reach", which is
+the only reason the feed is shipped at all.
+
+- **AWS Transit Gateway flow logs** read neither port nor protocol. AWS spells
+  them `srcport`/`dstport` with no separator, so a cross-VPC flow could not be
+  joined to the service it reached.
+- **SentinelOne Deep Visibility** dropped `dstPort` on `IP Connect` events —
+  `powershell.exe` reaching `203.0.113.90` looked like every other outbound
+  connection by that process.
+- **Palo Alto Panorama** dropped the destination port and protocol on THREAT
+  records, so a vulnerability hit on an inbound web rule could not say which
+  listener it reached.
+- **SentinelOne `firewallControl`** rides the same parser as the threat
+  exports and lost its peer, port and protocol: "block outbound RDP" could be
+  neither joined to the connection it blocked nor counted per destination port.
+
+Each fix reads only the keys the vendor uses on its network event type, so a
+threat export — which has no peer — gains nothing. That is pinned as a negative
+control: a SentinelOne malware detection still comes back with no
+`destinationIp` and no `port`, because inventing one would put a null island on
+every EDR alert that a network-join rule would then match.
+
+### Added — a repo-integrity gate for the damage a hand-resolved merge leaves
+
+Three times in one session `main` was red for a reason no test could see:
+`package.json` shipped with literal `<<<<<<< HEAD` markers around the version
+key (invalid JSON — `npm install`, `npm run` and Node's own module resolution
+all fail with `ERR_INVALID_PACKAGE_CONFIG`), and twice `VERSION` and
+`package.json` disagreed after a release was cut by hand around
+`tools/release-notes.mjs`. Every one was found by the next person to merge. The
+existing version gate missed the markers because it reads `package.json` with a
+regex, and a broken file still satisfies a regex.
+
+`tests/repo-integrity.test.ts` checks the cheap, dumb things: the JSON parses,
+`"version"` is declared exactly once (a duplicate key is legal JSON and
+silently takes the last value — exactly what a half-resolved conflict leaves),
+`VERSION` agrees with it, no tracked file carries all three conflict markers,
+and no CHANGELOG version appears twice.
+
+The marker and parse checks **also** run as a pure-shell CI step ahead of
+`npm ci`, using `grep` and `python3` only. When `package.json` is unparseable
+Node refuses to start at all, so a guard written in the language the defect
+disables is no guard at all — verified by reproducing the incident.
+
+### Fixed — `package-lock.json` is the fifth version surface and nobody wrote it
+
+The lock file records the root project's version in two places, and both were
+five releases behind: `2.985.0` against a `VERSION` of `2.990.0`. It had last
+been resynced **by hand, in a commit of its own** — exactly the manual step
+`tools/release-notes.mjs` exists to remove — and drifted again immediately.
+npm warns on the mismatch, and some versions of `npm ci` refuse the install.
+
+The release tool now writes it alongside the other four, touching only the two
+root-project `version` keys (a JSON round-trip at npm's own 2-space indent is
+byte-identical otherwise, so the diff is two lines, never the dependency tree).
+Both the shell pre-flight and `repo-integrity` now check it.
+
+### Fixed — a corpus label now names exactly one fixture file
+
+Eleven labels were shared by two or three fixture files. The by-label helpers
+every corpus test uses take the first match in `readdirSync` order, which is
+the filesystem's order, not alphabetical — so an assertion written about one
+record could silently start grading a different one, and fail for a reason
+having nothing to do with the code under test. That had already happened twice,
+on `fastly-waf-block` and on `suricata-eve-alert`.
+
+The duplicates are renamed to say what makes each record different
+(`suricata-eve-alert-log4j-blocked`, `zeek-notice-ssh-guessing`,
+`github-audit-repo-destroy`, …), and `repo-integrity` now refuses a label used
+by more than one file. Several lines under one label *inside* one file remains
+legitimate, so the tests that pin a variant with `contains` keep doing so.
+
+## [2.989.0] - 2026-08-11
+
+Nineteenth parser sweep: ten virtualization/hypervisor formats — the layer where one command destroys forty VMs. The scenario: a compromised admin logging into vCenter from outside, enabling SSH on a host, running esxcli from the ESXi shell, and deleting VMs across five different platforms.
+
+### Fixed — an interactive shell command on a hypervisor fell to `raw`
+
+- **ESXi shell audit** (`shell[48213]: [amcguire]: esxcli system settings advanced set -o /UserVars/SuppressShellWarning`): the stream ESXi-targeting ransomware shows up in first had **no route at all** — the dispatch gate didn't know `esxcli` and the line fell to `raw` with no user. Now: warn, action exec, user and host read.
+
+### Fixed — the vmware parser glued user@ip into one field
+
+- `User CORP\amcguire@203.0.113.99 logged in` parsed with **`user: "CORP\amcguire@203.0.113.99"`** and no sourceIp — the address of an offshore vCenter login was unsearchable as an IP. Split now (user + sourceIp + action login), for vpxd and hostd alike.
+- **vobd audit events**: `esx.audit.ssh.enabled` — an attacker's first host-hardening bypass — filed at info with no action. SSH/shell/DCUI/lockdown audit events now warn with action modify.
+
+### Fixed — one theft, one blind spot, one dropped actor
+
+- **Nutanix VM-delete audits were claimed by the SAP SuccessFactors parser** — its gate accepted any JSON with `operationType`. A VM deletion rendered as "SAP SuccessFactors: Delete" with no user. The gate now requires SF's own markers; a dedicated `nutanix-json` parser reads userName, the source IP out of the message text, the affected VM and Delete → warn.
+- **Hyper-V VMMS events**: unmapped event ids kept only "Windows Event 13003" while the vendor-rendered Message — `'FIN-SQL-01' was deleted.` — sat unread. The Message now survives (both NXLog and Winlogbeat shapes).
+- **Proxmox**: `<amcguire@pam>` — pvedaemon's actor framing — was never read.
+
+### Added — three parsers for platforms with none
+
+- **libvirt/QEMU** (`libvirt`): the daemon's own stamp format fell to kv-generic; a **tainted domain** (custom monitor attached — out-of-band VM control) now files at warn.
+- **XCP-ng/XenServer xapi audit** (`xapi-audit`): `VM.destroy ALLOWED root` fell to the BSD catch at info; destructive calls now warn with actor and VM name.
+- **oVirt/RHV engine** (`ovirt`): `USER_REMOVE_VM` fell to `raw`; EVENT_ID, level, actor and the timezone-offset stamp all read now.
+
+### Added — 10 realistic virtualization records
+
+`coverage_realistic_21.json`. Corpus 3,130 → **3,140**; ratchets **2,589 → 2,593** any / **1,285 → 1,291** realistic; placeholder-only ceiling **1,304 → 1,302** (universe 3,865; four new identities). Universe **355/0**, ReDoS clean, security gate green, severity-fidelity green, smoke green, tsc clean.
+
+## [2.988.0] - 2026-08-11
+
+- **A MAC address is no longer a SentinelOne Ranger marker.** An Armis medical infusion pump was being reported as a Ranger device with Ranger's own fields empty; a genuine Ranger record still parses, and a numeric `riskLevel` of 10 is now the highest severity rather than the lowest.
+- **Armis alerts name the device and the policy.** The gate had been widened to accept the `deviceIds` reference form while the body still read only the nested `device` object, so alerts rendered `device=? type=? category=?`; `policyTitle` was dropped entirely.
+- **The generic JSON fallback no longer donates a vendor's taxonomy** (choke point, all unclaimed records). `category` is now a pass-list against the house vocabulary — an unrecognised vendor string falls back to the default instead of becoming an ExSIEM category — with case and separators normalised.
+- **Ledger, evidence-backed:** `asimily-json` dismissed (a realistic ultrasound vulnerability alert parses correctly); `ruckus-smartzone-json` and `parseClarotyXDomeAssetSyslog` stay open with proof their traffic is lost, deliberately not "fixed" on guessed field names — that is how the mis-attribution defects already in this ledger were made.
+- Two new gate invariants (825, 826). Gate 2,952.
+
+## [2.987.0] - 2026-08-11
+
+Probed ten Linux and cloud-native techniques with the records auditd and the Kubernetes audit log actually emit. Seven were covered. Three were not — and one of those was worse than a miss.
+
+### Fixed — a sudoers write was reported as an `/etc/passwd` change
+
+- **A sudoers write raised two *critical* alerts titled for `/etc/passwd`.** Both passwd rules list `/etc/sudoers` in their own gate, so writing `/etc/sudoers.d/99-attacker` fired "Linux /etc/passwd Modification" and "/etc/passwd or /etc/shadow Modified". A **mislabelled true positive is its own defect**: a responder following the title inspects `/etc/passwd`, finds nothing changed, and the actual privilege escalation goes unexamined. Sudoers is removed from both gates.
+- **The rule that should own that event could not fire on it.** Every alternative in `Sudo Rule Modified for Privilege Escalation` needed the English word "modified", or "new" *and* "file". auditd reports the real thing as `type=SYSCALL … syscall=257 … name="/etc/sudoers.d/99-attacker"` and never says "modified". It now keys on the sudoers path plus a write indicator — so removing sudoers from the passwd rules **corrected** the coverage rather than dropping it.
+- **systemd persistence had no working rule.** Both candidates needed a verdict word — "new", "suspicious", "malicious", "backdoor", "malware", or the literal "persistence" — so neither fired on a unit file being written. Now keyed on a unit path under `/etc|/run|/usr/lib|/lib/systemd/system` plus a write.
+- **`Path Traversal Attack` reported a local file read as a web request.** Its gate lists a bare `/etc/(passwd|shadow)` — a traversal indicator in a URL, and nothing at all in a host audit record — with no context guard, so `cat /etc/shadow` under auditd raised *"Directory traversal sequence detected in web request"*. Host audit records are now excluded; verified that a genuine encoded web traversal still fires it.
+
+### Corrected mid-investigation
+
+I first recorded GTFOBins `find -exec /bin/sh` as uncovered. **It is not.** My probe line carried only the `EXECVE` record, while auditd emits a `SYSCALL` companion for the same event, and `SUID Binary Privilege Escalation to Root (euid=0)` fires on that correctly. The rule is fine and is left alone — the probe was wrong, not the detection.
+
+Two attack lines added, and three routine counterparts added to the corpus: a **root** shadow read (the shape behind the traversal mislabel), a systemd unit merely *starting* rather than being written, and an ordinary `sudo` command. Efficacy floor **333 → 335**, ledger PROVEN 370, UNTESTED 1354, NOISY 0, DEAD 0, false-positive bench **0.00%**. Invariant 824 pins all of it, each assertion proven to fail on revert.
+
+Security gate **2946/0**, efficacy **335/335**, rule-verification **7/7**, parser detection-subject **61/0**, tsc clean.
+## [2.986.0] - 2026-08-11
+
+### Fixed — two more Go/Node parser-parity mis-claims
+
+Continuing the parity cleanup, with the corpus grown by concurrent parser work:
+
+- **CEF address fields.** `go-processor`'s CEF parser assigned `src=`/`dst=`
+  verbatim, while Node's `parseCEF` runs both through `safeIp`. A non-address
+  in either field would land in `SourceIP`/`DestIP` on the firehose lane only —
+  the same class just fixed for FortiGate. Both CEF instances now use
+  `ipOrEmpty` (net.ParseIP); valid addresses pass through untouched.
+- **rspamd verdicts.** A concurrent commit added a Node `rspamd-json` parser
+  (which maps the SIEM user to the message SENDER, `from`, for email-security
+  attribution) and a corpus line. Go's generic JSON parser claimed the same
+  line and grabbed the literal `user` field (the authenticated submitter), so
+  the two lanes disagreed on identity. Go now punts the rspamd shape (a
+  `symbols` map plus `action` and `required_score`) to the Node full chain
+  rather than claim it wrong — the same posture as the existing suricata
+  corroboration gate. Ordinary JSON is unaffected.
+
+Pinned by `TestCEFRejectsNonIP` and `TestRspamdPunts` (which also asserts a
+plain JSON log is still claimed). Parity restored to **1351/1351 agree, 0
+mis-claims**; go-processor vet + tests green; gofmt clean.
+
 ## [2.985.0] - 2026-08-11
 
 The recommender added in 2.984.0 brought a curated quality ordering. `ollamaDiscovery` still kept its own name→score table — so there were **two** rankings of the same models, they disagreed on a third of their shared pairs, and the values ran the wrong way for the column they were written into.

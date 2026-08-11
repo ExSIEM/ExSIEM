@@ -5,21 +5,13 @@ import { Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import {
-  LayoutDashboard, Shield, Radio, Bell, Zap, GitBranch, Swords, UserCheck,
-  Brain, Search, FolderOpen, Bot, Globe, Target, Map, Eye, Database,
-  Network, Server, Cpu, Settings, Users, ChevronLeft, ChevronRight,
-  Activity, RefreshCw, User, Lock, Building2, ClipboardList, Clock, LogOut,
-  FileCode2, Filter, Key, ClipboardCheck, CalendarClock, PanelTop, Share2,
-  Plug, Paintbrush, Crosshair, Moon, Sun, Check, Workflow,
-  Boxes, TrendingUp, DollarSign, Bug, Radar, HeartPulse,
-  UserCog, KeyRound, Fingerprint, ScrollText, DatabaseBackup, Layers, HardDrive, Gauge, CreditCard,
-  SlidersHorizontal, ShieldHalf, Telescope, BarChart3, Waypoints,
-  ShieldAlert, Route as RouteIcon, Terminal, UserSearch, FileBox, Calculator, Handshake,
-  FileSearch, Bookmark, FileStack, Table2, Laptop, BellRing, BookOpen, LifeBuoy, DownloadCloud,
-  Smartphone, ShieldCheck,
+  Shield, Bell, Globe, Settings, ChevronLeft, ChevronRight,
+  RefreshCw, User, Lock, Building2, LogOut, Moon, Sun, Check,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
-import { useRole, type Role } from "@/hooks/useRole";
+import { useRole } from "@/hooks/useRole";
+import { NAV_SECTIONS, effectiveMinRole } from "@/lib/navigation";
+import { GlobalSearch } from "@/components/GlobalSearch";
 import { useTheme } from "@/contexts/ThemeContext";
 import { Button } from "@/components/ui/button";
 import { LiveEpsWidget } from "@/components/LiveEpsWidget";
@@ -37,177 +29,6 @@ interface ShellCtx { collapsed: boolean; toggle: () => void; }
 const ShellContext = createContext<ShellCtx>({ collapsed: false, toggle: () => {} });
 export function useShell() { return useContext(ShellContext); }
 
-/* ─── Nav definition ────────────────────────────────────────── */
-interface NavItem {
-  icon: React.ElementType;
-  label: string;
-  href: string;
-  /** Minimum role required to see this item. Omit = all roles. */
-  minRole?: Role;
-  badge?: "critical";
-}
-
-interface NavSection {
-  label: string;
-  minRole?: Role;
-  items: NavItem[];
-}
-
-const NAV_SECTIONS: NavSection[] = [
-  {
-    label: "OPERATIONS",
-    items: [
-      { icon: LayoutDashboard, label: "Dashboard",          href: "/dashboard" },
-      { icon: PanelTop,        label: "Custom Dashboards",  href: "/custom-dashboards" },
-      { icon: Shield,          label: "Security Offenses",  href: "/offenses", badge: "critical" },
-      { icon: Radio,           label: "SOC Command Center", href: "/soc-command-center" },
-      { icon: Bell,            label: "SIEM Alerts",        href: "/siem-alerts" },
-      { icon: TrendingUp,      label: "Executive Dashboard", href: "/executive-dashboard" },
-      { icon: DollarSign,      label: "ROI Dashboard",      href: "/roi-dashboard" },
-      { icon: SlidersHorizontal, label: "Operations",       href: "/operations" },
-    ],
-  },
-  {
-    label: "MONITORING",
-    items: [
-      { icon: ShieldHalf, label: "Security Dashboard", href: "/security-dashboard" },
-      { icon: Telescope,  label: "Observability",      href: "/observability" },
-      { icon: BarChart3,  label: "SOC Metrics",        href: "/soc-metrics" },
-      { icon: Waypoints,  label: "Network Hierarchy",  href: "/network-hierarchy" },
-    ],
-  },
-  {
-    label: "DETECTION",
-    items: [
-      { icon: Zap,            label: "Correlation Rules",  href: "/correlation-rules" },
-      { icon: FileCode2,      label: "Sigma Rules",         href: "/sigma-rules",        minRole: "content_developer" as const },
-      { icon: GitBranch,      label: "Attack Chains",      href: "/attack-chains" },
-      { icon: Swords,         label: "Purple Team",        href: "/purple-team" },
-      { icon: UserCheck,      label: "UEBA",               href: "/ueba" },
-      { icon: Lock,           label: "Zero Trust",         href: "/zero-trust" },
-      { icon: Bug,            label: "Deception",          href: "/deception" },
-      { icon: ShieldAlert,    label: "Detection Rules",    href: "/detection-rules" },
-      { icon: RouteIcon,      label: "Attack Path",        href: "/attack-path" },
-      { icon: Filter,         label: "Suppression Rules",  href: "/suppression-rules",  minRole: "analyst" as const },
-    ],
-  },
-  {
-    label: "INVESTIGATION",
-    items: [
-      { icon: Brain,      label: "AI Analyst",             href: "/ai-analyst" },
-      { icon: Search,     label: "Threat Hunting",          href: "/threat-hunting" },
-      { icon: Crosshair,  label: "Hunt Workbench",          href: "/hunt-workbench" },
-      { icon: Terminal,   label: "ExQL Explorer",           href: "/exql" },
-      { icon: FolderOpen, label: "Case Management",         href: "/cases" },
-      { icon: FileBox,    label: "Artifacts",               href: "/artifacts" },
-      { icon: Workflow,   label: "SOAR Playbooks",          href: "/soar-playbooks", minRole: "analyst" as const },
-      { icon: Search,     label: "Federated Search",        href: "/federated-search" },
-      { icon: UserSearch, label: "Entity Profiling",        href: "/entity-profiling" },
-      { icon: Calculator, label: "Breach Calculator",       href: "/breach-calculator" },
-      { icon: Bot,        label: "Autonomous Investigator", href: "/offenses" },
-      { icon: Fingerprint, label: "Agent Identity",         href: "/agent-identity", minRole: "analyst" as const },
-    ],
-  },
-  {
-    label: "INTELLIGENCE",
-    items: [
-      { icon: Globe,    label: "Threat Intel",     href: "/threat-intel" },
-      { icon: Target,   label: "IOC Management",   href: "/ioc-management" },
-      { icon: Fingerprint, label: "Threat-Scan Rules", href: "/threat-rules", minRole: "content_developer" as const },
-      { icon: Shield,   label: "IOC Enrichment",   href: "/ioc-enrichment" },
-      { icon: Map,      label: "MITRE Coverage",   href: "/mitre-coverage" },
-      { icon: Eye,      label: "Dark Web Monitor", href: "/dark-web-monitoring" },
-      { icon: Boxes,    label: "Supply Chain",     href: "/supply-chain" },
-      { icon: Handshake, label: "Community Intel", href: "/community-intel" },
-    ],
-  },
-  {
-    label: "INFRASTRUCTURE",
-    items: [
-      { icon: Database,  label: "Log Sources",      href: "/log-sources" },
-      { icon: Radio,     label: "Live Logs",        href: "/live-logs" },
-      { icon: FileSearch, label: "Log Search",      href: "/log-search" },
-      { icon: Bookmark,  label: "Saved Searches",   href: "/saved-searches" },
-      { icon: FileStack, label: "Log Management",   href: "/log-management" },
-      { icon: Table2,    label: "Data Fields",      href: "/data-fields" },
-      { icon: Network,   label: "Network Flow",     href: "/network-flow" },
-      { icon: Activity,  label: "Network Baseline", href: "/network-baseline" },
-      { icon: Server,    label: "Assets",           href: "/assets" },
-      { icon: ShieldAlert, label: "Vulnerabilities", href: "/vulnerabilities" },
-      { icon: Laptop,    label: "Agents",           href: "/agents" },
-      { icon: Layers,    label: "Agent Groups",     href: "/agent-groups", minRole: "content_developer" as const },
-      // superadmin, not admin: every /api/fleet/* endpoint is behind
-      // requireRole("superadmin") (server/fleetRoutes.ts). Ungated, this item
-      // showed to every role down to viewer, and the page then fired four
-      // requests that all 403'd — overview, alerts, eps-trend, storage — and
-      // rendered an empty dashboard with no error and no explanation. The
-      // server was right to refuse; the navigation was advertising a page that
-      // could not work for anyone who could see it. Its two siblings below were
-      // already gated, which is what made this one stand out.
-      { icon: Radar,     label: "Fleet",            href: "/fleet-dashboard", minRole: "superadmin" as const },
-      { icon: Search,    label: "Fleet Query",      href: "/fleet-query", minRole: "admin" as const },
-      { icon: HeartPulse, label: "Fleet Health",    href: "/fleet-health", minRole: "admin" as const },
-      { icon: Crosshair, label: "Agent Detection Rules", href: "/agent-detection-rules", minRole: "content_developer" as const },
-      { icon: Filter,    label: "Log Pipeline",        href: "/log-pipeline-rules", minRole: "content_developer" as const },
-    ],
-  },
-  {
-    label: "INTEGRATIONS",
-    minRole: "admin",
-    items: [
-      { icon: Plug, label: "EDR Integrations", href: "/edr-integrations", minRole: "admin" },
-    ],
-  },
-  {
-    label: "REPORTING",
-    items: [
-      { icon: CalendarClock, label: "Scheduled Reports", href: "/scheduled-reports", minRole: "analyst" as const },
-      { icon: ClipboardCheck, label: "Compliance",       href: "/compliance",        minRole: "analyst" as const },
-    ],
-  },
-  {
-    label: "SYSTEM",
-    items: [
-      { icon: BellRing,      label: "Notifications",  href: "/notifications" },
-      { icon: Smartphone,    label: "Mobile App",     href: "/mobile-app" },
-      { icon: BookOpen,      label: "API Docs",       href: "/api-documentation" },
-      { icon: LifeBuoy,      label: "Support",        href: "/support" },
-      { icon: DownloadCloud, label: "Update Center",  href: "/update-center", minRole: "admin" },
-    ],
-  },
-  {
-    /* PLATFORM is admin-only */
-    label: "PLATFORM",
-    minRole: "admin",
-    items: [
-      { icon: Building2,    label: "Tenants",         href: "/tenants",              minRole: "admin" },
-      { icon: Bot,          label: "AI Models",       href: "/ai-models",            minRole: "admin" },
-      { icon: ClipboardList,label: "AI Tasks",        href: "/ai-task-assignments",  minRole: "admin" },
-      { icon: Cpu,          label: "AI Harness",      href: "/ai-harness",           minRole: "admin" },
-      { icon: Activity,     label: "System Health",   href: "/system-health",        minRole: "admin" },
-      { icon: Clock,        label: "Retention",       href: "/retention-settings",   minRole: "admin" },
-      { icon: Settings,     label: "Settings",        href: "/integrations",         minRole: "admin" },
-      { icon: Users,        label: "Users",           href: "/users",                minRole: "admin" },
-      { icon: UserCog,      label: "Roles",           href: "/roles",                minRole: "admin" },
-      { icon: Key,          label: "SSO / LDAP",      href: "/sso-config",           minRole: "admin" },
-      { icon: KeyRound,     label: "API Keys",        href: "/api-keys",             minRole: "admin" },
-      // Not an activation screen — it answers "does anyone hold support access
-      // to this deployment right now, and until when", and is where that access
-      // is withdrawn. A security-status page has to be findable.
-      { icon: BookOpen,     label: "Detection Content", href: "/detection-content",  minRole: "admin" },
-      { icon: ShieldCheck,  label: "Support Access",  href: "/license",              minRole: "admin" },
-      { icon: Fingerprint,  label: "IP Access Rules", href: "/ip-access-rules",      minRole: "admin" },
-      { icon: ScrollText,   label: "Security Audit Logs", href: "/security-audit-logs", minRole: "admin" },
-      { icon: Gauge,        label: "SLA Config",      href: "/sla-config",           minRole: "admin" },
-      { icon: HardDrive,    label: "Storage Settings", href: "/storage-settings",    minRole: "admin" },
-      { icon: DatabaseBackup, label: "Backup",        href: "/backup-dashboard",     minRole: "admin" },
-      { icon: Layers,       label: "Cluster Management", href: "/cluster-management", minRole: "admin" },
-      { icon: CreditCard,   label: "Billing",         href: "/billing",              minRole: "admin" },
-      { icon: Paintbrush,   label: "Branding",        href: "/branding",             minRole: "admin" },
-      { icon: Share2,       label: "Data Export",     href: "/data-export",          minRole: "admin" },
-    ],
-  },
-];
 
 /* ─── Role badge colours ────────────────────────────────────── */
 const ROLE_CHIP: Record<string, { bg: string; text: string; label: string }> = {
@@ -238,11 +59,34 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
   const { canAccess, role } = useRole();
   const chip = ROLE_CHIP[role] ?? ROLE_CHIP.analyst;
 
+  // Sidebar items are gated on the role that can actually OPEN the page — the
+  // strictest of the section gate, the item's own gate and the page's RoleGuard
+  // — not on the item gate alone. Ten items (Observability, Agents, Data Fields,
+  // Notifications, Correlation Rules, Detection Rules, …) carried no item gate
+  // while their pages require admin or content_developer, so an analyst was
+  // shown a link whose only possible outcome was "Access Restricted". Same
+  // reasoning as the Fleet item in the catalogue: navigation should not
+  // advertise a page that cannot work for the person reading it.
+  //
+  // Viewer is deliberately exempt. It is the default role for a JIT/SSO-
+  // provisioned user (OIDC_DEFAULT_ROLE, server/auth.ts) and almost every page
+  // requires analyst, so filtering by page guard would hand a brand-new user a
+  // near-empty sidebar and no explanation. Access Restricted at least names the
+  // role they need and the role they have. Their nav is unchanged until an admin
+  // elevates them — the fix for a viewer is a role, not a shorter menu.
+  //
+  // `hidden` items live in the catalogue for global search only (profile pages,
+  // the onboarding wizard, the home route) — they were never sidebar entries.
+  const gateOnPageGuard = role !== "viewer";
   const visibleSections = NAV_SECTIONS
     .filter((s) => !s.minRole || canAccess(s.minRole))
     .map((s) => ({
       ...s,
-      items: s.items.filter((item) => !item.minRole || canAccess(item.minRole)),
+      items: s.items.filter((item) => {
+        if (item.hidden) return false;
+        const gate = gateOnPageGuard ? effectiveMinRole(item, s) : item.minRole;
+        return !gate || canAccess(gate);
+      }),
     }))
     .filter((s) => s.items.length > 0);
 
@@ -483,19 +327,8 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
         {pageLabel}
       </span>
 
-      {/* Global search */}
-      <Link href="/exql">
-        <a className={cn(
-          "hidden md:flex items-center gap-2 px-3 h-7 rounded",
-          "border border-gray-200 dark:border-white/10 bg-gray-100 dark:bg-white/[0.04]",
-          "text-gray-500 dark:text-slate-400 text-xs cursor-pointer",
-          "hover:border-gray-300 dark:hover:border-white/20 hover:bg-gray-200 dark:hover:bg-white/[0.07]",
-          "transition-colors select-none ml-2 w-56",
-        )}>
-          <Search className="h-3 w-3 shrink-0" />
-          <span>Search offenses, alerts, IPs…</span>
-        </a>
-      </Link>
+      {/* Global search — opens the ⌘K palette over every page in the app */}
+      <GlobalSearch />
 
       <div className="ml-auto flex items-center gap-3">
         {/* Tenant view switcher (superadmin only) */}

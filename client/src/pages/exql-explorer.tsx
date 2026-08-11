@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
+import { useSearch } from "wouter";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
@@ -165,6 +166,26 @@ export default function ExQLExplorer() {
   const PAGE_SIZE = 200;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { toast } = useToast();
+
+  // Deep link from the global search palette (⌘K): /exql?q=… pre-fills the
+  // editor but deliberately does NOT execute — what the user typed into a
+  // search box is rarely valid ExQL, and firing an invalid query at them on
+  // arrival would just be an error toast. They finish the query and hit run.
+  //
+  // Keyed on the query string (not mount) so arriving here from THIS page —
+  // where only the search part of the URL changes — still fills the editor.
+  const searchString = useSearch();
+
+  useEffect(() => {
+    let q = "";
+    try { q = new URLSearchParams(searchString).get("q") ?? ""; } catch { q = ""; }
+    if (!q.trim()) return;
+    setQuery(q);
+    // Clearing the parameter re-runs this effect with an empty q, which returns
+    // above — no loop.
+    window.history.replaceState({}, "", window.location.pathname);
+    setTimeout(() => textareaRef.current?.focus(), 50);
+  }, [searchString]);
 
   const { data: syntax, isError: syntaxError } = useQuery<SyntaxHelp>({ queryKey: ["/api/exql/syntax"] });
 

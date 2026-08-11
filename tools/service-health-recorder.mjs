@@ -251,8 +251,20 @@ export async function probePostgres() {
 // Redis, over raw TCP. No redis client dependency and no redis-cli on PATH
 // required — inline commands are part of the protocol and work on every server.
 export async function probeRedis() {
+  // Redis is OPTIONAL. The ExSIEM server holds no Redis client and reads no
+  // REDIS_URL; it exists only as a docker-compose convenience component. This
+  // probe nevertheless defaulted to 127.0.0.1:6379 and reported DOWN on every
+  // install that had simply never deployed it — putting a red ✗ at the TOP of
+  // the issue report, the first thing an operator reads, for a service the
+  // product does not use. Two field bundles opened on that false alarm.
+  //
+  // Treat an unset REDIS_URL as "not configured", exactly as ClickHouse is
+  // treated. Still probe opportunistically, because a Redis that IS running is
+  // worth reporting; only its ABSENCE stops being a failure.
+  const configured = Boolean(process.env.REDIS_URL);
   const target = parseUrl(process.env.REDIS_URL, 6379) ?? { host: "127.0.0.1", port: 6379 };
-  const out = { service: "redis", host: target.host, port: target.port, reachable: false, error: null };
+  const out = { service: "redis", configured, host: target.host, port: target.port,
+                reachable: configured ? false : null, error: null };
   const info = await withTimeout(
     new Promise((resolve) => {
       const sock = new net.Socket();
@@ -316,7 +328,15 @@ export async function probeRedis() {
     out.note = "authentication required — no credentials in REDIS_URL, so metrics are unavailable";
     return out;
   }
-  if (!raw.includes("+PONG") && !raw.includes("redis_version")) { out.error = info.error ?? "no PONG"; return out; }
+  if (!raw.includes("+PONG") && !raw.includes("redis_version")) {
+    out.error = info.error ?? "no PONG";
+    // Nothing answered AND no REDIS_URL was ever set: this deployment simply
+    // does not run Redis, which is a supported configuration. null (not false)
+    // is the "not configured" signal diffSnapshots already skips, so it stops
+    // generating a spurious ✗ finding on every bundle.
+    if (!out.configured) out.reachable = null;
+    return out;
+  }
 
   out.reachable = true;
   const field = (k) => {
@@ -934,9 +954,11 @@ function printSnapshot(snap, events) {
       ? (p.queryable === false ? `bound but not answering: ${p.error}`
         : `${p.backends}/${p.maxConnections} backends · up since ${p.postmasterStart} · db ${Math.round((p.dbBytes ?? 0) / MB)}MB · ${p.queryLatencyMs}ms`)
       : `unreachable at ${p.host}:${p.port} (${p.error})`);
-  line(r.reachable, "redis",
+  line(r.configured === false && !r.reachable ? null : r.reachable, "redis",
     r.reachable ? `${r.version ?? "?"} · ${r.connectedClients ?? "?"} clients · ${Math.round((r.usedMemoryBytes ?? 0) / MB)}MB${r.note ? ` · ${r.note}` : ""}`
-                : `unreachable at ${r.host}:${r.port} (${r.error})`);
+                : (r.configured === false
+                    ? "not configured (optional — ExSIEM does not require Redis)"
+                    : `unreachable at ${r.host}:${r.port} (${r.error})`));
   line(c.configured ? c.reachable : null, "clickhouse",
     c.configured ? (c.reachable ? `${c.host}:${c.port} · ${c.connectLatencyMs}ms` : `unreachable (${c.error})`) : "not configured");
   line(x.reachable, "exsiem",

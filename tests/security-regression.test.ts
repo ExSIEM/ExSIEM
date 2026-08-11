@@ -16099,6 +16099,93 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "tests/ai-model-recommendation pins the direction against the whole catalog, not one example");
 }
 
+// ── 824. An alert must name the file that was actually touched ───────────────
+{
+  const oob = read("server/outOfBoxRules.ts");
+  const ruleBody = (name: string) => {
+    const i = oob.indexOf(`name: "${name}"`);
+    return i < 0 ? "" : oob.slice(i, oob.indexOf("alertTitle", i));
+  };
+  const condVals = (body: string) =>
+    [...body.matchAll(/operator: "(?:not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)]
+      .map((m) => m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, ""));
+
+  // A sudoers write raised TWO critical alerts titled for /etc/passwd, because both
+  // passwd rules listed /etc/sudoers in their own gate. A mislabelled true positive
+  // is its own defect: a responder following the title inspects /etc/passwd, finds
+  // nothing changed, and the actual privilege escalation goes unexamined.
+  for (const name of ["Linux /etc/passwd Modification", "/etc/passwd or /etc/shadow Modified"]) {
+    const vals = condVals(ruleBody(name)).join("\n");
+    ok(vals.length > 0, `${name}: its conditions were located`);
+    ok(!/\/etc\/sudoers/.test(vals),
+      `${name} no longer fires on a sudoers write — the alert title has to name the file that changed`);
+    ok(/\/etc\/passwd/.test(vals) && /\/etc\/shadow/.test(vals),
+      `…while still covering the files it IS named for`);
+  }
+
+  // …and the rule that SHOULD own that event can now actually fire on it. Every
+  // alternative previously needed the word "modified", or "new" AND "file".
+  const sudo = condVals(ruleBody("Sudo Rule Modified for Privilege Escalation")).join("\n");
+  ok(/\/etc\/sudoers/.test(sudo) && /visudo/.test(sudo),
+    "'Sudo Rule Modified' keys on the sudoers path, so coverage was corrected rather than dropped");
+  ok(/syscall=/.test(sudo),
+    "…and on the syscall an auditd write record carries, not on the English word 'modified'");
+
+  // Systemd persistence: the unit FILE being written, not an adjective.
+  const sd = condVals(ruleBody("Systemd Service Persistence on Linux")).join("\n");
+  ok(/systemd\/system/.test(sd) && /\(\?:service\|timer\|socket\|path\)/.test(sd),
+    "systemd persistence keys on a unit file path, which is what auditd reports");
+  ok(/syscall=/.test(sd),
+    "…plus a write indicator, rather than requiring 'new', 'suspicious' or 'malicious'");
+
+  // A local file read is not a web request.
+  const trav = ruleBody("Path Traversal Attack");
+  ok(/operator: "not_regex", value: "\(\?i\)type=\(\?:SYSCALL\|EXECVE\|PATH\|AVC/.test(trav),
+    "'Path Traversal Attack' excludes host audit records — `cat /etc/shadow` under auditd was reported as a directory-traversal sequence in a web request");
+  ok(/%2e%2e/.test(condVals(trav).join("\n")),
+    "…while every genuine encoded web traversal still matches");
+
+  const benign = read("tests/fixtures/benign-corpus.ts");
+  for (const id of ["auditd-shadow-read-by-root", "systemd-unit-started", "sudo-routine-command"]) {
+    ok(benign.includes(id), `the corpus holds the routine counterpart '${id}', so these gates are held from both sides`);
+  }
+}
+
+// ── 825. The generic JSON fallback must not donate a vendor's taxonomy ──────
+// `obj.category` was passed through verbatim, so every unclaimed record gave its
+// vendor's vocabulary to ours: "Medical Devices" (Armis), "AuditEvent" (Azure
+// Key Vault), "Enrollment" (Intune), "Firewall Deny" (QRadar). `category` is a
+// filter and grouping dimension — a value outside the house vocabulary is
+// invisible to every category filter and to every rule that scopes by one, and
+// each vendor inventing its own bucket fragments the taxonomy permanently.
+// A PASS-LIST, deliberately: an unrecognised value falls back to the caller's
+// default rather than being written through.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const _HOUSE_CATEGORIES = new Set\(\[/.test(lp),
+    "logParsers: the house category vocabulary is defined");
+  ok(/return _HOUSE_CATEGORIES\.has\(k\) \? k : undefined;/.test(lp),
+    "logParsers: an unrecognised category is dropped, not written through");
+  ok(!/category: _str\(obj\.category\) \|\| _str\(obj\.type\)/.test(lp),
+    "logParsers: neither generic JSON fallback passes obj.category through verbatim any more");
+  ok(/3ao: a house category is still honoured/.test(read("tests/parser-universe.test.ts"))
+     && /3ao: "Account Management" normalises onto the existing bucket/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving a house category is still honoured and separators normalise");
+}
+
+// ── 826. A MAC address identifies hardware, not the product that found it ───
+// SentinelOne Ranger accepted a bare `macAddress` as its own marker. Every
+// asset-discovery product reports one, so an Armis MEDICAL INFUSION PUMP was
+// claimed by Ranger and reported under the wrong vendor with Ranger's own fields
+// empty. Same over-broad-gate shape as the Ivanti/Jamf MDM collisions.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(!/const hasRangerMarker = !!\(obj\.macAddress/.test(lp),
+    "logParsers s1-ranger: a bare macAddress is no longer a Ranger marker");
+  ok(/3ap: an Armis medical device is not reported as a SentinelOne Ranger record/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving a genuine Ranger record still parses");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
