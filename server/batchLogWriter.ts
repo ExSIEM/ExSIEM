@@ -773,10 +773,37 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
   private preWriteCallback: ((entry: BatchLogEntry) => void) | null = null;
 
   /** Flush all lanes immediately (e.g. on graceful shutdown) — force past the
-   * medium/low adaptive-batch deferral so nothing buffered is left unwritten. */
+   * medium/low adaptive-batch deferral so nothing buffered is left unwritten.
+   *
+   * Must WAIT OUT an in-flight timer flush, not skip past it: the lane timers
+   * fire until stop(), so under load a lane is very likely mid-flush when
+   * gracefulShutdown calls this — and flush()'s single-flight guard would
+   * return immediately without draining the buffer. "The rows stay queued for
+   * the next tick" is false at shutdown: there is no next tick, stop() and
+   * process.exit follow, and with the spool disabled (the default) the skipped
+   * lane's buffer was simply lost. Loop until the buffer is empty (requeues
+   * from a failed flush included), bounded so a wedged DB can't hang shutdown. */
   async flushAll(): Promise<void> {
+    const deadline = Date.now() + 10_000;
     await Promise.all(
-      (Object.keys(this.lanes) as LogPriority[]).map(p => this.flush(p, true))
+      (Object.keys(this.lanes) as LogPriority[]).map(async (p) => {
+        const lane = this.lanes[p];
+        while ((lane.flushing || lane.buffer.length > 0) && Date.now() < deadline) {
+          if (lane.flushing) {
+            await new Promise((r) => setTimeout(r, 25));
+            continue;
+          }
+          try {
+            await this.flush(p, true);
+          } catch (err: any) {
+            writerLog.warn(`[BatchWriter] shutdown flush failed for ${p}: ${err?.message ?? String(err)}`);
+            break; // rows stay buffered; spillAllLanes may still persist them
+          }
+        }
+        if (lane.buffer.length > 0) {
+          writerLog.warn(`[BatchWriter] shutdown left ${lane.buffer.length} ${p} rows buffered (flush deadline/failed) — spool spill is their last chance`);
+        }
+      })
     );
     // Drain the coalesced source-health counters too, so the only way to lose a
     // window's worth of eventsReceived is an UNCLEAN exit. flushAll is what
@@ -842,7 +869,12 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
       // would zero direct_api's legitimate agent count).
       const SELF_COUNTED_KEYS = new Set(["webhook", "cloud_api", "agent", "kafka", "beats", "file_watch"]);
       const ENDPOINT_COUNTED = new Set(["webhook", "cloud_api"]);
-      Promise.all(
+      // AWAITED: flushAll() relies on this function completing its UPDATEs —
+      // gracefulShutdown calls process.exit right after, so a fire-and-forget
+      // Promise.all here lost up to a full coalescing window of eventsReceived
+      // on a CLEAN shutdown (the comments elsewhere claim only an unclean crash
+      // can do that). The .catch keeps failure behavior identical.
+      await Promise.all(
         Array.from(drained.values()).flatMap(({ tenantId, agentType, count }) => {
           const sourceTypes = AGENT_TO_SOURCE_TYPES[agentType];
           if (!sourceTypes?.length) return [];
@@ -965,6 +997,38 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
   }
 
   private replayInFlight = false;
+
+  /**
+   * The canonical spool-replay writer — DUAL-write, exactly like the normal
+   * flush path. Both callers (boot replay in index.ts and the capacity
+   * monitor's freed-capacity edge) must use THIS, not a hand-rolled writer:
+   * the capacity path used to replay into Postgres only, so every event that
+   * spilled during an ordinary backpressure episode (no restart involved) was
+   * permanently absent from ClickHouse — and once hot→warm nulled rawPayload,
+   * the raw line existed nowhere.
+   *
+   * Postgres first: it carries the idempotent ON CONFLICT id, so a partially
+   * applied replay re-presents the same rows harmlessly. ClickHouse after, and
+   * best-effort: a CH outage must not stall spool drain (the spool is finite
+   * and back-pressures ingest) — but it IS counted, because the cursor advances
+   * and those events are then permanently absent from the CH tier.
+   *
+   * `_pgOnly` entries are excluded from the ClickHouse leg: they are
+   * PG-fail-after-CH-success retries whose rows are ALREADY in ClickHouse, and
+   * MergeTree has no id dedup — re-inserting them duplicates rows permanently.
+   */
+  async replayFromSpoolDualWrite(opts?: { batchSize?: number; maxBatches?: number }): Promise<{ replayed: number }> {
+    return this.replayFromSpool(async (logs) => {
+      await (storage as any).createSecurityLogBatch(logs, { idempotent: true });
+      const chLogs = logs.filter((l: any) => l._pgOnly !== true);
+      if (clickhouse.isEnabled && chLogs.length) {
+        await clickhouse.insertLogs(chLogs.map((l) => toClickHouseRow(l))).catch((e: any) => {
+          this.recordSpoolReplayClickHouseLoss(chLogs.length);
+          writerLog.error(`Spool replay: ClickHouse write failed for ${chLogs.length} events — they are PERMANENTLY absent from the ClickHouse tier (Postgres has them): ${e?.message ?? String(e)}`);
+        });
+      }
+    }, opts);
+  }
 
   private async replayFromSpoolInner(
     writeBatch: (logs: BatchLogEntry[]) => Promise<void>,

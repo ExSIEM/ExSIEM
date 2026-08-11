@@ -87,7 +87,7 @@ async function main() {
     "the accumulator is capped against runaway (tenant x agentType) cardinality, and hitting the cap is COUNTED rather than silently discarding a group");
   ok(/await this\.flushSourceHealth\(\)/.test(code),
     "flushAll drains it — gracefulShutdown calls flushAll, so a clean exit loses nothing");
-  ok(/map\(p => this\.flush\(p, true\)\)[\s\S]{0,400}?await this\.flushSourceHealth\(\)/.test(code),
+  ok(/this\.flush\(p, true\)[\s\S]{0,900}?await this\.flushSourceHealth\(\)/.test(code),
     "…and drains AFTER the lane flushes, which may have just added to the map — draining first would leave their counts behind");
   ok(/stop\(\): void \{[\s\S]{0,200}?clearTimeout\(this\.sourceHealthTimer\)/.test(code),
     "stop() clears the timer, so a stopped writer does not fire a write into a torn-down pool");

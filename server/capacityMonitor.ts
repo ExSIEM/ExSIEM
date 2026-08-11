@@ -185,11 +185,12 @@ async function sample(): Promise<void> {
       _replayInFlight = true;
       void (async () => {
         try {
-          const { storage } = await import("./storage");
-          const { replayed } = await batchLogWriter.replayFromSpool(
-            (logs) => storage.createSecurityLogBatch(logs as any, { idempotent: true }).then(() => {}),
-            { maxBatches: 4 },
-          );
+          // Canonical DUAL-write replay. This path used to hand replayFromSpool a
+          // Postgres-only writer — so events spilled during an ordinary
+          // backpressure episode (the common case: no restart, boot replay never
+          // runs) were acked out of the spool without ever reaching ClickHouse,
+          // and once hot→warm nulled rawPayload the raw line existed nowhere.
+          const { replayed } = await batchLogWriter.replayFromSpoolDualWrite({ maxBatches: 4 });
           if (replayed > 0) clog.info(`[Capacity] replayed ${replayed} spooled events back into storage`);
         } catch (err: any) {
           clog.warn(`[Capacity] spool replay failed (will retry next tick): ${err?.message ?? err}`);
