@@ -567,4 +567,11 @@ export const SCENARIOS: Scenario[] = [
   // username; these are the statements the databases actually log.
   { technique: "T1078.004", desc: "MySQL GRANT ALL PRIVILEGES to a new account", line: "<14>Jul  2 12:44:00 db01 mysqld: Query GRANT ALL PRIVILEGES ON *.* TO 'svc_report'@'%' IDENTIFIED BY 'x' WITH GRANT OPTION" },
   { technique: "T1078.004", desc: "PostgreSQL role escalated to SUPERUSER", line: "<14>Jul  2 12:45:00 db02 postgres[4412]: statement: ALTER ROLE reporting_user WITH SUPERUSER;" },
+  // ── Linux privilege escalation and persistence, as auditd reports them ──────
+  // Each of these named rules required an English word no log emits — "modified",
+  // "new", "malicious" — so none fired on the real record. The sudoers case was
+  // worse than a miss: the passwd/shadow rules listed /etc/sudoers in their own
+  // gate, so the alert an operator received said /etc/passwd had been touched.
+  { technique: "T1548.003", desc: "sudoers.d entry granting NOPASSWD ALL", line: "<85>Jul  2 12:50:00 web01 auditd: type=SYSCALL msg=audit(1751457000.1:43): arch=c000003e syscall=257 success=yes exe=\"/usr/bin/tee\" comm=\"tee\" name=\"/etc/sudoers.d/99-attacker\" uid=0 auid=1001 key=\"sudoers_change\"" },
+  { technique: "T1543.002", desc: "systemd service unit written for persistence", line: "<85>Jul  2 12:51:00 web01 auditd: type=SYSCALL msg=audit(1751457060.1:42): arch=c000003e syscall=257 success=yes exe=\"/usr/bin/vim\" key=\"systemd_persistence\" comm=\"vim\" name=\"/etc/systemd/system/backdoor.service\" uid=0 auid=1001" },
 ];

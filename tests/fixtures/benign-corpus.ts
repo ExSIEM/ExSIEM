@@ -647,4 +647,10 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Aug  3 12:00:00 {host} Sysmon: EventID=10 ProcessAccess: SourceImage: C:\\Program Files\\Windows Defender\\MsMpEng.exe TargetImage: C:\\Windows\\System32\\svchost.exe GrantedAccess: 0x1000 User: NT AUTHORITY\\SYSTEM CallTrace: 10.0.0.{i}` },
   { id: "mysql-grant-select", bucket: "clean", why: "Granting read access on one reporting schema — routine onboarding. The privilege-escalation rule keys on ALL PRIVILEGES / SUPERUSER / sysadmin, not on the word GRANT.",
     line: `<14>Aug  3 12:00:00 db0{i} mysqld: Query GRANT SELECT, SHOW VIEW ON reporting.* TO 'analyst'@'10.0.0.%'` },
+  { id: "auditd-shadow-read-by-root", bucket: "policy", why: "Root reading /etc/shadow — what every password-policy audit and backup does. It is NOT a web path-traversal attack, which is how 'Path Traversal Attack' used to report it.",
+    line: `<85>Aug  3 12:00:00 {host} auditd: type=SYSCALL msg=audit(1754913960.1:4{i}): arch=c000003e syscall=257 success=yes exe="/usr/bin/cat" comm="cat" name="/etc/shadow" uid=0 auid=0 key="shadow_read"` },
+  { id: "systemd-unit-started", bucket: "clean", why: "systemd starting a service that already exists. The persistence signal is a unit FILE being written, not a unit being started.",
+    line: `<85>Aug  3 12:00:00 {host} systemd[1]: Started nginx.service - A high performance web server (pid 4{i}12)` },
+  { id: "sudo-routine-command", bucket: "policy", why: "An admin running a command under sudo. The rule keys on /etc/sudoers being WRITTEN, not on sudo being used.",
+    line: `<85>Aug  3 12:00:00 {host} sudo: alice : TTY=pts/{i} ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/systemctl restart nginx` },
 ];
