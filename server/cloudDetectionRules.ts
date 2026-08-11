@@ -845,7 +845,13 @@ const GCP_RULES: CloudRule[] = [
     outputSeverity: "medium",
     conditions: [
       { field: "message", operator: "contains", value: "CreateServiceAccountKey" },
-      { field: "source", operator: "contains", value: "googleapis.com" },
+      // `contains "googleapis.com"` looked right and was not. A GCP audit record
+      // that omits `serviceName` — which plenty do — parses with source "gcp",
+      // not the API hostname, so this condition silently switched the rule off
+      // for exactly those lines. Found by folding two firewall rules together:
+      // the one being retired had no source condition, and it was the only
+      // reason a real 0.0.0.0/0 ingress rule was being caught at all.
+      { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-001", threshold: 1 },
     ruleType: "pattern_match",
@@ -896,7 +902,7 @@ const GCP_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "SetOrgPolicy" },
-      { field: "source", operator: "contains", value: "googleapis.com" },
+      { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-004", threshold: 1 },
     ruleType: "pattern_match",
@@ -912,8 +918,12 @@ const GCP_RULES: CloudRule[] = [
     outputCategory: "Network",
     outputSeverity: "high",
     conditions: [
-      { field: "message", operator: "contains", value: "compute.firewalls.insert" },
-      { field: "source", operator: "contains", value: "googleapis.com" },
+      // "Opened" was doing no work: the condition was `contains
+      // compute.firewalls.insert`, so creating ANY firewall rule raised a HIGH —
+      // including one correctly scoped to the office range. A rule is only opened
+      // if it is open to somewhere.
+      { field: "message", operator: "regex", value: "(?i)((compute\\.)?firewalls\\.(insert|patch)[^\\n]{0,400}(0\\.0\\.0\\.0/0|::/0)|(0\\.0\\.0\\.0/0|::/0)[^\\n]{0,300}firewalls\\.(insert|patch)|sourceRanges[^\\n]{0,40}(0\\.0\\.0\\.0/0|::/0))" },
+      { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-005", threshold: 1 },
     ruleType: "pattern_match",
@@ -934,7 +944,7 @@ const GCP_RULES: CloudRule[] = [
       // is the IAM *permission* string (lives in authorizationInfo, never surfaced),
       // so the old token could never match — match the RPC verb "CreateRole" instead.
       { field: "message", operator: "contains", value: "CreateRole" },
-      { field: "source", operator: "contains", value: "googleapis.com" },
+      { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-006", threshold: 1 },
     ruleType: "pattern_match",
@@ -951,7 +961,7 @@ const GCP_RULES: CloudRule[] = [
     outputSeverity: "critical",
     conditions: [
       { field: "message", operator: "contains", value: "DestroyCryptoKeyVersion" },
-      { field: "source", operator: "contains", value: "googleapis.com" },
+      { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-007", threshold: 1 },
     ruleType: "pattern_match",
@@ -972,7 +982,7 @@ const GCP_RULES: CloudRule[] = [
       // into message. "resourcemanager.projects.delete" is the *permission* string,
       // never present in methodName, so the old token was inert. Match "DeleteProject".
       { field: "message", operator: "contains", value: "DeleteProject" },
-      { field: "source", operator: "contains", value: "googleapis.com" },
+      { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-008", threshold: 1 },
     ruleType: "pattern_match",
@@ -989,7 +999,7 @@ const GCP_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "GenerateAccessToken" },
-      { field: "source", operator: "contains", value: "googleapis.com" },
+      { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-009", threshold: 1 },
     ruleType: "pattern_match",

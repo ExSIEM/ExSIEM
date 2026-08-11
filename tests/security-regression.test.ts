@@ -3281,10 +3281,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // way (its azure-ad guard was the last one, now correctly gone). Azure real-token
   // coverage is therefore asserted by the category-"AuditLogs" family below (§579), not
   // by an azure-ad presence proxy here.
+  // Round 402: the GCP guard moved from `contains "googleapis.com"` to a regex,
+  // because `contains` was ALSO inert for a whole class of real records. A GCP
+  // audit log that omits `serviceName` — which plenty do — parses with source
+  // "gcp", not the API hostname, so the guard silently switched those rules off.
+  // The property this invariant protects is "the guard names a token a parser
+  // actually emits", not "the guard uses the contains operator", so it now
+  // accepts either operator and only insists the token is present.
   const dead = /operator: "contains", value: "(CloudTrail|AzureAD|GCP|Kubernetes)"/.test(ob);
   ok(!dead &&
      /operator: "contains", value: "amazonaws\.com"/.test(ob) &&
-     /operator: "contains", value: "googleapis\.com"/.test(ob) &&
+     /googleapis\\?\.com/.test(ob) &&
      // No AAD-audit rule may resurrect the inert `source contains "azure-ad"` guard.
      !/operator: "contains", value: "azure-ad"/.test(ob),
     "outOfBoxRules.ts: cloud rule source guards must use parser-emitted tokens (amazonaws.com/googleapis.com; k8s guard dropped), not the dead CloudTrail/AzureAD/GCP/Kubernetes values or the inert AAD-audit `azure-ad` guard that make the rules never fire");
@@ -8522,8 +8529,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // rule still on the inert `source contains "azure-ad"` guard (source=azure-ad is a
   // sign-in-only token; the role-add event goes through parseAzureLog → source=resourceId).
   // Re-gated on the same runtime-proven `category contains "AuditLogs"` discriminator.
-  ok(/name: "Azure Global Administrator Role Assigned"[\s\S]{0,900}field: "category", operator: "contains", value: "AuditLogs" \}/.test(ob),
-    "outOfBoxRules.ts: Global-Admin-role-assigned rule must gate on category 'AuditLogs' (not the inert source 'azure-ad')");
+  // Round 402: that category guard turned out to be inert too, for the same
+  // reason one layer down. A tenant shipping Entra audit as raw JSON — or any
+  // line the JSON parser declines — lands in category "raw", and the rule went
+  // quiet on a Global Administrator grant. The efficacy suite proved it: the
+  // scenario stopped firing the moment two duplicate rules (which carried no
+  // guard) were folded away.
+  //
+  // So the guard is gone entirely, which cannot make the rule inert — only
+  // wider. What has to hold is that the rule is not gated on either of the two
+  // known-dead discriminators, and that its message pattern still names the role
+  // and the operation rather than relying on a field being populated.
+  {
+    const rule = /name: "Azure Global Administrator Role Assigned"[\s\S]{0,1400}?\n  \},/.exec(ob)?.[0] ?? "";
+    ok(rule.length > 0, "outOfBoxRules.ts: the Global-Admin-role-assigned rule is present");
+    ok(!/field: "source", operator: "contains", value: "azure-ad"/.test(rule),
+      "outOfBoxRules.ts: Global-Admin-role-assigned rule must not use the inert source 'azure-ad' guard");
+    ok(/Global Administrator/.test(rule) && /Add member to role/.test(rule),
+      "…and its message pattern must name both the role and the operation, so it does not depend on a parsed field being populated");
+  }
 }
 
 // ── 580. proctree/credguard Windows pollers use oldest-first XML (no burst data-loss) (Round 342) ──
