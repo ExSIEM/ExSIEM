@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles } from "lucide-react";
-import { Link, useLocation } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 
 interface LogEntry {
@@ -346,6 +346,31 @@ export default function LogSearchPage() {
       });
     },
   });
+
+  // Deep link from the global search palette (⌘K): /log-search?q=… arrives with
+  // the analyst's words already typed, so run the search instead of making them
+  // type it a second time.
+  //
+  // Keyed on wouter's useSearch rather than read once on mount, because the
+  // palette is reachable FROM this page: navigating /log-search → /log-search
+  // changes only the query string, so nothing remounts and a mount-only read
+  // would silently ignore the second search.
+  const searchString = useSearch();
+
+  useEffect(() => {
+    let q = "";
+    try { q = new URLSearchParams(searchString).get("q") ?? ""; } catch { q = ""; }
+    q = q.trim();
+    if (!q) return;
+    setSearchQuery(q);
+    saveQueryToHistory(q);
+    searchMutation.mutate({ query: q, timeRange: "24h", logLevel: "" });
+    // Drop the parameter so a later refresh doesn't re-run a search the user has
+    // since edited away. This re-runs the effect with an empty q, which returns
+    // above — no loop.
+    window.history.replaceState({}, "", window.location.pathname);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchString]);
 
   // Learned NL→ExQL searches the AI generator has saved for this tenant —
   // shown so analysts can review and prune what the system has learned.

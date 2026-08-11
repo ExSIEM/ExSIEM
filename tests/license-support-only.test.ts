@@ -98,7 +98,9 @@ ok(/\*\*Nothing in the product\s*\n?ever read those fields\*\*/.test(licDoc),
   "…and is honest that the removed entitlement fields were never read");
 
 const app = readFileSync(join(root, "client", "src", "App.tsx"), "utf8");
-const shell = readFileSync(join(root, "client", "src", "components", "AppShell.tsx"), "utf8");
+// The nav catalogue (sidebar + ⌘K global search) lives in lib/navigation.ts;
+// AppShell renders it.
+const shell = readFileSync(join(root, "client", "src", "lib", "navigation.ts"), "utf8");
 const routes = readFileSync(join(root, "server", "licenseRoutes.ts"), "utf8");
 const readme = readFileSync(join(root, "README.md"), "utf8");
 const sec = readFileSync(join(root, "server", "security.ts"), "utf8");
@@ -107,7 +109,7 @@ console.log("\n=== the page is reachable, and documented ===");
 {
   ok(/<Route path="\/license" component=\{LicensePage\} \/>/.test(app),
     "the /license page is routed");
-  ok(/\{ icon: ShieldCheck,\s+label: "Support Access",\s+href: "\/license",\s+minRole: "admin" \}/.test(shell),
+  ok(/icon: ShieldCheck,\s+label: "Support Access",\s+href: "\/license",\s+minRole: "admin"/.test(shell),
     "…and is reachable from the PLATFORM nav — a security-status page has to be findable");
   ok(/Platform → Support Access/.test(licDoc) && /Platform → Support Access/.test(readme),
     "both docs name the nav path rather than only a bare URL");

@@ -26,7 +26,9 @@ function ok(cond: boolean, msg: string) {
 
 const page = readFileSync(join(root, "client", "src", "pages", "detection-content.tsx"), "utf8");
 const app = readFileSync(join(root, "client", "src", "App.tsx"), "utf8");
-const shell = readFileSync(join(root, "client", "src", "components", "AppShell.tsx"), "utf8");
+// The nav catalogue (sidebar + ⌘K global search) lives in lib/navigation.ts;
+// AppShell renders it.
+const shell = readFileSync(join(root, "client", "src", "lib", "navigation.ts"), "utf8");
 const routes = readFileSync(join(root, "server", "detectionContentRoutes.ts"), "utf8");
 const hub = readFileSync(join(root, "server", "detectionContentHub.ts"), "utf8");
 
