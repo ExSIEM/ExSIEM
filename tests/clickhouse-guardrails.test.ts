@@ -152,10 +152,17 @@ ok(/flushSkippedTicks/.test(writer),
 // raw line for every event that was in flight during a crash.
 ok(/toClickHouseRow/.test(writer) && /export function toClickHouseRow/.test(writer),
   "the entry -> ClickHouse row mapping is extracted, so every writer shares one shape");
-ok(/replayFromSpool\(async \(logs\)/.test(indexTs) && /clickhouse\.insertLogs\(logs\.map\(\(l\) => toClickHouseRow\(l\)\)\)/.test(indexTs),
-  "spool replay DUAL-writes: replaying only into Postgres left every spooled event permanently absent from the raw store of record — i.e. exactly the events in flight during a crash");
-ok(indexTs.indexOf("createSecurityLogBatch(logs as any, { idempotent: true })") < indexTs.indexOf("clickhouse.insertLogs(logs.map"),
+ok(/async replayFromSpoolDualWrite\(/.test(writer) && /clickhouse\.insertLogs\(chLogs\.map\(\(l\) => toClickHouseRow\(l\)\)\)/.test(writer),
+  "the canonical replay writer DUAL-writes: replaying only into Postgres left every spooled event permanently absent from the raw store of record — i.e. exactly the events in flight during a crash");
+ok(writer.indexOf("createSecurityLogBatch(logs, { idempotent: true })") < writer.indexOf("clickhouse.insertLogs(chLogs.map"),
   "…with the durable Postgres write FIRST, so a ClickHouse outage cannot stall the spool drain or replay a batch forever");
+ok(/logs\.filter\(\(l: any\) => l\._pgOnly !== true\)/.test(writer),
+  "…and _pgOnly retries are excluded from the ClickHouse leg — their rows are already in CH, and MergeTree has no id dedup, so re-inserting them duplicates rows permanently");
+ok(/replayFromSpoolDualWrite\(\)/.test(indexTs),
+  "boot replay (index.ts) uses the canonical dual-write replay");
+const capacityMonitorSrc = readFileSync(join(here, "..", "server", "capacityMonitor.ts"), "utf8");
+ok(/replayFromSpoolDualWrite\(\{ maxBatches: 4 \}\)/.test(capacityMonitorSrc) && !/replayFromSpool\(\s*\(logs\)/.test(capacityMonitorSrc),
+  "the capacity monitor's freed-capacity replay uses the canonical dual-write replay too — it used to hand in a Postgres-only writer, so every backpressure spill that didn't involve a restart lost its ClickHouse copy for good");
 
 // AI enrichment must not mutate per event.
 ok(/queueAIEnrichment/.test(classifier) && !/updateAIEnrichment/.test(classifier.replace(/\/\/.*$/gm, "")),

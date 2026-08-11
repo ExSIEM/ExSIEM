@@ -353,7 +353,25 @@ function normalizeAction(action: unknown): string | undefined {
   const a = raw.toLowerCase().trim();
   if (/^(allow|allowed|accept|accepted|permit|permitted|pass|passed|forward|forwarded|trust|trusted|ok|success|succeeded|built|build|open|opened|established|connect|connected|grant|granted|authorize|authorized|clean|safe|none|noaction|no.action|skip|skipped|exempt|exempted|whitelist|whitelisted)$/.test(a)) return "allow";
   if (/^(block|blocked|deny|denied|drop|dropped|reject|rejected|reset|reset-client|reset-server|reset-both|reset-both|discard|discarded|prevent|prevented|close|closed|kill|killed|abort|aborted|terminate|terminated|refuse|refused|teardown|blacklist|blacklisted|sinkhole|sinkhol)$/.test(a)) return "block";
-  if (/^(alert|detected|detect|monitor|monitored|observe|observed|log|logged|scan|scanned|audit|audited|flag|flagged|mark|marked|inspect|inspected|warn|warned|threat-indicator|threat.indicator|indicator|ioc|suspicious|anomaly|anomalous)$/.test(a)) return "detect";
+  // Two vendors spell a block with a compound word, and both fell straight
+  // through as-is — so a rule keying the canonical `block` could not see them:
+  //   • FortiWeb: `Alert_Deny` is the WAF's ordinary enforcement verdict (alert
+  //     AND deny), `Deny_No_Log` and `Block-period` are the quieter forms, and
+  //     `Send_403_Forbidden` is a block delivered as a status code. A FortiWeb
+  //     signature hit reached storage with the request refused and nothing in
+  //     the verdict vocabulary saying so.
+  //   • PAN-OS URL filtering: `block-url` and `block-ip` are blocks.
+  // `Alert_Erase`/`Erase` are deliberately NOT here — FortiWeb erases the
+  // sensitive data from a RESPONSE it still delivered; calling that a block
+  // would claim the request was stopped when it was not.
+  // Stump Industries, LLC
+  if (/^(alert[_-]deny|deny[_-]no[_-]log|block[_-]period|send[_-]403[_-]forbidden|block-url|block-ip)$/.test(a)) return "block";
+  // PAN-OS shows the user an interstitial they can click through (continue) or
+  // unlock with a password (override). That is an interruption, not a block —
+  // mapping it to `block` would report traffic as stopped that the user then
+  // completed. `challenge` is the bucket that means exactly this.
+  if (/^(block-continue|block-override)$/.test(a)) return "challenge";
+  if (/^(alert|alerted|detected|detect|monitor|monitored|observe|observed|log|logged|scan|scanned|audit|audited|flag|flagged|mark|marked|inspect|inspected|warn|warned|threat-indicator|threat.indicator|indicator|ioc|suspicious|anomaly|anomalous)$/.test(a)) return "detect";
   // `mitigated` is SentinelOne's word for it, and it was falling through
   // unmapped — so the rule that fires on a canonical block/quarantine verdict
   // could not see a SentinelOne mitigation at all.
@@ -5213,10 +5231,19 @@ function parseSnort(line: string): NormalizedLog | null {
     protocol: safeProto(proto.toLowerCase()),
     // Snort SID `gid:sid:rev` is the signature identifier — promote it into
     // `application` so detection rules can pivot on it directly (ExQL
-    // `application="1:1000001:1"`). srcPort is informative for flow
-    // correlation; promote it via action when destination port already
-    // owns `port`.
-    action: srcPort ? `alert src_port=${srcPort}` : "alert",
+    // `application="1:1000001:1"`).
+    //
+    // `action` used to carry `alert src_port=45123`. The source port IS worth
+    // keeping — the destination port already owns `port` — but `action` is the
+    // VERDICT column, and stuffing a per-flow value into it did two things:
+    // the string never normalised (`alert` alone maps to the canonical
+    // `detect`, `alert src_port=…` does not), so every rule keying an outcome
+    // was blind to every Snort/Suricata fast-log alert that had a source port;
+    // and because the port differs per flow, grouping by `action` produced one
+    // bucket per alert. The port belongs in `fields`, which exists for exactly
+    // this. Stump Industries, LLC
+    action: "alert",
+    fields: srcPort ? { sourcePort: String(srcPort) } : undefined,
     application: `sid-${sid}`,
     rawLine: line,
     parserUsed: "snort",
@@ -50091,13 +50118,73 @@ function parseMSSentinelJson(obj: any): NormalizedLog | null {
   const entities = Array.isArray(obj.Entities) ? obj.Entities.length : 0;
   const status = obj.Status ?? obj.properties?.status ?? "";
   const lvl = /High/i.test(severity) ? "error" : /Medium/i.test(severity) ? "warn" : "info";
+
+  // ── Entities: a JSON STRING in the table this parser is named for ─────────
+  // `Entities` is where a Sentinel alert says WHO and WHAT it is about — the
+  // account, the host and the address. The Log Analytics `SecurityAlert` table
+  // stores it as a JSON *string*; only the REST/incident shape hands back an
+  // array. Testing `Array.isArray` alone meant the string form never parsed, so
+  // every alert from the table this parser exists to read came out with no
+  // user, no hostname and no source IP — and reported `entities=0` in its own
+  // message while carrying three. Stump Industries, LLC
+  const entityList: any[] = Array.isArray(obj.Entities)
+    ? obj.Entities
+    : (() => {
+        const raw = obj.Entities ?? obj.entities ?? obj.properties?.entities;
+        if (typeof raw !== "string" || !raw.trim().startsWith("[")) return [];
+        try { const v = JSON.parse(raw); return Array.isArray(v) ? v : []; } catch { return []; }
+      })();
+  let entUser = "", entHost = "", entIp = "";
+  for (const e of entityList) {
+    const t = String(e?.Type ?? e?.type ?? "").toLowerCase();
+    if (!entUser && t === "account") {
+      const n = e.Name ?? e.name ?? e.AadUserId ?? "";
+      const suffix = e.UPNSuffix ?? e.upnSuffix ?? "";
+      if (n) entUser = suffix ? `${n}@${suffix}` : String(n);
+    } else if (!entHost && t === "host") {
+      entHost = String(e.HostName ?? e.hostName ?? e.NetBiosName ?? e.DnsDomain ?? "");
+    } else if (!entIp && t === "ip") {
+      entIp = String(e.Address ?? e.address ?? "");
+    }
+  }
+
+  // A Sentinel alert that has been triaged and CLOSED arrives byte-identical to
+  // a live one unless the disposition is carried, so an analyst re-works a case
+  // Sentinel already settled — the same defect already fixed for QRadar
+  // offences. It goes in `fields`, not `action`: New/InProgress/Closed is a
+  // CASE state, not a verdict on the traffic.
+  const extras: Record<string, string> = {};
+  if (status) extras.alertStatus = String(status);
+  if (obj.Classification) extras.alertClassification = String(obj.Classification);
+  if (obj.ClassificationReason) extras.alertClassificationReason = String(obj.ClassificationReason);
+  if (tactics) extras.mitreTactic = String(tactics);
+  if (obj.ProviderName) extras.alertProvider = String(obj.ProviderName);
+  if (obj.SystemAlertId) extras.alertId = String(obj.SystemAlertId);
+  // CompromisedEntity is Sentinel's own free-text name for the subject and may
+  // be an account OR a host, so it is exposed rather than guessed into a column.
+  if (obj.CompromisedEntity) extras.compromisedEntity = String(obj.CompromisedEntity);
+
   return {
-    timestamp: obj.TimeGenerated ? new Date(obj.TimeGenerated) : new Date(),
+    // TimeGenerated is ingest-side; StartTime is when the activity began. Prefer
+    // the record's own event time when it has one.
+    timestamp: new Date(obj.StartTime ?? obj.TimeGenerated ?? obj.properties?.startTimeUtc ?? Date.now()),
     source: "microsoft-sentinel",
     level: lvl,
     category: "threat",
-    message: `Sentinel ${alertName} severity=${severity} tactics=${tactics} entities=${entities} status=${status}`,
-    action: alertName,
+    message: `Sentinel ${alertName} severity=${severity} tactics=${tactics} entities=${entityList.length || entities} status=${status}`,
+    // Sentinel DETECTS; it does not enforce. The alert's NAME was being filed
+    // here, which is neither a verdict nor a bounded vocabulary — an unbounded
+    // free-text title in the outcome column means no canonical-verdict rule
+    // ever matched a Sentinel alert, and grouping by `action` produced one
+    // bucket per alert title.
+    action: "detect",
+    // …and the title moves to `application`, which is already where a detection
+    // feed's signature identity lives (Snort's SID, Suricata's signature).
+    application: alertName,
+    user: safeUser(entUser || undefined),
+    hostname: entHost || undefined,
+    sourceIp: safeIp(entIp || undefined),
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseMSSentinelJson",
   };

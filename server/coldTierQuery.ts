@@ -439,7 +439,7 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
       // returned []), so a corrupt cold parquet silently dropped its rows. Collect
       // per-file failures and fold them into `filesFailed`.
       const paths = run.map((x) => x.readPath);
-      const pqFail = { count: 0 };
+      const pqFail = { count: 0, paths: [] as string[] };
       const pq = await searchParquetFiles(paths, {
         tenantId: input.tenantId,
         startTime: input.startTime ?? null,
@@ -449,7 +449,14 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
         columns: input.columns,
         limit: limit - rows.length,
       }, { concurrency: 4, failures: pqFail });
-      localFailed += pqFail.count;
+      // Attribute each failed file to the tier it actually lives in, like the
+      // ndjson branch below — a run mixes local files and remote objects staged
+      // to tmp, and folding every failure into localFailed misreported corrupt
+      // REMOTE objects in the partial-answer diagnostics.
+      const remoteByPath = new Map(run.map((x) => [x.readPath, ((x.ref as any).storageBackend ?? "local") !== "local"]));
+      for (const p of pqFail.paths) {
+        if (remoteByPath.get(p)) remoteFailed++; else localFailed++;
+      }
       rows.push(...pq);
       for (const p of paths) {
         try { bytesRead += (await fs.stat(p)).size; } catch {}

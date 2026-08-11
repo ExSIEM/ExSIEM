@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.991.0] - 2026-08-11
+## [2.992.0] - 2026-08-11
 
 ### Fixed — the Sysmon parser threw away the verb, so no rule could tell a read from a write
 
@@ -79,6 +79,85 @@ alert multiplicity **1.62** mean over **309** detected techniques (down from
 DEAD **0**, NOISY **0**; security-regression gate **2,952** invariants, 0
 failed; integer-collision audit 0 defects; `tsc` clean.
 
+
+## [2.991.0] - 2026-08-11
+
+### Fixed — six feeds carried a verdict no rule could match
+
+`action` is the outcome column every shipped detection rule keys on, and the
+vocabulary is six words: `block`, `allow`, `detect`, `quarantine`, `fail`,
+`challenge`. A parser that leaves the vendor's own spelling in place does not
+lose the row — it is there, searchable, complete — but every rule written
+against the vocabulary steps straight over it.
+
+An invariant sweep took every real corpus record whose `action` was **not** one
+of the six and kept only those whose value plainly *means* one. An operation
+name is not in scope: `secret.read` and `protected_branch.policy_override` are
+perfectly good actions that simply are not verdicts. Machine-generated `gen-*`
+fixtures were excluded — they carry a synthetic `action=blocked` built from the
+gates they exercise, so they only confirm what the gates already assume.
+
+Six records, and not one bug repeated:
+
+- **FortiWeb** — `Alert_Deny` is the WAF's ordinary enforcement verdict (alert
+  *and* deny). A signature hit reached storage with the request refused and
+  nothing in the vocabulary saying so. `Deny_No_Log`, `Block-period` and
+  `Send_403_Forbidden` map with it.
+- **PAN-OS URL filtering** — a block is spelled `block-url`, which the anchored
+  `^(block|blocked|…)$` matcher steps over. `block-ip` maps with it.
+- **Cynet** — `alert` and `detected` were both mapped to `detect`; the past
+  tense `Alerted` simply was not.
+- **Snort / Suricata fast-log** — carried `alert src_port=45123`. The source
+  port was deliberately packed into the *verdict* column, which defeated
+  normalisation entirely, and because the port differs per flow it gave every
+  alert a unique action value: grouping by outcome produced one bucket per
+  alert. The port is genuinely useful for flow correlation (the destination
+  port already owns `port`), so it moves to `fields.sourcePort` rather than
+  being dropped.
+- **Microsoft Sentinel** — filed the alert's **name** as the action. An
+  unbounded free-text title in the outcome column means no canonical-verdict
+  rule ever matched a Sentinel alert. Sentinel detects; it does not enforce, so
+  the action is `detect` and the title moves to `application`, which is already
+  where a detection feed's signature identity lives (Snort's SID, Suricata's
+  signature).
+
+Two mappings were deliberately withheld. FortiWeb's `Alert_Erase` strips
+sensitive data from a response it still **delivered**, and PAN-OS
+`block-continue` shows the user a page they can click through — calling either
+a block would report traffic as stopped that in fact completed, which is the
+worst direction for that error. `block-continue` maps to `challenge`, the
+bucket that means exactly "the user was interrupted and could proceed".
+
+### Fixed — every Sentinel alert from the table this parser is named for arrived anonymous
+
+The verdict sweep pointed at `parseMSSentinelJson`, and the action was the
+smaller of two defects. `Entities` is where a Sentinel alert says **who** and
+**what** it is about — the account, the host, the address. The Log Analytics
+`SecurityAlert` table stores it as a JSON **string**; only the REST/incident
+shape hands back an array, and the parser tested `Array.isArray`.
+
+So every alert from the table this parser exists to read came out with **no
+user, no hostname and no source IP**, and announced `entities=0` in its own
+message while carrying three — the parser was reporting its own blindness and
+nothing read it.
+
+It now resolves both shapes and lands the account entity (UPN suffix included:
+Sentinel splits it across `Name` and `UPNSuffix` and neither was read), the
+host entity and the ip entity. Alongside that:
+
+- the **disposition** is carried in `fields` — a triaged-and-`Closed` alert
+  used to arrive byte-identical to a live one, so an analyst re-works a case
+  Sentinel already settled. It stays out of `action`: `New`/`InProgress`/
+  `Closed` is a case state, not a verdict on the traffic.
+- `Tactics` (the MITRE tactic), the classification and reason, the provider,
+  the alert id and `CompromisedEntity` were all message-only and are now keyed.
+- the timestamp leads on `StartTime` — when the activity began — rather than
+  the ingest-side `TimeGenerated`.
+
+All eleven behaviours mutation-tested; every mutation was caught. The new
+`tests/verdict-fidelity.test.ts` (22 assertions) pins each fix, keeps the two
+withheld mappings as negative controls, and keeps the corpus-wide sweep as a
+ratchet.
 
 ## [2.990.0] - 2026-08-11
 
