@@ -1,0 +1,116 @@
+[
+  {
+    "label": "netapp-ems",
+    "line": "Aug 11 14:22:31 fas8300-01 [fas8300-01:wafl.snap.delete:notice]: Snapshot copy hourly.2026-08-11_1005 on volume vol_finance_cifs@vserver svm_finance was deleted by the Data ONTAP kernel to recover storage. Requested by admin_amcguire from 10.44.2.117 via ontapi.",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "parseNetAppOntapExtSyslog",
+      "category": "*",
+      "action": "delete",
+      "level": "warn",
+      "user": "admin_amcguire",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "veeam-syslog",
+    "line": "Aug 11 14:22:31 veeam-01 Veeam_MP[4821]: [origin enterpriseManager] Job 'Daily-Finance-VMs' finished with Failed state. Details: Processing FIN-SQL-01 Error: Backup repository is unavailable: repository deleted or access denied. User: CORP\\amcguire",
+    "wantFields": {
+      "parserUsed": "veeam",
+      "category": "*",
+      "level": "error",
+      "user": "*"
+    }
+  },
+  {
+    "label": "rubrik-event",
+    "line": "{\"eventType\":\"AnomalyDetection\",\"eventSeriesId\":\"9f3c1b2d\",\"objectName\":\"FIN-SQL-01\",\"objectType\":\"VmwareVm\",\"severity\":\"Critical\",\"eventStatus\":\"Warning\",\"time\":\"2026-08-11T14:22:31.847Z\",\"eventInfo\":\"Radar detected 482,137 files encrypted on FIN-SQL-01 since the last snapshot. Suspected ransomware activity.\",\"clusterId\":\"8e7a4c0e\"}",
+    "wantFields": {
+      "parserUsed": "rubrik-json",
+      "category": "anomaly",
+      "action": "*",
+      "level": "error",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "cohesity-alert",
+    "line": "{\"alertCode\":\"CE01516011\",\"alertCategory\":\"kSecurity\",\"alertSeverity\":\"kCritical\",\"alertName\":\"DataLockViolationAttempt\",\"alertDescription\":\"Attempt to expire DataLock-protected snapshot 'finance-daily' before retention period by user amcguire\",\"clusterName\":\"cohesity-prod\",\"latestTimestampUsecs\":1786198951847382,\"alertState\":\"kOpen\"}",
+    "wantFields": {
+      "parserUsed": "cohesity-json",
+      "category": "security",
+      "action": "*",
+      "level": "error",
+      "user": "amcguire",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "synology",
+    "line": "Aug 11 14:22:31 syn-nas-01 Connection: User [amcguire] from [10.44.2.117] via [SMB] accessed shared folder [finance_backups] and deleted file [FIN-SQL-01-full-backup.vbk].",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "synology",
+      "category": "*",
+      "action": "delete",
+      "level": "warn",
+      "user": "amcguire",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "qnap",
+    "line": "Aug 11 14:22:31 qnap-nas-01 qulogd[1201]: conn log: Users: amcguire, Source IP: 10.44.2.117, Computer name: FIN-WS-2214, Connection type: SMB, Accessed resources: finance_backups/FIN-SQL-01-full-backup.vbk, Action: Delete",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "qnap",
+      "category": "*",
+      "action": "delete",
+      "level": "warn",
+      "user": "amcguire",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "powerscale",
+    "line": "{\"protocol\":\"smb2\",\"zoneName\":\"System\",\"userName\":\"CORP\\\\amcguire\",\"clientIpAddr\":\"10.44.2.117\",\"eventType\":\"delete\",\"isDirectory\":false,\"fileName\":\"/ifs/data/finance_backups/FIN-SQL-01-full-backup.vbk\",\"timestamp\":1786198951,\"ntStatus\":0,\"isilonNodeId\":3}",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "powerscale-json",
+      "category": "*",
+      "action": "delete",
+      "user": "*"
+    }
+  },
+  {
+    "label": "commvault",
+    "line": "{\"eventCode\":\"19:1266\",\"severity\":\"Critical\",\"eventCodeString\":\"19:1266\",\"subsystem\":\"CvStatAnalysis\",\"description\":\"Anomaly in the file activity  on client [FIN-SQL-01]: [482137] files renamed with extension [.locked] in the last [1] hour(s). Possible ransomware attack.\",\"clientName\":\"FIN-SQL-01\",\"timeSource\":1786198951,\"jobId\":4821312}",
+    "wantFields": {
+      "parserUsed": "commvault-json",
+      "category": "anomaly",
+      "action": "*",
+      "level": "error",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "smartd",
+    "line": "Aug 11 14:22:31 db-host-04 smartd[812]: Device: /dev/sda [SAT], SMART Failure: FAILED SMART self-check. BACK UP DATA NOW!, 41 Currently unreadable (pending) sectors",
+    "wantFields": {
+      "parserUsed": "smartd",
+      "category": "*",
+      "level": "error",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "zfs-zed",
+    "line": "Aug 11 14:22:31 storage-01 zed[1201]: eid=48213 class=statechange pool='tank_finance' vdev=ata-ST8000NM0055-9f3c1b2d-part1 vdev_state=FAULTED",
+    "wantFields": {
+      "parserUsed": "zfs-zed",
+      "category": "*",
+      "level": "error",
+      "hostname": "*"
+    }
+  }
+]

@@ -5978,11 +5978,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const inst = read("install.sh");
   // Both install_postgresql and setup_database_node must guard on NETWORK_OFFLINE
   // before any apt-get, and fail fast if PostgreSQL is missing.
-  // The install was refactored behind _apt_install_or_die (which itself runs
-  // DEBIAN_FRONTEND=noninteractive apt-get install); accept either spelling —
-  // the invariant is the NETWORK_OFFLINE guard preceding the install call.
-  ok(/install_postgresql\(\)\s*\{[\s\S]*?if \[\[ "\$NETWORK_OFFLINE" == "true" \]\][\s\S]*?(?:DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql|_apt_install_or_die postgresql)/.test(inst),
-    "install.sh: install_postgresql must check NETWORK_OFFLINE before apt-get (F-005)");
+  // Asserted as a PROPERTY of the function, not as one command's spelling. The
+  // previous version matched the literal `DEBIAN_FRONTEND=noninteractive apt-get
+  // install -y postgresql`; install.sh later routed that through
+  // _apt_install_or_die and the assertion started failing on a function whose
+  // offline guard was intact. What F-005 actually requires is that in offline
+  // mode control LEAVES install_postgresql before it can install anything.
+  {
+    const fn = inst.slice(inst.indexOf("install_postgresql() {"));
+    // Comments stripped first. The function opens with a comment explaining that
+    // "the apt-get/wget below all hit the network" — matching the prose instead
+    // of the code put the first "fetch" ABOVE the guard and failed a function
+    // that is correct.
+    const body = fn.slice(0, fn.indexOf("\n}\n")).replace(/^\s*#.*$/gm, "");
+    const guard = body.indexOf('if [[ "$NETWORK_OFFLINE" == "true" ]]');
+    ok(guard >= 0, "install.sh: install_postgresql guards on NETWORK_OFFLINE (F-005)");
+    // The first thing that fetches packages must come AFTER the guard, and the
+    // guard must terminate the function on both of its paths — present (return)
+    // and absent (exit) — so nothing downstream can reach the network.
+    const firstFetch = Math.min(
+      ...[/_apt_install_or_die/, /apt-get install/, /\bwget\b/, /\bcurl\b/]
+        .map((re) => { const m = re.exec(body); return m ? m.index : Number.MAX_SAFE_INTEGER; }),
+    );
+    ok(guard >= 0 && guard < firstFetch,
+      "install.sh: the offline guard precedes every package fetch in install_postgresql (F-005)");
+    const guardBlock = body.slice(guard, firstFetch);
+    ok(/return 0/.test(guardBlock) && /exit 1/.test(guardBlock),
+      "install.sh: offline mode leaves install_postgresql on BOTH paths — return when PostgreSQL is present, exit when it is not (F-005)");
+  }
 }
 
 // ── 426. v13 F-006: db:push must bootstrap required PG extensions (pg_trgm) ─
@@ -14076,10 +14099,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // install.sh: a failed index refresh must not read as success.
   const sh = read("install.sh");
-  // Now also captures stderr for the repo-quarantine path:
-  //   _upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?
-  ok(/apt-get update -qq[^\n]*\|\| _urc=\$\?/.test(sh),
-    "install.sh: apt-get update's exit code is captured, not discarded with `|| true`");
+  // Again the property, not the spelling: the refresh's status must reach _urc.
+  // install.sh now captures stderr first — `_upd_err=$(apt-get update …) || _urc=$?`
+  // — which is the same guarantee written differently, and the old literal match
+  // failed on it. A separate `apt-get update -qq || true` DOES remain in the
+  // preflight helper, deliberately non-fatal, so this is scoped to the refresh
+  // that owns _urc rather than banning the string everywhere.
+  {
+    const i = sh.indexOf("local _urc=0");
+    ok(i > 0, "install.sh: the package-index refresh tracks its own exit code in _urc");
+    const refresh = sh.slice(i, i + 900);
+    ok(/apt-get update[^\n]*\|\| _urc=\$\?/.test(refresh),
+      "install.sh: apt-get update's exit code is captured into _urc, not discarded with `|| true`");
+    ok(!/apt-get update -qq \|\| true/.test(refresh),
+      "install.sh: …and the refresh that gates every later install is not the one swallowing its status");
+  }
   ok(/_rc -eq 0 && \$_urc -eq 0/.test(sh),
     "…and 'System up to date' requires BOTH the refresh and the upgrade to have succeeded");
   ok(/ALLOW_STALE_INDEX/.test(sh) && /--allow-stale-package-index/.test(sh),
@@ -15509,6 +15543,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logGate: OLLAMA_BASE_URL trust is decided by parsed-origin equality");
   ok(!/endpoint\.toLowerCase\(\)\.startsWith\(trustedBase\)/.test(lg),
     "logGate: the string-prefix startsWith trust bypass is removed");
+}
+
+// ── 819. custom-parser PATCH compiles the regex, exactly as create does ──────
+// isSafeRegex is a lexical shape/ReDoS check that does NOT compile the pattern.
+// POST /custom-parsers runs `new RegExp(...)` and 400s on a throw; PATCH ran only
+// isSafeRegex, so an uncompilable-but-safe-shaped regex ("(unbalanced", "[a-")
+// was stored with a 200, and compileParser then silently DROPS the parser at
+// hot-reload — the edit reports success while killing the parser. PATCH must run
+// the same compile check for detectRegex AND each field regex.
+{
+  const fr = stripComments(read("server/routes/featureRoutes.ts"));
+  // Scope to the PATCH handler body.
+  const at = fr.indexOf('router.patch("/custom-parsers/:id"');
+  const body = at >= 0 ? fr.slice(at, at + 1600) : "";
+  ok(/try \{ new RegExp\(parsed\.data\.detectRegex\); \} catch/.test(body),
+    "featureRoutes custom-parsers PATCH: detectRegex is compile-checked (new RegExp in try/catch)");
+  ok(/try \{ new RegExp\(rule\.regex\); \} catch/.test(body),
+    "featureRoutes custom-parsers PATCH: each field regex is compile-checked");
 }
 
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
