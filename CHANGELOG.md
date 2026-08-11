@@ -3,6 +3,33 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.983.0] - 2026-08-11
+
+A 70B model was offered to an 8 GB GPU host. ExSIEM already detected the hardware and already stored every model's size and quantisation — nothing connected the two, so the routing fields that gate model selection sat at their schema defaults.
+
+### Fixed — local models were never checked against the hardware they were routed to
+
+The default for `ai_models.tier` is `"remote_managed"`, and `aiModelProvider.getModelsForTask` deliberately **exempts** that value from the hardware bound because a cloud API is reachable whatever the local GPU is. Both auto-discovery paths left the field alone, so one default caused three problems:
+
+- a discovered **local** model inherited the cloud exemption — the one check that would stop a 70B on an 8 GB card never applied to it;
+- `remote_managed` sorts last, so a smallest-tier-first ordering **deprioritised exactly the local models** the small-first router exists to prefer;
+- `minVramGb` stayed **0** — a 70B claiming to need no VRAM at all.
+
+Verified live with rows shaped exactly as `ollamaDiscovery` builds them: on an 8 GB (`gpu_small`) host, `getModelsForTask` returned the 70B. Alongside it, `ollamaDiscovery` hardcoded `gpuAccelerated: false` on every model even on GPU hosts, `localAiDiscovery` recorded no size or quantisation at all, and the "best model" default came from a **name→score table** in which `llama3.1:70b` ranks highest — so pulling a 70B onto a laptop made it the default for threat analysis on the strength of its name.
+
+### Added — `server/aiModelFit.ts`, a footprint estimate that ships its inputs
+
+Sizes a model from the three fields already stored: weights (parameters × effective bytes/param for the GGUF type), KV cache (inferred layer geometry, fp16 cache, GQA), and runtime overhead. Both discovery paths now derive `tier`, `minVramGb`, `gpuAccelerated` and `gpuLayers` from it against detected VRAM/RAM, and the best-model default is chosen **only among models that fit** — the curated name ranking still expresses quality, but now over candidates that actually run.
+
+Every footprint carries an `assumptions[]` naming the bytes/param basis, the inferred geometry and the overhead, so a tier can be checked rather than trusted (`ollama ps` reports real resident size; **llmfit** is a useful independent cross-check). Unknown quantisation is treated as fp16, the heaviest common case, because under-estimating hands an operator a model that OOMs or silently spills to CPU while over-estimating only parks it one tier high. Validated against known resident sizes — 3B 2.0 GB, 8B 4.9, mistral-7B 4.4, mixtral 26, 70B 40, 8B-f16 16 — where the estimate is never below the real figure and stays within a usable band above it. A model whose size cannot be parsed reports as **unsizeable** and keeps the `remote_managed` default rather than being placed on hardware nobody checked.
+
+`modelSize` needed care: it holds a parameter count (`"8.0B"`) when Ollama reports one and a **file** size (`"4.7GB"`) when it does not — and below a megabyte `formatModelSize` emits a raw byte count wearing the same `B` suffix, so `"700000000B"` must not read as 700 million billion parameters.
+
+The tier scale moved to `server/aiHardwareTiers.ts`, which imports no database, so the pure sizing side and its tests can reason about it without provisioning one. `aiHarnessProfiler` re-exports all four symbols; no caller changes.
+
+Writing the structural test caught a real inconsistency in the first draft: a 6.5 GB model was placed at `gpu_small` while the smallest `gpu_small` card (6 GB) has 5.5 GB usable after the reserve. The reserve is now defined once and applied to **both** the fit check and the tier placement, and the model-side boundaries are **probed from `classifyTier`** rather than copying 6/13/25/55 — so the two readings of one scale cannot drift apart silently. Invariant 821 pins all of it, each assertion proven to fail on revert (one was first written loosely enough to pass on a log line rather than the inserted row).
+
+Security gate **2900/0**, ai-model-fit **66/0**, harness-hardware **94/0**, ai-local-preference **5/0**, ollama-discovery-tenant-scope **9/0**, efficacy **327/327**, tsc clean.
 ## [2.982.0] - 2026-08-11
 
 Fourteenth pass over the untested rule library, driven by the **conjunction audit** this time rather than the vocabulary one. That audit flags multi-condition rules where every condition matched real traffic but no *one* line matched them all — a multi-stage detection written as a single-event AND. Eight were flagged.
