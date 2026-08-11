@@ -5971,7 +5971,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const inst = read("install.sh");
   // Both install_postgresql and setup_database_node must guard on NETWORK_OFFLINE
   // before any apt-get, and fail fast if PostgreSQL is missing.
-  ok(/install_postgresql\(\)\s*\{[\s\S]*?if \[\[ "\$NETWORK_OFFLINE" == "true" \]\][\s\S]*?DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql/.test(inst),
+  // The install was refactored behind _apt_install_or_die (which itself runs
+  // DEBIAN_FRONTEND=noninteractive apt-get install); accept either spelling —
+  // the invariant is the NETWORK_OFFLINE guard preceding the install call.
+  ok(/install_postgresql\(\)\s*\{[\s\S]*?if \[\[ "\$NETWORK_OFFLINE" == "true" \]\][\s\S]*?(?:DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql|_apt_install_or_die postgresql)/.test(inst),
     "install.sh: install_postgresql must check NETWORK_OFFLINE before apt-get (F-005)");
 }
 
@@ -14049,7 +14052,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // install.sh: a failed index refresh must not read as success.
   const sh = read("install.sh");
-  ok(/apt-get update -qq \|\| _urc=\$\?/.test(sh),
+  // Now also captures stderr for the repo-quarantine path:
+  //   _upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?
+  ok(/apt-get update -qq[^\n]*\|\| _urc=\$\?/.test(sh),
     "install.sh: apt-get update's exit code is captured, not discarded with `|| true`");
   ok(/_rc -eq 0 && \$_urc -eq 0/.test(sh),
     "…and 'System up to date' requires BOTH the refresh and the upgrade to have succeeded");

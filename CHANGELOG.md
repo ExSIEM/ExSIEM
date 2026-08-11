@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.974.0] - 2026-08-11
+
+Seventeenth parser sweep: ten email-security formats, probed with one coherent scenario — a spoofed invoice-phish with a trojan attachment — run through every gateway a mail path crosses. Proofpoint, Exim and Sendmail routed cleanly. The rest is the worst-routing family any sweep has found, including two thefts by parsers from entirely different product categories.
+
+### Fixed — two cross-category thefts
+
+- **Cisco ESA mail logs were claimed by the McAfee ePO parser** — because ESA *names its AV engine* ("verdict using engine: McAfee"). A `MALICIOUS` verdict with quarantine action filed as "McAfee event" at info with an ingest timestamp. The ePO parser now declines ESA's MID/ICID framing, and the ESA parser itself was taught what it never read: the engine verdict (**MALICIOUS → error**), the line's own ctime stamp, and category email_threat.
+- **rspamd verdicts were claimed by the JFrog Artifactory parser** — `subject`+`action`+`user` matches an artifact-repo event *and* a mail-filter verdict. A 16.8-point PHISHING reject rendered as "Artifactory: reject on Overdue invoice". JFrog now declines records carrying rspamd's `symbols`/`required_score`, and a dedicated `rspamd-json` parser reads the score, the top-scoring symbols, sender, IP and subject.
+
+### Fixed — amavis mangled by a CSV sniffer
+
+- **amavisd-new verdicts** were claimed by the message-trace CSV parser: a BSD-syslog line with an '@' and six commas satisfied its sniffer, and the parsed `user` field contained `203.0.113.99]:51820 [203.0.113.99] <billing@...> -> <amcguire@...>`. The CSV parser now declines syslog-framed lines outright, and a dedicated `amavis` parser reads Blocked/Passed, INFECTED (→ **error**), the malware name, both addresses and the quarantine action.
+
+### Added — three parsers and a schema catch
+
+- **Mimecast TTP** (`mimecast-json` via a new TTP-shape handler): URL Protect blocks with `scanResult: malicious` fell to generic JSON; the existing Mimecast parser only knew the MTA-log shape.
+- **Barracuda ESS** (`barracuda-json`): recipient verdicts (`blocked`/`av`/trojan name) fell to generic JSON; AV blocks file at error.
+- **DMARC aggregate records** (`dmarc-json`): 4,821 spoofed messages rejected by policy — dkim=fail spf=fail from one source — fell to generic JSON at info; ≥100 fully-failed messages now warn.
+- **Exchange MSGTRK**: verified the positional parser handles the modern schema (network-message-id column present, quoted subject, FAIL → warn) — the corpus now pins it.
+
+### Added — 10 realistic email-security records
+
+`coverage_realistic_19.json`: the same phish through Proofpoint TAP, Mimecast TTP, Barracuda ESS, Cisco ESA, Exchange MSGTRK FAIL, Exim receive, Sendmail relay-reject, rspamd reject, amavis quarantine and a DMARC aggregate row. Corpus 3,110 → **3,120**; ratchets **2,577 → 2,582** any / **1,271 → 1,276** realistic (universe 3,854; five new identities). Universe **338/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
 ## [2.973.0] - 2026-08-09
 
 A suppression rule that can never fire still reads as "suppression configured".
