@@ -109,6 +109,16 @@ if [[ -z "$DB_URL" ]]; then
             || read_db_from_env "$(dirname "${BASH_SOURCE[0]}")/.env" \
             || {
             echo "watch_seclogs: could not find DATABASE_URL." >&2
+            # An install .env is mode 600 and root-owned, so a non-root run
+            # cannot read it and used to fall through to this generic message —
+            # then psql, given no connection string, defaulted to the OS
+            # username and failed with 'role \"<you>\" does not exist', which
+            # explains nothing. Name the real cause.
+            for _f in /opt/exsiem/.env "$(dirname "${BASH_SOURCE[0]}")/.env"; do
+                if [[ -e "$_f" && ! -r "$_f" ]]; then
+                    echo "  $_f exists but is not readable by $(id -un) — run with sudo." >&2
+                fi
+            done
             echo "  Looked at: \$DATABASE_URL, /opt/exsiem/.env, ./.env" >&2
             echo "  Pass one explicitly: --db postgresql://user:pass@host/db" >&2
             echo "  or point at an env file: --env /srv/exsiem/.env" >&2
@@ -237,6 +247,9 @@ while true; do
         elif [[ -z "$err_txt" ]]; then
             reason="database returned no rows"
             hint="Is this the right DATABASE_URL, and does the security_logs table exist?"
+        elif grep -qiE 'role .* does not exist' <<<"$err_txt"; then
+            reason="PostgreSQL rejected the login"
+            hint="The DATABASE_URL in use has no valid role. If you ran this as a normal user, the install .env was unreadable and psql fell back to your OS username — re-run with sudo."
         else
             reason="database unreachable"
             hint="Is PostgreSQL running? ${err_txt}"
