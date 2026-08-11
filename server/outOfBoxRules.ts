@@ -1561,7 +1561,12 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Replication request from non-DC host detected, indicating potential DCSync credential theft",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DS-Replication-Get-Changes|GetNCChanges|drsuapi|4662.*1131f6aa|mimikatz.*dcsync|dcsync|lsadump::dcsync)" },
+      // Survivor of FOUR DCSync rules (this, a "Domain Replication Request"
+      // twin, and "DCSync Attack Detected" which shipped twice) — one technique,
+      // four criticals on one 4662. The union keeps every real observable: the
+      // extended-right GUIDs 1131f6aa/1131f6ad, the DRSUAPI call, and the tool
+      // names. `dcsync` is word-bounded so it cannot match inside another token.
+      { field: "message", operator: "regex", value: "(?i)(DS-Replication-Get-Changes(-All)?|GetNCChanges|replicateSingleObject|drsuapi|\\\\b4662\\\\b[^\\\\n]{0,300}1131f6a[ad]|1131f6a[ad][^\\\\n]{0,200}(replicat|4662)|(mimikatz|lsadump)[^\\\\n]{0,20}::?dcsync|\\\\bdcsync\\\\b|impacket[^\\\\n]{0,20}secretsdump)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2586,21 +2591,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
   },
 
   // ── Active Directory Advanced Threats ────────────────────────────────────
-  {
-    name: "DCSync Attack Detected",
-    description: "Detects DCSync attacks where adversaries impersonate a domain controller to request password hashes via replication protocols.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DS-Replication-Get-Changes-All|GetNCChanges|replicateSingleObject|drsuapi|mimikatz.*dcsync|impacket.*secretsdump)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "DCSync Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.006"],
-  },
   {
     name: "LDAP Reconnaissance Against Active Directory",
     description: "Detects bulk LDAP queries commonly used for Active Directory reconnaissance to enumerate users, groups, and policies.",
@@ -11745,21 +11735,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "AS-REP Roasting Attack Detected",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1558.004"],
-  },
-  {
-    name: "DCSync Attack - Domain Replication Request",
-    description: "Detects DCSync attacks replicating domain credential data using directory replication APIs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DCSync.*replication.*attack|DRS.*GetNCChanges.*unauth|mimikatz.*lsadump::dcsync|\\b4662\\b.*1131f6aa.*replication|domain.*controller.*replication.*unauth)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "DCSync Attack - Domain Replication Credential Theft",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.006"],
   },
 
   // ── Office 365 & Microsoft 365 Threats ───────────────────────────────────
@@ -25164,21 +25139,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Batch 81: Active Directory Advanced Attacks ──────────────────────────────
   {
-    name: "DCSync Attack Detected",
-    description: "Detects DCSync replication requests used to extract password hashes from domain controllers",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dcsync|drsuapi.*GetNCChanges|DS-Replication-Get-Changes|mimikatz.*dcsync|secretsdump.*dcsync|replication.*privilege.*abuse|GetChangesAll.*non-DC|4662.*Replicating.*Directory)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "DCSync Attack - Active Directory Replication Abuse",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.006"],
-  },
-  {
     name: "AS-REP Roasting Attack",
     description: "Detects AS-REP roasting — targeting accounts with Kerberos pre-auth disabled",
     ruleType: "pattern_match",
@@ -28271,6 +28231,9 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // the library previously matched stops matching.
   "Pass-the-Hash Authentication Detected": "Pass-the-Hash Detected",
   "Pass-the-Hash Attack Detected": "Pass-the-Hash Detected",
+  "DCSync Attack - Domain Replication Request": "DCSync Attack - Directory Replication Request",
+  "DCSync Attack Detected": "DCSync Attack - Directory Replication Request",
+  "DCSync Attack Detected (variant 2)": "DCSync Attack - Directory Replication Request",
   "Server-Side Request Forgery (SSRF) Attack": "Server-Side Request Forgery (SSRF)",
   "Server-Side Request Forgery (SSRF) (variant 2)": "Server-Side Request Forgery (SSRF)",
   "Master Boot Record Wiper Detected": "Master Boot Record Overwrite",

@@ -43,15 +43,29 @@ This branch had independently written the same helper against the same error bef
 
 One required `operator: "contains"` on the GCP guard — the operator that was wrong. One required the category guard that turned out to be inert. Both now assert the property: that the guard names a token a parser actually emits, and that the rule is not gated on either known-dead discriminator. **This is the second release running where a text-pinned invariant passed while the thing it protected was broken.**
 
+### Also fixed while merging — `tests/security-regression.test.ts` had three more
+
+The same breakage, in the gate that is supposed to catch breakage: three committed conflict hunks, so the suite did not parse and every invariant in it was silently not running. Resolved in favour of the property-based side in each case — the same lesson two of these releases have already been about.
+
+And `CHANGELOG.md` carried **2.973.0 twice**, which main's own invariant 815 forbids. Merged under one header with a note, the remedy main used for its earlier collision, so neither release loses its published number.
+
+### Fixed — four DCSync rules on one 4662
+
+One `DS-Replication-Get-Changes` raised four criticals: a "Directory Replication Request" rule, a "Domain Replication Request" twin, and "DCSync Attack Detected" which shipped twice. Folded to one carrying the union — both extended-right GUIDs, the DRSUAPI call and the tool names — with `dcsync` word-bounded so it cannot match inside another token.
+
 ### Measured
 
-- efficacy 315 → **326** scenarios, **326/326** detected; floor raised
+- efficacy 315 → **333** scenarios, **333/333** detected; floor raised
 - conjunction audit **split 8 → 1**, satisfiable 62 → **69**
-- rule ledger PROVEN **365**, UNTESTED 1377 → **1363**, DEAD **0**, NOISY **0**
-- library 1736 → **1730** shipped rules
+- rule ledger PROVEN **369**, UNTESTED 1377 → **1357**, DEAD **0**, NOISY **0**
+- library 1736 → **1728** shipped rules
 - false positives **0.00%** held; benign corpus 202 → **206** templates
-- alert multiplicity **1.64 → 1.63** while detected coverage rose 277 → **287**
-- security-regression **2856** invariants pass; shipped-rule compile gate 0 failures; tsc clean
+- alert multiplicity **1.64 → 1.65**, coverage 277 → **292**. Stated plainly rather than
+  buried: the mean went UP 0.02 this round. Fifteen rules were folded away here, but seven
+  scenarios landed from a parallel branch onto clusters that predate this work — MOVEit, the
+  AWS access-key family, certutil. Those are the next targets; the trend across the session
+  is 1.75 → 1.65 on 171 → 292 detected coverage.
+- security-regression **2862** invariants pass (three of which were not running until this merge); shipped-rule compile gate 0 failures; tsc clean
 
 ## [2.980.0] - 2026-08-11
 
