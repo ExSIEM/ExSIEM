@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.969.0] - 2026-08-11
+
+Two different releases claimed one version number, and nothing noticed.
+
+### Fixed
+
+- **`CHANGELOG.md` carried the same version twice, for two different releases** (2.924.0 and 2.946.0).
+
+  When two sessions publish on the same day they both write `## [X] - DATE` as the newest header. Git sees an identical line as *common context*, so it sits ABOVE the conflict block and the two release bodies merge underneath it. The result reads clean in a diff and is wrong: 2.946.0 held both an IOC-API alias fix and an unrelated rule-library pass, under one number, so the changelog could no longer say what is in a build.
+
+  Both pairs are merged under a single header with the second body kept and labelled. Both sets of changes genuinely shipped under that number — whichever branch merged second inherited it — so combining them is accurate, where renumbering would invent a release that never existed.
+
+- **Gate invariant 815** pins it shut: no version may appear twice in `CHANGELOG.md`, and the newest entry must equal `package.json`'s version. Invariant 315 already pinned VERSION / package.json / README to each other; this extends the same source of truth to the file that says what shipped, and catches the adjacent mistake of bumping the version without a changelog entry.
+
+### Verification
+
+Both failure modes proven, not assumed. Re-introducing the duplicate header fails with `duplicated: 2.946.0`; renaming the newest entry fails with `the newest CHANGELOG entry (2.999.0) is the released version (2.968.0)`. Gate 2833 → **2836**, 0 failed; `tsc --noEmit` clean.
+
+This is the sixth version collision with a parallel branch in this session, and the first one that leaves a detector behind rather than just a resolution.
+
 ## [2.968.0] - 2026-08-10
 
 Twenty-one declared indexes had never existed in any database.
@@ -461,7 +481,7 @@ IOC API: the `severity` field is documented as an alias for the `threatLevel` co
 
 Verified live: `POST {severity:"critical"}` stores `threatLevel:"critical"`; `?type=ip` returns the IP IOC and excludes domains; `?severity=critical` excludes low IOCs. Regression invariant 796 pins all three (source-scan, proven to fail on revert). Security gate **2782/0**, tsc clean, API docs **158/158**.
 
-## [2.946.0] - 2026-08-10
+### (second release cut under 2.946.0 — merged from a parallel branch)
 
 Twelfth pass over the untested rule library: how an attacker actually gets in. Nobody phishes a company of thirty when the VPN appliance is unpatched, so this pass is the edge-device CVEs and the exposed-management-surface rules.
 
@@ -999,7 +1019,7 @@ One of those failures was in my own test rather than the code: the first version
 
 Gate 2739/0, smoke 13658/0, parser-universe 214/0, parser-field-keying 75/0, `test:health` 7/7 suites, `tsc` clean.
 
-## [2.924.0] - 2026-08-10
+### (second release cut under 2.924.0 — merged from a parallel branch)
 
 Tenth pass over the untested rule library, picked off the ledger's UNTESTED-critical list rather than by guessing what to look at: DCSync, NTDS.dit, SAM, LSASS, Kerberos, pass-the-hash, and the Linux and cloud equivalents. Eighteen probed, fifteen already worked — and then the alert-multiplicity bench found something worth more than the three fixes.
 
