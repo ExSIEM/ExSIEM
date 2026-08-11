@@ -5971,7 +5971,6 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const inst = read("install.sh");
   // Both install_postgresql and setup_database_node must guard on NETWORK_OFFLINE
   // before any apt-get, and fail fast if PostgreSQL is missing.
-<<<<<<< HEAD
   // Asserted as a PROPERTY of the function, not as one command's spelling. The
   // previous version matched the literal `DEBIAN_FRONTEND=noninteractive apt-get
   // install -y postgresql`; install.sh later routed that through
@@ -6000,25 +5999,6 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ok(/return 0/.test(guardBlock) && /exit 1/.test(guardBlock),
       "install.sh: offline mode leaves install_postgresql on BOTH paths — return when PostgreSQL is present, exit when it is not (F-005)");
   }
-=======
-  // Pinned by ORDER, not by the literal apt-get line. The install was later
-  // refactored behind `_apt_install_or_die`, and the old regex — which required
-  // the exact string `DEBIAN_FRONTEND=noninteractive apt-get install -y
-  // postgresql` to follow the guard — then failed against code that still
-  // honours the invariant perfectly. A gate that breaks on a rename is a gate
-  // that gets muted. What F-005 actually requires is that NO package install
-  // can be reached before the offline guard has had its say.
-  const pgBody = inst.slice(inst.indexOf("install_postgresql() {")).split("\n}\n")[0];
-  const guardAt = pgBody.search(/if \[\[ "\$NETWORK_OFFLINE" == "true" \]\]/);
-  const installAt = pgBody.search(/_apt_install_or_die|apt-get install|apt install|wget |curl /);
-  ok(guardAt >= 0 && installAt > guardAt,
-    "install.sh: install_postgresql must check NETWORK_OFFLINE before any package install or download (F-005)"
-    + `  [guard@${guardAt}, first install@${installAt}]`);
-  // …and the offline branch must terminate rather than fall through into it.
-  const offlineBranch = guardAt >= 0 ? pgBody.slice(guardAt, installAt > guardAt ? installAt : undefined) : "";
-  ok(/\bexit 1\b/.test(offlineBranch) && /\breturn 0\b/.test(offlineBranch),
-    "…and the offline branch both RETURNS on success and EXITS when PostgreSQL is absent, so --offline never falls through to a network call");
->>>>>>> origin/main
 }
 
 // ── 426. v13 F-006: db:push must bootstrap required PG extensions (pg_trgm) ─
@@ -14095,7 +14075,6 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // install.sh: a failed index refresh must not read as success.
   const sh = read("install.sh");
-<<<<<<< HEAD
   // Again the property, not the spelling: the refresh's status must reach _urc.
   // install.sh now captures stderr first — `_upd_err=$(apt-get update …) || _urc=$?`
   // — which is the same guarantee written differently, and the old literal match
@@ -14111,29 +14090,6 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ok(!/apt-get update -qq \|\| true/.test(refresh),
       "install.sh: …and the refresh that gates every later install is not the one swallowing its status");
   }
-=======
-  // Pinned by intent: the PRIMARY index refresh must have its status tested,
-  // whether that is `|| _urc=$?` or an `if ! …` wrapper. The literal form was
-  // refactored to the latter, and the old regex then reported a regression
-  // against code that still checks the exit code. A bare `apt-get update || true`
-  // is acceptable only as a RETRY after a repair step — never as the only call.
-  // Comments and --help text mention `apt-get update` too; counting them made
-  // the diagnostic numbers meaningless. Only executable lines are graded.
-  const aptUpdates = [...sh.matchAll(/^.*\bapt-get update\b.*$/gm)].map((m) => m[0])
-    .filter((l) => !/^\s*#/.test(l) && !/^\s*(?:echo|print_\w+)\b/.test(l) && !/#.*apt-get update/.test(l));
-  // The PRIMARY refresh must capture its exit code into the variable the
-  // installer then reports (`_urc`). A tolerant match on `|| _urc=$?` rather
-  // than the whole original line, because the call was refactored to capture
-  // stderr as well — `_upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?`
-  // — which the old adjacent-literal regex could not see. An `if ! …` pre-flight
-  // elsewhere in the file does NOT satisfy this: it tests a different call and
-  // reports nothing, so counting it let the primary be swallowed unnoticed.
-  const captured = aptUpdates.filter((l) => /\|\|\s*_urc=\$\?/.test(l));
-  const swallowed = aptUpdates.filter((l) => /\|\|\s*true/.test(l));
-  ok(captured.length > 0,
-    "install.sh: apt-get update's exit code is captured into the reported variable, not discarded with `|| true`"
-    + `  [${captured.length} captured, ${swallowed.length} swallowed, of ${aptUpdates.length} executable calls]`);
->>>>>>> origin/main
   ok(/_rc -eq 0 && \$_urc -eq 0/.test(sh),
     "…and 'System up to date' requires BOTH the refresh and the upgrade to have succeeded");
   ok(/ALLOW_STALE_INDEX/.test(sh) && /--allow-stale-package-index/.test(sh),

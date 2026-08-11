@@ -298,15 +298,11 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
     const status = req.query.status as string | undefined;
 
     // Superadmins see all tenants; regular users see only their own
-<<<<<<< HEAD
     const conditions: any[] = [];
     {
       const t = tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId);
       if (t) conditions.push(t);
     }
-=======
-    const conditions: any[] = isSuperAdmin ? [] : [eq(logIngestionSources.tenantId, tenantId!)];
->>>>>>> origin/main
     if (search) conditions.push(ilike(logIngestionSources.name, `%${search}%`));
     if (sourceType) conditions.push(eq(logIngestionSources.sourceType as any, sourceType));
     if (status) conditions.push(eq(logIngestionSources.status as any, status));
@@ -475,16 +471,10 @@ router.patch("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIso
     }
 
     // Superadmins can update any source; regular users only their own tenant's sources
-<<<<<<< HEAD
     const whereClause = and(
       eq(logIngestionSources.id, req.params.id),
       tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId),
     );
-=======
-    const whereClause = isSuperAdmin
-      ? eq(logIngestionSources.id, req.params.id)
-      : and(eq(logIngestionSources.id, req.params.id), eq(logIngestionSources.tenantId, tenantId!));
->>>>>>> origin/main
 
     // Sync isEnabled with status: pausing a source must also disable ingest
     const updateData: Record<string, any> = { ...validation.data, updatedAt: new Date() };
@@ -534,16 +524,10 @@ router.delete("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIs
       return res.status(400).json({ error: "Tenant context required" });
     }
 
-<<<<<<< HEAD
     const whereClause = and(
       eq(logIngestionSources.id, req.params.id),
       tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId),
     );
-=======
-    const whereClause = isSuperAdmin
-      ? eq(logIngestionSources.id, req.params.id)
-      : and(eq(logIngestionSources.id, req.params.id), eq(logIngestionSources.tenantId, tenantId!));
->>>>>>> origin/main
 
     const [deleted] = await db.delete(logIngestionSources)
       .where(whereClause)
@@ -6369,16 +6353,10 @@ router.get("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, as
     const tenantId = requestTenantId(req);
     const isSuperAdmin = (req as any).isSuperAdmin;
     if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
-<<<<<<< HEAD
     const where = and(
       eq(correlationRules.id, req.params.id),
       tenantPredicate(correlationRules.tenantId, isSuperAdmin, tenantId),
     );
-=======
-    const where = isSuperAdmin
-      ? eq(correlationRules.id, req.params.id)
-      : and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId!));
->>>>>>> origin/main
     const [rule] = await db.select().from(correlationRules).where(where);
     if (!rule) return res.status(404).json({ error: "Rule not found" });
     res.json(rule);
@@ -6393,16 +6371,10 @@ router.get("/sla-configs/:id", isAuthenticated, enforceTenantIsolation, async (r
     const tenantId = requestTenantId(req);
     const isSuperAdmin = (req as any).isSuperAdmin;
     if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
-<<<<<<< HEAD
     const where = and(
       eq(slaConfigurations.id, req.params.id),
       tenantPredicate(slaConfigurations.tenantId, isSuperAdmin, tenantId),
     );
-=======
-    const where = isSuperAdmin
-      ? eq(slaConfigurations.id, req.params.id)
-      : and(eq(slaConfigurations.id, req.params.id), eq(slaConfigurations.tenantId, tenantId!));
->>>>>>> origin/main
     const [cfg] = await db.select().from(slaConfigurations).where(where);
     if (!cfg) return res.status(404).json({ error: "SLA config not found" });
     res.json(cfg);
