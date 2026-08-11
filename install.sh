@@ -395,6 +395,16 @@ _warn_stale_dkms_modules() {
         echo "  (or re-run this installer with --purge-broken-dkms to have it do exactly that)" >&2
         exit 1
     fi
+    # Order matters on a wedged host. apt itself is blocked here: an
+    # 'apt-get purge' would first try to configure the stuck kernel packages,
+    # whose postinst re-runs the failing DKMS build, and abort before removing
+    # anything. So: (1) unregister the module from DKMS — the hooks then have
+    # nothing to build; (2) dpkg --configure -a now completes, unwedging dpkg;
+    # (3) only then purge the owning package through a working apt.
+    for _m in $_stale; do
+        rm -rf "/var/lib/dkms/${_m}"
+    done
+    dpkg --configure -a 2>/dev/null || true
     for _m in $_stale; do
         # Resolve the package shipping this module: <module>-dkms by
         # convention, else whoever owns the module source under /usr/src.
@@ -408,9 +418,6 @@ _warn_stale_dkms_modules() {
             print_status "Purging ${_own_pkg} (ships the broken '${_m}' DKMS module)..."
             DEBIAN_FRONTEND=noninteractive apt-get purge -y "$_own_pkg" 2>&1 | tail -5 || true
         fi
-        # Unregister the module from DKMS regardless, so kernel hooks stop
-        # attempting (and failing) the build even if the purge was partial.
-        rm -rf "/var/lib/dkms/${_m}"
     done
     dpkg --configure -a 2>/dev/null || true
     if [[ -z "$(dpkg --audit 2>/dev/null)" ]]; then
