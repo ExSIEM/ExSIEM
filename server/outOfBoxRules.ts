@@ -490,7 +490,10 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
       // is only an event id when something says so, so it now requires the
       // EventID/Event ID prefix — the textual branches below already catch the
       // message form that 1102 actually emits.
-      { field: "message", operator: "regex", value: "(?i)(audit log was cleared|log was cleared|(?:^|Event\\s?ID\\D{0,4})1102\\b|wevtutil\\s+cl|Clear-EventLog|auditpol.{0,10}clear|truncat.{0,20}/var/log|event\\s+log\\s+(clear|delet|purg))" },
+      // Survivor of FOUR log-clearing rules at two severities. Adds the Linux half
+      // none of them had — journalctl --vacuum and truncating /var/log — and the
+      // 1100 "event logging service was shut down" case.
+      { field: "message", operator: "regex", value: "(?i)(audit log was cleared|log was cleared|(?:^|Event\\s?ID\\D{0,4})(1102|1100|104)\\b|EventID=?\\s*(1102|1100|104)\\b|wevtutil[^\\n]{0,20}(cl|clear-log)\\b|Clear-EventLog|EvtClear|auditpol[^\\n]{0,20}(clear|/clear)|(truncate|shred|rm)[^\\n]{0,30}/var/log|journalctl[^\\n]{0,20}--vacuum|event[^\\n]{0,10}log[^\\n]{0,10}(clear|wipe|delet))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -789,7 +792,10 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Unauthorized access to SAM or NTDS.dit credential stores",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ntds\\.dit|SAM.*access|secretsdump|impacket.*secretsdump|vssadmin.*shadow.*ntds|reg.*save.*HKLM.*SAM)" },
+      // Survivor of FOUR rules that all read `reg save HKLM\SAM`, all critical.
+      // Also drops `SAM.*access` — "SAM" followed by "access" anywhere in a line
+      // is not evidence of anything; the registry path and the dump verbs are.
+      { field: "message", operator: "regex", value: "(?i)(reg(\\.exe)?[^\\n]{0,20}save[^\\n]{0,40}HKLM[\\\\/](SAM|SYSTEM|SECURITY)|reg(\\.exe)?[^\\n]{0,20}export[^\\n]{0,40}HKLM[\\\\/](SAM|SECURITY)|ntds\\.dit|secretsdump|ntdsutil[^\\n]{0,60}(ifm|snapshot)|(vss|volume shadow|shadow copy)[^\\n]{0,60}(SAM\\b|ntds)|registry[^\\n]{0,20}hive[^\\n]{0,20}(extract|dump)|SAM[^\\n]{0,10}(hive|database)[^\\n]{0,20}(dump|extract|cop))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -980,21 +986,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
   },
 
   // ── Cloud Threats ──────────────────────────────────────────────────────
-  {
-    name: "Cloud Storage Public Exposure",
-    description: "S3 bucket or cloud storage blob made publicly accessible",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(s3.*public.*access|bucket.*policy.*public|PutBucketAcl.*public|storage.*public|blob.*public.*access|AllUsers.*FULL_CONTROL)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Cloud Security",
-    alertTitle: "Cloud Storage Publicly Exposed",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1530"],
-  },
   {
     name: "Cloud IAM Privilege Escalation",
     description: "IAM policy attachment or role modification granting elevated privileges",
@@ -1202,7 +1193,11 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Communication with known cryptocurrency mining pools or mining software detected",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(xmrig|monero|mining.pool|stratum\\+tcp|coinhive|cryptonight|minerd|cgminer|nicehash)" },
+      // Survivor of FOUR cryptomining rules, all high, all reading the same miner
+      // names and pool hosts. Unlike the LSASS pair there is no behaviour /
+      // signature split worth preserving here — "XMRig Monero Miner Detected" was
+      // simply a narrower copy of this list. One finding, one alert.
+      { field: "message", operator: "regex", value: "(?i)(xmrig|cgminer|nbminer|ethminer|phoenixminer|gminer|minerd|cpuminer|nicehash|coinhive|cryptonight|t-rex[^\\n]{0,10}miner|stratum\\+(tcp|ssl)|(pool\\.(supportxmr|minexmr)|xmrpool\\.eu|nanopool\\.org|2miners\\.com|ethermine\\.org|f2pool\\.com|miningpoolhub|donate\\.v2\\.xmrig)\\b|mining[^\\n]{0,10}pool[^\\n]{0,20}(connect|hashrate|share)|monero[^\\n]{0,20}(mine|miner|hashrate))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1576,21 +1571,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1003.006"],
   },
-  {
-    name: "NTDS.dit Database Dump Attempt",
-    description: "Attempt to access or copy the Active Directory database file",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ntds\\.dit|ntdsa\\.dll.*copy|vss.*ntds|diskshadow.*ntds|secretsdump|ntdsutil.*ifm)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "NTDS.dit Dump Attempt",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.003"],
-  },
 
   // ── Persistence Mechanisms ────────────────────────────────────────────────────
   {
@@ -1831,21 +1811,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     mitreTechniqueIds: ["T1568.002"],
   },
   {
-    name: "WMI Lateral Movement",
-    description: "WMI used for remote process execution indicating lateral movement",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wmic.*(process.*call.*create|node.*process|os.*get)|Win32_Process.*Create|wmiexec|wmipersist|Invoke-WmiMethod)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "WMI-Based Lateral Movement",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.006"],
-  },
-  {
     name: "SMB Lateral Movement - Admin Share Access",
     description: "Connections to administrative shares (ADMIN$, C$, IPC$) from unusual source",
     ruleType: "threshold",
@@ -1983,7 +1948,11 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     ruleType: "pattern_match",
     conditions: [
       { field: "source", operator: "contains", value: "amazonaws.com" },
-      { field: "message", operator: "regex", value: "(?i)(PutBucketAcl|PutBucketPolicy).*(AllUsers|AuthenticatedUsers|Principal.*\\*)" },
+      // Survivor of four out-of-box rules on one PutBucketPolicy. It keeps the
+      // source scoping to AWS, which the generic ones lacked, and gains the
+      // PublicAccessBlock case — removing the block is how a bucket is opened up
+      // now, and no rule read it. Enabling the block stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((PutBucketAcl|PutBucketPolicy|PutPublicAccessBlock|DeletePublicAccessBlock)[^\\n]{0,400}(AllUsers|AuthenticatedUsers|\"Principal\"\\s*:\\s*\"\\*\"|Principal[^\\n]{0,20}\\*|public-read|public-read-write|\"BlockPublicAcls\"\\s*:\\s*false|RestrictPublicBuckets[^\\n]{0,10}false)|s3[^\\n]{0,40}(bucket|acl)[^\\n]{0,40}public[^\\n]{0,20}(read|access|expose)|bucket[^\\n]{0,20}policy[^\\n]{0,20}(AllowAll|public))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1992,22 +1961,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     alertTitle: "AWS S3 Bucket Made Public",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1537"],
-  },
-  {
-    name: "AWS CloudTrail Logging Disabled",
-    description: "Detects when CloudTrail logging is stopped or a trail is deleted, which would blind security monitoring.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "source", operator: "contains", value: "amazonaws.com" },
-      { field: "message", operator: "regex", value: "(?i)(StopLogging|DeleteTrail|UpdateTrail.*IsLogging.*false)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "AWS CloudTrail Logging Disabled",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
   },
   {
     name: "Azure Global Administrator Role Assigned",
@@ -2302,7 +2255,12 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects use of dangerous stored procedures like xp_cmdshell, sp_OACreate, or OPENROWSET for command execution or external access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(xp_cmdshell|sp_OACreate|sp_OAMethod|OPENROWSET|OPENDATASOURCE|sp_addextendedproc|sp_executesql.*EXEC)" },
+      // This rule shipped THREE times under one name — the seeder renamed two
+      // apart — and "Database Command Shell Execution" was a fourth copy carrying
+      // only the xp_cmdshell half. One enabled-and-used xp_cmdshell raised four
+      // criticals. Union adds xp_regwrite and the xp_dirtree UNC coercion, which
+      // none of the four read.
+      { field: "message", operator: "regex", value: "(?i)(xp_cmdshell|sp_OACreate|sp_OAMethod|OPENROWSET|OPENDATASOURCE|sp_addextendedproc|sp_configure[^\\n]{0,60}xp_cmdshell|sp_executesql[^\\n]{0,80}EXEC|xp_regwrite|xp_dirtree[^\\n]{0,40}\\\\\\\\)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2781,21 +2739,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
 
   // ── Cryptocurrency & Cryptojacking ────────────────────────────────────────
   {
-    name: "Cryptomining Process Detected",
-    description: "Detects execution of known cryptocurrency mining tools (XMRig, CGMiner, NBMiner) on corporate endpoints.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(xmrig|cgminer|nbminer|ethminer|phoenixminer|t-rex.*miner|gminer|minerd|cpuminer|stratum\\+tcp://|pool\\.minexmr|xmrpool\\.eu)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "Cryptomining Software Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1496"],
-  },
-  {
     name: "High CPU Usage Anomaly on Server",
     description: "Detects sustained abnormally high CPU utilization on servers, which may indicate cryptojacking or resource abuse.",
     ruleType: "threshold",
@@ -2807,21 +2750,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     outputSeverity: "medium",
     outputCategory: "Impact",
     alertTitle: "Sustained High CPU Usage - Possible Cryptojacking",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1496"],
-  },
-  {
-    name: "Cryptomining Pool Connection Detected",
-    description: "Detects outbound connections to known cryptocurrency mining pool domains and IPs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pool\\.supportxmr\\.com|xmrpool\\.eu|nanopool\\.org|2miners\\.com|ethermine\\.org|f2pool\\.com|stratum\\+tcp|mining\\.pool|miningpoolhub)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "Cryptomining Pool Connection Detected",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1496"],
   },
@@ -3526,26 +3454,6 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
 
   // ── Forensic Evasion Techniques ────────────────────────────────────────────
   {
-    name: "Windows Event Log Cleared",
-    description: "Detects clearing of Windows security, system, or application event logs which is a common anti-forensic technique.",
-    ruleType: "pattern_match",
-    conditions: [
-      // "log was cleared" folds in the phrasing EventID 1102 actually emits
-      // ("The audit log was cleared") which the "Event.*log.*cleared" branch does
-      // NOT match (no literal "event" precedes "log" there). It was previously
-      // carried by a SECOND rule of the same name — dead source, because the
-      // seeder de-dupes by name and only ever seeded this one.
-      { field: "message", operator: "regex", value: "(?i)(Event.*log.*cleared|log was cleared|wevtutil.*cl|Clear-EventLog|EvtClear.*Security|EvtClear.*System|EventID\\D*(?:1102|104)\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Windows Event Log Cleared",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1070.001"],
-  },
-  {
     name: "Timestomping Detected",
     description: "Detects file timestamp modification (timestomping) used to hide malware implantation time and confuse forensic timelines.",
     ruleType: "pattern_match",
@@ -3926,7 +3834,13 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects DLL placement in directories that precede legitimate DLL locations in the search order, enabling code execution hijacking.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DLL.*hijack|dll.*planted.*search.*path|phantom.*dll|DLL.*sideload|missing.*dll.*loaded.*wrong.*path)" },
+      // A hijack is a DLL loaded from somewhere it should never live. Every branch
+      // here waited for a product to have already worked that out and said
+      // "hijack". Now it reads the load event itself — one of the DLL names
+      // attackers actually plant, loaded from a user-writable directory. Program
+      // Files is excluded on purpose: applications legitimately ship their own
+      // copies of dbghelp and friends, and accusing them would drown the real one.
+      { field: "message", operator: "regex", value: "(?i)(DLL[^\\n]{0,10}(hijack|sideload|side-load|planting|preload)|dll[^\\n]{0,20}search[^\\n]{0,10}order[^\\n]{0,10}(hijack|abuse)|phantom[^\\n]{0,10}dll|(Image\\s?[Ll]oad|ImageLoaded)[^\\n]{0,200}\\\\{1,2}(Users|Temp|AppData|Public|Downloads)\\\\{1,2}[^\\n]{0,140}(version|dbghelp|wininet|secur32|msimg32|dwmapi|cryptsp|profapi|textshaping|winmm|userenv|dnsapi|edputil|urlmon)\\.dll)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -4102,7 +4016,11 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects cloud resources (VMs, databases, functions) being provisioned in geographic regions not normally used by the organization.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(RunInstances|CreateInstance|CreateFunction).*(ap-east|af-south|me-south|eu-south|sa-east).*(unexpected|first.*time|unusual.*region)" },
+      // Not verdict vocabulary — an over-tight tail. The rule read the API call
+      // and the region correctly, then demanded the words "unexpected" or "first
+      // time" as well, which CloudTrail does not supply. The call plus the region
+      // IS the observable; read-only calls stay out.
+      { field: "message", operator: "regex", value: "(?i)((RunInstances|CreateInstance|CreateFunction|CreateCluster|CreateBucket|instances\\.insert)[^\\n]{0,300}\\b(ap-east-1|af-south-1|me-south-1|me-central-1|eu-south-[12]|sa-east-1|ap-southeast-[34]|il-central-1|ap-south-2)\\b|region[^\\n]{0,20}(ap-east-1|af-south-1|me-south-1|sa-east-1)[^\\n]{0,80}(first|new|never))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -4290,21 +4208,6 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
   },
 
   // ── Credential Dumping & Harvesting ───────────────────────────────────────
-  {
-    name: "SAM Database Dump Attempt",
-    description: "Detects attempts to copy or dump the Windows SAM database containing local account password hashes.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reg.*save.*HKLM.*SAM|reg.*save.*HKLM.*SYSTEM|reg.*save.*HKLM.*SECURITY|shadow.*copy.*SAM|ntds\\.dit.*copy|volume.*shadow.*ntds)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Windows SAM Database Dump Attempt",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.002"],
-  },
   {
     name: "NTDS.dit Extraction Attempt",
     description: "Detects attempts to extract the Active Directory database (NTDS.dit) which contains all domain password hashes.",
@@ -6100,7 +6003,10 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects use of Distributed COM (DCOM) objects for remote command execution as a lateral movement technique.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dcomexec|MMC20\\.Application.*remote|ShellWindows.*remote|ShellBrowserWindow.*remote|DCOM.*lateral|Invoke-DCOM)" },
+      // Three COM objects and a tool. The old pattern required the word "remote"
+      // beside each of them, which Sysmon never writes — it writes the ProgID.
+      // mmc.exe spawning a shell is the same technique seen from the other end.
+      { field: "message", operator: "regex", value: "(?i)(dcomexec|Invoke-DCOM|MMC20\\.Application|ShellWindows|ShellBrowserWindow|Excel\\.Application[^\\n]{0,40}(DDEInitiate|RegisterXLL)|Outlook\\.Application[^\\n]{0,40}CreateObject|ParentImage:[^\\n]{0,60}mmc\\.exe[^\\n]{0,200}(cmd\\.exe|powershell|wscript)|DCOM[^\\n]{0,20}(lateral|remote exec))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -6336,7 +6242,14 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
       // — lsass is the TARGET and Temp is the dump OUTPUT path. Nothing is
       // masquerading. Masquerading means the system-process NAME is the IMAGE
       // being run, from a user-writable directory, so both halves must line up.
-operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]{0,20}[\\\\/](svchost|lsass|csrss|winlogon|explorer|services|spoolsv)\\.exe[^\\n]{0,10}$|[\\\\/](AppData|Temp|Downloads|Desktop|Public)[\\\\/][^\\n]{0,40}(svchost|lsass|csrss|winlogon|explorer|services|spoolsv)\\.exe|process.*masquerade.*system.*name)" },
+      //
+      // That fix left a worse hole behind it. The first branch had NO path test
+      // at all — it matched any line ending in `Image: …\explorer.exe`, which is
+      // every explorer start on every machine, at CRITICAL severity. It went
+      // unmeasured until a benign System32 DLL-load line existed to catch it,
+      // then hit 100/100. Every branch now carries the location, because the
+      // location is the whole claim.
+operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|ProgramData|PerfLogs|Intel|Recycle[^\\\\/\\n]{0,8})[\\\\/][^\\n]{0,60}(svchost|lsass|csrss|winlogon|explorer|services|spoolsv|taskhostw|dllhost|conhost|smss|wininit)\\.exe|[A-Za-z]:[\\\\/](svchost|lsass|csrss|winlogon|services|spoolsv|smss|wininit)\\.exe|process[^\\n]{0,20}masquerad[^\\n]{0,20}system)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -8916,21 +8829,6 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
 
   // ── Database Attack Techniques ────────────────────────────────────────────
   {
-    name: "Database Stored Procedure Abuse",
-    description: "Detects execution of dangerous stored procedures used for OS command execution via database.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(xp_cmdshell.*exec|sp_OACreate.*shell|openrowset.*bulk.*exec|sp_configure.*xp_cmdshell.*1|EXEC.*master\\.\\.\\.xp_cmdshell)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Execution",
-    alertTitle: "Dangerous Database Stored Procedure Executed",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059.003"],
-  },
-  {
     name: "Database Bulk Data Export",
     description: "Detects large-scale data exports from databases indicating data theft.",
     ruleType: "threshold",
@@ -9282,21 +9180,6 @@ operator: "regex", value: "(?i)((image|process|sourceimage|newprocessname)[^\\n]
     mitreTactics: ["TA0007"],
     mitreTechniqueIds: ["T1087.002"],
   },
-  {
-    name: "SAM Database Offline Dumping",
-    description: "Detects attempts to copy or dump the SAM database for offline password cracking.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reg.*save.*HKLM\\\\SAM|ntdsutil.*snapshot.*SAM|vss.*copy.*SAM.*database|shadow.*copy.*ntds\\.dit|reg.*export.*SAM.*offline)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "SAM Database Offline Dump Attempt",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.002"],
-  },
 
   // ── Network Protocol Abuse ────────────────────────────────────────────────
   {
@@ -9487,21 +9370,6 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (li
   },
 
   // ── Cloud Storage Attacks ─────────────────────────────────────────────────
-  {
-    name: "S3 Bucket Policy Made Public",
-    description: "Detects changes to S3 bucket policies that make buckets publicly accessible.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PutBucketPolicy.*Principal.*\\*|S3.*bucket.*public.*access.*enabled|S3.*ACL.*public-read.*set|bucket.*policy.*AllowAll|S3.*public.*bucket.*exposure)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Exfiltration",
-    alertTitle: "S3 Bucket Exposed to Public Internet",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1530"],
-  },
   {
     name: "Cloud Storage Mass File Download",
     description: "Detects bulk downloads from cloud storage services indicating data exfiltration.",
@@ -10767,7 +10635,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects exploitation of Linux capabilities (CAP_NET_RAW, CAP_SYS_ADMIN) for privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CAP_SYS_ADMIN.*exploit|linux.*capabilities.*privesc|setcap.*CAP_NET_ADMIN.*binary|getcap.*cap_setuid|capabilities.*abuse.*root)" },
+      // `setcap` is the observable, and it is one command. The rule wanted the
+      // phrase "capabilities privesc". Scoped to the capabilities that actually
+      // grant root — cap_setuid, cap_sys_admin, cap_dac_read_search — so
+      // `cap_net_bind_service+ep` on nginx, which every web server package does,
+      // stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(setcap[^\\n]{0,60}cap_(sys_admin|setuid|setgid|dac_override|dac_read_search|sys_ptrace|sys_module|net_raw|chown)[^\\n]{0,20}(ep|eip)\\b|cap_(setuid|sys_admin|dac_read_search|sys_ptrace|sys_module)[^\\n]{0,20}\\+ep[^\\n]{0,80}/[a-z/]{0,12}bin/(bash|sh|python|perl|ruby|php|node|dash|zsh|find|vim|tar)|getcap[^\\n]{0,120}cap_(setuid|sys_admin|dac_read_search)|capsh[^\\n]{0,40}--gid=0)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -12210,21 +12083,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "Cloud Resource Deployed in Policy-Violating Region",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1537"],
-  },
-  {
-    name: "CloudTrail Logging Disabled in AWS Account",
-    description: "Detects disabling of AWS CloudTrail logging creating audit blind spots.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CloudTrail.*StopLogging|CloudTrail.*disabled.*AWS|DeleteTrail.*CloudTrail|CloudTrail.*logging.*stopped|AWS.*audit.*trail.*disable)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "AWS CloudTrail Logging Disabled",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.008"],
   },
   {
     name: "GCP Audit Log Sink Deleted",
@@ -18538,21 +18396,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1078.004"],
   },
   {
-    name: "AWS S3 Bucket Public Access Enabled",
-    description: "Detects when S3 bucket public access block settings are removed, making the bucket potentially publicly accessible.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(s3.*putBucketAcl.*public|s3.*BlockPublicAccess.*false|s3.*bucket.*public-read|s3.*putBucketPolicy.*public|s3.*acl.*public-read-write|s3.*public.*access.*enabled)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Misconfiguration",
-    alertTitle: "AWS S3 Bucket Public Access Enabled",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1530"],
-  },
-  {
     name: "GCP Service Account Key Created by Non-Admin",
     description: "Detects creation of GCP service account keys by non-administrator accounts, which can enable persistent access.",
     ruleType: "pattern_match",
@@ -19773,21 +19616,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1548.001"],
   },
   {
-    name: "Linux Capabilities Abuse for Privilege Escalation",
-    description: "Detects abuse of Linux capabilities (cap_net_admin, cap_sys_admin, etc.) for privilege escalation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(linux.*capabilities.*privesc|cap_sys_admin.*exploit|cap_net_raw.*abuse|getcap.*binary.*exploit|setcap.*malicious|capsh.*privilege.*escalation|cap_sys_ptrace.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Linux Capabilities Abuse for Privilege Escalation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1548"],
-  },
-  {
     name: "Linux Cron Job Hijacking",
     description: "Detects modification of cron jobs or crontab files to establish persistence or execute malicious code.",
     ruleType: "pattern_match",
@@ -21005,21 +20833,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Database Security Advanced ────────────────────────────────────────────────
   {
-    name: "Database Stored Procedure Abuse",
-    description: "Detects abuse of database stored procedures for privilege escalation or command execution (xp_cmdshell, DBMS_SCHEDULER).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(xp_cmdshell.*enable|DBMS_SCHEDULER.*job.*exec|sp_OACreate.*malicious|xp_cmdshell.*exec.*cmd|stored.*procedure.*command.*exec|db.*stored.*proc.*shell.*exec|EXECUTE.*xp_cmdshell)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Execution",
-    alertTitle: "Database Stored Procedure Code Execution Abuse",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059"],
-  },
-  {
     name: "Database Connection from Unexpected Subnet",
     description: "Detects database connection attempts from IP ranges not in the approved whitelist.",
     ruleType: "pattern_match",
@@ -21856,7 +21669,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
       // "WMI Lateral Movement" is deliberately NOT folded in: it also covers
       // `wmic os get` (local inventory) and WMI persistence, which are different
       // evidence and must not inherit a critical remote-execution severity.
-      { field: "message", operator: "regex", value: "(?i)(wmic[^\\n]{0,120}/(node|computername):[^\\n]{0,200}(process[^\\n]{0,20}call[^\\n]{0,20}create|/command:|cmd)|wmic[^\\n]{0,20}/node:[^\\n]{0,200}process[^\\n]{0,20}call[^\\n]{0,20}create|WMI[^\\n]{0,20}remote[^\\n]{0,20}(process[^\\n]{0,20}create|exec)|invoke-wmimethod[^\\n]{0,60}(create[^\\n]{0,20}process|ComputerName|remote)|Win32_Process[^\\n]{0,20}create[^\\n]{0,20}remote|\\bwmiexec\\b|wmi[^\\n]{0,20}lateral[^\\n]{0,20}movement)" },
+      // Survivor of the WMI pair. The absorbed rule carried the tool names
+      // (wmiexec, Invoke-WmiMethod) that this one lacked; this one carried the
+      // /node: precision that the other lacked, and fired at a higher severity on
+      // the same line. Union, and `wmic os get caption` still stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(wmic[^\\n]{0,120}/(node|computername):[^\\n]{0,200}(process[^\\n]{0,20}call[^\\n]{0,20}create|/command:|cmd)|wmic[^\\n]{0,40}process[^\\n]{0,20}call[^\\n]{0,20}create|Win32_Process[^\\n]{0,40}Create|wmiexec|wmipersist|Invoke-WmiMethod[^\\n]{0,120}(-ComputerName|Win32_Process)|Invoke-CimMethod[^\\n]{0,120}Win32_Process)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -21942,21 +21759,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Backdoor File Placed in Startup Folder",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1547.001"],
-  },
-  {
-    name: "DLL Search Order Hijacking",
-    description: "Detects DLL search order hijacking where malicious DLLs are placed in directories searched before legitimate locations.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DLL.*search.*order.*hijack|DLL.*hijack.*detect|DLL.*place.*before.*system32|dll.*search.*path.*hijack|DLL.*side.*load.*current.*dir|hijack.*dll.*application.*directory)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "DLL Search Order Hijacking Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1574.001"],
   },
   {
     name: "Accessibility Features Binary Replacement",
@@ -22442,7 +22244,10 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Threat hunting hypothesis detecting trusted Windows binaries used for lateral movement.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(msiexec.*remote.*lateral|msdeploy.*lateral.*move|dfshim.*lateral|syncappvpublishingserver.*lateral|appsyncpublishingserver.*lateral|diskshadow.*lateral|expand.*lateral.*move)" },
+      // Seven LOLBAS binaries, each requiring the word "lateral" next to it. What
+      // a command line actually shows is the remote target: msiexec pointed at an
+      // https URL, msdeploy with computerName=, bitsadmin downloading.
+      { field: "message", operator: "regex", value: "(?i)(msiexec[^\\n]{0,60}/(i|package)\\s*https?:|msdeploy[^\\n]{0,120}-dest:[^\\n]{0,60}computerName=|diskshadow[^\\n]{0,20}/s\\b|SyncAppvPublishingServer[^\\n]{0,20}[\"']|dfsvc\\.exe[^\\n]{0,80}https?:|presentationhost[^\\n]{0,60}https?:|(expand|extrac32)[^\\n]{0,40}\\\\\\\\[^\\n]{0,60}\\\\|bitsadmin[^\\n]{0,60}(/transfer|/create)[^\\n]{0,80}https?:)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -22871,21 +22676,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.001"],
   },
-  {
-    name: "Registry Hive Extraction for Offline Cracking",
-    description: "Detects extraction of SAM, SECURITY, or SYSTEM registry hives for offline credential cracking.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reg.*save.*HKLM.*SAM|reg.*save.*HKLM.*SECURITY|reg.*save.*HKLM.*SYSTEM|registry.*hive.*extract.*SAM|regdump.*SAM.*offline|hive.*dump.*credential.*offline|impacket.*registry.*dump)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Registry Hive Extraction for Offline Credential Cracking",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003.002"],
-  },
 
   // ── Network Security Monitoring ───────────────────────────────────────────────
   {
@@ -22992,7 +22782,10 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects attempts to copy or extract the NTDS.dit file containing all Active Directory password hashes.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ntds\\.dit.*copy|ntds\\.dit.*extract|Active.*Directory.*database.*steal|ntdsutil.*ifm.*create|impacket.*secretsdump.*ntds|ntds.*dit.*dump.*hashes|domain.*controller.*ntds.*exfil)" },
+      // Survivor of the NTDS pair. One ntdsutil IFM raised three criticals (this,
+      // its twin, and the SAM/NTDS rule); the twin is folded in here and the
+      // SAM rule keeps its own scope.
+      { field: "message", operator: "regex", value: "(?i)(ntds\\.dit|ntdsa\\.dll[^\\n]{0,20}copy|ntdsutil[^\\n]{0,60}(ifm|snapshot)|(vss|diskshadow|volume shadow)[^\\n]{0,60}ntds|secretsdump|Active[^\\n]{0,10}Directory[^\\n]{0,10}database[^\\n]{0,20}(steal|theft|copy|extract)|domain[^\\n]{0,10}hashes[^\\n]{0,20}(dump|extract))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -23285,7 +23078,12 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects unauthorized GPO modifications used to push malicious configurations or scripts across a domain.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GPO.*modify.*unauthorized|Group.*Policy.*Object.*tamper|GPO.*script.*malicious.*add|domain.*GPO.*persistence|New-GPO.*malicious|Set-GPRegistryValue.*unauthorized|GPO.*logon.*script.*malicious)" },
+      // Group Policy is edited through the DIRECTORY. Windows logs 5136 against
+      // the GPO's own object, and the policy itself lands in SYSVOL as scripts and
+      // Registry.pol. None of that carries the word "malicious", which is what all
+      // seven branches were waiting for — so the single most durable domain
+      // persistence there is had no working detection.
+      { field: "message", operator: "regex", value: "(?i)((?:^|[^\\d])5136\\b[^\\n]{0,200}(groupPolicyContainer|gPCFileSysPath|gPCMachineExtensionNames)|SYSVOL[^\\n]{0,160}(Machine|User)\\\\{1,2}(Scripts|Preferences|Registry\\.pol)|gPCFileSysPath|Registry\\.pol\\b|(New-GPO|Set-GPRegistryValue|New-GPLink|Set-GPLink|Set-GPPrefRegistryValue|Backup-GPO)\\b|(?:^|[^\\d])(4739|5137|5141)\\b[^\\n]{0,160}(groupPolicyContainer|Group Policy))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -25156,21 +24954,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Batch 76: Windows Lateral Movement ───────────────────────────────────
   {
-    name: "DCOM Lateral Movement Detected",
-    description: "Detects DCOM-based lateral movement using MMC20, ShellWindows, or ShellBrowserWindow.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DCOM.*lateral.*move|MMC20.*Application.*DCOM|ShellWindows.*DCOM.*exec|ShellBrowserWindow.*DCOM|DCOM.*remote.*exec.*detect|impacket.*dcom.*exec|dcomexec.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "DCOM Lateral Movement Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.003"],
-  },
-  {
     name: "Remote Registry Access for Lateral Movement",
     description: "Detects remote registry access used for reconnaissance or lateral movement.",
     ruleType: "pattern_match",
@@ -25261,21 +25044,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     outputSeverity: "high",
     outputCategory: "Impact",
     alertTitle: "Cloud Resource Cryptojacking Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1496"],
-  },
-  {
-    name: "XMRig Monero Miner Detected",
-    description: "Detects XMRig or similar Monero mining malware on endpoints or servers.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(xmrig.*detect|xmr.*miner.*detect|monero.*mine.*process|stratum.*tcp.*pool.*mine|pool\\.supportxmr\\.com|donate\\.v2\\.xmrig\\.com|mining.*pool.*hashrate|cryptonight.*algorithm.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "XMRig/Monero Miner Detected",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1496"],
   },
@@ -25372,21 +25140,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Security Tool Tampering Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.001"],
-  },
-  {
-    name: "Log Clearing or Deletion Detected",
-    description: "Detects clearing of security logs to cover tracks after an attack.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(audit log was cleared|log was cleared|wevtutil.*cl.*Security|Clear-EventLog.*Security|event.*log.*clear.*detect|audit.*log.*delete.*detect|log.*wipe.*detect|security.*log.*clear.*unauth|syslog.*clear.*detect|event.*log.*tamper.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Security Log Clearing Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1070.001"],
   },
   {
     name: "Timestamp Forgery Detected",
@@ -25509,7 +25262,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects disabling of AWS CloudTrail logging to evade detection",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(StopLogging|cloudtrail.*stop|DeleteTrail|cloudtrail.*deleted|UpdateTrail.*IncludeGlobalServiceEvents.*false|cloudtrail.*disable|trail.*logging.*stopped|cloudtrail.*tamper)" },
+      // Survivor of THREE out-of-box CloudTrail rules (the cloud pack has its own,
+      // which is left alone). Adds the quietest way to blind a trail, which none
+      // of the three read: PutEventSelectors with ReadWriteType None leaves the
+      // trail enabled and recording nothing.
+      { field: "message", operator: "regex", value: "(?i)(StopLogging|DeleteTrail|UpdateTrail[^\\n]{0,200}(IsLogging|IncludeGlobalServiceEvents)[^\\n]{0,20}false|PutEventSelectors[^\\n]{0,200}\"?ReadWriteType\"?[^\\n]{0,20}None|cloudtrail[^\\n]{0,30}(stop|disabled|deleted)|(audit[^\\n]{0,10})?trail[^\\n]{0,20}logging[^\\n]{0,20}(stop|disab))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -25518,21 +25275,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "AWS CloudTrail Logging Disabled",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.008"],
-  },
-  {
-    name: "AWS S3 Bucket Made Public",
-    description: "Detects S3 bucket ACL/policy changes that expose data publicly",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PutBucketAcl.*public|s3.*bucket.*public.*read|s3.*public-read-write|PutBucketPolicy.*AllUsers|s3.*block.*public.*access.*false|bucket.*acl.*AllUsers.*FULL|S3.*world.*readable)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "AWS S3 Bucket Exposed to Public",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1530"],
   },
   {
     name: "AWS GuardDuty Finding - High Severity",
@@ -26358,21 +26100,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   },
 
   // ── Batch 100: SIEM Evasion Techniques ────────────────────────────────────────
-  {
-    name: "Event Log Tampering Detected",
-    description: "Detects Windows event log tampering or corruption",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wevtutil.*cl|wevtutil.*clear|Clear-EventLog|event.*log.*clear.*1102|event.*log.*wipe|1100.*event.*logging.*shut|security.*log.*clear.*4616|audit.*log.*clear.*detect|powershell.*clear.*event|eventlog.*tamper)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Windows Event Log Tampering Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1070.001"],
-  },
   {
     name: "Security Agent Uninstall Detected",
     description: "Detects uninstallation or disabling of security agents and AV",
@@ -28076,21 +27803,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1078"],
   },
   {
-    name: "Database Command Shell Execution",
-    description: "Detects xp_cmdshell or equivalent database-to-OS shell execution commands.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(xp_cmdshell|EXEC.*xp_cmdshell|database.*command.*shell|xp_cmdshell.*whoami|xp_cmdshell.*net.*user)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Execution",
-    alertTitle: "Database OS Command Execution (xp_cmdshell)",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059"],
-  },
-  {
     name: "MSSQL Linked Server Enumeration",
     description: "Detects sp_linkedservers enumeration used for lateral movement via linked MSSQL servers.",
     ruleType: "pattern_match",
@@ -28580,6 +28292,36 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // the library previously matched stops matching.
   "Pass-the-Hash Authentication Detected": "Pass-the-Hash Detected",
   "Pass-the-Hash Attack Detected": "Pass-the-Hash Detected",
+  "NTDS.dit Database Dump Attempt": "NTDS.dit Active Directory Database Theft",
+  "AWS CloudTrail Logging Disabled": "AWS CloudTrail Disabled",
+  "CloudTrail Logging Disabled in AWS Account": "AWS CloudTrail Disabled",
+  "Event Log Tampering Detected": "Log Clearing Detected",
+  "Windows Event Log Cleared": "Log Clearing Detected",
+  "Log Clearing or Deletion Detected": "Log Clearing Detected",
+  "WMI Lateral Movement": "WMI Lateral Movement via Remote Process Creation",
+  "Database Command Shell Execution": "Database Stored Procedure Abuse",
+  "Database Stored Procedure Abuse (variant 2)": "Database Stored Procedure Abuse",
+  "Database Stored Procedure Abuse (variant 3)": "Database Stored Procedure Abuse",
+  // Four out-of-box rules on one bucket being opened to the world. The Azure
+  // and GCS rules are untouched — those are different products, not duplicates.
+  "AWS S3 Bucket Public Access Enabled": "AWS S3 Bucket Made Public",
+  "AWS S3 Bucket Made Public (variant 2)": "AWS S3 Bucket Made Public",
+  "Cloud Storage Public Exposure": "AWS S3 Bucket Made Public",
+  "S3 Bucket Policy Made Public": "AWS S3 Bucket Made Public",
+  // Four rules for one miner, four for one `reg save HKLM\SAM`.
+  "Cryptomining Process Detected": "Cryptomining Activity",
+  "Cryptomining Pool Connection Detected": "Cryptomining Activity",
+  "XMRig Monero Miner Detected": "Cryptomining Activity",
+  "Registry Hive Extraction for Offline Cracking": "SAM / NTDS Database Access",
+  "SAM Database Dump Attempt": "SAM / NTDS Database Access",
+  "SAM Database Offline Dumping": "SAM / NTDS Database Access",
+  // Each of these shipped TWICE under one name — the seeder renamed the second
+  // apart into "(variant 2)". Both twins were pure analyst vocabulary; the
+  // survivor now reads the observable, so keeping the twin would only mean one
+  // rule that works and one that never can, both alerting under the same name.
+  "DCOM Lateral Movement Detected (variant 2)": "DCOM Lateral Movement Detected",
+  "DLL Search Order Hijacking (variant 2)": "DLL Search Order Hijacking",
+  "Linux Capabilities Abuse for Privilege Escalation (variant 2)": "Linux Capabilities Abuse for Privilege Escalation",
   // LOLBin duplicates: two rules for rundll32, three for regsvr32, three for
   // mshta — each set carrying the SAME sub-technique at different severities,
   // so one squiblydoo raised three alerts and the analyst had to pick which

@@ -606,4 +606,18 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Aug  3 12:00:00 {host} Sysmon: EventID=17 Pipe Created: PipeName: \\Winsock2\\CatalogChangeListener-2f4-{i} Image: C:\\Windows\\System32\\svchost.exe` },
   { id: "gcp-compute-insert", bucket: "clean", why: "A GCP instance being created — 'compute' contains the letters p-u-t, which is how a file-upload rule used to fire on it.",
     line: `{"protoPayload":{"serviceName":"compute.googleapis.com","methodName":"v1.compute.instances.insert","authenticationInfo":{"principalEmail":"platform@corp.com"},"resourceName":"projects/corp-prod/zones/us-east1-b/instances/web-{i}"}}` },
+
+  // The routine counterparts of the thirteenth pass.
+  { id: "gpupdate-routine", bucket: "clean", why: "A machine refreshing Group Policy. Reading policy is not editing it.",
+    line: `<13>Aug  3 12:00:00 {host} Microsoft-Windows-GroupPolicy: EventID=1502 The Group Policy settings for the computer were processed successfully. There were no changes detected since the last successful processing.` },
+  { id: "mmc-console-open", bucket: "clean", why: "An admin opening Computer Management. mmc is only interesting when it becomes a parent of a shell.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: Image: C:\\Windows\\System32\\mmc.exe CommandLine: mmc.exe compmgmt.msc ParentImage: C:\\Windows\\explorer.exe User: CORP\\{user}` },
+  { id: "dll-load-system32", bucket: "clean", why: "version.dll loading from System32 — the legitimate copy, loaded thousands of times a day.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Image loaded: ImageLoaded: C:\\Windows\\System32\\version.dll Signed: true SignatureStatus: Valid Image: C:\\Windows\\explorer.exe` },
+  { id: "setcap-net-bind", bucket: "clean", why: "A web server package granting itself the right to bind port 80. Every nginx install does this.",
+    line: `<86>Aug  3 12:00:00 {host} apt: setcap cap_net_bind_service+ep /usr/sbin/nginx` },
+  { id: "msiexec-local-install", bucket: "clean", why: "An MSI installing from Program Files. The remote-package case is the one that matters.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: Image: C:\\Windows\\System32\\msiexec.exe CommandLine: msiexec.exe /i "C:\\Program Files\\Vendor\\setup{i}.msi" /qn` },
+  { id: "ec2-home-region-launch", bucket: "clean", why: "An instance launched where the company actually operates.",
+    line: `{"eventVersion":"1.08","eventSource":"ec2.amazonaws.com","eventName":"RunInstances","awsRegion":"eu-west-2","userIdentity":{"userName":"{user}"},"requestParameters":{"instanceType":"t3.medium","maxCount":{i}}}` },
 ];

@@ -337,6 +337,18 @@ const AWS_RULES: CloudRule[] = [
     conditions: [
       { field: "message", operator: "contains", value: "RunInstances" },
       { field: "source", operator: "contains", value: "amazonaws.com" },
+      // The name says "in a new region"; the conditions said "any instance
+      // launch, anywhere". Every RunInstances in the home region raised this,
+      // which on a normal autoscaling account is continuous. The false-positive
+      // bench put it at 100/100 the moment a benign home-region launch existed.
+      //
+      // A SIEM cannot know which region is "yours" from one event, so this reads
+      // the regions almost nobody uses by accident — the ones that turn up when
+      // somebody is spinning up GPUs on a stolen key. It is a heuristic and the
+      // rule stays medium; a customer whose business IS in ap-east-1 should
+      // tune it, and now has something to tune rather than a rule that fires
+      // on everything.
+      { field: "message", operator: "regex", value: "(?i)\\b(ap-east-1|af-south-1|me-south-1|me-central-1|eu-south-[12]|sa-east-1|ap-southeast-[34]|il-central-1|ap-south-2)\\b" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-017", threshold: 1 },
     ruleType: "pattern_match",

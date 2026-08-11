@@ -5482,8 +5482,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // The rule must match 104/1102 with a digit boundary (EventID\D*(?:1102|104)\b) so a
   // normal PowerShell ScriptBlock event (EventID 4104) does NOT trigger a high-severity
   // anti-forensic "log cleared" false positive. The unbounded EventID.*104 substring-matched 4104.
-  ok(/\(\?:1102\|104\)/.test(ob),
-    "outOfBoxRules Event Log Cleared: EventID match must be digit-boundaried (no 4104 false positive)");
+  // Asserted BEHAVIOURALLY rather than by matching the pattern text. The literal
+  // `(?:1102|104)` was pinned here, which broke the moment four log-clearing rules
+  // were folded into one — while the property it was protecting still held. Compile
+  // the surviving rule's own regex and put a 4104 line in front of it instead.
+  {
+    const ruleAt = ob.indexOf('name: "Log Clearing Detected"');
+    ok(ruleAt > 0, "outOfBoxRules: the surviving log-clearing rule is named 'Log Clearing Detected'");
+    const value = /operator: "regex", value: "([^"]|\\")*"/.exec(ob.slice(ruleAt, ruleAt + 3000));
+    ok(!!value, "…and it carries a regex condition");
+    const body = JSON.parse(value![0].replace('operator: "regex", value: ', "")).replace(/^\(\?i\)/, "");
+    const re = new RegExp(body, "i");
+    ok(!re.test('EventID=4104 Creating Scriptblock text: Get-Process'),
+      "outOfBoxRules Log Clearing Detected: a PowerShell 4104 ScriptBlock event must NOT read as a cleared log");
+    ok(re.test('Microsoft-Windows-Eventlog: EventID=1102 The audit log was cleared.'),
+      "…while a real 1102 still does");
+  }
   ok(!/EventID\.\*104/.test(ob),
     "outOfBoxRules: no unbounded EventID.*104 substring match may remain (would match 4104)");
 }
@@ -12693,8 +12707,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // "lsass\.exe.*Temp" matched "procdump -ma lsass.exe C:\Windows\Temp\l.dmp":
   // lsass is the TARGET and Temp is the dump OUTPUT path. Nothing masquerades.
-  ok(ob.includes("(image|process|sourceimage|newprocessname)"),
-    "…and masquerading requires the system-process name to be the IMAGE being run");
+  // Also asserted behaviourally now. The old text check passed while the rule had
+  // a branch with NO path test at all, which fired on every explorer.exe start —
+  // so the literal it pinned was not the property that mattered.
+  {
+    const ruleAt = ob.indexOf('name: "Process Masquerading as System Process"');
+    ok(ruleAt > 0, "outOfBoxRules: the masquerading rule is present");
+    const value = /operator: "regex", value: "([^"]|\\")*"/.exec(ob.slice(ruleAt, ruleAt + 4000));
+    const body = JSON.parse(value![0].replace('operator: "regex", value: ', "")).replace(/^\(\?i\)/, "");
+    const re = new RegExp(body, "i");
+    ok(!re.test('CommandLine: procdump.exe -ma lsass.exe C:\\Windows\\Temp\\l.dmp'),
+      "…masquerading must NOT fire when lsass is the dump TARGET and Temp the output path");
+    ok(!re.test('Sysmon: Image loaded: ImageLoaded: C:\\Windows\\System32\\version.dll Image: C:\\Windows\\explorer.exe'),
+      "…nor on the real explorer.exe running from C:\\Windows");
+    ok(re.test('Sysmon: Process Create: Image: C:\\Users\\Public\\svchost.exe CommandLine: svchost.exe -k netsvcs'),
+      "…while svchost.exe running from a user-writable directory still does");
+  }
 
   // `contains "Root"` matched the substring anywhere in a CloudTrail record, so
   // "RootDeviceName" and an S3 key "RootFolder/report.csv" raised CRITICALs while
