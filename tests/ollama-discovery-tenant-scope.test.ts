@@ -42,7 +42,12 @@ ok(/eq\(aiModels\.tenantId, tenantId\)[\s\S]*?inArray\(aiModels\.name/.test(od),
 ok((od.match(/eq\(aiModels\.tenantId, tenantId\)/g) || []).length >= 2,
   "both the existence check and the priority update filter on aiModels.tenantId");
 // The priority update must no longer be a cross-tenant sweep by name alone.
-const prio = od.slice(od.indexOf("db.update(aiModels)"), od.indexOf("db.update(aiModels)") + 220);
+// Bounded by the STATEMENT, not by a fixed character count. A 220-char window was
+// tried first and broke the moment a comment was added inside the .set({…}) —
+// reporting a missing tenant predicate that was sitting just past the cutoff. The
+// same false-positive shape invariant 807 records for fixed-line windows.
+const prioStart = od.indexOf("db.update(aiModels)");
+const prio = od.slice(prioStart, od.indexOf(";", od.indexOf(".where(", prioStart)) + 1);
 ok(/eq\(aiModels\.tenantId, tenantId\)/.test(prio) && /eq\(aiModels\.name, bestModel\.name\)/.test(prio),
   "the best-model priority update is scoped by tenantId AND name");
 

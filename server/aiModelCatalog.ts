@@ -149,9 +149,93 @@ export const MODEL_CATALOG: CatalogModel[] = [
     siemNotes: "Peer of Llama 3.3 70B on reasoning, with a shorter context. Prefer Llama 3.3 unless prompts are short.",
     goodFor: ["attack_chain_reasoning", "mitre_map", "executive_summary"],
   },
+  // ── Carried over from the name→score table this catalog replaced ──────────
+  // These three were ranked there and nowhere here, so folding the two tables
+  // into one had to bring them along rather than silently demote them to the
+  // unvetted fallback.
+  {
+    tag: "llama3.1:70b", displayName: "Llama 3.1 70B", family: "llama",
+    paramsB: 70.6, quantization: "Q4_K_M", contextTokens: 131072, quality: 89, downloadGb: 43.0,
+    siemNotes: "Superseded by Llama 3.3 70B, which is the same size and stronger. Kept because installs already have it; prefer 3.3 for new deployments.",
+    goodFor: ["attack_chain_reasoning", "mitre_map", "executive_summary", "severity_score"],
+  },
+  {
+    tag: "deepseek-coder:33b", displayName: "DeepSeek Coder 33B", family: "deepseek",
+    paramsB: 33.3, quantization: "Q4_K_M", contextTokens: 16384, quality: 78, downloadGb: 19.0,
+    siemNotes: "Code-specialised, so strong on unfamiliar log grammars and on writing detection regexes. Weak at incident narrative and MITRE mapping — pair it with a general model rather than using it alone.",
+    goodFor: ["log_parse", "ioc_extraction"],
+  },
+  {
+    tag: "codellama:34b", displayName: "Code Llama 34B", family: "llama",
+    paramsB: 33.7, quantization: "Q4_K_M", contextTokens: 16384, quality: 72, downloadGb: 19.0,
+    siemNotes: "Older code model, largely superseded by Qwen 2.5 Coder at a fifth of the size. Kept for existing installs.",
+    goodFor: ["log_parse"],
+  },
 ];
 
 /** Catalog lookup by exact Ollama tag. The pull route's allowlist. */
 export function catalogModel(tag: string): CatalogModel | undefined {
   return MODEL_CATALOG.find((m) => m.tag === tag);
+}
+
+/**
+ * Quality for any tag, catalogued or not — the SINGLE ranking of model capability.
+ *
+ * ollamaDiscovery used to keep a second, independent name→score table, and the two
+ * disagreed on a THIRD of their shared pairs: it ranked `llama3.2:3b` (a 3B) above
+ * `phi3:14b`, and `mistral:7b` above `gemma2:27b`. Worse, its fallback scanned for
+ * a key whose name merely STARTS WITH the requested family, so `qwen2.5:32b` and
+ * `qwen2.5:14b` both inherited the 72B's score, `gemma2:2b` inherited the 27B's,
+ * and `llama3.2:1b` inherited the 3B's — while `llama3.3:70b`, matching no prefix,
+ * fell to the unknown default. One table means those disagreements cannot exist.
+ *
+ * For a tag not in the catalog the fallback is SIZE-DERIVED rather than a name
+ * scan, and deliberately capped below the curated models: a bigger unvetted model
+ * is probably better than a smaller unvetted one, but neither has been assessed for
+ * this workload, so neither should outrank something that has.
+ */
+export const UNVETTED_QUALITY_CEILING = 70;
+
+export function qualityForTag(tag: string, paramsBHint?: number | null): { quality: number; vetted: boolean } {
+  const exact = catalogModel(tag);
+  if (exact) return { quality: exact.quality, vetted: true };
+
+  // Parse a parameter count out of the tag ("…:32b", "…-8B-instruct") when the
+  // caller did not supply one.
+  const parsed = paramsBHint ?? (() => {
+    const moe = /(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*b\b/i.exec(tag);
+    if (moe) return Number(moe[1]) * Number(moe[2]);
+    const m = /(?:^|[^a-z0-9.])(\d+(?:\.\d+)?)\s*b(?![a-z0-9])/i.exec(tag);
+    return m ? Number(m[1]) : null;
+  })();
+
+  if (parsed && parsed > 0) {
+    // Log-scaled in parameters, because capability does not grow linearly with
+    // size: 1B → ~40, 8B → ~57, 70B → ~70 (the ceiling).
+    const q = Math.min(UNVETTED_QUALITY_CEILING, 40 + 7 * Math.log2(parsed + 1));
+    return { quality: Math.round(q), vetted: false };
+  }
+  // Nothing to go on. Rank it last rather than guessing it is good.
+  return { quality: 30, vetted: false };
+}
+
+/**
+ * `ai_models.priority` is ASCENDING — "1 = highest", and every consumer sorts
+ * `(a.priority || 999) - (b.priority || 999)` and takes the first. Discovery wrote
+ * a quality score straight into it, where HIGHER meant better, so the whole order
+ * ran backwards: on a 24 GB host holding a 14B, an 8B and a 3B, ExSIEM tried the
+ * 3B first. This converts quality to that ascending scale.
+ *
+ * 1 is reserved for the model discovery explicitly elects as the default, so the
+ * floor here is 2 — otherwise a top-quality model would tie with the elected one
+ * and the tie-break would be insertion order.
+ */
+export const ELECTED_DEFAULT_PRIORITY = 1;
+
+export function ascendingPriorityFor(tag: string, paramsBHint?: number | null): number {
+  const { quality, vetted } = qualityForTag(tag, paramsBHint);
+  const base = Math.max(2, Math.round(100 - quality));
+  // An unvetted model sorts behind every catalogued one of comparable quality,
+  // because "probably fine for its size" is not the same claim as "assessed".
+  return vetted ? base : base + 40;
 }

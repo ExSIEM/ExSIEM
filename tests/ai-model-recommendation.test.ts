@@ -24,7 +24,14 @@ import {
   recommendModels, SCORE_WEIGHTS, TARGET_TOKENS_PER_SEC, FLOOR_TOKENS_PER_SEC,
   TARGET_CONTEXT_TOKENS, CPU_SPILL_PENALTY,
 } from "../server/aiModelRecommender";
-import { MODEL_CATALOG, catalogModel } from "../server/aiModelCatalog";
+import {
+  MODEL_CATALOG, catalogModel, qualityForTag, ascendingPriorityFor,
+  ELECTED_DEFAULT_PRIORITY, UNVETTED_QUALITY_CEILING,
+} from "../server/aiModelCatalog";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+const __dirnameShim = dirname(fileURLToPath(import.meta.url));
 import { gpuBandwidth, cpuBandwidth, GPU_ACHIEVABLE_FRACTION } from "../server/aiHardwareBandwidth";
 import { estimateTokensPerSec } from "../server/aiModelFit";
 import { tierIndex } from "../server/aiHardwareTiers";
@@ -195,6 +202,70 @@ const BOXES = {
   ok(b.reasons.length >= 4, "…and the ranking is explained in plain language for the console");
   ok(tierIndex(b.footprint.requiredTier) <= tierIndex("enterprise_large"),
     "the recommended model carries a real hardware tier, so the existing router can place it");
+}
+
+// ── 7. ONE ranking, on the column's own ASCENDING scale ─────────────────────
+// ollamaDiscovery kept a second name→score table. It disagreed with the catalog on
+// a THIRD of their shared pairs, its values ran the WRONG WAY for the column they
+// were written into, and its fallback matched any key merely starting with the
+// requested family. Together that made a 24 GB host holding a 14B, an 8B and a 3B
+// try the 3B first.
+{
+  const oll = readFileSync(join(__dirnameShim, "..", "server", "ollamaDiscovery.ts"), "utf8");
+  ok(!/const MODEL_PRIORITY/.test(oll),
+    "ollamaDiscovery no longer keeps a second, independent model ranking");
+  ok(!/key\.startsWith\(base\)/.test(oll),
+    "…nor the prefix scan that gave qwen2.5:32b the 72B's score and gemma2:2b the 27B's");
+  ok(/ascendingPriorityFor/.test(oll), "…and it derives priority from the shared catalog ranking");
+
+  // ai_models.priority is ASCENDING: every consumer sorts (a.priority||999) -
+  // (b.priority||999) and takes the FIRST. So better must mean LOWER.
+  const provider = readFileSync(join(__dirnameShim, "..", "server", "aiModelProvider.ts"), "utf8");
+  ok(/\(a\.priority \|\| 999\) - \(b\.priority \|\| 999\)/.test(provider),
+    "the consumer sorts priority ASCENDING — the premise the direction below depends on");
+
+  const ordered = MODEL_CATALOG
+    .map((m) => ({ tag: m.tag, quality: m.quality, priority: ascendingPriorityFor(m.tag) }))
+    .sort((a, b) => a.priority - b.priority);
+  let monotone = true;
+  for (let i = 1; i < ordered.length; i++) if (ordered[i - 1].quality < ordered[i].quality) monotone = false;
+  ok(monotone,
+    `priority ascends exactly as quality descends, so the first model the consumer reaches is the best one — ${ordered.slice(0, 3).map((x) => `${x.tag}@${x.priority}`).join(" ")}`);
+  ok(ordered.every((x) => x.priority > ELECTED_DEFAULT_PRIORITY),
+    `nothing collides with the priority reserved for the elected default (${ELECTED_DEFAULT_PRIORITY}), which would make the tie-break insertion order`);
+
+  // The concrete regression: on a box holding all three, the biggest wins.
+  const host = ["qwen2.5:14b", "llama3.1:8b", "llama3.2:3b"]
+    .map((t) => ({ t, p: ascendingPriorityFor(t) })).sort((a, b) => a.p - b.p);
+  ok(host[0].t === "qwen2.5:14b",
+    `a 24 GB host holding a 14B, an 8B and a 3B reaches the 14B first (got ${host[0].t})`);
+
+  // A family's small member must not inherit its large sibling's rank.
+  ok(ascendingPriorityFor("gemma2:2b") > ascendingPriorityFor("gemma2:27b"),
+    "gemma2:2b ranks BEHIND gemma2:27b — it no longer inherits the 27B's score by name prefix");
+  ok(ascendingPriorityFor("llama3.2:1b") > ascendingPriorityFor("llama3.2:3b"),
+    "llama3.2:1b ranks behind the 3B rather than tying with it");
+  ok(ascendingPriorityFor("llama3.3:70b") < ascendingPriorityFor("llama3.2:1b"),
+    "the newest 70B outranks a 1B — it used to match no prefix and take the unknown default");
+
+  // Unvetted models are ranked by SIZE, and never ahead of an assessed one.
+  const unvetted = qualityForTag("some-random-model:8b");
+  ok(!unvetted.vetted && unvetted.quality > 0, "an uncatalogued model still gets a size-derived quality");
+  ok(qualityForTag("mystery:70b").quality > qualityForTag("mystery:3b").quality,
+    "…bigger unvetted beats smaller unvetted");
+  ok(qualityForTag("mystery:405b").quality <= UNVETTED_QUALITY_CEILING,
+    `…but is capped at ${UNVETTED_QUALITY_CEILING}, because size is not an assessment`);
+  ok(ascendingPriorityFor("some-random-model:8b") > ascendingPriorityFor("llama3.1:8b"),
+    "…and an unvetted model never outranks a curated one of the same size");
+  ok(qualityForTag("no-size-in-this-name").quality < 40,
+    "a model with no parseable size is ranked last rather than guessed to be good");
+
+  // Every tag the old table ranked must still be ranked, or folding the tables
+  // silently demoted models existing installs already run.
+  for (const legacy of ["llama3.1:70b", "codellama:34b", "deepseek-coder:33b"]) {
+    ok(qualityForTag(legacy).vetted,
+      `${legacy} — ranked by the table this replaced — is in the catalog, not demoted to the unvetted fallback`);
+  }
 }
 
 console.log("\n═══════════════════════════════════════════════════");

@@ -31,6 +31,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { createChildLogger } from './logger';
 import { detectHardware } from './hardwareDetector';
 import { routingFieldsFor } from './aiModelFit';
+import { ascendingPriorityFor } from './aiModelCatalog';
 import { guardedFetch } from './lib/ssrfGuard';
 
 const log = createChildLogger('local-ai-discovery');
@@ -373,7 +374,11 @@ export async function registerDiscoveredModels(
         endpoint: server.inferenceBase,
         tenantId,
         isEnabled: true,
-        priority: 10,
+        // The SAME ascending ranking ollamaDiscovery uses. A flat 10 for every
+        // model put all of them ahead of most catalogued ones and made their
+        // relative order insertion-dependent, so a vLLM 3B could be tried before
+        // a vLLM 32B on the same server.
+        priority: ascendingPriorityFor(modelName, fit.footprint.paramsB),
         maxTokens: 4096,
         temperature: 0.3,
         description: `Auto-discovered via ${server.serverType} at ${server.endpoint}`

@@ -16050,6 +16050,55 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "tests/ai-model-install-allowlist drives the real pull path with a stub daemon and asserts no hostile tag reached it");
 }
 
+// ── 823. One model ranking, on the scale the column is actually sorted by ────
+{
+  const oll = read("server/ollamaDiscovery.ts");
+  const localAi = read("server/localAiDiscovery.ts");
+  const cat = read("server/aiModelCatalog.ts");
+  const provider = read("server/aiModelProvider.ts");
+
+  // `ai_models.priority` is ASCENDING — every consumer sorts
+  // `(a.priority || 999) - (b.priority || 999)` and takes the FIRST. Discovery
+  // wrote a quality score straight into it, where HIGHER meant better, so the
+  // order ran backwards: a 24 GB host holding a 14B, an 8B and a 3B reached the 3B
+  // first. This pins the direction, and pins it against the consumer that defines it.
+  ok(/\(a\.priority \|\| 999\) - \(b\.priority \|\| 999\)/.test(provider),
+    "model selection sorts priority ASCENDING — the premise every check below depends on");
+  ok(/export function ascendingPriorityFor/.test(cat) && /Math\.max\(2, Math\.round\(100 - quality\)\)/.test(cat),
+    "…and priority is derived as (100 - quality), so a better model gets a LOWER number and is reached first");
+  ok(/export const ELECTED_DEFAULT_PRIORITY/.test(cat) && /ELECTED_DEFAULT_PRIORITY/.test(oll),
+    "…with 1 reserved for the elected default and everything else floored at 2, so the elected model cannot tie and lose on insertion order");
+
+  // A second ranking is the defect, not the fix. The two tables disagreed on a
+  // third of their shared pairs, including a 3B ranked above a 14B.
+  ok(!/const MODEL_PRIORITY/.test(oll),
+    "ollamaDiscovery keeps no second, independent model ranking — two rankings of the same models disagreed on a third of their pairs");
+  ok(!/key\.startsWith\(base\)/.test(oll),
+    "…and no prefix scan, which gave qwen2.5:32b the 72B's score, gemma2:2b the 27B's, and left llama3.3:70b on the unknown default");
+  // Matched at the ASSIGNMENT, not on the bare identifier: an earlier version of
+  // this check passed on the surviving `import { ascendingPriorityFor }` line while
+  // the row had gone back to a hardcoded `priority: 10`.
+  ok(/priority: ascendingPriorityFor\(/.test(localAi) && /\bpriority,\n/.test(oll),
+    "…and BOTH discovery paths write a derived priority onto the row (localAiDiscovery hardcoded a flat 10 for every model)");
+  ok(!/priority: 10,/.test(localAi),
+    "…with the flat value gone, so two models on one vLLM server are not left in insertion order");
+
+  // "Best" is picked on the same scale it is written on. Flipping the scale means
+  // flipping this comparison, and missing it silently inverts the election.
+  ok(/priority < bestModel\.priority/.test(oll),
+    "the elected default is the LOWEST priority among fitting models — the comparison follows the ascending scale rather than contradicting it");
+  ok(/fit\.verdict\.fits && \(!bestModel/.test(oll),
+    "…and only models that fit the hardware are eligible to be elected");
+
+  // An unassessed model must not outrank an assessed one on size alone.
+  ok(/UNVETTED_QUALITY_CEILING/.test(cat) && /vetted \? base : base \+ 40/.test(cat),
+    "an uncatalogued model is ranked by size but capped and pushed behind every curated model — size is not an assessment");
+
+  const recTest = read("tests/ai-model-recommendation.test.ts");
+  ok(/priority ascends exactly as quality descends/.test(recTest),
+    "tests/ai-model-recommendation pins the direction against the whole catalog, not one example");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
