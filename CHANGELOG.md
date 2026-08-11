@@ -3,6 +3,33 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.961.0] - 2026-08-11
+
+### Added — the eBPF kernel-telemetry agent now builds and its C↔Go ABI is pinned
+
+The 2.856.0 review recorded "Go execution: dependency/toolchain download
+blocked" — the eBPF Linux addon was the last Go tree never built here. With
+`libbpf-dev` + `clang` available it now compiles end to end: `make bpf`
+produces the embedded object, `go vet` is clean, the tests pass, and a
+5.8 MB static sidecar links. No source change was needed to build it.
+
+Building it exposed a real coverage gap. `main.go` decodes each kernel event
+with `binary.Read(rec.RawSample, LittleEndian, &ktelEvent)` — a raw ABI
+contract with `struct ktel_event` in `bpf/exsiem_ktel.bpf.c`. Every existing
+decode test builds a `ktelEvent` in Go and never crosses that wire, so a Go
+struct that drifted from the C one (a field added, retyped, reordered) would
+silently misread every kernel event — pid reading uid's bytes, the remote IP
+shifting, the port from the wrong offset — while all those tests kept passing.
+
+New `agent-addons/ebpf-linux/abi_test.go` closes it: it pins the Go struct's
+wire size to the C struct's 292 bytes, and round-trips hand-built
+little-endian buffers (an IPv4 connect and an exec filename in the 256-byte
+`arg[]` tail) through the *same* `binary.Read` path the ring-buffer loop uses,
+asserting each field lands at the right offset. Verified by mutation: adding a
+field to the Go struct makes it report `wire size = 296, C struct = 292 —
+the Go mirror has drifted` and fails the wire decodes; reverting restores
+green. Runs in the existing `go test ./...` CI step, no workflow change.
+
 ## [2.960.0] - 2026-08-09
 
 One security-audit event is written with no tenant. That is correct — and nothing recorded it.
