@@ -6137,6 +6137,27 @@ router.post("/suppression-rules", isAuthenticated, requireContentDev, enforceTen
     if (emptyMatch) {
       return res.status(400).json({ error: `condition operator "${emptyMatch.operator}" requires a non-empty value (an empty value matches every alert)` });
     }
+    // The rest of the degenerate set. These fail toward alerting in the engine
+    // rather than blanket-suppressing, so they are safe — but they store a rule
+    // that can NEVER fire, which an operator reads as "suppression configured"
+    // while every alert it was meant to silence keeps arriving. An inert rule is
+    // a worse outcome than an error, because nothing ever says so.
+    //   in / notIn : the value is a comma list; empty after trimming => empty list
+    //                => the engine's `l.length ? … : false` never matches.
+    //   equals / notEquals : a null value is `cond.value == null => false`, so even
+    //                the NEGATED form cannot match — deliberately, since comparing
+    //                against null once inverted `notEquals` into blanket suppression.
+    const inertList = conditions.find((c: any) =>
+      (c?.operator === "in" || c?.operator === "notIn") &&
+      String(c?.value ?? "").split(",").map((v: string) => v.trim()).filter(Boolean).length === 0);
+    if (inertList) {
+      return res.status(400).json({ error: `condition operator "${inertList.operator}" requires a non-empty comma-separated list (an empty list never matches, so the rule would never fire)` });
+    }
+    const inertEquals = conditions.find((c: any) =>
+      (c?.operator === "equals" || c?.operator === "notEquals") && (c?.value === undefined || c?.value === null));
+    if (inertEquals) {
+      return res.status(400).json({ error: `condition operator "${inertEquals.operator}" requires a value (a null value never matches, so the rule would never fire)` });
+    }
     // Reject a field the matcher is never handed. The rule-builder's field control
     // is free text, and a field outside the alert shape is worse than inert: with
     // `notExists` it is unconditionally true, so one condition silences the whole
