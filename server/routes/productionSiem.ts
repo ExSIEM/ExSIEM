@@ -4432,12 +4432,20 @@ router.post("/ai-log-search", aiSearchLimiter, isAuthenticated, enforceTenantIso
         case "cat":
           conditions.push(ilike(securityLogs.category, `%${value}%`));
           break;
-        case "after":
-          conditions.push(sql`${securityLogs.timestamp} >= ${new Date(value).toISOString()}`);
+        case "after": {
+          // Guard the parse: `new Date("notadate").toISOString()` throws
+          // RangeError, which the handler's catch turned into a 500 — one bad
+          // token killed the entire search. Ignore an unparseable date token and
+          // let the rest of the query run.
+          const d = new Date(value);
+          if (!isNaN(d.getTime())) conditions.push(sql`${securityLogs.timestamp} >= ${d.toISOString()}`);
           break;
-        case "before":
-          conditions.push(sql`${securityLogs.timestamp} <= ${new Date(value).toISOString()}`);
+        }
+        case "before": {
+          const d = new Date(value);
+          if (!isNaN(d.getTime())) conditions.push(sql`${securityLogs.timestamp} <= ${d.toISOString()}`);
           break;
+        }
       }
     }
     

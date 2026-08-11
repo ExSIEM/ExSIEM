@@ -1,0 +1,102 @@
+[
+  {
+    "label": "zeek-conn-tsv",
+    "line": "1786198951.847382\tCxT9f31b2d8e7a44c19a\t10.44.2.117\t51820\t203.0.113.45\t443\ttcp\tssl\t312.847\t48213\t8812931\tSF\t-\t-\t0\tShADadfF\t812\t91213\t790\t8848213\t-",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "zeek-conn",
+      "category": "*",
+      "destinationIp": "203.0.113.45"
+    }
+  },
+  {
+    "label": "zeek-dns-json",
+    "line": "{\"ts\":1786198951.847382,\"uid\":\"CxT9f31b2d8e7a44c19a\",\"id.orig_h\":\"10.44.2.117\",\"id.orig_p\":51820,\"id.resp_h\":\"10.44.0.53\",\"id.resp_p\":53,\"proto\":\"udp\",\"query\":\"xj9f3c1b2d8e7a.invoice-payments-secure.example\",\"qtype_name\":\"TXT\",\"rcode_name\":\"NXDOMAIN\",\"AA\":false,\"TC\":false,\"RD\":true,\"RA\":true,\"Z\":0,\"rejected\":false}",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "parseZeekJson",
+      "category": "*",
+      "destinationIp": "*"
+    }
+  },
+  {
+    "label": "zeek-notice-json",
+    "line": "{\"ts\":1786198951.847382,\"uid\":\"CxT9f31b2d8e7a44c19a\",\"id.orig_h\":\"203.0.113.99\",\"id.orig_p\":51820,\"id.resp_h\":\"10.20.4.17\",\"id.resp_p\":22,\"proto\":\"tcp\",\"note\":\"SSH::Password_Guessing\",\"msg\":\"203.0.113.99 appears to be guessing SSH passwords (seen in 30 connections)\",\"src\":\"203.0.113.99\",\"actions\":[\"Notice::ACTION_LOG\"],\"suppress_for\":3600.0}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "parseZeekJson",
+      "category": "ids",
+      "level": "warn"
+    }
+  },
+  {
+    "label": "suricata-eve-alert",
+    "line": "{\"timestamp\":\"2026-08-09T14:22:31.847382+0000\",\"flow_id\":1786198951847382,\"in_iface\":\"ens5\",\"event_type\":\"alert\",\"src_ip\":\"10.44.2.117\",\"src_port\":51820,\"dest_ip\":\"203.0.113.45\",\"dest_port\":443,\"proto\":\"TCP\",\"alert\":{\"action\":\"allowed\",\"gid\":1,\"signature_id\":2027863,\"rev\":4,\"signature\":\"ET MALWARE Cobalt Strike Beacon Observed\",\"category\":\"Malware Command and Control Activity Detected\",\"severity\":1},\"app_proto\":\"tls\"}",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "suricata",
+      "category": "*",
+      "level": "error",
+      "destinationIp": "203.0.113.45"
+    }
+  },
+  {
+    "label": "suricata-eve-dns",
+    "line": "{\"timestamp\":\"2026-08-09T14:22:31.847382+0000\",\"flow_id\":1786198951847383,\"event_type\":\"dns\",\"src_ip\":\"10.44.2.117\",\"src_port\":51820,\"dest_ip\":\"10.44.0.53\",\"dest_port\":53,\"proto\":\"UDP\",\"dns\":{\"type\":\"query\",\"id\":48213,\"rrname\":\"invoice-payments-secure.example\",\"rrtype\":\"A\",\"tx_id\":0}}",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "suricata",
+      "category": "dns"
+    }
+  },
+  {
+    "label": "bind9-query",
+    "line": "09-Aug-2026 14:22:31.847 queries: info: client @0x7f3c1b2d8e7a 10.44.2.117#51820 (invoice-payments-secure.example): query: invoice-payments-secure.example IN A +E(0)K (10.44.0.53)",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "dns",
+      "category": "dns"
+    }
+  },
+  {
+    "label": "dnsmasq",
+    "line": "Aug  9 14:22:31 gw-branch-04 dnsmasq[812]: query[A] invoice-payments-secure.example from 10.44.9.71",
+    "wantSourceIp": "10.44.9.71",
+    "wantFields": {
+      "parserUsed": "dnsmasq",
+      "category": "dns",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "windows-dns-debug",
+    "line": "8/9/2026 2:22:31 PM 0E48 PACKET  000000C7D3A2B440 UDP Rcv 10.44.2.117 8213   Q [0001   D   NOERROR] A      (7)invoice-payments-secure(7)example(0)",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "windows-dns",
+      "category": "dns"
+    }
+  },
+  {
+    "label": "cisco-umbrella",
+    "line": "\"2026-08-09 14:22:31\",\"amcguire\",\"FIN-WS-2214\",\"10.44.2.117\",\"203.0.113.45\",\"Blocked\",\"1 (A)\",\"NOERROR\",\"invoice-payments-secure.example.\",\"Malware,Command and Control\"",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "cisco-umbrella",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "amcguire"
+    }
+  },
+  {
+    "label": "mikrotik",
+    "line": "Aug  9 14:22:31 mikrotik-gw-01 firewall,info forward: in:ether1 out:bridge1, src-mac 38:f9:d3:4b:a2:11, proto TCP (SYN), 203.0.113.99:51820->10.44.9.71:3389, len 60",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "mikrotik",
+      "category": "*",
+      "destinationIp": "10.44.9.71"
+    }
+  }
+]

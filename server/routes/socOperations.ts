@@ -499,8 +499,37 @@ router.get("/iocs/export", isAuthenticated, requireScope("read:ioc"), enforceTen
     const tenantId = (req as any).tenantId;
     const format = req.query.format as string || "json";
 
+    // Apply the SAME type/severity/search filters the list (handleGetIocs)
+    // applies, so exporting a filtered view returns exactly the filtered rows.
+    // Previously the export ignored every filter and dumped the whole active
+    // set — an analyst viewing type=IP&severity=critical and clicking Export got
+    // the tenant's entire IOC set, a CSV/STIX file that didn't match the screen
+    // and leaked rows they'd filtered out.
+    const conds: any[] = [eq(iocEntries.tenantId, tenantId)];
+    // Default to active-only (this is the feed/STIX export), but let a caller
+    // mirror the list — which shows active AND inactive — with ?includeInactive=true.
+    if (String(req.query.includeInactive) !== "true") {
+      conds.push(eq(iocEntries.isActive, true));
+    }
+    // Canonicalize the type filter exactly as create/list do (ip -> IP), or the
+    // documented lowercase value would match nothing against the stored enum.
+    const IOC_CANON: Record<string, string> = { ip: "IP", domain: "Domain", url: "URL", hash: "Hash", email: "Email", registry: "Registry", file: "File" };
+    const rawType = typeof req.query.type === "string" && req.query.type !== "all" ? req.query.type.trim() : "";
+    if (rawType) conds.push(eq(iocEntries.type, (IOC_CANON[rawType.toLowerCase()] ?? rawType) as any));
+    // `severity` is the documented alias for threatLevel (as on the list).
+    const rawTl = (typeof req.query.threatLevel === "string" && req.query.threatLevel !== "all") ? req.query.threatLevel
+                : (typeof req.query.severity === "string" && req.query.severity !== "all") ? req.query.severity : "";
+    if (rawTl) conds.push(eq(iocEntries.threatLevel, rawTl as any));
+    // Free-text search over value + description, matching searchIocEntries.
+    // Escape LIKE metacharacters so a literal % / _ in the query isn't a wildcard.
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+    if (search) {
+      const like = `%${search.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
+      conds.push(or(ilike(iocEntries.value, like), ilike(iocEntries.description, like)));
+    }
+
     const iocs = await db.select().from(iocEntries)
-      .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.isActive, true)))
+      .where(and(...conds))
       .orderBy(desc(iocEntries.createdAt))
       .limit(100_000);
 

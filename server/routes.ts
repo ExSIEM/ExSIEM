@@ -164,7 +164,7 @@ import { assembleLogPipelineBlock, validatePipelineRule } from './logPipeline';
 import { resolveAgentConfig, effectiveConfigUpdatedAt } from './agentConfig';
 import { buildAgentVersionManifest } from './agentVersion';
 import { buildAgentAddonsManifest, ADDON_DOWNLOADABLES } from './agentAddons';
-import { assembleDetectionRuleBlock, validateDetectionRule } from './predetect';
+import { assembleDetectionRuleBlock, validateDetectionRule, VALID_SEVERITIES as AGENT_DETECTION_SEVERITIES } from './predetect';
 import { subscribeLiveLogs, liveSubscriberCount, withSseSessionCheck } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedAiSecurityRules } from './aiSecurityRules';
@@ -2585,8 +2585,45 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const tenantId = req.tenantId;
       const limit = Math.min(10_000, Math.max(1, parseInt(req.query.limit as string, 10) || 1000));
-      const logs = await storage.getSecurityLogs(tenantId, limit);
-      res.json({ version: OCSF_VERSION, count: logs.length, events: logs.map((l: any) => toOcsf(l)) });
+      // Honor the SAME filters as the /api/security-logs list and /api/logs/export
+      // sibling (level/search/from/to/sourceIp/user). Previously this called
+      // getSecurityLogs(tenantId, limit) and dropped every filter — an operator
+      // exporting a filtered or date-ranged view as OCSF instead got the most
+      // recent N logs across all levels/time, i.e. rows outside their filter, and
+      // a >limit pull was silently truncated with no indication.
+      const q = req.query as Record<string, string | undefined>;
+      // NaN-guard the date bounds: an invalid ?from/?to must 400, not silently
+      // become an Invalid Date that matches nothing (or is ignored).
+      let startDate: Date | undefined;
+      let endDate: Date | undefined;
+      if (q.from) { startDate = new Date(q.from); if (isNaN(startDate.getTime())) return res.status(400).json({ message: "invalid 'from' date" }); }
+      if (q.to)   { endDate   = new Date(q.to);   if (isNaN(endDate.getTime()))   return res.status(400).json({ message: "invalid 'to' date" }); }
+      const result = await storage.getSecurityLogsPaginated({
+        tenantId,
+        page: 1,
+        limit,
+        maxLimit: 10_000,
+        level: q.level,
+        search: q.search,
+        startDate,
+        endDate,
+        userFilter: q.user,
+        sourceIp: q.sourceIp,
+      });
+      // Surface truncation: result.total is the full matching COUNT (no LIMIT);
+      // when it exceeds the returned rows the OCSF pull was capped and must say so
+      // — a forensic/SIEM-ingest export that reads as complete but silently omits
+      // older matching events is worse than an explicit truncation flag.
+      const truncated = result.total > result.logs.length;
+      res.setHeader("X-Export-Truncated", String(truncated));
+      res.setHeader("X-Export-Total", String(result.total));
+      res.json({
+        version: OCSF_VERSION,
+        count: result.logs.length,
+        total: result.total,
+        truncated,
+        events: result.logs.map((l: any) => toOcsf(l)),
+      });
     } catch (err: any) {
       routeLog.error(`OCSF export failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "OCSF export failed" });
@@ -3171,15 +3208,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const _offset = Math.max(0, parseInt(String(req.query.offset ?? "0"), 10) || 0);
       const userCache = CacheService.getInstance();
       const userCacheKey = `users:${listTenantId ?? 'all'}:${_limit}:${_offset}`;
-      const cachedUsers = userCache.get<any[]>('query', userCacheKey);
-      if (cachedUsers) return res.json(cachedUsers);
+      // Cache the page AND its total. The header must ride the cache-hit path
+      // too: caching only the page (as before) meant the first request for a
+      // (tenant,limit,offset) returned X-Total-Count but every repeat within the
+      // 5-min TTL returned the same rows with the header ABSENT — so the UI's
+      // truncation/paging logic flipped between "knows the total" and "has no
+      // total" for identical requests. (X-Total-Count is CORS-exposed.)
+      const cached = userCache.get<{ items: any[]; total: number }>('query', userCacheKey);
+      if (cached) {
+        res.setHeader("X-Total-Count", String(cached.total));
+        return res.json(cached.items);
+      }
 
       const allUsers = await storage.getAllUsers(listTenantId);
       const totalCount = allUsers.length;
       const users = allUsers.slice(_offset, _offset + _limit);
       // Strip sensitive fields before returning user list
       const safeUsers = users.map(({ passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...u }: any) => u);
-      userCache.set('query', userCacheKey, safeUsers, 5 * 60 * 1000);
+      userCache.set('query', userCacheKey, { items: safeUsers, total: totalCount }, 5 * 60 * 1000);
       // Surface total count via header so callers can detect truncation
       // without bumping limit blindly.
       res.setHeader("X-Total-Count", String(totalCount));
@@ -9483,7 +9529,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       for (const [parentId, childIds] of Array.from(childIdsByParent.entries())) {
         try {
-          await storage.setNetworkSegmentsParent(childIds, parentId);
+          await storage.setNetworkSegmentsParent(childIds, parentId, user?.tenantId ?? undefined);
         } catch (error: any) {
           routeLog.error(`Failed to set parent ${parentId} for ${childIds.length} segments: ${error?.message ?? String(error)}`, { stack: error?.stack });
         }
@@ -12187,8 +12233,31 @@ Be specific, actionable, and concise. Use security terminology.`;
       // webhook / notification-channel PATCH handlers.)
       if (apiKey       !== undefined && apiKey !== "***hidden***") updateData.apiKey = apiKey;
       if (isEnabled    !== undefined) updateData.isEnabled    = isEnabled;
-      if (syncDirection !== undefined) updateData.syncDirection = syncDirection;
-      if (syncInterval !== undefined) updateData.syncInterval = syncInterval;
+      // Validate the enum/numeric fields like create does (insertMispConfigurationSchema
+      // rejects both on POST). syncDirection is a text-enum column with no DB CHECK,
+      // so PATCH {syncDirection:"sideways"} persisted an off-enum value — and
+      // MispService switches on it, so no branch matches and every sync silently
+      // no-ops. syncInterval is the polling period in seconds; an unvalidated value
+      // reached the integer column as a raw DB error (or a non-positive interval
+      // that would hammer the MISP server). Guard both here.
+      if (syncDirection !== undefined) {
+        const MISP_SYNC_DIRECTIONS = ["pull", "push", "bidirectional"];
+        if (!MISP_SYNC_DIRECTIONS.includes(syncDirection)) {
+          return res.status(400).json({ message: `syncDirection must be one of: ${MISP_SYNC_DIRECTIONS.join(", ")}` });
+        }
+        updateData.syncDirection = syncDirection;
+      }
+      if (syncInterval !== undefined) {
+        // Create validates this via zod (.int()); PATCH bypassed it, so a
+        // non-integer reached the integer column as a raw DB error. Require a
+        // positive integer — a clean 400 instead, and a 0/negative period (which
+        // would busy-loop the poller) is rejected too.
+        const n = Number(syncInterval);
+        if (!Number.isInteger(n) || n < 1) {
+          return res.status(400).json({ message: "syncInterval must be a positive integer number of seconds" });
+        }
+        updateData.syncInterval = n;
+      }
 
       const config = await storage.updateMispConfiguration(id, updateData);
       auditLog(SecurityEvents.CONFIG_CHANGED, { mispConfigId: id, changes: Object.keys(updateData) }, req);
@@ -12594,9 +12663,26 @@ Be specific, actionable, and concise. Use security terminology.`;
     typeof v === "string"
       ? (type === "Domain" ? v.trim().replace(/^\*\./, "").replace(/\.$/, "") : v.trim())
       : v;
+  // A confidence is valid when omitted (defaults to 50) or a finite number in
+  // [0, 100]. Shared by POST and PATCH so the two enforce the same bound.
+  const isValidIocConfidence = (c: any): boolean => {
+    if (c === undefined || c === null) return true;
+    const n = Number(c);
+    return Number.isFinite(n) && n >= 0 && n <= 100;
+  };
 
   app.post("/api/iocs", apiLimiter, isAuthenticated, requireScope("write:ioc"), requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
+      // `confidence` is a 0–100 score. The Drizzle column is a bare integer with
+      // no CHECK constraint (the enum-style bound is TS-only), so an out-of-range
+      // value (9999, -42) persisted and then polluted the entity-profile
+      // confidence — entityProfilingRoutes does `Math.max(entry.confidence,
+      // ioc.confidence)`, so one bad IOC pins an entity's confidence at 9999 —
+      // and skewed the EXQL `confidence >`/`<` filters. Guard it on create AND
+      // update, mirroring the case priority/severity guards.
+      if (!isValidIocConfidence(req.body.confidence)) {
+        return res.status(400).json({ message: "confidence must be a number between 0 and 100" });
+      }
       const normalizedType = normalizeIocType(req.body.type);
       // `severity` is the documented request alias for the `threatLevel` column
       // (the schema only has `threatLevel`). PATCH already honors this alias; the
@@ -12681,6 +12767,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Whitelist mutable fields — prevent tenantId/id injection.
       // `severity` and `threatLevel` are aliases (schema only has threatLevel).
       const { type, value, description, severity, threatLevel, confidence, tags, tlp, expiresAt, isActive, source } = req.body;
+      // Bound confidence to [0, 100] on update as well as create — see
+      // isValidIocConfidence. Without this, PATCH {confidence: 250} stored 250
+      // and polluted the entity-profile confidence + EXQL confidence filters.
+      if (!isValidIocConfidence(confidence)) {
+        return res.status(400).json({ message: "confidence must be a number between 0 and 100" });
+      }
       const updateData: Record<string, any> = {};
       // Normalize `type` to the canonical enum form, exactly as POST does — a
       // lowercase "domain" persisted here would key on the wrong matcher group and
@@ -13213,7 +13305,23 @@ Be specific, actionable, and concise. Use security terminology.`;
       const updates: any = {};
       if (typeof req.body?.enabled === "boolean") updates.enabled = req.body.enabled;
       if (typeof req.body?.name === "string" && req.body.name.trim()) updates.name = req.body.name.trim().slice(0, 200);
-      if (typeof req.body?.severity === "string") updates.severity = req.body.severity.toLowerCase();
+      if (typeof req.body?.severity === "string") {
+        // Same guard as POST (validateDetectionRule): this row-level severity is
+        // shipped fleet-wide to endpoint agents, which map it through
+        // SEVERITY_TO_LEVEL — an off-enum value (e.g. "P1") maps to no log level
+        // and silently degrades the rule. A severity-only PATCH never reached
+        // validateDetectionRule (that runs only when `definition` is present),
+        // so without this it wrote an unvalidated severity, unlike the sibling
+        // PATCH /api/threat-rules which already guards this.
+        // NB: use predetect's severity set (critical/high/medium/low) that
+        // validateDetectionRule enforces — NOT threatScan's wider set — so a
+        // severity-only PATCH accepts exactly what a definition-bearing PATCH does.
+        const sev = req.body.severity.toLowerCase();
+        if (!AGENT_DETECTION_SEVERITIES.has(sev)) {
+          return res.status(400).json({ message: `severity must be one of: ${[...AGENT_DETECTION_SEVERITIES].join(", ")}` });
+        }
+        updates.severity = sev;
+      }
       if (typeof req.body?.mitre === "string") updates.mitre = req.body.mitre.trim() || null;
       if (typeof req.body?.source === "string") updates.source = req.body.source.slice(0, 120);
       if (req.body?.definition !== undefined) {
@@ -19855,7 +19963,15 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   app.delete("/api/ai-agent/revocations/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const cleared = await clearRevocation(req.params.id);
+      // Tenant-scope the clear: without passing the caller's tenant, any admin
+      // could lift ANOTHER tenant's AI-agent revocation (kill-switch) by id —
+      // a cross-tenant mutation of a security control. clearRevocation enforces
+      // the scope in-SQL; a foreign/global id returns false → the same 404 a
+      // nonexistent id yields (matching assertTenantAccess's not-found shape).
+      const cleared = await clearRevocation(req.params.id, {
+        isSuperAdmin: !!(req as any).isSuperAdmin,
+        tenantId: (req as any).tenantId,
+      });
       if (!cleared) return res.status(404).json({ error: "Revocation not found or already cleared" });
       await storage.createSecurityAuditEvent({
         eventType: "ai_agent_revocation_cleared", severity: "medium", source: "ai-agent-containment",

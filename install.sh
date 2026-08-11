@@ -403,7 +403,13 @@ preflight_checks() {
             local _ours=false
             for _pid in $_port_pids; do
                 if [[ -r "/proc/${_pid}/cmdline" ]]; then
-                    if tr '\0' ' ' < "/proc/${_pid}/cmdline" 2>/dev/null | grep -q -E "dist/index\.js|exsiem"; then
+                    # Match the actual ExSIEM entry point only. A bare "exsiem"
+                    # substring would misclassify an unrelated process that merely
+                    # has the word in its command line as "ours" — so the installer
+                    # would proceed and later fail to bind, instead of printing the
+                    # clear "port in use by another process" error. A genuine ExSIEM
+                    # process also matches the service-user UID check below.
+                    if tr '\0' ' ' < "/proc/${_pid}/cmdline" 2>/dev/null | grep -q -E "dist/index\.js"; then
                         _ours=true; break
                     fi
                 fi
@@ -2699,6 +2705,15 @@ upstream exsiem_backend {
     keepalive 32;
 }
 
+# Set the upstream Connection header by request type: a WebSocket upgrade gets
+# "upgrade"; every other request gets an empty value so the keepalive pool above
+# is actually usable. Hardcoding "upgrade" sends a malformed Connection header on
+# normal requests and defeats upstream keepalive.
+map \$http_upgrade \$connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
 server {
     listen 80;
     server_name ${_server_name};
@@ -2733,7 +2748,7 @@ server {
         proxy_pass         http://exsiem_backend;
         proxy_http_version 1.1;
         proxy_set_header   Upgrade    \$http_upgrade;
-        proxy_set_header   Connection 'upgrade';
+        proxy_set_header   Connection \$connection_upgrade;
         proxy_set_header   Host       \$host;
         proxy_set_header   X-Real-IP  \$remote_addr;
         proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
@@ -2761,6 +2776,15 @@ upstream exsiem_backend {
     keepalive 32;
 }
 
+# Set the upstream Connection header by request type: a WebSocket upgrade gets
+# "upgrade"; every other request gets an empty value so the keepalive pool above
+# is actually usable. Hardcoding "upgrade" sends a malformed Connection header on
+# normal requests and defeats upstream keepalive.
+map \$http_upgrade \$connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
 server {
     listen 80;
     server_name ${_server_name};
@@ -2777,7 +2801,7 @@ server {
         proxy_pass         http://exsiem_backend;
         proxy_http_version 1.1;
         proxy_set_header   Upgrade    \$http_upgrade;
-        proxy_set_header   Connection 'upgrade';
+        proxy_set_header   Connection \$connection_upgrade;
         proxy_set_header   Host       \$host;
         proxy_set_header   X-Real-IP  \$remote_addr;
         proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;

@@ -1,0 +1,114 @@
+[
+  {
+    "label": "k8s-audit",
+    "line": "{\"kind\":\"Event\",\"apiVersion\":\"audit.k8s.io/v1\",\"level\":\"RequestResponse\",\"auditID\":\"9f3c1b2d-8e7a-4c0e-9a2d-5f81c6b0d213\",\"stage\":\"ResponseComplete\",\"requestURI\":\"/api/v1/namespaces/kube-system/secrets/admin-token\",\"verb\":\"get\",\"user\":{\"username\":\"system:serviceaccount:default:app-sa\",\"groups\":[\"system:serviceaccounts\"]},\"sourceIPs\":[\"10.244.3.17\"],\"userAgent\":\"kubectl/v1.29.2\",\"objectRef\":{\"resource\":\"secrets\",\"namespace\":\"kube-system\",\"name\":\"admin-token\"},\"responseStatus\":{\"code\":403},\"requestReceivedTimestamp\":\"2026-08-08T14:22:31.847382Z\"}",
+    "wantSourceIp": "10.244.3.17",
+    "wantFields": {
+      "parserUsed": "k8s-audit",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "*"
+    }
+  },
+  {
+    "label": "falco",
+    "line": "{\"output\":\"14:22:31.847382919: Warning Sensitive file opened for reading by non-trusted program (user=root program=cat file=/etc/shadow parent=bash container_id=9f3c1b2d8e7a image=alpine:3.19)\",\"priority\":\"Warning\",\"rule\":\"Read sensitive file untrusted\",\"time\":\"2026-08-08T14:22:31.847382919Z\",\"output_fields\":{\"container.id\":\"9f3c1b2d8e7a\",\"container.image.repository\":\"alpine\",\"fd.name\":\"/etc/shadow\",\"proc.cmdline\":\"cat /etc/shadow\",\"user.name\":\"root\"},\"hostname\":\"k8s-node-04\"}",
+    "wantFields": {
+      "parserUsed": "falco",
+      "category": "*",
+      "level": "warn",
+      "user": "root",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "vault-audit",
+    "line": "{\"time\":\"2026-08-08T14:22:31.847382Z\",\"type\":\"response\",\"auth\":{\"client_token\":\"hmac-sha256:9f3c1b2d\",\"display_name\":\"app-payments\",\"policies\":[\"default\",\"payments-read\"],\"token_type\":\"service\"},\"request\":{\"id\":\"8f0e39cc-5a12-4a9e\",\"operation\":\"read\",\"path\":\"secret/data/prod/payments/db-password\",\"remote_address\":\"10.244.3.17\",\"namespace\":{\"id\":\"root\"}},\"response\":{\"status_code\":200}}",
+    "wantSourceIp": "10.244.3.17",
+    "wantFields": {
+      "parserUsed": "vault",
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "containerd",
+    "line": "time=\"2026-08-08T14:22:31.847382919Z\" level=error msg=\"Failed to pull image\" image=\"registry.internal/payments-api:9f3c1b2d\" error=\"failed to resolve reference: unexpected status 401 Unauthorized\" host=k8s-node-04",
+    "wantFields": {
+      "parserUsed": "container-runtime",
+      "category": "*",
+      "action": "*",
+      "level": "error",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "etcd",
+    "line": "{\"level\":\"warn\",\"ts\":\"2026-08-08T14:22:31.847Z\",\"caller\":\"etcdserver/util.go:170\",\"msg\":\"apply request took too long\",\"took\":\"1.284s\",\"expected-duration\":\"100ms\",\"prefix\":\"read-only range \",\"request\":\"key:\\\"/registry/secrets/kube-system/\\\" range_end:\\\"/registry/secrets/kube-system0\\\" \",\"response\":\"range_response_count:41 size:188213\"}",
+    "wantFields": {
+      "parserUsed": "zap-json",
+      "category": "*",
+      "level": "warn"
+    }
+  },
+  {
+    "label": "nginx-ingress",
+    "line": "10.244.3.17 - - [08/Aug/2026:14:22:31 +0000] \"POST /api/v1/orders HTTP/2.0\" 403 548 \"-\" \"python-requests/2.31.0\" 812 0.004 [payments-payments-api-8443] [] 10.20.4.17:8443 548 0.004 403 9f3c1b2d8e7a44c19a2d5f81c6b0d213",
+    "wantSourceIp": "10.244.3.17",
+    "wantFields": {
+      "parserUsed": "webaccess",
+      "category": "*",
+      "level": "warn"
+    }
+  },
+  {
+    "label": "argocd",
+    "line": "{\"level\":\"info\",\"msg\":\"received unary call /application.ApplicationService/Sync\",\"grpc.method\":\"Sync\",\"grpc.service\":\"application.ApplicationService\",\"grpc.start_time\":\"2026-08-08T14:22:31Z\",\"span.kind\":\"server\",\"system\":\"grpc\",\"time\":\"2026-08-08T14:22:31Z\",\"user\":\"amcguire@acme.example\",\"application\":\"payments-api-prod\"}",
+    "wantFields": {
+      "parserUsed": "argocd-json",
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "dockerd",
+    "line": "time=\"2026-08-08T14:22:31.847382919Z\" level=warning msg=\"Container failed to exit within 10s of signal 15 - using the force\" container=9f3c1b2d8e7a44c19a2d5f81c6b0d213",
+    "wantFields": {
+      "parserUsed": "container-runtime",
+      "category": "*",
+      "level": "warn"
+    }
+  },
+  {
+    "label": "cert-manager",
+    "line": "{\"level\":\"error\",\"ts\":\"2026-08-08T14:22:31.847Z\",\"logger\":\"cert-manager.controller\",\"msg\":\"re-queuing item due to error processing\",\"key\":\"payments/api-tls\",\"error\":\"Failed to finalize order: 429 urn:ietf:params:acme:error:rateLimited: too many certificates already issued for exact set of domains: api.acme.example\"}",
+    "wantFields": {
+      "parserUsed": "zap-json",
+      "category": "*",
+      "level": "error"
+    }
+  },
+  {
+    "label": "nomad",
+    "line": "Aug  8 14:22:31 nomad-srv-01 nomad[1201]: 2026-08-08T14:22:31.847Z [WARN] nomad.heartbeat: node TTL expired: node_id=9f3c1b2d-8e7a-4c0e-9a2d-5f81c6b0d213",
+    "wantFields": {
+      "parserUsed": "consul",
+      "category": "*",
+      "level": "warn"
+    }
+  },
+  {
+    "label": "consul-connect-intention",
+    "line": "Aug  8 14:22:31 mesh-gw-01 consul-connect: intention deny enforced: src_service=web-frontend dst_service=payments-api src=10.44.2.117 dst=10.20.4.17 severity=high msg=\"Connection denied by Consul intention web-frontend => payments-api\"",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "parseConsulConnectSyslogB159",
+      "category": "*",
+      "level": "warn",
+      "destinationIp": "*"
+    }
+  }
+]

@@ -3174,12 +3174,31 @@ function parseMcAfeeJSON(obj: any): NormalizedLog | null {
       || (obj.traceId && (obj.MalwareDetected || obj.Threats || obj.threatName || obj.firstDetected || obj.hostName))
       || (obj.sha256 && (obj.threatName || obj.MalwareDetected || obj.Threats || obj.firstDetected))) {
     const threat = obj.Threats?.[0] || obj;
+    // `level: "warn"` was hardcoded while the record carried its own severity, so
+    // a CRITICAL ransomware detection shared a level with a low-severity PUP —
+    // and the field that said so was sitting in the message, unread.
+    const tSev = String(threat.severity ?? obj.severity ?? "").toLowerCase();
+    const tLevel: "error" | "warn" | "info" =
+      /critical|high|4|5/.test(tSev) ? "error" : /low|informational/.test(tSev) ? "info" : "warn";
+    // What the EDR DID about it is the verdict. Quarantined and "detected but
+    // still running" are opposite operational states and produced identical rows.
+    const remediation = String(threat.remediationAction ?? threat.status ?? obj.remediationAction ?? obj.status ?? "");
+    const contained = /quarantin|block|clean|delet|remov|kill|terminat/i.test(remediation);
+    const notContained = /allow|permit|not.?remediat|detect(ed)?.only|none|failed/i.test(remediation);
+    const tExtras: Record<string, string> = {};
+    if (remediation) tExtras.remediationAction = remediation;
+    if (tSev) tExtras.threatSeverity = tSev;
+    const tHash = threat.sha256 ?? obj.sha256 ?? threat.md5 ?? obj.md5;
+    if (typeof tHash === "string") tExtras.fileHash = tHash;
     return {
       timestamp: obj.firstDetected || obj.detectedDate ? new Date(obj.firstDetected || obj.detectedDate) : new Date(),
-      source: "trellix-edr", level: "warn", category: "edr",
-      message: `${threat.name || threat.type || ""} severity=${threat.severity || ""} on ${threat.hostname || obj.hostName || ""}`,
+      source: "trellix-edr", level: tLevel, category: "edr",
+      message: `${threat.name || threat.type || ""} severity=${threat.severity || ""} on ${threat.hostname || obj.hostName || ""}`
+        + `${remediation ? ` action=${remediation}` : ""}`,
       sourceIp: safeIp(threat.sourceIp || obj.sourceIpAddress),
       user: safeUser(obj.userName || threat.userName), hostname: threat.hostname || obj.hostName,
+      action: contained ? "deny" : notContained ? "allow" : (remediation || undefined),
+      fields: Object.keys(tExtras).length ? tExtras : undefined,
       rawLine: JSON.stringify(obj), parserUsed: "trellix-edr-json",
     };
   }
@@ -4631,8 +4650,12 @@ function parseDNSLog(line: string): NormalizedLog | null {
   // BIND query log: client @0x... 10.0.0.1#12345 (evil.com): query: evil.com IN A
   const bind = line.match(/client.*?(\d+\.\d+\.\d+\.\d+)#(\d+)\s+\(([^)]+)\):\s+query:\s+(\S+)\s+IN\s+(\S+)/);
   if (bind) {
+    // "09-Aug-2026 14:22:31.847" — BIND's own stamp; events filed at ingest
+    // time before, which breaks DNS-tunnel timeline reconstruction.
+    const bts = line.match(/^(\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{4})\s+(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?/);
+    const btsMs = bts ? Date.UTC(+bts[3], "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(bts[2]) / 3, +bts[1], +bts[4], +bts[5], +bts[6], +(bts[7] ?? 0)) : NaN;
     return {
-      timestamp: new Date(),
+      timestamp: isNaN(btsMs) ? new Date() : new Date(btsMs),
       source: "dns-bind",
       level: "info",
       category: "dns",
@@ -4642,6 +4665,25 @@ function parseDNSLog(line: string): NormalizedLog | null {
       protocol: "dns",
       rawLine: line,
       parserUsed: "dns",
+    };
+  }
+
+  // dnsmasq: "dnsmasq[812]: query[A] evil.example from 10.0.0.1"
+  const dm = line.match(/dnsmasq(?:-dhcp)?\[\d+\]:\s+(query|reply|cached|forwarded|config)\[?(\w+)?\]?\s+(\S+)\s+(?:from|to|is)\s+(\S+)/);
+  if (dm) {
+    const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+    const clientIp = dm[1] === "query" ? dm[4] : undefined;
+    return {
+      timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+      source: "dnsmasq",
+      level: "info",
+      category: "dns",
+      message: `DNS ${dm[1]}${dm[2] ? `[${dm[2]}]` : ""}: ${dm[3]}${dm[1] === "query" ? ` from ${dm[4]}` : ` -> ${dm[4]}`}`,
+      sourceIp: safeIp(clientIp),
+      hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+      protocol: "dns",
+      rawLine: line,
+      parserUsed: "dnsmasq",
     };
   }
 
@@ -6190,7 +6232,10 @@ function parseSysmon(line: string): NormalizedLog | null {
     timestamp: time ? new Date(time) : new Date(),
     source: "sysmon", level: evt.level, category: evt.category,
     message: sysmonMessage.slice(0, 800),
-    sourceIp: safeIp(srcIp || extractIPs(line)[0]),
+    // When the only IP on the line is the DestinationIp field, the old
+    // extractIPs fallback copied it into sourceIp too — the victim's outbound
+    // C2 address showed up as the "attacker" IP.
+    sourceIp: safeIp(srcIp || (dstIp ? undefined : extractIPs(line)[0])),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPortRaw),
     user, hostname: computer,
@@ -6202,6 +6247,83 @@ function parseSysmon(line: string): NormalizedLog | null {
     // an IOC so detection rules and threat-intel enrichment can pivot on it.
     iocs: hash ? [`${hash.length === 64 ? "sha256" : hash.length === 40 ? "sha1" : "md5"}:${hash.toLowerCase()}`] : undefined,
     rawLine: line, parserUsed: "sysmon",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51b. Snare Windows agent (tab-delimited MSWinEventLog)
+//   Host\tMSWinEventLog\tCrit\tChannel\tCounter\tDate\tEventID\tSource\tUser\tSIDType\tLogType\tComputer\tCategory\t...\tBody
+//   The classic Windows->syslog shipper; without this the single most common
+//   forwarded 4625 fell all the way to the raw fallback.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSnareWindows(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!line.includes("\tMSWinEventLog\t")) return null;
+  // ADFS event-log forwards carry the same framing but have a dedicated parser.
+  if (/Microsoft-Windows-ADFS/i.test(line)) return null;
+  const parts = line.split("\t");
+  const mswIdx = parts.indexOf("MSWinEventLog");
+  if (mswIdx < 0 || parts.length < mswIdx + 11) return null;
+  const p = (i: number) => parts[mswIdx + i]?.trim();
+  const channel = p(2), dateStr = p(4), eventId = p(5), provider = p(6), logType = p(9), computer = p(10) || parts[0]?.replace(/^.*\s/, "");
+  if (!/^\d+$/.test(eventId ?? "")) return null;
+  const body = parts.slice(mswIdx + 12).filter(Boolean).join(" ").trim();
+  // "Sun Aug 09 14:22:31 2026" — ctime with the year at the end
+  const ct = dateStr?.match(/^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/);
+  const ctMs = ct ? Date.UTC(+ct[6], "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(ct[1]) / 3, +ct[2], +ct[3], +ct[4], +ct[5]) : NaN;
+  const isFailure = /^Failure/i.test(logType ?? "") || /^(4625|4771|4776|4740|4776)$/.test(eventId!);
+  // The Subject block's Account Name is usually "-" on failures; the account
+  // that matters is the LAST one named on the line.
+  const acctMatches = [...body.matchAll(/Account Name:\s*([^\s]+)/gi)].map(m => m[1]).filter(a => a && a !== "-");
+  const user = acctMatches.length ? acctMatches[acctMatches.length - 1] : undefined;
+  const srcIp = body.match(/Source Network Address:\s*([0-9a-fA-F.:]+)/i)?.[1];
+  const logonType = body.match(/Logon Type:\s*(\d+)/i)?.[1];
+  return {
+    timestamp: isNaN(ctMs) ? new Date() : new Date(ctMs),
+    source: "windows",
+    level: /^Error/i.test(logType ?? "") ? "error" : isFailure || /^Warning/i.test(logType ?? "") ? "warn" : "info",
+    category: /^Security$/i.test(channel ?? "") ? "authentication" : "endpoint",
+    message: `[EventID ${eventId}] ${body || provider || channel || "Windows event"}`.substring(0, 500),
+    sourceIp: safeIp(srcIp),
+    user: safeUser(user),
+    hostname: computer,
+    action: isFailure ? "fail" : undefined,
+    protocol: logonType ? `logon-type-${logonType}` : undefined,
+    rawLine: line,
+    parserUsed: "snare-windows",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51c. Windows Defender detection events forwarded as syslog text (1116/1117)
+//   "... Windows Defender Antivirus has detected malware ... Name: Trojan:...
+//    Severity: Severe ... Action: Quarantine"
+//   The BSD catch was claiming these at level info — a Severe trojan detection
+//   with the severity, threat name and file path all discarded.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseWindowsDefenderText(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/Windows Defender(?: Antivirus)? has (?:detected|taken action)|Microsoft-Windows-Windows-Defender/i.test(line)) return null;
+  const threat = line.match(/\bName:\s*([^\s]+)/)?.[1];
+  const sev = line.match(/\bSeverity:\s*(\w+)/i)?.[1];
+  const path = line.match(/\bPath:\s*(?:file:_)?([^\s]+)/i)?.[1];
+  const user = line.match(/\bUser:\s*(?:[A-Za-z0-9_.-]+\\)?([A-Za-z0-9_.@-]+)/)?.[1];
+  const act = line.match(/\bAction:\s*(\w+)/i)?.[1];
+  const procName = line.match(/\bProcess Name:\s*([^\s]+)/i)?.[1];
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  const host = bsdTs ? line.split(/\s+/)[3] : undefined;
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "windows-defender",
+    level: /severe|high|critical/i.test(sev ?? "") ? "error" : "warn",
+    category: "antivirus",
+    message: `Defender detection: ${threat ?? "malware"}${sev ? ` severity=${sev}` : ""}${path ? ` path=${path}` : ""}${act ? ` action=${act}` : ""}`.substring(0, 400),
+    user: safeUser(user),
+    hostname: host,
+    application: procName,
+    action: act?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "windows-defender-text",
   };
 }
 
@@ -6897,6 +7019,30 @@ function parseAwsELBAccess(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 function parseMacOsUnifiedLog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
+  // `log show` / log stream columnar output:
+  //   <ts> 0x<thread> Default|Info|Debug|Error|Fault 0x<activity> <pid> <ttl> process: (framework) [subsystem] body
+  // The old fallback put the 0x-thread id into hostname and never read the
+  // type column, so an Error-type XProtect malware detection filed at info.
+  const ls = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4})\s+0x[0-9a-f]+\s+(Default|Info|Debug|Error|Fault)\s+0x[0-9a-f]+\s+\d+\s+\d+\s+([\w.-]+):\s+(.*)/);
+  if (ls) {
+    const body = ls[4];
+    const isMalware = /detected malware|XProtect.*malware|MRT.*remediat/i.test(body);
+    const quotedUser = body.match(/\buser\s+'([^']+)'/i)?.[1] ?? body.match(/\buser\s+([A-Za-z_][\w.-]*)/i)?.[1];
+    return {
+      timestamp: new Date(ls[1].replace(" ", "T")),
+      source: "macos",
+      level: isMalware ? "error" : /^(Error|Fault)$/.test(ls[2]) || /authentication failed|invalid credentials/i.test(body) ? "warn" : "info",
+      category: isMalware ? "antivirus" : "endpoint",
+      message: `${ls[3]}: ${body}`.substring(0, 400),
+      application: ls[3],
+      sourceIp: safeIp(extractIPs(body)[0]),
+      port: safePort(body.match(/\bport\s+(\d{1,5})\b/)?.[1]),
+      user: safeUser(quotedUser),
+      action: isMalware ? (body.match(/remediation:\s*(\w+)/i)?.[1]?.toLowerCase() ?? "detect") : undefined,
+      rawLine: line,
+      parserUsed: "macos-unified-log",
+    };
+  }
   const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4})\s+(\S+)\s+(\S+)\s+<(\w+)>\s+(.*)/);
   if (!m) {
     // Fallback: simpler format without level tag
@@ -6931,6 +7077,65 @@ function parseMacOsUnifiedLog(line: string): NormalizedLog | null {
     user: safeUser(m[5].match(/\buser\s+([A-Za-z_][\w.-]*)/)?.[1]),
     rawLine: line,
     parserUsed: "macos-unified-log",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Google Santa (macOS binary authorization) pipe-delimited santad log
+//   [ts] I santad: action=EXEC|decision=DENY|reason=BINARY|sha256=...|path=...|user=...
+//   The kv-generic fallback split on spaces, so every value kept its trailing
+//   pipe ("user=amcguire|") and a DENY was indistinguishable from an ALLOW.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSanta(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/\bsantad?:\s/.test(line) || !/\bdecision=/.test(line)) return null;
+  const kv: Record<string, string> = {};
+  for (const part of (line.split(/santad?:\s+/)[1] ?? "").split("|")) {
+    const eq = part.indexOf("=");
+    if (eq > 0) kv[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
+  }
+  const deny = /^DENY/i.test(kv.decision ?? "");
+  const ts = line.match(/^\[(\d{4}-\d{2}-\d{2}T[0-9:.]+Z?)\]/)?.[1];
+  return {
+    timestamp: ts ? new Date(ts) : new Date(),
+    source: "santa",
+    level: deny ? "warn" : "info",
+    category: "endpoint",
+    message: `Santa ${kv.action ?? "EXEC"} ${kv.decision ?? ""}${kv.reason ? ` (${kv.reason})` : ""}: ${kv.path ?? ""}${kv.args ? ` ${kv.args}` : ""}`.substring(0, 400),
+    user: safeUser(kv.user),
+    application: kv.path,
+    action: deny ? "block" : "allow",
+    iocs: kv.sha256 ? [`sha256:${kv.sha256.toLowerCase()}`] : undefined,
+    rawLine: line,
+    parserUsed: "santa",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Munki managedsoftwareupdate (macOS software deployment)
+//   "managedsoftwareupdate[812]: Install of Cisco-Secure-Client-5.1.4.113: FAILED with return code: 1"
+//   The BSD catch parsed the VERSION NUMBER as a source IP (5.1.4.113) and
+//   filed the failure at info.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseMunki(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/managedsoftwareupdate\[\d+\]:\s+(.*)$/);
+  if (!m) return null;
+  const body = m[1];
+  const failed = /\bFAILED\b|\berror\b/i.test(body);
+  const pkg = body.match(/Install of ([^:]+):/)?.[1];
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "munki",
+    level: failed ? "warn" : "info",
+    category: "endpoint",
+    message: body.substring(0, 400),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    application: pkg,
+    action: failed ? "fail" : undefined,
+    rawLine: line,
+    parserUsed: "munki",
   };
 }
 
@@ -7895,9 +8100,42 @@ function parseCiscoUmbrellaCSV(line: string): NormalizedLog | null {
     message: `[Umbrella ${isProxy ? "proxy" : "DNS"}] ${action || ""} ${domainOrUrl || ""}${categories ? ` [${categories}]` : ""} identity=${identity || ""}`.substring(0, 400),
     sourceIp: safeIp(internalIp),
     destinationIp: safeIp(isProxy ? fields[5] : externalIp),
+    // The policy identity is the USER the block applies to — it was printed
+    // into the message but never set as a field, so per-account rollups of
+    // Umbrella blocks came up empty.
+    user: identity && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(identity) ? safeUser(identity) : undefined,
     action: action ? action.toLowerCase() : undefined,
     rawLine: line,
     parserUsed: "cisco-umbrella",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Windows DNS Server debug log (dns.log packet capture format)
+//   8/9/2026 2:22:31 PM 0E48 PACKET 000000C7D3A2B440 UDP Rcv 10.44.2.117 8213
+//     Q [0001   D   NOERROR] A (7)invoice-payments-secure(7)example(0)
+//   The question name is length-prefixed wire format; decode it to dots.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseWindowsDNSDebug(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(AM|PM)\s+[0-9A-F]{3,4}\s+PACKET\s+\S+\s+(UDP|TCP)\s+(Rcv|Snd)\s+([0-9a-fA-F.:]+)\s+\S+\s+(Q|R)\s+\[[^\]]*?(\w+)\]\s+(\S+)\s+(.*)$/);
+  if (!m) return null;
+  const hour = (+m[4] % 12) + (m[7] === "PM" ? 12 : 0);
+  const tsMs = Date.UTC(+m[3], +m[1] - 1, +m[2], hour, +m[5], +m[6]);
+  const qname = m[14].trim().replace(/\((\d+)\)/g, (_, n, off) => (off === 0 || Number(n) === 0 ? "" : ".")).replace(/^\.|\.$/g, "")
+    // the replace above turns "(7)a(7)b(0)" into "a.b" — leading marker first
+    ;
+  const rcode = m[12], qtype = m[13], dir = m[9], clientIp = m[10];
+  return {
+    timestamp: new Date(tsMs),
+    source: "windows-dns",
+    level: "info",
+    category: "dns",
+    message: `Windows DNS ${dir === "Rcv" ? "query" : "response"}: ${qname || "?"} ${qtype}${rcode && rcode !== "NOERROR" ? ` rcode=${rcode}` : ""} client=${clientIp}`,
+    sourceIp: safeIp(clientIp),
+    protocol: safeProto(m[8]),
+    rawLine: line,
+    parserUsed: "windows-dns",
   };
 }
 
@@ -9476,7 +9714,15 @@ function parseConsul(line: string): NormalizedLog | null {
   // hclog is what Consul, Nomad, Vault, and Boundary all ship today.
   const isoM = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+\[(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+(.*)/i);
   const oldM = line.match(/(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+(.*)/i);
-  const m = isoM || oldM;
+  // Real deployments forward hclog THROUGH syslog, so the hclog stamp sits
+  // mid-line after the BSD header ("Aug 8 .. nomad[1201]: 2026-..Z [WARN]
+  // nomad.heartbeat: ..."). The anchored form missed all of those and the
+  // [WARN] was thrown away by the generic syslog catch. Require the dotted
+  // subsystem tail here so free text mentioning a level can't match.
+  const embM = !isoM && !oldM
+    ? line.match(/\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+\[(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+(\w[\w.-]*:\s.*)/i)
+    : null;
+  const m = isoM || oldM || embM;
   if (!m) return null;
   // Bucketed source name. If the line clearly identifies the subsystem
   // (consul, vault, nomad, boundary) use that; otherwise tag as hclog so
@@ -9488,7 +9734,7 @@ function parseConsul(line: string): NormalizedLog | null {
     lower.includes("nomad") ? "nomad" :
     lower.includes("boundary") ? "boundary" :
     "hclog";
-  const ts = isoM ? isoM[1] : oldM![1].replace(/\//g, "-");
+  const ts = isoM ? isoM[1] : embM ? embM[1] : oldM![1].replace(/\//g, "-");
   return {
     timestamp: new Date(ts),
     source,
@@ -9498,6 +9744,36 @@ function parseConsul(line: string): NormalizedLog | null {
     sourceIp: safeIp(extractIPs(m[3])[0]),
     rawLine: line,
     parserUsed: "consul",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// containerd / dockerd daemon logfmt
+//   time="2026-08-08T14:22:31.847Z" level=error msg="Failed to pull image" image=... error=...
+//   Shared logrus shape; gated on container-runtime evidence so it does not
+//   claim every product that logs time=/level=/msg= (traefik et al.).
+// ══════════════════════════════════════════════════════════════════════════════
+function parseContainerRuntimeLogfmt(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const head = line.match(/^time="(\d{4}-\d{2}-\d{2}T[0-9:.]+Z?[^"]*)"\s+level=(\w+)\s+msg="([^"]*)"/);
+  if (!head) return null;
+  if (!/\bcontainer(?:_?id)?=|\bimage=|\bcontainerd\b|\bdockerd\b|\bsnapshotter\b|\bcri\b|\bshim\b|\bmoby\b/i.test(line)) return null;
+  const image = line.match(/\bimage="([^"]+)"/)?.[1];
+  const container = line.match(/\bcontainer(?:_?id)?=([0-9a-f]{12,64})\b/i)?.[1];
+  const errDetail = line.match(/\berror="([^"]+)"/)?.[1];
+  const host = line.match(/\bhost=([^\s"]+)/)?.[1];
+  const lvl = normalizeLevel(head[2]);
+  return {
+    timestamp: new Date(head[1]),
+    source: "container-runtime",
+    level: lvl,
+    category: "container",
+    message: `${head[3]}${image ? ` image=${image}` : ""}${container ? ` container=${container.slice(0, 12)}` : ""}${errDetail ? `: ${errDetail}` : ""}`.substring(0, 400),
+    hostname: host,
+    // A 401/403 pulling from a registry is an auth event worth acting on
+    action: /unauthorized|401|403|forbidden/i.test(errDetail ?? "") ? "fail" : undefined,
+    rawLine: line,
+    parserUsed: "container-runtime",
   };
 }
 
@@ -36079,6 +36355,150 @@ function parseClickHouseJson(obj: any): NormalizedLog | null {
   return { timestamp: ts, source: "clickhouse", level: lvl, category: "analytics-database", message: msg, sourceIp: safeIp(obj.client_address), user: safeUser(obj.user), hostname: obj.host ?? obj.node, rawLine: JSON.stringify(obj), parserUsed: "clickhouse-json" };
 }
 
+// Uber zap JSON logger — etcd, cert-manager, controller-runtime operators
+//   { "level": "warn", "ts": "...", "caller": "etcdserver/util.go:170", "msg": "..." }
+//   { "level": "error", "ts": "...", "logger": "cert-manager.controller", "msg": "...", "error": "..." }
+// The structural signature is the short "ts" key next to level+msg, plus
+// either a Go caller ("pkg/file.go:NN") or a dotted logger name.
+function parseZapJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.level !== "string" || obj?.ts === undefined || typeof obj?.msg !== "string") return null;
+  const goCaller = typeof obj.caller === "string" && /^[\w./-]+\.go:\d+$/.test(obj.caller);
+  if (!goCaller && typeof obj.logger !== "string") return null;
+  // Caddy access logs are zap too ({"logger":"http.log.access","request":{...}})
+  // and carry client IP / status the dedicated parser must read — decline them.
+  if (obj.request && typeof obj.request === "object") return null;
+  if (/^http\.log/.test(obj.logger ?? "")) return null;
+  const source =
+    (goCaller && /^(etcdserver|mvcc|raft|wal|embed|auth\/|lease)/.test(obj.caller)) || /\betcd\b/i.test(String(obj.logger ?? "")) ? "etcd" :
+    /^cert-manager/.test(obj.logger ?? "") ? "cert-manager" :
+    "zap";
+  const ts = typeof obj.ts === "number"
+    ? new Date(obj.ts > 1e12 ? obj.ts : obj.ts * 1000)
+    : new Date(obj.ts);
+  const err = typeof obj.error === "string" ? obj.error : undefined;
+  const key = typeof obj.key === "string" ? obj.key : undefined;
+  return {
+    timestamp: isNaN(ts.getTime()) ? new Date() : ts,
+    source,
+    level: err && !/error|fatal|panic/i.test(obj.level) ? "warn" : normalizeLevel(obj.level),
+    category: "infrastructure",
+    message: `${obj.msg}${key ? ` key=${key}` : ""}${err ? `: ${err}` : ""}`.substring(0, 400),
+    hostname: typeof obj.hostname === "string" ? obj.hostname : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "zap-json",
+  };
+}
+
+// ArgoCD API-server logrus JSON (grpc access records)
+//   { "level": "info", "msg": "received unary call ...", "grpc.service": "...",
+//     "grpc.method": "Sync", "user": "...", "application": "...", "time": "..." }
+function parseArgoCDJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.["grpc.service"] !== "string" || typeof obj?.msg !== "string") return null;
+  if (obj?.application === undefined && obj?.user === undefined) return null;
+  const method = obj["grpc.method"];
+  const isMutation = /^(Sync|Create|Update|Delete|Patch|Rollback|TerminateOperation|RunResourceAction)/i.test(String(method ?? ""));
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "argocd",
+    level: /error|fatal/i.test(String(obj.level ?? "")) ? "error" : isMutation ? "warn" : "info",
+    category: "cicd",
+    message: `ArgoCD ${method ?? "call"}${obj.application ? ` app=${obj.application}` : ""}${obj.user ? ` by ${obj.user}` : ""}`,
+    user: safeUser(typeof obj.user === "string" ? obj.user : undefined),
+    action: isMutation ? "modify" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "argocd-json",
+  };
+}
+
+// Jamf Pro webhook JSON
+//   { "webhook": {"webhookEvent": "ComputerPolicyFinished"}, "event": { "computer":
+//     {"deviceName","username","ipAddress"}, "policy": {"name"}, "successful": false } }
+function parseJamfWebhookJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.webhook?.webhookEvent !== "string" || typeof obj?.event !== "object") return null;
+  const ev = obj.event, comp = ev?.computer ?? ev?.mobileDevice;
+  const failed = ev?.successful === false;
+  const tsN = typeof ev?.timestamp === "number" ? ev.timestamp : undefined;
+  return {
+    timestamp: tsN ? new Date(tsN > 1e12 ? tsN : tsN * 1000) : new Date(),
+    source: "jamf",
+    level: failed ? "warn" : "info",
+    category: "mdm",
+    message: `Jamf ${obj.webhook.webhookEvent}${ev?.policy?.name ? `: ${ev.policy.name}` : ""}${failed ? " FAILED" : ""}${comp?.deviceName ? ` device=${comp.deviceName}` : ""}`,
+    user: safeUser(comp?.username),
+    hostname: comp?.deviceName,
+    sourceIp: safeIp(comp?.ipAddress),
+    action: failed ? "fail" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "jamf-json",
+  };
+}
+
+// Microsoft Intune diagnostic-settings export
+//   { "resourceId": ".../Microsoft.Intune/deviceCompliance", "operationName": "...",
+//     "resultType": "NonCompliant", "properties": { "UserPrincipalName", "DeviceName", ... } }
+function parseIntuneJson(obj: any): NormalizedLog | null {
+  const rid = typeof obj?.resourceId === "string" ? obj.resourceId : "";
+  if (!/Microsoft\.Intune/i.test(rid) && !/^DeviceCompliance|^IntuneDevice/i.test(String(obj?.operationName ?? ""))) return null;
+  const p = obj.properties ?? {};
+  const nonCompliant = /noncompliant|failed|error/i.test(String(obj.resultType ?? p.ComplianceState ?? ""));
+  const failedPolicies = Array.isArray(p.FailedPolicies) ? p.FailedPolicies.join(", ") : undefined;
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "intune",
+    level: nonCompliant ? "warn" : "info",
+    category: "mdm",
+    message: `Intune ${obj.operationName ?? "event"}: ${obj.resultType ?? ""}${p.DeviceName ? ` device=${p.DeviceName}` : ""}${failedPolicies ? ` failed=[${failedPolicies}]` : ""}`,
+    user: safeUser(p.UserPrincipalName),
+    hostname: p.DeviceName,
+    action: nonCompliant ? "fail" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "intune-json",
+  };
+}
+
+// Kandji MDM event JSON
+//   { "event_type": "library_item_failed", "device": {"device_name","serial_number",
+//     "user": {"email"}}, "library_item": {"name"}, "occurred_at": "..." }
+function parseKandjiJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.event_type !== "string" || typeof obj?.device !== "object") return null;
+  if (obj.device?.device_name === undefined || obj.device?.serial_number === undefined) return null;
+  const failed = /fail|error|noncompliant/i.test(obj.event_type);
+  return {
+    timestamp: obj.occurred_at ? new Date(obj.occurred_at) : new Date(),
+    source: "kandji",
+    level: failed ? "warn" : "info",
+    category: "mdm",
+    message: `Kandji ${obj.event_type}${obj.library_item?.name ? `: ${obj.library_item.name}` : ""} device=${obj.device.device_name}`,
+    user: safeUser(obj.device.user?.email),
+    hostname: obj.device.device_name,
+    action: failed ? "fail" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "kandji-json",
+  };
+}
+
+// Chrome Enterprise security-reporting connector JSON
+//   { "event": "badNavigationEvent", "reason": "MALWARE", "url": "...",
+//     "profileUserName": "...", "eventResult": "EVENT_RESULT_BLOCKED", "clientType": "CHROME_BROWSER" }
+function parseChromeReportingJson(obj: any): NormalizedLog | null {
+  const isChrome = obj?.clientType === "CHROME_BROWSER" || /^EVENT_RESULT_/.test(String(obj?.eventResult ?? ""));
+  if (!isChrome || typeof obj?.event !== "string") return null;
+  const blocked = /BLOCKED|WARNED/i.test(String(obj.eventResult ?? ""));
+  const bad = blocked || /malware|phishing|unsafe|password_reuse|data_leak/i.test(String(obj.reason ?? obj.event));
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "chrome-enterprise",
+    level: bad ? "warn" : "info",
+    category: "endpoint",
+    message: `Chrome ${obj.event}${obj.reason ? ` reason=${obj.reason}` : ""}${obj.url ? ` url=${obj.url}` : ""}${obj.eventResult ? ` result=${obj.eventResult}` : ""}`.substring(0, 400),
+    user: safeUser(obj.profileUserName),
+    hostname: obj.deviceName,
+    action: blocked ? "block" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "chrome-enterprise-json",
+  };
+}
+
 // Keycloak event-listener JSON (jboss / keycloak-event-listener exports)
 //   { "type": "LOGIN_ERROR", "realmId": "corp", "clientId": "portal",
 //     "ipAddress": "1.2.3.4", "error": "invalid_user_credentials",
@@ -40413,15 +40833,25 @@ function parseZeekJson(obj: any): NormalizedLog | null {
   if (!origH && !respH) return null;
   const proto = obj.proto ?? "";
   const respPort = obj["id.resp_p"] ?? obj.id?.resp_p ?? 0;
-  const logType = obj._path ?? (obj.method ? "http" : obj.qtype_name ? "dns" : "conn");
-  const action = obj.conn_state ?? obj.method ?? obj.qtype_name ?? "seen";
-  const lvl: "error" | "warn" | "info" = /REJ|RSTO|OTH|S0/i.test(String(obj.conn_state ?? "")) ? "warn" : "info";
+  const isNotice = typeof obj.note === "string";
+  const query = typeof obj.query === "string" ? obj.query : undefined;
+  const logType = obj._path ?? (isNotice ? "notice" : obj.method ? "http" : query || obj.qtype_name ? "dns" : "conn");
+  const action = isNotice ? obj.note : obj.conn_state ?? obj.method ?? obj.qtype_name ?? "seen";
+  // notice.log IS Zeek's alert stream — SSH::Password_Guessing at "info"
+  // with the note unread meant the one log written to be acted on wasn't.
+  const lvl: "error" | "warn" | "info" = isNotice ? "warn"
+    : /REJ|RSTO|OTH|S0/i.test(String(obj.conn_state ?? "")) ? "warn" : "info";
+  const msg = isNotice
+    ? `Zeek notice ${obj.note}: ${obj.msg ?? ""} src=${origH}`.trim()
+    : query
+      ? `Zeek dns query=${query}${obj.qtype_name ? ` type=${obj.qtype_name}` : ""}${obj.rcode_name ? ` rcode=${obj.rcode_name}` : ""} src=${origH}`
+      : `Zeek [${logType}] uid=${uid} src=${origH} dst=${respH}:${respPort} proto=${proto} state=${action}`;
   return {
     timestamp: ts ? new Date(Number(ts) * 1000) : new Date(),
     source: "zeek",
     level: lvl,
-    category: "network",
-    message: `Zeek [${logType}] uid=${uid} src=${origH} dst=${respH}:${respPort} proto=${proto} state=${action}`,
+    category: isNotice ? "ids" : "network",
+    message: msg,
     sourceIp: safeIp(origH),
     destinationIp: safeIp(respH),
     port: safePort(Number(respPort) || undefined),
@@ -49174,21 +49604,48 @@ function parseMSIntuneJson(obj: any): NormalizedLog | null {
 function parseMSDefenderForCloudJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // MDFC alerts: alertType + compromisedEntity + severity + productName
-  const alertType = obj.alertType ?? obj.name ?? obj.properties?.alertType ?? "";
+  // `obj.name` on an ARM alert is the alert NUMBER ("2517"), and reading it ahead
+  // of properties.alertType made every message read "MDFC 2517" — the alert's
+  // identity replaced by its serial number, and the same string then written into
+  // `action` as the verdict.
+  const alertType = obj.alertType ?? obj.properties?.alertType ?? obj.name ?? "";
   const prodName = obj.productName ?? obj.properties?.productName ?? "";
   if (!/Defender.*Cloud|Security.*Center|ASC|MDFC|Azure.*Defender/i.test(prodName + alertType)) return null;
   if (!alertType) return null;
-  const severity = obj.severity ?? obj.properties?.severity ?? obj.properties?.compromisedEntity ?? "Medium";
+  // …and `compromisedEntity` is a RESOURCE NAME, not a severity. As the default
+  // it made the level depend on whether a VM happened to be called "vm-high-01".
+  const severity = String(obj.severity ?? obj.properties?.severity ?? "Medium");
   const resource = obj.compromisedEntity ?? obj.properties?.compromisedEntity ?? obj.resourceId ?? "";
-  const desc = obj.description ?? obj.properties?.description ?? alertType;
+  const display = obj.alertDisplayName ?? obj.properties?.alertDisplayName ?? "";
+  const desc = obj.description ?? obj.properties?.description ?? display ?? alertType;
   const lvl = /High|Critical/i.test(severity) ? "error" : /Medium/i.test(severity) ? "warn" : "info";
+  // Every party to the alert is in properties.entities — the host it happened on,
+  // the account that did it, the address it talked to. None of them was read, so
+  // a high-severity host compromise named nobody and nothing to pivot on.
+  const entities: any[] = Array.isArray(obj.properties?.entities) ? obj.properties.entities
+    : Array.isArray(obj.entities) ? obj.entities : [];
+  const ent = (t: string) => entities.find(e => String(e?.type ?? "").toLowerCase() === t);
+  const hostEnt = ent("host"), acctEnt = ent("account"), ipEnt = ent("ip");
+  const status = String(obj.properties?.status ?? obj.status ?? "");
+  const intent = String(obj.properties?.intent ?? obj.intent ?? "");
+  const extras: Record<string, string> = {};
+  if (status) extras.alertStatus = status;
+  if (intent) extras.killChainIntent = intent;
+  if (alertType) extras.alertType = String(alertType);
+  if (resource) extras.compromisedEntity = String(resource);
   return {
     timestamp: obj.timeGeneratedUtc ? new Date(obj.timeGeneratedUtc) : obj.properties?.timeGeneratedUtc ? new Date(obj.properties.timeGeneratedUtc) : new Date(),
     source: "microsoft-defender-cloud",
     level: lvl,
     category: "threat",
-    message: `MDFC ${alertType} severity=${severity} resource=${resource}: ${String(desc).slice(0, 120)}`,
-    action: alertType,
+    message: `MDFC ${display || alertType} severity=${severity}${intent ? ` intent=${intent}` : ""} resource=${resource}${status ? ` status=${status}` : ""}: ${String(desc).slice(0, 120)}`,
+    sourceIp: safeIp(ipEnt?.address ?? obj.properties?.sourceAddress),
+    hostname: (typeof hostEnt?.hostName === "string" && hostEnt.hostName) || (typeof resource === "string" ? resource : undefined) || undefined,
+    user: safeUser(acctEnt?.name ?? obj.properties?.userName),
+    // A dismissed alert is not a live one. `action` is the verdict field, and it
+    // used to hold the alert type — a label, not an outcome.
+    action: /dismissed|resolved/i.test(status) ? "allow" : "deny",
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseMSDefenderForCloudJson",
   };
@@ -49212,15 +49669,33 @@ function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
   const mac = obj.macAddress ?? obj.device?.macAddress ?? "";
   const os = obj.osType ?? obj.device?.osType ?? "";
   const ports = Array.isArray(obj.openPorts) ? obj.openPorts.join(",") : (obj.openPorts ?? "");
-  const lvl = /high|critical/i.test(riskLevel) ? "warn" : "info";
+  // Critical and high both landed on `warn`, so the worst finding Ranger can
+  // report shared a level with the second-worst — and an unmanaged critical-risk
+  // device is exactly what this product exists to surface.
+  const lvl = /critical/i.test(riskLevel) ? "error" : /high/i.test(riskLevel) ? "warn" : "info";
+  const name = obj.deviceName ?? obj.device?.name ?? "";
+  const managed = String(obj.networkStatus ?? obj.device?.networkStatus ?? "");
+  const extras: Record<string, string> = {};
+  if (mac) extras.macAddress = String(mac);
+  if (name) extras.deviceName = String(name);
+  if (managed) extras.networkStatus = managed;
+  if (obj.manufacturer) extras.manufacturer = String(obj.manufacturer);
+  if (ports) extras.openPorts = String(ports);
+  if (riskLevel) extras.riskLevel = String(riskLevel);
   return {
     timestamp: obj.firstSeen ? new Date(obj.firstSeen) : new Date(),
     source: "sentinelone-ranger",
     level: lvl,
     category: "network",
-    message: `Ranger IoT ${deviceType} mac=${mac} riskLevel=${riskLevel} ports=${ports} os=${os}`,
+    message: `Ranger IoT ${deviceType}${name ? ` name=${name}` : ""} mac=${mac} riskLevel=${riskLevel} ports=${ports} os=${os}${managed ? ` status=${managed}` : ""}`,
     sourceIp: safeIp(ip),
-    action: `risk=${riskLevel}`,
+    hostname: (typeof name === "string" && name) || undefined,
+    // Ranger inventories devices; it does not permit or refuse traffic. Writing
+    // "risk=critical" into `action` put a risk score in the verdict field, where
+    // every allow/deny filter reads it as neither. The risk level belongs in
+    // fields, and an unmanaged device is the only thing resembling a verdict.
+    action: /unmanaged|rogue|unauthorized/i.test(managed) ? "deny" : undefined,
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSentinelOneRangerJson",
   };
@@ -50197,7 +50672,8 @@ function parseWindowsPowerShellJson(obj: any): NormalizedLog | null {
   // entire fleet of 4104s collapsed into one indistinguishable bucket.
   // Stump Industries, LLC
   const user = ed?.UserName ?? obj?.UserName ?? obj?.user?.name
-    ?? (ed?.AccountName ?? obj?.AccountName);
+    ?? (ed?.AccountName ?? obj?.AccountName)
+    ?? (ed?.UserID ?? obj?.UserID);
   const computer = obj?.Computer ?? obj?.host?.name ?? obj?.Hostname ?? obj?.hostname;
   if (!scriptText && !path) return null;
   const isSuspicious = /invoke-expression|iex\s*\(|downloadstring|system\.net\.webclient|frombase64|encodedcommand|-bypass|-noprofile|-hidden|amsiutils|mimikatz|invoke-mimikatz|invoke-bloodhound|sharphound|cobalt|rubeus/i.test(scriptText ?? path ?? "");
@@ -51197,13 +51673,36 @@ function parseOpenSCAPJson(obj: any): NormalizedLog | null {
   const hostname = scanResult?.hostname ?? scanResult?.target;
   const fail = scanResult?.fail ?? scanResult?.failed ?? scanResult?.rule_result_fail;
   if (!profile && !score) return null;
+  // A STIG report that carries only counts — no `score` — scored `info` no matter
+  // how many rules failed, because the level was derived from the score alone and
+  // an absent score defaulted to a perfect 100. A scan with 41 failed rules and a
+  // high-severity failure among them was filed as routine.
+  const nScore = score === undefined || score === null || score === "" ? undefined : Number(score);
+  const nFail = typeof fail === "number" ? fail : /^\d+$/.test(String(fail ?? "")) ? Number(fail) : undefined;
+  const worst = String(scanResult?.severity_of_highest_failure ?? scanResult?.highest_severity ?? "").toLowerCase();
+  const level: "error" | "warn" | "info" =
+      (nScore !== undefined && Number.isFinite(nScore) && nScore < 60) ? "error"
+    : (/high|critical/.test(worst) && (nFail ?? 0) > 0) ? "error"
+    : (nScore !== undefined && Number.isFinite(nScore) && nScore < 80) ? "warn"
+    : (nFail !== undefined && nFail > 0) ? "warn"
+    : "info";
+  const extras: Record<string, string> = {};
+  if (nFail !== undefined) extras.rulesFailed = String(nFail);
+  if (scanResult?.pass !== undefined) extras.rulesPassed = String(scanResult.pass);
+  if (worst) extras.highestFailureSeverity = worst;
+  if (profile) extras.scapProfile = String(profile);
+  if (scanResult?.benchmark) extras.scapBenchmark = String(scanResult.benchmark);
   return {
     timestamp: scanResult?.start_time ? new Date(scanResult.start_time) : new Date(),
     source: "openscap",
-    level: (score ?? 100) < 60 ? "error" : (score ?? 100) < 80 ? "warn" : "info",
+    level,
     category: "compliance",
-    message: `OpenSCAP: ${profile ?? "scan"} score=${score ?? "?"}% fail=${fail ?? "?"} host=${hostname ?? "?"}`,
+    message: `OpenSCAP: ${profile ?? "scan"} score=${score ?? "?"}% fail=${fail ?? "?"}${worst ? ` worst=${worst}` : ""} host=${hostname ?? "?"}`,
     hostname: hostname,
+    // A benchmark run either passed the host or it did not. Without a verdict no
+    // outcome filter could separate a clean scan from a failing one.
+    action: (nFail ?? 0) > 0 ? "deny" : "allow",
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseOpenSCAPJson",
   };
@@ -61036,6 +61535,11 @@ function parseJSON(line: string): NormalizedLog | null {
     const mcp = parseMCPJson(obj);
     if (mcp) return mcp;
 
+    // Intune diagnostic exports carry an Azure-style resourceId, so the
+    // generic Azure parser claimed them and dropped user/device/compliance.
+    const intuneJ = parseIntuneJson(obj);
+    if (intuneJ) return intuneJ;
+
     const azure = parseAzureLog(obj);
     if (azure) return azure;
 
@@ -62246,6 +62750,11 @@ function parseJSON(line: string): NormalizedLog | null {
     const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
     const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
     const typesenseJ = parseTypesenseJson(obj); if (typesenseJ) return typesenseJ;
+    const jamfWhJ = parseJamfWebhookJson(obj); if (jamfWhJ) return jamfWhJ;
+    const kandjiJ = parseKandjiJson(obj); if (kandjiJ) return kandjiJ;
+    const chromeRepJ = parseChromeReportingJson(obj); if (chromeRepJ) return chromeRepJ;
+    const argocdJ = parseArgoCDJson(obj); if (argocdJ) return argocdJ;
+    const zapJ = parseZapJson(obj); if (zapJ) return zapJ;
     const keycloakEvJ = parseKeycloakEventJson(obj); if (keycloakEvJ) return keycloakEvJ;
     const perconaAuditJ = parsePerconaAuditJson(obj); if (perconaAuditJ) return perconaAuditJ;
     const clickhouseJ = parseClickHouseJson(obj); if (clickhouseJ) return clickhouseJ;
@@ -81464,7 +81973,9 @@ function parseSyftB280Json(line: string): NormalizedLog | null {
 
 function parseTernSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/\btern\b|TERN|tern-tools/i.test(line)) return null;
+  // The old /TERN/i alternative had no word boundary, so it matched the
+  // "tern" inside "registry.internal" and stole container-runtime logfmt.
+  if (!/\btern\b|\btern-tools\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
@@ -98858,8 +99369,14 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     if (parsed) return _memoHit(parseWebAccessLog, parsed);
   }
 
+  // 16a. Windows DNS Server debug log (US-date + PACKET + wire-format name)
+  if (trimmed.includes(" PACKET ") || /\sPACKET\s{2}/.test(trimmed)) {
+    const parsed = parseWindowsDNSDebug(trimmed);
+    if (parsed) return _memoHit(parseWindowsDNSDebug, parsed);
+  }
+
   // 16. DNS server logs
-  if (/query:|IN\s+(A|AAAA|MX|TXT|CNAME|NS)\b/.test(trimmed)) {
+  if (/query:|query\[|dnsmasq\[|IN\s+(A|AAAA|MX|TXT|CNAME|NS)\b/.test(trimmed)) {
     const parsed = parseDNSLog(trimmed);
     if (parsed) return _memoHit(parseDNSLog, parsed);
   }
@@ -107127,6 +107644,28 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7563620)||NG.has(6709612))) { /*lit:sidekick,falcosidekick*/ const parsed = parseFalcoSidekickVizSyslog(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizSyslog, parsed); }
   if ((NG.has(6709612)||NG.has(7369327))) { /*lit:falco_sidekick_viz,product,falcosidekick*/ const parsed = parseFalcoSidekickVizJson(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizJson, parsed); }
 
+  // 269a-1. macOS Santa and Munki — pipe-kv and version-string shapes the
+  // generic kv/BSD fallbacks mangle (trailing pipes; versions read as IPs).
+  if (/\bsantad?:\s/.test(trimmed)) {
+    const parsed = parseSanta(trimmed);
+    if (parsed) return _memoHit(parseSanta, parsed);
+  }
+  if (trimmed.includes("managedsoftwareupdate[")) {
+    const parsed = parseMunki(trimmed);
+    if (parsed) return _memoHit(parseMunki, parsed);
+  }
+
+  // 269a-2. Snare tab-delimited Windows events + Defender detection text —
+  // both arrive syslog-ish and MUST beat the generic BSD catch below.
+  if (trimmed.includes("\tMSWinEventLog\t")) {
+    const parsed = parseSnareWindows(trimmed);
+    if (parsed) return _memoHit(parseSnareWindows, parsed);
+  }
+  if (/Windows Defender|Microsoft-Windows-Windows-Defender/i.test(trimmed)) {
+    const parsed = parseWindowsDefenderText(trimmed);
+    if (parsed) return _memoHit(parseWindowsDefenderText, parsed);
+  }
+
   // 269b. Last-resort BSD-syslog catch — used to be at gate 44 with a much
   // broader shape, which stole lines that belonged to specific vendor
   // parsers. Run it AFTER every vendor gate — INCLUDING the late-chain batch
@@ -107178,6 +107717,13 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
         };
       }
     }
+  }
+
+  // 29b. containerd/dockerd logrus-logfmt — must run before the kv-generic
+  // fallback, which reads the same keys but drops image/container semantics.
+  if (trimmed.startsWith('time="')) {
+    const parsed = parseContainerRuntimeLogfmt(trimmed);
+    if (parsed) return _memoHit(parseContainerRuntimeLogfmt, parsed);
   }
 
   // 30. Generic key=value fallback (extracted to _parseKvGenericFallback so the

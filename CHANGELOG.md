@@ -3,6 +3,288 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.964.0] - 2026-08-11
+
+- **Defender for Cloud names the parties involved.** The alert type is read before the alert number, `properties.entities` supplies the host / account / address, the kill-chain intent and Active-vs-Dismissed status are carried, and a resource name is no longer the severity default.
+- **Trellix EDR honours the severity it was given.** A critical detection is an error rather than a hardcoded `warn`, containment (`quarantined` vs `not remediated`) becomes the verdict, and the sample hash survives as an IOC.
+- **OpenSCAP: a scan with no score is not automatically clean.** The failure count and the highest failing severity raise the level on their own, and a benchmark run carries a pass/fail verdict.
+- **SentinelOne Ranger: a risk score is not a verdict.** `risk=critical` is out of `action` and into `fields`; critical now outranks high; device name, MAC, manufacturer and open ports survive.
+- Four new gate invariants (808-811). Gate 2,828.
+
+## [2.963.0] - 2026-08-11
+
+Fifteenth parser sweep: ten macOS / MDM / browser-management formats — the fleet-security surface. osquery routed cleanly. Everything else needed work, and the pattern was sharp: **every Apple-fleet security product either fell to a generic parser or filed its detection at info.**
+
+### Fixed — macOS unified log put the thread ID in `hostname` and XProtect at "info"
+
+- The `log show` columnar format (`<ts> 0x<thread> Default|Error 0x<activity> <pid> <ttl> process: body`) had no dedicated branch: the **0x thread id landed in `hostname`**, the type column was never read, and the process name was buried. New primary branch reads type → level, process → application, and quoted usernames (`user 'amcguire'` — the failed-auth shape) that the old pattern missed.
+- **XProtect malware detections** (`XProtect detected malware MACOS.ADLOAD.XYZ ... remediation: quarantine`) rode that same generic branch at **info/endpoint**. Now: error, category antivirus, action quarantine.
+
+### Fixed — Santa and Munki mangled by generic fallbacks
+
+- **Google Santa** (binary authorization): the pipe-delimited santad format fell to kv-generic, which split on spaces — every value kept its trailing pipe (`user=amcguire|`), and an EXEC **DENY** was indistinguishable from an allow. Dedicated parser: DENY → warn/block, sha256 → IOC, path/args/user read.
+- **Munki**: the BSD catch parsed the **version number inside "Cisco-Secure-Client-5.1.4.113" as a source IP** and filed the failed install at info. Dedicated parser: FAILED → warn/fail, package name → application, no fake IPs.
+
+### Added — four MDM/browser parsers for shapes that fell to generics
+
+- **Jamf Pro webhooks** (`jamf-json`): device, username, policy name, `successful:false` → warn/fail. (An existing `parseJamfJson` gates on a fixture-invented marker and never matches real webhooks — left for its corpus identity.)
+- **Microsoft Intune** (`intune-json`): dispatched ahead of the generic Azure parser, which was claiming Intune records on the `resourceId` and dropping user, device and the failed-policy list. NonCompliant → warn with `failed=[Require FileVault, Require Firewall]` carried.
+- **Kandji** (`kandji-json`): event_type, device, user email; `*_failed` → warn/fail.
+- **Chrome Enterprise reporting** (`chrome-enterprise-json`): `badNavigationEvent reason=MALWARE ... EVENT_RESULT_BLOCKED` → warn/block with profile user and URL. (The existing parser of similar name requires a fixture marker; real connector records now route.)
+
+### Added — 10 realistic macOS/MDM records
+
+`coverage_realistic_17.json`: session unlock, opendirectoryd auth failure, Jamf FileVault-policy failure, Intune NonCompliant with failed policies, osquery launchd persistence add, Santa DENY of a hidden binary, XProtect ADLOAD quarantine, Kandji library-item failure, Munki failed AnyConnect install, Chrome malware-navigation block. Corpus 3,090 → **3,100**; ratchets **2,566 → 2,572** any / **1,260 → 1,266** realistic (universe 3,844; six new identities). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
+## [2.962.0] - 2026-08-11
+
+Two shipped detection rules were gated so loosely that ordinary traffic pushed them over their thresholds. Found by auditing the rules the verification ledger flags `accumulatesOnBenign` — rules whose counters climb on a benign corpus.
+
+### Fixed — two over-broad rule conditions that accumulated on benign activity
+
+- **`AWS STS Assume Role Chaining` matched every AssumeRole call.** Its condition was `message =~ (?i)(AssumeRole|sts:AssumeRole)` — which every ordinary CloudTrail role assumption satisfies. The behavior the rule is named for is an AssumeRole performed *by an already-assumed role*, and the condition never looked for the caller identity at all; at threshold 5 per 10 minutes grouped by user, any automation that assumes roles in a loop tripped it. The condition now requires **both** the AssumeRole action and an `AssumedRole` caller type in the same record, in either order.
+- **`Shared Account Password Retrieval - Multiple Users` matched on a two-letter substring.** Its source gate ended in `|PAM`, and `source` is a short host/product token — so any source string merely *containing* those three letters passed the vault check, leaving only the message regex between benign log lines and the rule. The gate now names the vaults explicitly (CyberArk, BeyondTrust, Thycotic, Delinea, HashiCorp Vault) plus spelled-out "privileged access management".
+
+Neither rule had an attack line proving it could fire at all — both were **UNTESTED**, which is how conditions this loose survived. Two proof scenarios are added (an `AssumedRole` principal chaining into AssumeRole; a CyberArk safe retrieval), so both are now **PROVEN** rather than merely narrowed: efficacy floor **305 → 307**, ledger rebuilt to 366 proven, `accumulatesOnBenign` **10 → 9**. The residual accumulation on the PAM rule is legitimate — at 3 retrievals per 30 minutes grouped by account, a genuinely shared vault account crossing that bar is the thing the rule is for.
+
+Security gate **2813/0**, efficacy **307/307**, rule-verification **7/7**, tsc clean.
+
+## [2.961.0] - 2026-08-11
+
+### Added — the eBPF kernel-telemetry agent now builds and its C↔Go ABI is pinned
+
+The 2.856.0 review recorded "Go execution: dependency/toolchain download
+blocked" — the eBPF Linux addon was the last Go tree never built here. With
+`libbpf-dev` + `clang` available it now compiles end to end: `make bpf`
+produces the embedded object, `go vet` is clean, the tests pass, and a
+5.8 MB static sidecar links. No source change was needed to build it.
+
+Building it exposed a real coverage gap. `main.go` decodes each kernel event
+with `binary.Read(rec.RawSample, LittleEndian, &ktelEvent)` — a raw ABI
+contract with `struct ktel_event` in `bpf/exsiem_ktel.bpf.c`. Every existing
+decode test builds a `ktelEvent` in Go and never crosses that wire, so a Go
+struct that drifted from the C one (a field added, retyped, reordered) would
+silently misread every kernel event — pid reading uid's bytes, the remote IP
+shifting, the port from the wrong offset — while all those tests kept passing.
+
+New `agent-addons/ebpf-linux/abi_test.go` closes it: it pins the Go struct's
+wire size to the C struct's 292 bytes, and round-trips hand-built
+little-endian buffers (an IPv4 connect and an exec filename in the 256-byte
+`arg[]` tail) through the *same* `binary.Read` path the ring-buffer loop uses,
+asserting each field lands at the right offset. Verified by mutation: adding a
+field to the Go struct makes it report `wire size = 296, C struct = 292 —
+the Go mirror has drifted` and fails the wire decodes; reverting restores
+green. Runs in the existing `go test ./...` CI step, no workflow change.
+
+## [2.960.0] - 2026-08-09
+
+One security-audit event is written with no tenant. That is correct — and nothing recorded it.
+
+### Fixed
+
+- **A deliberate tenant-less audit write had no explanation and no guard** (`server/localAuth.ts`).
+  `storage.getSecurityAuditEvents` filters with `eq(tenantId, …)`, which excludes NULL, so an audit row written without a tenant is invisible in every tenant-scoped audit view.
+
+  A brace-balanced scan of all **21** `createSecurityAuditEvent` call sites found exactly **one** that omits the field: the unknown-email branch of `POST /api/auth/login`. There the submitted address matched no user, so there is no tenant to attribute the failure to, and writing NULL is the right thing to do.
+
+  That correctness is precisely what makes it dangerous. The next reader sees twenty sites carrying `tenantId` and one without, reads it as an oversight, and "fixes" it — filing another tenant's audit trail with a failure that has nothing to do with them. The reasoning is now recorded at the site, together with why the opposite remedy is also wrong: widening the reader's filter to include NULL would show **every** tenant an event that belongs to none of them, which in an MSSP deployment is a cross-tenant disclosure rather than a fix.
+
+### Added
+
+- Invariant **807** pins the count at exactly one, names the permitted site, and reports the offender's `file:line` when a second appears. **Verified by adding one**: it failed with `found: server/localAuth.ts:265, server/securityRoutes.ts:318`.
+- The scan is brace-balanced on purpose. A first version used a fixed-line window and reported 11 of 21 sites as missing the field — every one a false positive where `tenantId` simply sat further down the object literal. It also asserts the scan found at least 15 call sites, so a scan that matches nothing cannot pass the count check vacuously.
+
+### Left unresolved, deliberately
+
+- Those unattributable failed logins are a credential-stuffing signal and currently reach no audit reader. Surfacing them needs a global/admin-scoped view — a product decision with a real tenant-isolation trap in the obvious wrong direction. Documented at the call site rather than guessed at.
+- `security_logs` and 72 other tenant-scoped tables still permit NULL `tenant_id`. Only three tables contain any NULL rows today, and the ones examined were seeder residue or legitimately global. Whether the column should be `NOT NULL` per table is a schema decision that needs the same case-by-case treatment, not a sweep.
+
+### Verified
+
+- Gate **2724/0**; `tsc` clean; invariant confirmed to fail on a planted violation and pass once reverted.
+
+## [2.959.0] - 2026-08-11
+
+Defense-in-depth from the same bulk-mutation audit that confirmed the rest of the id-array paths are tenant-scoped: one storage helper wasn't safe on its own.
+
+### Hardened — `setNetworkSegmentsParent` now scopes its batch UPDATE by tenant
+
+- **`storage.setNetworkSegmentsParent(ids, parentId)` ran `UPDATE … WHERE id IN (ids)` with no tenant predicate.** It is **not exploitable today** — its only caller (the admin CSV segment import) passes ids of segments it just created in the caller's own tenant — but the method must be safe on its own so a future caller can't turn it into a mass cross-tenant parent-rewrite. It now takes an optional `tenantId` and, when given one, scopes the batch UPDATE with `AND tenant_id = <caller>` (a foreign id in the set is simply not updated), and the CSV importer passes the caller's tenant. This is the same "safe on its own" discipline the sibling `deleteNetworkSegment` already follows.
+
+Verified live: the CSV hierarchy import still links children to their parent within the tenant (success=2, child.parentSegmentId → parent.id). Regression invariant 806 pins the tenant-scoped UPDATE (source-scan, proven to fail on revert). Security gate **2813/0**, tsc clean, API docs **158/158**.
+
+## [2.958.0] - 2026-08-11
+
+A cross-tenant IDOR: any tenant admin could lift another tenant's AI-agent kill-switch. Found by a long-tail by-id IDOR audit, confirmed with a two-tenant live probe.
+
+### Security — cross-tenant clear of an AI-agent revocation
+
+- **`DELETE /api/ai-agent/revocations/:id` was not tenant-scoped.** The handler called `clearRevocation(id)`, whose `UPDATE … WHERE id = $id` carried **no tenant predicate** — while the sibling `listRevocations` scopes reads by `tenant_id`. So a tenant admin (`requireAdmin`) could enumerate another tenant's revocation id and clear it, disabling that tenant's AI-agent containment (`run`/`principal`/`agent_type` stop) — a cross-tenant mutation of a live security control, effective immediately (it also purges the in-memory mirror). `clearRevocation` now takes the caller's `{ isSuperAdmin, tenantId }` and enforces the scope **in the UPDATE's WHERE** (no TOCTOU): a tenant admin matches only `tenant_id = <own>`, which also excludes global (`tenant_id IS NULL`) platform-wide stops — those remain superadmin-only, mirroring `assertTenantAccess`. A foreign/global id returns the same 404 a nonexistent id yields.
+
+Verified with a two-tenant live probe: tenant B's admin clearing tenant A's revocation → **404, revocation stays active**; the owner/superadmin still clears it → 200. Regression invariant 805 pins the tenant-scoped clear (source-scan, proven to fail on revert). Security gate **2810/0**, tsc clean, API docs **158/158**.
+
+## [2.957.0] - 2026-08-11
+
+Two endpoints 500'd on a malformed date instead of handling it. `new Date("notadate")` is a *truthy* Invalid Date, so it slipped past presence checks and blew up downstream. Found by a static date-handling audit, confirmed live.
+
+### Fixed — invalid date input crashed two endpoints
+
+- **`GET /api/security/audit-events/summary?since=…` returned 500 on a bad `since`.** The route built `new Date(since)` without a NaN guard; the Invalid Date passed the `since ? …` check and bound as `NaN` in the `gte(createdAt, since)` filter → Postgres error → 500. The sibling audit/login list+count handlers on the same table already guard with `!isNaN`; only this summary path was missed. It now rejects a malformed `since` with **400**, and `getSecurityEventSummary` NaN-guards the bound defensively (both storage implementations) so the method is safe on its own.
+- **`POST /api/siem/ai-log-search` returned 500 on a bad `after:`/`before:` token.** `new Date(value).toISOString()` throws `RangeError` on an unparseable date, and the handler's catch turned that into a 500 — **one bad token killed the entire search**. Invalid `after:`/`before:` tokens are now ignored so the rest of the query still runs.
+
+Verified live: `?since=notadate` → 400 (valid `since` still 200); `after:notadate error` → 200 with results (was 500). Regression invariant 804 pins all four guard sites (source-scan, proven to fail on revert). Security gate **2806/0**, tsc clean, API docs **158/158**.
+
+## [2.956.0] - 2026-08-11
+
+Two export endpoints ignored the filters their list view applies, so exporting a filtered screen silently returned a broader dataset. Found by a static export/filter-parity audit, confirmed live. (Both already scope by tenant — no cross-tenant leak.)
+
+### Fixed — filtered exports returned the wrong (broader) dataset
+
+- **`GET /api/soc/iocs/export` dropped every list filter.** The handler ran a fixed `tenant + isActive` query and ignored `?type`, `?severity`/`?threatLevel`, and `?search` — so an analyst viewing `type=IP&severity=critical` and clicking Export received the tenant's entire active IOC set (up to 100k rows), a CSV/STIX/JSON file that didn't match the screen and leaked rows they'd filtered out. It now builds the same conditions the list applies (type canonicalized `ip→IP`, `severity` honored as the `threatLevel` alias, `search` over value+description with LIKE metacharacters escaped). The active-only default is kept for feed/STIX pulls but can be widened with `?includeInactive=true` to mirror the list.
+- **`GET /api/logs/ocsf/export` dropped all filters and could silently truncate.** It called `getSecurityLogs(tenantId, limit)`, ignoring `level/search/from/to/sourceIp/user` and capping at 1000 with no truncation signal — a >1000-match forensic/SIEM-ingest pull was delivered as a plain 200 that read as complete. It now runs the same filtered `getSecurityLogsPaginated` the `/api/logs/export` sibling uses, **NaN-guards `?from`/`?to`** (invalid date → 400, not a silent Invalid Date), and surfaces a `truncated` flag plus `X-Export-Truncated`/`X-Export-Total` headers.
+
+Verified live: IOC export of `?type=ip` returns the IP IOC and excludes the domain; OCSF export of `?level=error` returns only the error log, reports `truncated`, and 400s on `?from=not-a-date`. Regression invariants 802–803 pin both (source-scan, proven to fail on revert). Security gate **2802/0**, tsc clean, API docs **158/158**.
+
+## [2.955.0] - 2026-08-11
+
+Fourteenth parser sweep: ten network-security-monitoring and DNS formats — Zeek (conn TSV, dns JSON, notice JSON), Suricata EVE (alert + dns), BIND9, dnsmasq, Windows DNS debug, Cisco Umbrella, MikroTik. Zeek conn, both Suricata streams, Umbrella and MikroTik routed well. The misses cluster on DNS — the exact telemetry DNS-tunnel and C2-domain detection depends on.
+
+### Fixed — Zeek's alert stream parsed as generic traffic
+
+- **notice.log** is the stream Zeek writes *to be acted on*, and `parseZeekJson` treated it as a conn record: `SSH::Password_Guessing` with "appears to be guessing SSH passwords (seen in 30 connections)" filed at **info**, category network, with the note and message both unread. Notices now file at warn, category ids, with the note as the action and the human-written msg preserved.
+- **dns.log**: the query name — `xj9f3c1b2d8e7a.invoice-payments-secure.example`, a DGA-shaped TXT lookup answering NXDOMAIN — was dropped in favor of `state=TXT`. The message now carries query, qtype and rcode.
+
+### Fixed — three DNS servers that lost time, category or the parser entirely
+
+- **BIND9 query log**: the line's own `09-Aug-2026 14:22:31.847` stamp was ignored; every query filed at ingest time, which breaks DNS-tunnel timeline reconstruction. Parsed now.
+- **dnsmasq** — the DNS server on every branch-office gateway — fell to the generic BSD catch as category "syslog": invisible to DNS dashboards. Dedicated parser now (query/reply/cached/forwarded, client IP, category dns).
+- **Windows DNS Server debug log** fell to `raw`: US-style date, `PACKET` framing and the length-prefixed wire-format name (`(7)invoice-payments-secure(7)example(0)`) all unreadable. New `windows-dns` parser decodes the wire name to dots, reads direction, qtype, rcode and client IP.
+
+### Fixed — Umbrella blocks had no user
+
+- **Cisco Umbrella CSV**: the policy identity was printed into the message but never set as the `user` field, so per-account rollups of DNS blocks came up empty. Set now (IPs excluded).
+
+### Added — 10 realistic NSM/DNS records
+
+`coverage_realistic_16.json`: Zeek conn TSV (5-tuple TSV with SF state), the DGA TXT NXDOMAIN dns.log record, the SSH password-guessing notice, Suricata Cobalt Strike beacon alert (severity 1 → error), Suricata dns query, BIND9 query, dnsmasq branch-gateway query, Windows DNS debug packet, Umbrella C2-category block with identity, MikroTik RDP-bound forward. Corpus 3,080 → **3,090**; ratchets **2,564 → 2,566** any / **1,258 → 1,260** realistic (universe 3,838; dnsmasq and windows-dns are new). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
+## [2.954.0] - 2026-08-11
+
+Two list endpoints reported a total that a client couldn't trust — one dropped it on cache hits, the other capped it at the page size. Found by a static pagination audit, confirmed live.
+
+### Fixed — X-Total-Count / total inconsistencies on two list endpoints
+
+- **`GET /api/users` dropped `X-Total-Count` on cache hits.** The handler cached only the sliced page, so the *first* request for a given `(tenant, limit, offset)` returned the header but every repeat within the 5-minute TTL returned the same rows with the header **absent** — the admin UI flipped between "knows the total" and "has no total" for identical requests (and `X-Total-Count` is CORS-exposed, so the browser sees the omission). The cache now stores `{ items, total }` and the cache-hit path sets the header, matching the `handleGetIocs`/`/api/offenses` pattern. Verified live: two back-to-back requests both return `X-Total-Count: 9`.
+- **`GET /api/purple-team/runs` reported `total` as the capped page length.** `getRecentRuns` slices to `limit` (max 50), so `total: summaries.length` could never exceed the page size — a tenant with 200 runs always saw `total ≤ 50` and could not learn more existed. Added a slice-free `countRuns(tenantId)`; `total` now comes from it. Verified live: with 2 runs, `?limit=1` returns `{ runs: [1 row], total: 2 }`.
+
+Regression invariants 800–801 pin both (source-scan, proven to fail on revert). Security gate **2795/0**, tsc clean, API docs **158/158**.
+
+## [2.953.0] - 2026-08-11
+
+Thirteenth parser sweep: ten Windows-native event shapes — the endpoint formats a Windows estate actually forwards. Six routed well (Sysmon NXLog JSON, 4688/4771 kv, 4698 scheduled task, 7045 service install, RDP 4624). Four did not, and two of the four are the loudest signals Windows emits.
+
+### Fixed — the classic Windows syslog agent format had no parser at all
+
+- **Snare tab-delimited `MSWinEventLog`** — the format the Snare agent (and its many clones) has been shipping Windows events over syslog in for two decades — fell to the **raw** fallback: a 4625 failed logon arrived with no user, no source address, ingest-time stamp. New `snare-windows` parser splits the tab framing, reads EventID/Channel/audit-type/computer, parses the ctime stamp, takes the **last** `Account Name:` on the line (the Subject block's is `-` on failures), pulls `Source Network Address:` and `Logon Type:`, and maps Failure Audit → warn/fail. ADFS event forwards (same framing, dedicated parser) are declined.
+
+### Fixed — a Severe trojan detection filed at "info"
+
+- **Windows Defender detection text** (event 1116/1117 forwarded as syslog): the generic BSD catch claimed it — `Trojan:PowerShell/Empire.A`, `Severity: Severe`, path, user and `Action: Quarantine` all reduced to an info-level "syslog" line. New `windows-defender-text` parser: Severe/High/Critical → error, category antivirus, threat name/path/process/action all read.
+
+### Fixed — two field bugs in existing Windows parsers
+
+- **Sysmon XML (event 3, network connect)**: when the only IP on the line was `DestinationIp`, the extractIPs fallback copied it into `sourceIp` too — the victim's outbound C2 address doubled as the "attacker" IP. The fallback now yields to an explicit destination.
+- **PowerShell 4104 JSON**: NXLog emits the account as `UserID`, which the parser didn't read — script-block events showed `user=?` while naming the account one key away.
+
+### Added — 10 realistic Windows records
+
+`coverage_realistic_15.json`: Snare 4625 with source workstation, Sysmon EID 1 encoded-PowerShell process create, 4104 script block with a stage-2 download (callback IP pinned as destination), Defender Empire.A quarantine, 4688 whoami /priv, 4698 task masquerading as UpdateHealthCheck running from C:\Users\Public, Sysmon EID 3 raw XML C2 connect, 7045 PSEXESVC install, 4771 Kerberos pre-auth failure, RDP type-10 logon from an external address. Corpus 3,070 → **3,080**; ratchets **2,562 → 2,564** any / **1,256 → 1,258** realistic (universe 3,836; snare-windows and windows-defender-text are new). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
+## [2.952.0] - 2026-08-11
+
+Two PATCH endpoints validated an enum/numeric field on create but accepted anything on update — the same create/update asymmetry class. Found by a static audit and confirmed live.
+
+### Fixed — severity/enum validation missing on two update paths
+
+- **`PATCH /api/agent-detection-rules/:id` accepted an off-enum `severity`.** `validateDetectionRule` enforces the severity enum on create and on a definition-bearing PATCH, but a **severity-only** PATCH (no `definition` in the body) skipped it and wrote the raw value — a live probe stored `severity:"p1"`. That severity ships fleet-wide to endpoint agents, which map it through `SEVERITY_TO_LEVEL`; an off-enum value maps to no log level and silently degrades the rule. Now guarded like the sibling `PATCH /api/threat-rules`, using **predetect's** severity set (`critical/high/medium/low`) — the exact set `validateDetectionRule` checks — so a severity-only PATCH accepts precisely what a definition-bearing PATCH does (it correctly rejects `warn`/`info`, which are in threatScan's wider set but not predetect's).
+- **`PATCH /api/misp-configs/:id` accepted an off-enum `syncDirection` and an untyped `syncInterval`.** `insertMispConfigurationSchema` validates both on create, but PATCH copied them straight through — a live probe stored `syncDirection:"sideways"`. `MispService` switches on that value, so an unknown direction makes **every sync silently no-op**. Both are now validated on update: `syncDirection` against `pull/push/bidirectional`, `syncInterval` as a positive integer (a clean 400 instead of a raw DB error, and no 0/negative period that would busy-loop the poller).
+
+Verified live: both off-enum values are now rejected with 400 on PATCH while valid values (`bidirectional`, `critical`, `syncInterval:7200`) still persist. Regression invariants 798–799 pin both guards (source-scan, proven to fail on revert). Security gate **2790/0**, tsc clean, API docs **158/158**.
+
+## [2.951.0] - 2026-08-10
+
+Twelfth parser sweep: ten container/orchestration/secrets formats — Kubernetes audit, Falco, Vault audit, containerd, etcd, ingress-nginx, ArgoCD, dockerd, cert-manager, Nomad. Four routed cleanly (k8s-audit, Falco, Vault, ingress access). The rest exposed a theft, a thrown-away severity, and three shapes with no parser.
+
+### Fixed — a scanner parser that claimed container-runtime logs on a substring
+
+- **Tern** (container inspection): its gate had a boundary-less `/TERN/i` alternative, so it matched the "tern" inside **`registry.internal`** and stole containerd's image-pull failure — filing a **401 Unauthorized registry pull at level info** under source "Tern". The gate now requires the whole word.
+
+### Fixed — syslog-framed hclog lost its [WARN]
+
+- **Consul/Nomad/Vault hclog through syslog** (`Aug 8 .. nomad[1201]: 2026-..Z [WARN] nomad.heartbeat: ...`): `parseConsul`'s stamp regexes were line-anchored, so the syslog-framed form — which is how these daemons actually reach a SIEM — fell to the generic BSD catch and the `[WARN]` was discarded (filed info). The hclog stamp is now matched mid-line (still requiring the dotted `subsystem:` tail so free text can't false-positive). A side effect surfaced an old misattribution: Consul **agent** lines had been credited to the Consul **Connect** parser; a genuine Connect intention-denial record now covers that parser instead.
+
+### Added — three parsers for shapes that fell to generics
+
+- **containerd / dockerd logrus-logfmt** (`time="..." level=error msg="Failed to pull image" image=...`): new `container-runtime` parser reads level, image, container id, error detail and host; a 401/403 registry pull maps to action `fail`.
+- **Uber zap JSON** (etcd, cert-manager, controller-runtime operators — `{"level","ts","caller":"etcdserver/util.go:170","msg"}`): new `zap-json` parser with source attribution (etcd via Go caller path, cert-manager via logger name); declines Caddy's zap access-log shape, which has its own parser.
+- **ArgoCD API-server gRPC records**: new `argocd-json` parser; mutating verbs (Sync, Delete, Rollback...) file at warn with action `modify`, and the calling user is read.
+
+### Added — 11 realistic container/orchestration records
+
+`coverage_realistic_14.json`: kube-apiserver 403 on a kube-system secret read, Falco /etc/shadow read in a container, Vault prod-secret read, the containerd 401 pull, etcd slow range over /registry/secrets, ingress-nginx 403, ArgoCD Sync, dockerd SIGKILL escalation, cert-manager ACME rate-limit, Nomad node TTL expiry, Consul Connect intention denial. Corpus 3,059 → **3,070**; ratchets **2,559 → 2,562** any / **1,253 → 1,256** realistic (universe 3,834; container-runtime, zap-json, argocd-json are new identities). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
+## [2.950.0] - 2026-08-10
+
+Twelfth pass over the untested rule library: how an attacker actually gets in. Nobody phishes a company of thirty when the VPN appliance is unpatched, so this pass is the edge-device CVEs and the exposed-management-surface rules.
+
+### Fixed — every CVE rule asked the appliance to name its own CVE
+
+They shared one defect and it made all of them useless: each required the **CVE number** to appear in the log line. A FortiGate writes a `logid` and a `msg`; an Ivanti writes an `op` and an `arg`; sshd writes "Timeout before authentication". None of them has ever written "CVE-2024-…", so these rules could fire on a threat-intel feed quoting itself and never on the box being exploited. What each exploit *does* leave is a request signature:
+
+| CVE | what the appliance actually logs |
+|---|---|
+| CVE-2024-21762 Fortinet SSL VPN | `/remote/hostcheck_validate`, a chunked-encoding overflow, an `sslvpnd` crash |
+| CVE-2024-3400 PAN-OS | the injection rides in the `SESSID` cookie and lands under `/var/appweb/sslvpndocs`, via `/ssl-vpn/hipreport.esp` |
+| CVE-2024-1709 ScreenConnect | a trailing path segment on `SetupWizard.aspx` — the wizard itself on a fresh install has none |
+| CVE-2025-0282 Ivanti | an IF-T/TLS `clientCapabilities` overflow through `/dana-na/auth/url_default/welcome.cgi` |
+| CVE-2024-6387 OpenSSH | hundreds of pre-auth grace-time expiries from one source — **one** is a laptop closing its lid, so the count is part of the match |
+
+Three more that waited for prose no device writes: **`Admin Interface Exposed to Internet`** (a config auditor reports `0.0.0.0/0` against a management port; 443 open to the world is a web server and stays out), **`Elasticsearch Unauthorized Index Access`** (an unauthenticated cluster logs a plain 200 — the evidence is a `_all/_search` with a four-digit size), and **`IPMI / BMC Unauthorized Access`**, where cipher suite 0 is the one that matters because it accepts *any* password, and the BMC logs it as `cipher=0`, never as "unauthorized".
+
+### Fixed — three substring bugs, one of them costly
+
+- `etw.*disable` matched "N-**etw**-ork Address … not disabled". A **terminated employee's logon** was therefore reported as an AMSI bypass: critical severity, entirely the wrong incident, and the real finding — a leaver whose account was never disabled — went to nobody. Both rules are fixed; `etw` is word-bounded, and the terminated-employee rule no longer pins one word order ("terminated" *before* "login"), which is why an HR-enriched 4624 with the status appended at the end matched nothing.
+- Bare `post` matched inside "**post**ex_ssh" (a Cobalt Strike pipe name), `put` inside "com**put**e", `write` inside a raw-disk write — any of those within 80 characters of a ".exe" raised a file-upload alert.
+- Cobalt Strike's own pipe names — which *are* the signature, that being the point of naming them — were only matched when the words "cobalt strike" appeared beside them. Sysmon writes `PipeName: \postex_ssh_a4f2` and nothing else.
+
+**Impacket** had the mirror-image problem: it matched the script names, which only ever appear on the *attacker's* box. On the victim it leaves output redirected to `\\127.0.0.1\ADMIN$` under an epoch-stamped temp name and a randomly named service.
+
+### Fixed — my own fix over-corrected, and the bench caught it
+
+Adding `file created|written` as an upload verb made the rule fire on **every** Sysmon file-creation naming a `.exe`: a user saving an installer to Downloads, Windows Update servicing System32, a printer driver landing under `spool\drivers`. All three at **100/100** on clean traffic. Uploading is a network verb; local file creation belongs to the rules that own it.
+
+### Fixed — LOLBin duplicates
+
+Two rules for `rundll32`, three for `regsvr32`, three for `mshta` — each set carrying the **same** sub-technique at different severities, so one squiblydoo raised three alerts and the analyst had to pick which severity to believe. Folded to one each. Two bugs fell out of the merge: an `.hta` staged under AppData was only matched when the path came *after* the extension (the opposite of how a file-creation event is written), and the rundll32 UNC branch matched `printui.dll,PrintUIEntry /n \\prn01\HP` — a printer being installed. And `eval\s*\(` on its own is a JavaScript idiom that fired **critical** on a rundll32 command line containing one; the PHP callables now need a web context beside them.
+
+### Measured
+
+- efficacy 281 → **305** scenarios, **305/305** detected; floor raised
+- rule ledger PROVEN 342 → **365**, UNTESTED 1419 → **1391**, DEAD **0**, NOISY **0**
+- false positives **0.00%** held; benign corpus 186 → **196** templates
+- alert multiplicity **1.68 → 1.66** while detected coverage rose 248 → **270**
+- security-regression **2778** invariants pass; shipped-rule compile gate 0 failures; tsc clean
+
+## [2.949.0] - 2026-08-10
+
+IOC `confidence` (a 0–100 score) had no range validation on either write path — a live probe stored `9999`, `-42`, and PATCH `250`.
+
+### Fixed — IOC confidence accepted any integer, out of its 0–100 range
+
+- **`POST /api/iocs` and `PATCH /api/iocs/:id` stored out-of-range `confidence`.** The column is a bare `integer` (0–100 by intent) with no DB CHECK constraint, so `confidence: 9999` and `confidence: -42` persisted verbatim. That value then **pinned an entity's profile confidence** — `entityProfilingRoutes` computes `Math.max(entry.confidence, ioc.confidence)`, so a single 9999 IOC drags the whole entity to 9999 — and skewed the EXQL `confidence >`/`confidence <` filters, which compare against the raw column. Both write paths now reject a non-finite or out-of-`[0,100]` confidence with 400, via a shared `isValidIocConfidence` helper, mirroring the existing case priority/severity enum guards.
+
+Verified live: `confidence` of `0`, `100`, `88`, and omitted (defaults to 50) all persist; `-42`, `9999`, and PATCH `250` are rejected with 400. Regression invariant 797 pins both guard sites (source-scan, proven to fail on revert). Security gate **2785/0**, tsc clean, API docs **158/158**.
+
 ## [2.948.0] - 2026-08-10
 
 `level` is the first thing every alert rule, dashboard and digest filters on. A parser that grades a stated-critical record as `info` does not drop it — the row is there, searchable, complete. It is simply never surfaced, and nothing distinguishes it from the noise it was filed among.
@@ -74,6 +356,49 @@ IOC API: the `severity` field is documented as an alias for the `threatLevel` co
 - **`GET /api/iocs?type=ip` matched zero rows.** Create canonicalizes the type (`ip → IP`, `domain → Domain`), but the list handler compared the raw lowercase query value against the stored canonical form — so the documented lowercase filter never string-equaled anything. The type filter is now run through the same canonicalizer create uses.
 
 Verified live: `POST {severity:"critical"}` stores `threatLevel:"critical"`; `?type=ip` returns the IP IOC and excludes domains; `?severity=critical` excludes low IOCs. Regression invariant 796 pins all three (source-scan, proven to fail on revert). Security gate **2782/0**, tsc clean, API docs **158/158**.
+
+## [2.946.0] - 2026-08-10
+
+Twelfth pass over the untested rule library: how an attacker actually gets in. Nobody phishes a company of thirty when the VPN appliance is unpatched, so this pass is the edge-device CVEs and the exposed-management-surface rules.
+
+### Fixed — every CVE rule asked the appliance to name its own CVE
+
+They shared one defect and it made all of them useless: each required the **CVE number** to appear in the log line. A FortiGate writes a `logid` and a `msg`; an Ivanti writes an `op` and an `arg`; sshd writes "Timeout before authentication". None of them has ever written "CVE-2024-…", so these rules could fire on a threat-intel feed quoting itself and never on the box being exploited. What each exploit *does* leave is a request signature:
+
+| CVE | what the appliance actually logs |
+|---|---|
+| CVE-2024-21762 Fortinet SSL VPN | `/remote/hostcheck_validate`, a chunked-encoding overflow, an `sslvpnd` crash |
+| CVE-2024-3400 PAN-OS | the injection rides in the `SESSID` cookie and lands under `/var/appweb/sslvpndocs`, via `/ssl-vpn/hipreport.esp` |
+| CVE-2024-1709 ScreenConnect | a trailing path segment on `SetupWizard.aspx` — the wizard itself on a fresh install has none |
+| CVE-2025-0282 Ivanti | an IF-T/TLS `clientCapabilities` overflow through `/dana-na/auth/url_default/welcome.cgi` |
+| CVE-2024-6387 OpenSSH | hundreds of pre-auth grace-time expiries from one source — **one** is a laptop closing its lid, so the count is part of the match |
+
+Three more that waited for prose no device writes: **`Admin Interface Exposed to Internet`** (a config auditor reports `0.0.0.0/0` against a management port; 443 open to the world is a web server and stays out), **`Elasticsearch Unauthorized Index Access`** (an unauthenticated cluster logs a plain 200 — the evidence is a `_all/_search` with a four-digit size), and **`IPMI / BMC Unauthorized Access`**, where cipher suite 0 is the one that matters because it accepts *any* password, and the BMC logs it as `cipher=0`, never as "unauthorized".
+
+### Fixed — three substring bugs, one of them costly
+
+- `etw.*disable` matched "N-**etw**-ork Address … not disabled". A **terminated employee's logon** was therefore reported as an AMSI bypass: critical severity, entirely the wrong incident, and the real finding — a leaver whose account was never disabled — went to nobody. Both rules are fixed; `etw` is word-bounded, and the terminated-employee rule no longer pins one word order ("terminated" *before* "login"), which is why an HR-enriched 4624 with the status appended at the end matched nothing.
+- Bare `post` matched inside "**post**ex_ssh" (a Cobalt Strike pipe name), `put` inside "com**put**e", `write` inside a raw-disk write — any of those within 80 characters of a ".exe" raised a file-upload alert.
+- Cobalt Strike's own pipe names — which *are* the signature, that being the point of naming them — were only matched when the words "cobalt strike" appeared beside them. Sysmon writes `PipeName: \postex_ssh_a4f2` and nothing else.
+
+**Impacket** had the mirror-image problem: it matched the script names, which only ever appear on the *attacker's* box. On the victim it leaves output redirected to `\\127.0.0.1\ADMIN$` under an epoch-stamped temp name and a randomly named service.
+
+### Fixed — my own fix over-corrected, and the bench caught it
+
+Adding `file created|written` as an upload verb made the rule fire on **every** Sysmon file-creation naming a `.exe`: a user saving an installer to Downloads, Windows Update servicing System32, a printer driver landing under `spool\drivers`. All three at **100/100** on clean traffic. Uploading is a network verb; local file creation belongs to the rules that own it.
+
+### Fixed — LOLBin duplicates
+
+Two rules for `rundll32`, three for `regsvr32`, three for `mshta` — each set carrying the **same** sub-technique at different severities, so one squiblydoo raised three alerts and the analyst had to pick which severity to believe. Folded to one each. Two bugs fell out of the merge: an `.hta` staged under AppData was only matched when the path came *after* the extension (the opposite of how a file-creation event is written), and the rundll32 UNC branch matched `printui.dll,PrintUIEntry /n \\prn01\HP` — a printer being installed. And `eval\s*\(` on its own is a JavaScript idiom that fired **critical** on a rundll32 command line containing one; the PHP callables now need a web context beside them.
+
+### Measured
+
+- efficacy 281 → **305** scenarios, **305/305** detected; floor raised
+- rule ledger PROVEN 342 → **365**, UNTESTED 1419 → **1391**, DEAD **0**, NOISY **0**
+- false positives **0.00%** held; benign corpus 186 → **196** templates
+- alert multiplicity **1.68 → 1.66** while detected coverage rose 248 → **270**
+- security-regression **2778** invariants pass; shipped-rule compile gate 0 failures; tsc clean
+
 
 ## [2.945.0] - 2026-08-10
 

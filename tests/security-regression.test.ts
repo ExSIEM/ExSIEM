@@ -14987,6 +14987,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…asserting bucket COUNT by shape (at least one, never more than the raw rows), not a boundary-dependent exact value");
 }
 
+
 // ── 784. Hunt DELETEs must 404 on a cross-tenant/missing id, not a blind 204 ──
 {
   // A cross-tenant IDOR probe verified the deletes ARE tenant-scoped (no
@@ -15201,7 +15202,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 }
 
 
-// ── 791. A field shippers may emit as a NUMBER must not be string-coerced raw ─
+// ── 812. A field shippers may emit as a NUMBER must not be string-coerced raw ─
 // Second occurrence of the same shape: a throw inside a parser does not lose a
 // field, it discards the whole record. TicketEncryptionType arrives as a hex
 // string ("0x17"), a decimal number (23) or a decimal string ("23"), and
@@ -15219,7 +15220,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block proving the record survives and both spellings agree");
 }
 
-// ── 792. A privilege-management verdict is not read from the event name ──────
+// ── 813. A privilege-management verdict is not read from the event name ──────
 // `event` names the request ("Elevation Request"); whether EPM allowed or refused
 // it lives in `action` / `result`. Testing only `event` scored a BLOCKED
 // elevation of a binary from a Downloads folder as `info` with no `action` at
@@ -15256,6 +15257,184 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes iocs list: the type filter is canonicalized so ?type=ip matches the stored IP");
   ok(/typeof req\.query\.severity === "string" && req\.query\.severity !== "all"\) \? req\.query\.severity/.test(r),
     "routes iocs list: ?severity= is honored as the threatLevel filter alias");
+}
+
+// ── 797. IOC confidence is bounded to 0..100 on create AND update ────────────
+// `confidence` is a bare integer column (0–100 by intent, no DB CHECK). Left
+// unguarded, POST/PATCH stored 9999 or -42, which then pinned an entity's
+// profile confidence via entityProfilingRoutes' `Math.max(entry.confidence,
+// ioc.confidence)` and skewed the EXQL `confidence >`/`<` filters. Both write
+// paths must reject out-of-range values, exactly as the case priority/severity
+// guards do for their enum columns.
+{
+  const r = stripComments(read("server/routes.ts"));
+  ok(/const isValidIocConfidence = \(c: any\): boolean =>/.test(r),
+    "routes iocs: a shared confidence-bound helper exists");
+  ok(/return Number\.isFinite\(n\) && n >= 0 && n <= 100;/.test(r),
+    "routes iocs: the helper enforces the finite 0..100 range");
+  // Both write paths must call the guard and 400 on failure.
+  const calls = (r.match(/if \(!isValidIocConfidence\([^)]*\)\) \{\s*return res\.status\(400\)/g) || []).length;
+  ok(calls >= 2,
+    "routes iocs: both POST and PATCH reject an out-of-range confidence (>=2 guarded call sites)");
+}
+
+// ── 798. Agent-detection-rule severity is enum-guarded on a severity-only PATCH ─
+// The row's severity ships fleet-wide to endpoint agents (mapped via
+// SEVERITY_TO_LEVEL); an off-enum value maps to no level and silently kills the
+// rule. validateDetectionRule enforces the enum on create and on a
+// definition-bearing PATCH, but a severity-ONLY PATCH skipped it and wrote the
+// raw value. The guard must use predetect's severity set (the one
+// validateDetectionRule checks), NOT threatScan's wider set — else a
+// severity-only PATCH would accept values a definition-bearing PATCH rejects.
+{
+  const r = stripComments(read("server/routes.ts"));
+  ok(/VALID_SEVERITIES as AGENT_DETECTION_SEVERITIES.*from '\.\/predetect'/.test(r),
+    "routes agent-detection-rules: the PATCH severity guard sources predetect's severity set");
+  ok(/if \(!AGENT_DETECTION_SEVERITIES\.has\(sev\)\) \{\s*return res\.status\(400\)/.test(r),
+    "routes agent-detection-rules PATCH: a severity-only PATCH rejects an off-enum severity");
+}
+
+// ── 799. MISP-config PATCH validates syncDirection/syncInterval like create ──
+// syncDirection is a text-enum column (pull/push/bidirectional) with no DB
+// CHECK; create validates it via insertMispConfigurationSchema, but PATCH wrote
+// it raw — so an off-enum value persisted and MispService, which switches on it,
+// silently no-ops every sync. syncInterval reached the integer column as a raw
+// DB error. Both are now guarded on the update path.
+{
+  const r = stripComments(read("server/routes.ts"));
+  ok(/const MISP_SYNC_DIRECTIONS = \["pull", "push", "bidirectional"\];/.test(r),
+    "routes misp-configs PATCH: the syncDirection enum is defined for the update guard");
+  ok(/if \(!MISP_SYNC_DIRECTIONS\.includes\(syncDirection\)\) \{\s*return res\.status\(400\)/.test(r),
+    "routes misp-configs PATCH: an off-enum syncDirection is rejected");
+  ok(/if \(!Number\.isInteger\(n\) \|\| n < 1\) \{\s*return res\.status\(400\)[\s\S]{0,120}syncInterval must be a positive integer/.test(r),
+    "routes misp-configs PATCH: a non-positive/non-integer syncInterval is rejected");
+}
+
+// ── 800. GET /api/users emits X-Total-Count on the cache-hit path too ────────
+// The list cached only the sliced page, so the first request for a
+// (tenant,limit,offset) returned X-Total-Count but every repeat within the
+// 5-min TTL returned the same rows with the header ABSENT — the UI flipped
+// between knowing and not knowing the total for identical requests. The cache
+// now stores {items,total} and the hit path sets the header.
+{
+  const r = stripComments(read("server/routes.ts"));
+  ok(/userCache\.get<\{ items: any\[\]; total: number \}>\('query', userCacheKey\)/.test(r),
+    "routes users: the list cache stores the page AND its total");
+  ok(/if \(cached\) \{\s*res\.setHeader\("X-Total-Count", String\(cached\.total\)\);\s*return res\.json\(cached\.items\);/.test(r),
+    "routes users: the cache-hit path sets X-Total-Count before returning");
+}
+
+// ── 801. purple-team runs `total` is the full count, not the capped page ─────
+// getRecentRuns slices to `limit` (max 50), so `total: summaries.length` could
+// never exceed the page size — a tenant with 200 runs always saw total ≤ 50 and
+// could not learn more existed. `total` now comes from countRuns (no slice).
+{
+  const pe = stripComments(read("server/purpleTeamEngine.ts"));
+  ok(/export function countRuns\(tenantId: string\): number/.test(pe),
+    "purpleTeamEngine: a slice-free run counter exists");
+  const pr = stripComments(read("server/purpleTeamRoutes.ts"));
+  ok(/res\.json\(\{ runs: summaries, total: countRuns\(tenantId\) \}\)/.test(pr),
+    "purpleTeamRoutes: the runs list reports the true total, not the page length");
+  ok(!/total: summaries\.length/.test(pr),
+    "purpleTeamRoutes: the capped page length is no longer used as `total`");
+}
+
+// ── 802. IOC export forwards the list's type/severity/search filters ─────────
+// GET /iocs/export previously ran a fixed query (tenant + isActive) and dropped
+// every filter — an analyst exporting a filtered view got the whole active set,
+// a file that didn't match the screen and leaked filtered-out rows. It must
+// build the same type/threatLevel(severity)/search conditions the list applies.
+{
+  const so = stripComments(read("server/routes/socOperations.ts"));
+  ok(/const conds: any\[\] = \[eq\(iocEntries\.tenantId, tenantId\)\];/.test(so),
+    "socOperations iocs/export: builds a filter condition list, not a fixed query");
+  ok(/conds\.push\(eq\(iocEntries\.type, \(IOC_CANON\[rawType\.toLowerCase\(\)\] \?\? rawType\)/.test(so),
+    "socOperations iocs/export: honors and canonicalizes the ?type filter");
+  ok(/\(typeof req\.query\.severity === "string" && req\.query\.severity !== "all"\) \? req\.query\.severity/.test(so),
+    "socOperations iocs/export: honors ?severity as the threatLevel alias");
+  ok(/conds\.push\(or\(ilike\(iocEntries\.value, like\), ilike\(iocEntries\.description, like\)\)\)/.test(so),
+    "socOperations iocs/export: honors the ?search filter over value+description");
+}
+
+// ── 803. OCSF log export honors list filters and cannot silently truncate ────
+// GET /api/logs/ocsf/export called getSecurityLogs(tenantId, limit), dropping
+// level/search/from/to/sourceIp/user and capping at 1000 with no truncation
+// signal — a >1000-match forensic pull read as complete. It now runs the same
+// filtered getSecurityLogsPaginated the /api/logs/export sibling uses, guards
+// bad dates with a 400, and surfaces a truncated flag/header.
+{
+  // Use line-only stripping: routes.ts has string/regex literals containing
+  // stray `/*` that make the block-comment regex over-strip and delete code
+  // (see stripLineComments' note), which would break this positional slice.
+  const r = stripLineComments(read("server/routes.ts"));
+  // Scope the checks to the OCSF export handler body.
+  const at = r.indexOf('app.get("/api/logs/ocsf/export"');
+  const body = at >= 0 ? r.slice(at, at + 2400) : "";
+  ok(/storage\.getSecurityLogsPaginated\(\{[\s\S]*level: q\.level,[\s\S]*sourceIp: q\.sourceIp,/.test(body),
+    "routes ocsf export: uses the filtered paginated query with level/search/date/sourceIp/user");
+  ok(/if \(isNaN\(startDate\.getTime\(\)\)\) return res\.status\(400\)/.test(body),
+    "routes ocsf export: an invalid ?from date is rejected with 400, not passed as Invalid Date");
+  ok(/const truncated = result\.total > result\.logs\.length;/.test(body) && /X-Export-Truncated/.test(body),
+    "routes ocsf export: surfaces a truncation flag so a capped pull can't read as complete");
+}
+
+// ── 804. Invalid ?since / after:/before: dates 400/ignore, never 500 ─────────
+// `new Date("notadate")` is a truthy Invalid Date. Fed to a `gte` filter it
+// binds as NaN → Postgres error → 500 (GET /audit-events/summary), and fed to
+// `.toISOString()` it throws RangeError → 500 (POST /ai-log-search after:/before:
+// tokens). The summary path now 400s a malformed `since` (and the storage method
+// NaN-guards defensively, like its siblings on the table); the search ignores an
+// unparseable date token so one bad token can't kill the whole query.
+{
+  const sr = stripComments(read("server/securityRoutes.ts"));
+  ok(/if \(isNaN\(sinceDate\.getTime\(\)\)\) return res\.status\(400\)/.test(sr),
+    "securityRoutes audit-events/summary: a malformed ?since is rejected with 400, not 500");
+  const st = stripComments(read("server/storage.ts"));
+  ok(/if \(since && !isNaN\(since\.getTime\(\)\)\) conditions\.push\(gte\(securityAuditEvents\.createdAt, since\)\)/.test(st),
+    "storage getSecurityEventSummary: NaN-guards the since bound so an Invalid Date can't 500 the query");
+  const ps = stripLineComments(read("server/routes/productionSiem.ts"));
+  ok(/case "after": \{[\s\S]{0,220}if \(!isNaN\(d\.getTime\(\)\)\) conditions\.push\(sql`\$\{securityLogs\.timestamp\} >= \$\{d\.toISOString\(\)\}`\)/.test(ps),
+    "productionSiem ai-log-search: an unparseable after: date token is ignored, not thrown (no 500)");
+  ok(/case "before": \{[\s\S]{0,220}if \(!isNaN\(d\.getTime\(\)\)\) conditions\.push\(sql`\$\{securityLogs\.timestamp\} <= \$\{d\.toISOString\(\)\}`\)/.test(ps),
+    "productionSiem ai-log-search: an unparseable before: date token is ignored, not thrown (no 500)");
+}
+
+// ── 805. Clearing an AI-agent revocation is tenant-scoped (cross-tenant IDOR) ─
+// DELETE /api/ai-agent/revocations/:id called clearRevocation(id) with a bare
+// `WHERE id = ${id}` and no tenant predicate, so any tenant admin could
+// enumerate another tenant's revocation id and lift it — disabling another
+// tenant's AI-agent kill-switch (a cross-tenant mutation of a security control).
+// The clear now scopes to the caller's tenant IN SQL (superadmin bypass; a
+// tenant admin matches only tenant_id = its own, which also excludes global
+// null-tenant stops), mirroring assertTenantAccess.
+{
+  const ar = stripComments(read("server/aiAgentRevocation.ts"));
+  ok(/export async function clearRevocation\(\s*id: string,\s*scope: \{ isSuperAdmin\?: boolean; tenantId\?: string \| null \},/.test(ar),
+    "aiAgentRevocation.clearRevocation: takes the caller's tenant scope, not just an id");
+  ok(/if \(!isSuper && !scope\?\.tenantId\) return false;/.test(ar),
+    "aiAgentRevocation.clearRevocation: a non-superadmin with no tenant context clears nothing");
+  ok(/\$\{isSuper \? sql`` : sql`AND tenant_id = \$\{scope\.tenantId\}`\}/.test(ar),
+    "aiAgentRevocation.clearRevocation: the UPDATE is tenant-scoped in SQL (no TOCTOU)");
+  const rt = stripLineComments(read("server/routes.ts"));
+  ok(/clearRevocation\(req\.params\.id, \{\s*isSuperAdmin: !!\(req as any\)\.isSuperAdmin,\s*tenantId: \(req as any\)\.tenantId,/.test(rt),
+    "routes ai-agent revocations DELETE: passes the caller's tenant scope to clearRevocation");
+}
+
+// ── 806. setNetworkSegmentsParent scopes its batch UPDATE by tenant ──────────
+// Defense-in-depth: the batch `id IN (…)` parent-rewrite had no tenant predicate.
+// Not reachable cross-tenant today (its only caller passes ids of segments it
+// just created in its own tenant), but the method must be safe on its own so a
+// future caller can't turn it into a mass cross-tenant parent-rewrite — the same
+// "safe on its own" discipline the sibling deleteNetworkSegment already follows.
+{
+  const st = stripComments(read("server/storage.ts"));
+  ok(/async setNetworkSegmentsParent\(ids: string\[\], parentId: string, tenantId\?: string\)/.test(st),
+    "storage setNetworkSegmentsParent: accepts a tenant scope");
+  ok(/tenantId\s*\?\s*and\(inArray\(networkSegments\.id, ids\), eq\(networkSegments\.tenantId, tenantId\)\)/.test(st),
+    "storage setNetworkSegmentsParent: scopes the batch UPDATE by tenant when given one");
+  const rt2 = stripLineComments(read("server/routes.ts"));
+  ok(/setNetworkSegmentsParent\(childIds, parentId, user\?\.tenantId \?\? undefined\)/.test(rt2),
+    "routes network-segments import: passes the caller's tenant to setNetworkSegmentsParent");
 }
 
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
@@ -15313,6 +15492,108 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
   ok(/3ah: an ordinary read-only IAM call stays info/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block proving a benign IAM read is not promoted with them");
+}
+
+// ── 807. Exactly one audit event may be written without a tenant ─────────────
+{
+  const rd = readdirSync;
+  // Brace-balanced so the check reads the whole object literal. A fixed-line
+  // window was tried first and reported 11 of 21 sites missing tenantId — every
+  // one a false positive, because the field simply sat further down the literal.
+  const files: string[] = [];
+  const walk = (d: string) => {
+    for (const e of rd(join(ROOT, d), { withFileTypes: true })) {
+      if (e.isDirectory()) walk(`${d}/${e.name}`);
+      else if (e.name.endsWith(".ts")) files.push(`${d}/${e.name}`);
+    }
+  };
+  walk("server");
+  const tenantless: string[] = [];
+  let sites = 0;
+  for (const f of files) {
+    const src = read(f);
+    for (const m of src.matchAll(/createSecurityAuditEvent\(\{/g)) {
+      let i = src.indexOf("{", m.index! + "createSecurityAuditEvent(".length);
+      let depth = 0, j = i;
+      for (; j < src.length; j++) {
+        if (src[j] === "{") depth++;
+        else if (src[j] === "}" && --depth === 0) break;
+      }
+      sites++;
+      if (!src.slice(i, j + 1).includes("tenantId")) tenantless.push(`${f}:${src.slice(0, m.index).split("\n").length}`);
+    }
+  }
+  // A security-audit row with no tenant is invisible to every tenant-scoped audit
+  // query (getSecurityAuditEvents filters with eq(tenantId, …), which excludes
+  // NULL). Exactly one site is allowed to do that — the unknown-email login
+  // failure, where no tenant exists to attribute. A NEW tenant-less site would
+  // silently drop security events out of every customer's audit trail, so it has
+  // to be a deliberate, reviewed act rather than an oversight.
+  ok(sites >= 15, `the audit-writer scan found call sites (${sites}) — a scan matching nothing would pass this vacuously`);
+  ok(tenantless.length === 1 && tenantless[0].startsWith("server/localAuth.ts"),
+    `only the unknown-email login failure writes an audit event without a tenant (found: ${tenantless.join(", ") || "none"})`);
+  const la = read("server/localAuth.ts");
+  ok(/Do not "fix" this by adding one/.test(la),
+    "…and localAuth records WHY, so it is not 'corrected' by attributing another tenant's audit trail");
+  ok(/Widening the tenant filter to include NULL is NOT/.test(la),
+    "…including why widening the reader's filter is the wrong remedy in a multi-tenant deployment");
+}
+
+// ── 808. A resource name is not a severity, and an alert id is not a verdict ─
+// `obj.name` on an ARM alert is the alert NUMBER, and reading it ahead of
+// properties.alertType made every message read "MDFC 2517" — the alert's
+// identity replaced by its serial number, then written into `action`.
+// `compromisedEntity` (a RESOURCE NAME) was the severity default, so the level
+// depended on whether a VM happened to be called "vm-high-01".
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const alertType = obj\.alertType \?\? obj\.properties\?\.alertType \?\? obj\.name/.test(lp),
+    "logParsers mdfc: the alert TYPE is read before the alert number");
+  ok(!/obj\.properties\?\.severity \?\? obj\.properties\?\.compromisedEntity/.test(lp),
+    "logParsers mdfc: a resource name is no longer the severity default");
+  ok(/const entities: any\[\] = Array\.isArray\(obj\.properties\?\.entities\)/.test(lp),
+    "logParsers mdfc: properties.entities is read, so the alert names the parties involved");
+  ok(/3ai: a low-severity alert on a host whose NAME contains "high" stays info/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving the level comes from the severity, not the hostname");
+}
+
+// ── 809. A severity that the record carries must not be hardcoded away ──────
+// Trellix EDR pinned `level: "warn"` while `threat.severity` sat in the message
+// unread, so a CRITICAL ransomware detection shared a level with a low-severity
+// PUP. It also carried no `action`, so "quarantined" and "detected but still
+// running" — opposite operational states — produced identical rows.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(!/source: "trellix-edr", level: "warn"/.test(lp),
+    "logParsers trellix-edr: the hardcoded warn level is gone");
+  ok(/const contained = \/quarantin\|block\|clean\|delet\|remov\|kill\|terminat\/i\.test\(remediation\)/.test(lp),
+    "logParsers trellix-edr: containment is read from the remediation action");
+  ok(/3ak: an uncontained threat does not read as a contained one/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving contained and uncontained differ");
+}
+
+// ── 810. A compliance scan without a score is not automatically clean ───────
+// The level came from `score` alone and an absent score defaulted to a perfect
+// 100, so a STIG report carrying only counts — 41 rules failed, the worst of them
+// high severity — was filed as routine `info`.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/\/high\|critical\/\.test\(worst\) && \(nFail \?\? 0\) > 0/.test(lp),
+    "logParsers openscap: a high-severity failure raises the level even with no score");
+  ok(/3aj: 41 failed rules with a high-severity failure is not info/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving a clean scan still reports info");
+}
+
+// ── 811. A risk score does not belong in the verdict field ──────────────────
+// Ranger inventories devices; it does not permit or refuse traffic. Writing
+// "risk=critical" into `action` put a risk score where every allow/deny filter
+// reads it as neither, and critical and high both landed on `warn`.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(!/action: `risk=\$\{riskLevel\}`/.test(lp),
+    "logParsers s1-ranger: the risk score is out of the verdict field");
+  ok(/3al: the verdict field does not hold a risk score/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving critical outranks high and the risk level survives in fields");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

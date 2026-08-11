@@ -208,11 +208,29 @@ export async function revokeAgent(input: RevokeInput): Promise<RevocationRow> {
   return row;
 }
 
-/** Lift a revocation. Returns false if it was not active. */
-export async function clearRevocation(id: string): Promise<boolean> {
+/**
+ * Lift a revocation. Returns false if it was not active OR the caller is not
+ * allowed to clear it. Tenant-scoped: a normal tenant admin may lift ONLY their
+ * own tenant's revocation. Without this any admin could enumerate another
+ * tenant's revocation id and clear it — lifting another tenant's AI-agent
+ * kill-switch (a cross-tenant mutation of a security control). The concrete
+ * `tenant_id = ${tenantId}` predicate also excludes GLOBAL (tenant_id IS NULL)
+ * revocations from a tenant admin: those are platform-wide stops only a
+ * superadmin may lift. Enforced in the UPDATE's WHERE so there is no TOCTOU
+ * window, mirroring assertTenantAccess's semantics (superadmin → any;
+ * tenant user → exact tenant match; null/foreign tenant → treated as not found).
+ */
+export async function clearRevocation(
+  id: string,
+  scope: { isSuperAdmin?: boolean; tenantId?: string | null },
+): Promise<boolean> {
+  const isSuper = !!scope?.isSuperAdmin;
+  // A non-superadmin with no concrete tenant context cannot clear anything.
+  if (!isSuper && !scope?.tenantId) return false;
   const res: any = await db.execute(sql`
     UPDATE ai_agent_revocations SET cleared_at = NOW()
     WHERE id = ${id} AND cleared_at IS NULL
+      ${isSuper ? sql`` : sql`AND tenant_id = ${scope.tenantId}`}
     RETURNING scope, value
   `);
   const rows = res.rows ?? res ?? [];

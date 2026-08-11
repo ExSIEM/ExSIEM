@@ -761,6 +761,18 @@ export function getRecentRuns(tenantId: string, limit = 20): SimulationRun[] {
     .slice(0, limit);
 }
 
+// Total number of runs for a tenant, ignoring any page limit. The list endpoint
+// reports this as `total` so a client can detect that more runs exist beyond the
+// returned (capped) page — getRecentRuns already slices to `limit`, so counting
+// its result would cap `total` at the page size and hide the rest.
+export function countRuns(tenantId: string): number {
+  let n = 0;
+  for (const run of simulationRuns.values()) {
+    if (run.tenantId === tenantId) n++;
+  }
+  return n;
+}
+
 // ── Core simulation logic ──────────────────────────────────────────────────────
 
 /**
