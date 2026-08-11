@@ -313,7 +313,14 @@ export const systemMetrics = pgTable("system_metrics", {
   averageThreatScore: decimal("average_threat_score", { precision: 5, scale: 2 }).notNull(),
   recordedAt: timestamp("recorded_at").defaultNow(),
   tenantId: varchar("tenant_id").references(() => tenants.id),
-});
+}, (table) => [
+  // getLatestSystemMetrics does `WHERE tenant_id = ? ORDER BY recorded_at DESC
+  // LIMIT 1` and a matching `WHERE tenant_id IS NULL` fallback. The table had
+  // ONLY its primary key on id, so both were sequential scans, and the
+  // tenant_id FK being unindexed also meant deleting a tenant scanned the whole
+  // child table to check it.
+  index("idx_system_metrics_tenant_recorded").on(table.tenantId, table.recordedAt),
+]);
 
 export const aiModels = pgTable("ai_models", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

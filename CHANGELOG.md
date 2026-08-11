@@ -3,6 +3,110 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.968.0] - 2026-08-10
+
+Twenty-one declared indexes had never existed in any database.
+
+### Fixed
+
+- **A `pgTable` declared outside `shared/schema.ts` has decorative indexes** (7 modules).
+
+  `drizzle-kit push` reads `shared/schema.ts` and nothing else. A `pgTable` declared in `server/*.ts` is therefore invisible to it, and the `index(...)` clauses attached to that table are applied by **nothing**. Each such module creates its own table with hand-written `CREATE TABLE IF NOT EXISTS` DDL, and seven of them created the table without the indexes declared two screens above.
+
+  Measured against a live database: **21 of the 50** indexes declared across `server/*.ts` did not exist. A static scan of the declarations independently reproduces the same 21, so the two methods agree.
+
+  `zero_trust_assessments`, `supply_chain_scans` and `system_metrics` had nothing but their primary key. Every tenant-scoped read on them was a sequential scan — and the first two carry `tenant_id … ON DELETE CASCADE`, so deleting a tenant (offboarding, a GDPR erasure) scanned the entire child table to find rows to cascade, holding locks the whole way.
+
+  The declaration is what made this invisible. `index("idx_threat_hunts_tenant")` sitting in the table definition reads as a promise the database kept; a reviewer has no reason to suspect it is inert.
+
+  Created explicitly in each module's own DDL — the only thing that will ever apply them: `threat_hunts` (4), `supply_chain_risks` (4) plus `supply_chain_scans.tenant_id`, `breach_assessments` (2), `attack_chains` (2), `zero_trust_assessments` (2), `honeypots` (1), and three on the `soc_*` tables.
+
+- **`system_metrics` had no index at all** (`shared/schema.ts`, `server/dbOptimize.ts`).
+  `getLatestSystemMetrics` runs `WHERE tenant_id = ? ORDER BY recorded_at DESC LIMIT 1` and a `WHERE tenant_id IS NULL` fallback against a table holding only a primary key on `id`. Added as `(tenant_id, recorded_at DESC)` in **both** places on purpose: `shared/schema.ts` so a fresh push creates it, and dbOptimize's boot list because that is what every *existing* install actually applies.
+
+- **Three declarations were removed rather than created** (`server/socGamificationRoutes.ts`).
+  `idx_soc_metrics_tenant` and `idx_soc_achievements_tenant` are leading-column prefixes of UNIQUE indexes that already exist, so creating them would have manufactured exactly the redundancy `tools/pg-index-audit.mjs` reports; `idx_soc_metrics_period_type` is on a three-value column the planner will never use. Leaving a declaration while knowingly not creating it is the same defect with a comment attached, so the declarations are gone.
+
+- **One unindexed foreign key recorded as accepted** (`tools/pg-index-audit.mjs`).
+  `agent_detection_rules.created_by` is not a query predicate and user deletion is rare — the same judgement already recorded for `soar_playbooks.created_by`. Recorded rather than left as a permanent ❌: an audit that can never reach zero stops being read, which is how the real findings get lost.
+
+  `tools/pg-index-audit.mjs` now reports **✅ No redundant indexes** — the first clean run.
+
+### Verification
+
+`tests/declared-index-reachability.test.ts` — 14 assertions, all passing. Negative control (fix reverted) names all **21** orphaned indexes by file and by name. Deliberately a **static** check: the live-database proof was run by hand (all 20 new indexes present; audit clean), but a test requiring a migrated Postgres would be skipped in exactly the CI where a regression lands. `npm run test:gate` 2778 passed, 0 failed; `tsc --noEmit` clean.
+
+### Not a defect, checked and dismissed
+
+`tools/pg-index-audit.mjs` initially reported 19 findings. Fifteen were an artifact of a local database that had never run boot-time optimisation — including `idx_offense_artifacts_expires`, which is declared partial and was live as full. That one was traced to its origin (the index was first declared *without* the predicate, and `CREATE INDEX IF NOT EXISTS` matches on name alone) and then **disproved**: `reconcileDivergentIndexes` already repairs exactly that case, and running it converted the index to partial. The existing reconciler is correct and needed no change.
+## [2.967.0] - 2026-08-11
+
+A critical cloud rule that shipped enabled could not fire, and the Azure Key Vault operations behind it reached no parser at all. Found by a field-satisfiability sweep: does each non-message rule condition match ANY value that field takes across the parser corpus, the attack lines and the benign corpus? Seven of 100 analyzable conditions were unsatisfiable; six were corpus gaps (verified satisfiable against hand-built vendor records), and the seventh was two defects stacked.
+
+### Fixed — Azure Key Vault destruction was unparsed, and its critical rule inert
+
+- **Eight of ten Key Vault operations reached no Azure parser.** `parseAzureLog` defers **every** `MICROSOFT.KEYVAULT` record to `parseAzureKeyVaultJson`, but that parser's own gate was a hand-picked six operation names. The two gates disagreed, and everything in the gap fell through **both** into the generic JSON handler: source `json`, no user, no caller IP, no action, level `info`, message = the raw blob. The gap was not obscure — it was the destructive and exfiltration half of the API: `KeyDelete`, `SecretDelete`, `SecretPurge`, `KeyBackup`, `KeyImport`, `VaultDelete`, `CertificateDelete`, `KeySign`. A secret **read** was parsed; wiping the vault was not. The parser now accepts the same Key Vault resourceId the deferral keys on, so no record can be handed over and then declined.
+- **`Azure Key Vault Key Deleted` (critical) could not fire.** The Azure cloud rules were migrated off a dead `source` token onto `action contains <operationName>`, because `source` is a bare vendor label. This parser was the lone holdout: it put the allow/deny **decision** on `action`. So on the only path that reaches the rule, `action` was the literal string `"allow"` — the rule was live, enabled, and unable to match anything. `action` now carries the operationName like every other Azure parser (`parseAzureLog`, `parseAzureBlobJson`); the outcome stays on `level` (warn on failure) and spelled out in the message as `result=`. The condition is widened to the destruction set the rule's own description already claimed — key, secret **and** certificate, delete **and** the irreversible purge — rather than the single operation it named.
+
+Verified end to end: all ten Key Vault operations now parse with `action=<operation>`; both new attack lines raise the rule. Efficacy floor **307 → 309**, ledger PROVEN **366 → 367**, NOISY 0, DEAD 0, `accumulatesOnBenign` unchanged at 9 — putting the operationName on `action` pulls in no benign matches. Regression invariant 814 pins all four properties, each proven to fail on revert.
+
+Security gate **2833/0**, efficacy **309/309**, rule-verification **7/7**, parser-universe **312/0**, parser detection-subject **61/0**, tsc clean.
+## [2.966.0] - 2026-08-11
+
+Three more invariant sweeps over the corpus. Two came back **clean**, which is reported here as a result rather than quietly dropped, and the third found two real defects plus two that would have been actively harmful to "fix".
+
+### Clean — no findings
+
+- **Direction inversion.** For every record naming an explicit source *and* destination, checked that the parsed `sourceIp`/`destinationIp` are not swapped. Zero hits across 1,017 real vendor records. This was worth checking precisely because the failure mode is silent and dangerous: an inverted record sends an analyst to block the victim.
+- **Verdict inversion.** For every record stating `blocked`/`denied`/`dropped`, checked that `action` does not come back as allow. Zero hits on real records. (66 hits on machine-generated gate probes, whose lines carry `status=200 state=success … action=blocked` — contradictory by construction, so a parser reading the status is not wrong there.)
+
+### Fixed
+
+- **GCP Security Command Center findings named nobody.** SCC puts the principal in `sourceProperties.principalEmail` and nothing read it — so a `PERSISTENCE_IAM_ANOMALOUS_GRANT` finding, whose entire subject *is* a principal, carried no user.
+
+- **NXLog Windows events lost every field.** `im_msvistalog` — the module that actually ships Windows events — **flattens** event data onto the top level, and the parser read `obj.EventData ?? {}`. On the shape NXLog really sends, a 4720 (user account created) rendered as `[EventID 4720] User account created` with no account, no creator, no domain and no source address. This is the **second** parser found with this exact blind spot; the first was `parseWindowsPowerShellJson`. Both shapes now work — the top-level read is a fallback, so a shipper that does wrap its data is unaffected.
+
+- **The shared extractor was reading a truncated copy of the record.** `_extractDetectionFields` took `result.rawLine`, and **165 parsers truncate it** — most as `JSON.stringify(obj).substring(0, 500)`, which for anything longer is not merely short but invalid JSON. It now reads the line as received, which is by construction at least as complete.
+
+  **On the size of that last one:** the failure is real and reproducible — a record with `ProcessName`/`CommandLine` past character 500 yielded `fields: undefined` before and both fields after — but on the current corpus it changes only **2 records**, because most corpus lines are under 500 characters. The truncation itself is left alone: `rawLine` is a storage field, and shortening what gets persisted is a cost decision, not a parsing one.
+
+### Deliberately not fixed
+
+Half the principal sweep's hits were things that must stay unset, and both are pinned as negative controls:
+
+- The AWS WAF record's `user=admin` sits inside `httpRequest.args` — it is the **SQL-injection payload**. Promoting it would attribute an attacker's query string to an account that may well exist. The attacker's `clientIp` *is* captured, which is what that record genuinely identifies someone by.
+- SentinelOne Ranger's `accountName: "Contoso Ltd"` is the **tenant**, not a person. A company name in the identity column poisons every user-keyed rule that groups by it.
+
+### Verification
+
+`tests/principal-fidelity.test.ts` — 13 assertions including a corpus-wide sweep restricted to *documented* principal fields (a bare `user=` anywhere in the text is exactly what produced the AWS WAF false positive). Four mutations attempted, four caught — after one was **re-aimed**: the first attempt at the negative control mutated the GCP parser, which cannot affect the AWS WAF record, so it proved nothing until pointed at the right parser.
+
+Gate 2813/0, smoke 13469/0, parser-universe green, `test:health` 7/7 suites, `tsc` clean.
+
+## [2.965.0] - 2026-08-11
+
+Sixteenth parser sweep: ten SaaS / collaboration audit formats — where account takeover and insider exfil actually leave their tracks. GitHub, Jira, Box, Dropbox and Salesforce routed to their vendor parsers already. The finds were four products on generic JSON, one mangled by the kv fallback, and two severity gaps on the exact events an investigation pivots on.
+
+### Fixed — a ServiceNow admin-role grant, mangled
+
+- **ServiceNow `sys_audit` rows** were claimed by the kv-generic fallback, which split the raw JSON text on spaces — the parsed `user` field contained half the document (`svc_deploy","user":"amcguire","sys_id":"9f3c...`). New `servicenow-audit-json` parser; an INSERT into `sys_user_has_role` granting **admin files at error**, other privilege-table writes at warn, with the actor, checkpoint and new value read.
+
+### Fixed — two severity gaps on pivot events
+
+- **GitHub `repo.destroy`** filed at info — the level regex knew `delete`/`remove` but not `destroy`, and never looked at `operation_type: "remove"`. Both escalate now.
+- **Salesforce `ReportExport`** of **482,137 rows** of "All Customer Payment Methods" filed at info — export events carry no status, and status was the only severity signal. ReportExport/DataExport/BulkApiRequest at ≥10k rows now file at warn with the row count and report name in the message.
+
+### Added — four SaaS parsers for shapes that fell to generic JSON
+
+- **GitLab audit** (`gitlab-audit-json`): author, IP, entity path; risky messages (deploy key added, token, unprotect, impersonation) → warn.
+- **Bitbucket audit** (`bitbucket-audit-json`): epochSecond+nano timestamp, affected objects; delete/permission/key actions → warn.
+- **Workday** (`workday-json`): a **WRITE to "Maintain Payment Elections"** — the payroll-diversion shape — files at warn; account, IP and target descriptor read.
+- **Zoom webhooks** (`zoom-json` via a new webhook-shape handler): operator and event read; sign-in/out map to login/logout, updates to modify.
+
+### Added — 10 realistic SaaS audit records
+
+`coverage_realistic_18.json`: repo.destroy from an offshore IP, GitLab deploy-key add, Bitbucket repository deletion, Jira admin-group membership add, the half-million-row Salesforce export, Workday payment-election write, Zoom auto-recording settings change, Box download of a finance export, Dropbox public share-link on the same file, ServiceNow admin grant. Corpus 3,100 → **3,110**; ratchets **2,572 → 2,577** any / **1,266 → 1,271** realistic (universe 3,849; five new identities). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
 ## [2.964.0] - 2026-08-11
 
 - **Defender for Cloud names the parties involved.** The alert type is read before the alert number, `properties.entities` supplies the host / account / address, the kill-chain intent and Active-vs-Dismissed status are carried, and a resource name is no longer the severity default.

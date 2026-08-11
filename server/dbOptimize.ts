@@ -98,6 +98,14 @@ const CRITICAL_INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cred_breaches_domain ON credential_breaches (domain_id, discovered_at DESC)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cred_domains_next_check ON credential_monitoring_domains (next_check_at) WHERE is_active = true`,
 
+  // System metrics. Declared in shared/schema.ts too, but declared there ALONE is
+  // not enough on an existing install: drizzle push runs against a fresh schema,
+  // while this list is what every boot applies. The table had only its primary
+  // key, so getLatestSystemMetrics' `WHERE tenant_id = ? ORDER BY recorded_at
+  // DESC LIMIT 1` was a sequential scan, and the unindexed tenant_id FK made
+  // deleting a tenant scan the whole child table.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_system_metrics_tenant_recorded ON system_metrics (tenant_id, recorded_at DESC)`,
+
   // Alerts
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_created_at ON alerts (created_at DESC)`,
   // NOTE: the (tenant_id, status, severity, created_at DESC) dashboard index is

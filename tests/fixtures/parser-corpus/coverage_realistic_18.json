@@ -1,0 +1,116 @@
+[
+  {
+    "label": "github-audit",
+    "line": "{\"@timestamp\":1786198951847,\"action\":\"repo.destroy\",\"actor\":\"amcguire\",\"actor_ip\":\"203.0.113.99\",\"actor_location\":{\"country_code\":\"IS\"},\"org\":\"acme-corp\",\"repo\":\"acme-corp/payments-api\",\"created_at\":1786198951847,\"operation_type\":\"remove\",\"_document_id\":\"9f3c1b2d8e7a\"}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "github-enterprise",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "amcguire"
+    }
+  },
+  {
+    "label": "gitlab-audit",
+    "line": "{\"severity\":\"INFO\",\"time\":\"2026-08-09T14:22:31.847Z\",\"author_id\":812,\"author_name\":\"amcguire\",\"entity_id\":48213,\"entity_type\":\"Project\",\"ip_address\":\"203.0.113.99\",\"custom_message\":\"Added deploy key\",\"target_details\":\"acme/payments-api\",\"entity_path\":\"acme/payments-api\"}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "gitlab-audit-json",
+      "category": "*",
+      "level": "warn",
+      "user": "amcguire"
+    }
+  },
+  {
+    "label": "bitbucket-audit",
+    "line": "{\"audit_type\":{\"action\":\"Repository deleted\",\"actionI18nKey\":\"bitbucket.audit.action.repository.deleted\",\"category\":\"Repositories\"},\"author\":{\"name\":\"amcguire\",\"type\":\"NORMAL\"},\"trace\":{\"traceId\":\"9f3c1b2d\"},\"source\":\"203.0.113.99\",\"timestamp\":{\"epochSecond\":1786198951,\"nano\":847000000},\"affectedObjects\":[{\"name\":\"payments-api\",\"type\":\"REPOSITORY\"}]}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "bitbucket-audit-json",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "amcguire"
+    }
+  },
+  {
+    "label": "jira-audit",
+    "line": "{\"id\":48213,\"summary\":\"User added to group\",\"created\":\"2026-08-09T14:22:31.847+0000\",\"category\":\"group management\",\"eventSource\":\"\",\"remoteAddress\":\"203.0.113.99\",\"authorKey\":\"amcguire\",\"objectItem\":{\"id\":\"jira-administrators\",\"name\":\"jira-administrators\",\"typeName\":\"GROUP\"},\"associatedItems\":[{\"id\":\"svc_deploy\",\"name\":\"svc_deploy\",\"typeName\":\"USER\"}]}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "jira-cloud-audit",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "amcguire"
+    }
+  },
+  {
+    "label": "salesforce-event",
+    "line": "{\"EVENT_TYPE\":\"ReportExport\",\"TIMESTAMP\":\"20260809142231.847\",\"USER_ID\":\"0053z00000B9f3c\",\"USER_NAME\":\"amcguire@acme.example\",\"CLIENT_IP\":\"203.0.113.99\",\"REPORT_ID\":\"00O3z000004R812\",\"REPORT_NAME\":\"All Customer Payment Methods\",\"ROWS_PROCESSED\":\"482137\",\"BROWSER_TYPE\":\"Chrome 127\",\"SESSION_KEY\":\"9f3c1b2d8e7a\"}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "salesforce",
+      "category": "*",
+      "level": "warn",
+      "user": "*"
+    }
+  },
+  {
+    "label": "workday-audit",
+    "line": "{\"taskDisplayName\":\"Maintain Payment Elections\",\"systemAccount\":\"amcguire\",\"requestTime\":\"2026-08-09T14:22:31.847Z\",\"taskId\":\"9f3c1b2d\",\"sessionId\":\"8e7a4c0e\",\"ipAddress\":\"203.0.113.99\",\"deviceType\":\"Browser\",\"userAgent\":\"Mozilla/5.0\",\"activityAction\":\"WRITE\",\"target\":{\"descriptor\":\"Direct Deposit - A. McGuire\"}}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "workday-json",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "amcguire"
+    }
+  },
+  {
+    "label": "zoom-operation",
+    "line": "{\"event\":\"account.settings_updated\",\"payload\":{\"account_id\":\"9f3c1b2d8e7aAbC\",\"operator\":\"amcguire@acme.example\",\"operator_id\":\"8e7a4c0e\",\"object\":{\"settings\":{\"in_meeting\":{\"auto_recording\":\"cloud\"}}},\"time_stamp\":1786198951847},\"event_ts\":1786198951847}",
+    "wantFields": {
+      "parserUsed": "zoom-json",
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "box-event",
+    "line": "{\"type\":\"event\",\"event_id\":\"9f3c1b2d-8e7a-4c0e\",\"event_type\":\"DOWNLOAD\",\"created_at\":\"2026-08-09T07:22:31-07:00\",\"created_by\":{\"type\":\"user\",\"id\":\"48213\",\"name\":\"A. McGuire\",\"login\":\"amcguire@acme.example\"},\"ip_address\":\"203.0.113.99\",\"source\":{\"item_type\":\"file\",\"item_id\":\"812048213\",\"item_name\":\"customer-payment-methods-export.xlsx\",\"parent\":{\"type\":\"folder\",\"name\":\"Finance Exports\"}}}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "box",
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "dropbox-event",
+    "line": "{\"timestamp\":\"2026-08-09T14:22:31Z\",\"event_category\":{\".tag\":\"sharing\"},\"event_type\":{\".tag\":\"shared_link_create\",\"description\":\"Created shared link\"},\"actor\":{\".tag\":\"user\",\"user\":{\".tag\":\"team_member\",\"account_id\":\"dbid:9f3c1b2d\",\"display_name\":\"A. McGuire\",\"email\":\"amcguire@acme.example\"}},\"origin\":{\"access_method\":{\".tag\":\"end_user\"},\"geo_location\":{\"ip_address\":\"203.0.113.99\"}},\"details\":{\".tag\":\"shared_link_create_details\",\"shared_link_access_level\":{\".tag\":\"public\"}},\"assets\":[{\".tag\":\"file\",\"display_name\":\"customer-payment-methods-export.xlsx\"}]}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "dropbox",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "*"
+    }
+  },
+  {
+    "label": "servicenow-audit",
+    "line": "{\"sys_created_on\":\"2026-08-09 14:22:31\",\"tablename\":\"sys_user_has_role\",\"fieldname\":\"*\",\"oldvalue\":\"\",\"newvalue\":\"role=admin, user=svc_deploy\",\"user\":\"amcguire\",\"sys_id\":\"9f3c1b2d8e7a4c0e\",\"documentkey\":\"48213812\",\"record_checkpoint\":\"INSERT\"}",
+    "wantFields": {
+      "parserUsed": "servicenow-audit-json",
+      "category": "*",
+      "action": "*",
+      "level": "error",
+      "user": "amcguire"
+    }
+  }
+]
