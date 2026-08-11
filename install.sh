@@ -74,6 +74,8 @@ AI_ENDPOINTS=""
 INGEST_NODE_IPS=""
 ALLOWED_DB_CLIENTS=""
 OFFLINE_MODE=false      # phone-home suppression (written to config as EXSIEM_OFFLINE)
+PURGE_BROKEN_DKMS=false # standing consent to remove a third-party DKMS package whose
+                        # failing module build has wedged dpkg (see _warn_stale_dkms_modules)
 ALLOW_STALE_INDEX=false # proceed when `apt-get update` fails, using whatever package
                         # index is already on disk. Off by default: a failed refresh
                         # makes every later apt install a gamble, and the resulting
@@ -116,6 +118,7 @@ parse_args() {
             --offline)       OFFLINE_MODE=true; NETWORK_OFFLINE=true; shift ;;  # true air-gapped: no phone-home AND no network ops
             --no-phone-home) OFFLINE_MODE=true; shift ;;  # suppress phone-home/registration only (network still used for install)
             --allow-stale-package-index) ALLOW_STALE_INDEX=true; shift ;;  # continue when apt-get update fails
+            --purge-broken-dkms) PURGE_BROKEN_DKMS=true; shift ;;  # consent to remove a DKMS package that has wedged dpkg
             --yes|-y)        ASSUME_YES=true;    shift ;;  # non-interactive mode
             --pull)          FORCE_PULL=true;    shift ;;  # ignore local source; fetch latest from GitHub
             --manager-ip)    MANAGER_IP="$2";        shift 2 ;;
@@ -140,6 +143,12 @@ parse_args() {
                 echo "  --allow-stale-package-index  Continue when 'apt-get update' fails, using the"
                 echo "                            package index already on disk. Packages may be"
                 echo "                            outdated, including missing security updates."
+                echo "  --purge-broken-dkms       If a third-party DKMS module (e.g. a leftover"
+                echo "                            VirtualBox) has wedged dpkg — kernel packages stuck"
+                echo "                            half-configured because the module fails to build —"
+                echo "                            remove the package shipping that module so the"
+                echo "                            install can proceed. Without this flag the installer"
+                echo "                            asks interactively, or stops with instructions."
                 echo "  --offline                 True air-gapped install: makes ZERO outbound"
                 echo "                            calls — skips apt update/upgrade, Node download,"
                 echo "                            and PM2 install (fails fast if Node 22 is not"
@@ -353,6 +362,65 @@ _warn_stale_dkms_modules() {
     print_warning "DKMS kernel module(s) not built for kernel ${_newest_kernel}: ${_stale}— third-party host software, NOT installed by or needed for ExSIEM."
     print_warning "  Expect 'dkms autoinstall ... fail!' blocks in the apt output below; they do NOT stop this install."
     print_warning "  If unneeded, remove before/after installing (e.g. VirtualBox: apt purge 'virtualbox*' && rm -rf /var/lib/dkms/virtualbox)."
+
+    # Escalation: on some hosts the failing build doesn't stay cosmetic — the
+    # kernel packages' own postinst runs the DKMS build, the build's failure
+    # fails the postinst, and the kernel packages get stuck half-configured.
+    # From then on EVERY 'apt-get install' on the host (PostgreSQL, nginx, …)
+    # exits non-zero until the state is cleared, so proceeding would abort the
+    # install partway with the real cause buried pages back. Detect that state
+    # now and clear it with the operator's consent (interactive yes or
+    # --purge-broken-dkms), removing ONLY the package shipping the broken
+    # module. Without consent: stop before mutating the host, with the fix.
+    local _audit
+    _audit=$(dpkg --audit 2>/dev/null || true)
+    { [[ -n "$_audit" ]] && grep -qE 'linux-(image|headers)' <<<"$_audit"; } || return 0
+
+    print_error "The package system is wedged: kernel packages cannot finish configuring because the '${_stale% }' DKMS build fails on kernel ${_newest_kernel}."
+    print_error "Until this is cleared, every package this installer needs (PostgreSQL, nginx, ...) will fail to install."
+
+    local _consent=no _reply=""
+    if [[ "$PURGE_BROKEN_DKMS" == "true" ]]; then
+        _consent=yes
+    elif [[ -t 0 ]]; then
+        read -rp "  Remove the broken DKMS package(s) for [${_stale% }] now to unblock the install? [y/N]: " _reply || _reply=""
+        [[ "$_reply" =~ ^[Yy] ]] && _consent=yes
+    fi
+    if [[ "$_consent" != "yes" ]]; then
+        print_error "Fix manually, then re-run the installer:"
+        for _m in $_stale; do
+            echo "    sudo apt purge -y '${_m}*' && sudo rm -rf /var/lib/dkms/${_m}" >&2
+        done
+        echo "    sudo dpkg --configure -a" >&2
+        echo "  (or re-run this installer with --purge-broken-dkms to have it do exactly that)" >&2
+        exit 1
+    fi
+    for _m in $_stale; do
+        # Resolve the package shipping this module: <module>-dkms by
+        # convention, else whoever owns the module source under /usr/src.
+        local _own_pkg=""
+        if dpkg -s "${_m}-dkms" &>/dev/null; then
+            _own_pkg="${_m}-dkms"
+        else
+            _own_pkg=$(dpkg -S /usr/src/"${_m}"-* 2>/dev/null | head -1 | cut -d: -f1) || true
+        fi
+        if [[ -n "$_own_pkg" ]]; then
+            print_status "Purging ${_own_pkg} (ships the broken '${_m}' DKMS module)..."
+            DEBIAN_FRONTEND=noninteractive apt-get purge -y "$_own_pkg" 2>&1 | tail -5 || true
+        fi
+        # Unregister the module from DKMS regardless, so kernel hooks stop
+        # attempting (and failing) the build even if the purge was partial.
+        rm -rf "/var/lib/dkms/${_m}"
+    done
+    dpkg --configure -a 2>/dev/null || true
+    if [[ -z "$(dpkg --audit 2>/dev/null)" ]]; then
+        print_success "Package system unwedged: broken DKMS module(s) removed, kernel packages configured."
+    else
+        print_error "dpkg still reports broken packages after removing the DKMS module(s):"
+        dpkg --audit >&2 2>/dev/null || true
+        print_error "Resolve with 'sudo dpkg --configure -a', then re-run the installer."
+        exit 1
+    fi
 }
 
 preflight_checks() {
@@ -789,6 +857,19 @@ _wait_for_dpkg_lock() {
     done
 }
 
+# Install packages or die LOUDLY. Under `set -e` a bare `apt-get install`
+# failure kills the script with no message at all — the operator sees raw
+# dpkg errors and then a shell prompt (exactly how a wedged-dpkg host
+# presented in the field). Name the failed step and the likeliest cause.
+_apt_install_or_die() {
+    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" -qq; then
+        print_error "Package install failed: $* (see the apt/dpkg errors above)."
+        print_error "If those errors mention kernel packages or dkms, a broken third-party DKMS module has wedged dpkg."
+        print_error "Fix with 'sudo dpkg --configure -a' — or just re-run this installer: pre-flight detects that state and offers to clear it (see --purge-broken-dkms)."
+        exit 1
+    fi
+}
+
 # Quarantine installer-managed third-party apt repos whose entries break
 # `apt-get update`. A previous (possibly interrupted or since-uninstalled) run
 # can leave /etc/apt/sources.list.d/{timescaledb,nodesource}.list behind with a
@@ -1096,7 +1177,7 @@ install_postgresql() {
         print_error "Pre-install these before re-running with --offline: postgresql postgresql-contrib postgresql-client"
         exit 1
     fi
-    DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-contrib postgresql-client -qq
+    _apt_install_or_die postgresql postgresql-contrib postgresql-client
     svc_start postgresql
     svc_enable postgresql
     if ! wait_for_postgres; then
@@ -1202,7 +1283,7 @@ setup_database_node() {
         fi
     else
     # Install PostgreSQL + contrib + TimescaleDB if available
-    DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-contrib postgresql-client -qq
+    _apt_install_or_die postgresql postgresql-contrib postgresql-client
 
     # Try to install TimescaleDB (non-fatal if unavailable)
     local pg_ver
@@ -1363,7 +1444,7 @@ EOF
 # ── Nginx ──────────────────────────────────────────────────────────────────────
 install_nginx() {
     print_step "Nginx"
-    DEBIAN_FRONTEND=noninteractive apt-get install -y nginx -qq
+    _apt_install_or_die nginx
     svc_start nginx
     svc_enable nginx
 

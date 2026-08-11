@@ -275,13 +275,39 @@ _vbox_install=$(grep -rniE '\b(apt-get|apt|snap|dpkg)\b[^#]*\binstall\b[^#]*(vir
     --include='*.sh' --exclude='installer_test.sh' "$SCRIPT_DIR" 2>/dev/null || true)
 _vbox_code=$(grep -niE 'virtualbox|vboxdrv|vboxhost' "$INSTALL_SH" "$UNINSTALL_SH" 2>/dev/null \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' \
-    | grep -viE '(print_warning|print_error|print_status|print_info|log )' || true)
+    | grep -viE '(print_warning|print_error|print_status|print_info|log |echo ")' || true)
 if [[ -z "$_vbox_install" && -z "$_vbox_code" ]]; then
     pass "virtualbox tripwire: no script installs or functionally references VirtualBox"
 else
     fail "virtualbox tripwire: VirtualBox reference found — it must never be an ExSIEM dependency:"
     [[ -n "$_vbox_install" ]] && echo "$_vbox_install"
     [[ -n "$_vbox_code" ]] && echo "$_vbox_code"
+fi
+
+# ── 1.22  Wedged-dpkg detection: a failing DKMS build that has stuck the ──
+#          kernel packages half-configured makes EVERY apt-get install exit
+#          non-zero. Preflight must detect it (dpkg --audit), offer to clear
+#          it with consent (--purge-broken-dkms or interactive), and refuse
+#          to proceed silently into a guaranteed mid-install failure.
+if grep -q -- '--purge-broken-dkms) PURGE_BROKEN_DKMS=true' "$INSTALL_SH" \
+   && grep -q 'dpkg --audit' "$INSTALL_SH" \
+   && grep -q 'The package system is wedged' "$INSTALL_SH"; then
+    pass "install: preflight detects wedged dpkg from broken DKMS and offers consented fix"
+else
+    fail "install: no wedged-dpkg detection — broken DKMS host dies mid-install with no explanation"
+fi
+
+# ── 1.23  Critical package installs must fail loudly, not die silently ────
+#          Under set -e a bare 'apt-get install' failure exits the script
+#          with no message. PostgreSQL/nginx installs must go through the
+#          guarded helper that names the step and the likely cause.
+if grep -q '_apt_install_or_die()' "$INSTALL_SH" \
+   && grep -q '_apt_install_or_die postgresql' "$INSTALL_SH" \
+   && grep -q '_apt_install_or_die nginx' "$INSTALL_SH" \
+   && ! grep -qE '^\s*DEBIAN_FRONTEND=noninteractive apt-get install -y (postgresql|nginx)' "$INSTALL_SH"; then
+    pass "install: PostgreSQL/nginx installs guarded — failures name the step and cause"
+else
+    fail "install: bare apt-get install for critical packages — set -e death is silent"
 fi
 
 step "Section 2 — uninstall.sh static analysis"
