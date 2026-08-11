@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.970.0] - 2026-08-11
+
+The last of five follow-up audits (secret-leak and bulk-op came back clean; this one didn't). An SSRF regression in the log-gate AI classifier — the sibling code path was already fixed for exactly this, but the gate wasn't.
+
+### Security — SSRF via string-prefix "trusted-local" bypass in the log-gate AI classifier
+
+- **`server/logGate.ts` trusted an AI endpoint by string prefix, not origin.** When a tenant admin's configured `model.endpoint` was deemed "trusted-local", the classifier flips `guardedFetch` into `allowPrivateExceptMetadata` mode (permitting RFC1918/loopback targets). The trust test was `endpoint.startsWith(OLLAMA_BASE_URL)`, so with the documented `OLLAMA_BASE_URL=http://ollama.corp` an endpoint of `http://ollama.corp.attacker.net/v1/chat/completions` passed — the store-time `isPublicFetchUrlSafe` check is satisfied by resolving that host to a public IP, then at classification time the attacker **DNS-rebinds it to an internal 10.x/127.x address**. `guardedFetch`'s connect-time pin then allows the private IP, so the server connects to the internal service and sends the model's `Authorization: Bearer` credential to it — SSRF into private ranges plus outbound credential leak (cloud metadata stays blocked). The trust test now compares **parsed origins** (`new URL(rawBase).origin === new URL(endpoint).origin`), exactly the fix already shipped in `server/aiService.ts`; the exact-host `AI_ALLOWED_LOCAL_HOSTS` branch (already safe) is unchanged.
+
+Verified with a trust-logic unit test: the two prefix-bypass endpoints flip from trusted → blocked while the legitimate exact-origin local-LLM endpoints stay trusted. Regression invariant 816 pins the origin comparison and asserts the `startsWith` bypass is gone (source-scan, proven to fail on revert). Security gate green, tsc clean, API docs **158/158**.
+
 ## [2.969.0] - 2026-08-11
 
 Two different releases claimed one version number, and nothing noticed.
@@ -126,7 +136,6 @@ Sixteenth parser sweep: ten SaaS / collaboration audit formats — where account
 ### Added — 10 realistic SaaS audit records
 
 `coverage_realistic_18.json`: repo.destroy from an offshore IP, GitLab deploy-key add, Bitbucket repository deletion, Jira admin-group membership add, the half-million-row Salesforce export, Workday payment-election write, Zoom auto-recording settings change, Box download of a finance export, Dropbox public share-link on the same file, ServiceNow admin grant. Corpus 3,100 → **3,110**; ratchets **2,572 → 2,577** any / **1,266 → 1,271** realistic (universe 3,849; five new identities). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
-
 ## [2.964.0] - 2026-08-11
 
 - **Defender for Cloud names the parties involved.** The alert type is read before the alert number, `properties.entities` supplies the host / account / address, the kill-chain intent and Active-vs-Dismissed status are carried, and a resource name is no longer the severity default.

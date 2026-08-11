@@ -15437,6 +15437,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes network-segments import: passes the caller's tenant to setNetworkSegmentsParent");
 }
 
+// ── 816. logGate AI-endpoint trust compares ORIGINS, not a string prefix ─────
+// The log-gate classifier flips guardedFetch into allowPrivateExceptMetadata
+// mode when the tenant-configured model.endpoint is "trusted-local". The trust
+// test used `endpoint.startsWith(OLLAMA_BASE_URL)`, so with
+// OLLAMA_BASE_URL=http://ollama.corp an endpoint of
+// http://ollama.corp.attacker.net/… was trusted — a tenant admin could then
+// DNS-rebind that host to an internal IP (SSRF) and exfil the model's Bearer
+// token. aiService.ts was already fixed to compare parsed origins; logGate must
+// match. The vulnerable prefix check must be gone.
+{
+  const lg = stripComments(read("server/logGate.ts"));
+  ok(/new URL\(rawBase\)\.origin\.toLowerCase\(\) === u\.origin\.toLowerCase\(\)/.test(lg),
+    "logGate: OLLAMA_BASE_URL trust is decided by parsed-origin equality");
+  ok(!/endpoint\.toLowerCase\(\)\.startsWith\(trustedBase\)/.test(lg),
+    "logGate: the string-prefix startsWith trust bypass is removed");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their
