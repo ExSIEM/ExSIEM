@@ -11,6 +11,23 @@ import { storage, computeBatchRollupStatus, escapeLike } from "./storage";
 import { safeDate } from "./lib/dates";
 import { createChildLogger } from "./logger";
 import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./agentDetectionAlerts";
+
+/**
+ * Categories the ExSIEM lightweight agent uses for its own structured telemetry
+ * (FIM, SCA, inventory, metrics, curated process-monitor hits). These are
+ * compliance/operational evidence, not arbitrary tailed log text — they are
+ * always persisted, bypassing the noise-reduction gate built for raw
+ * third-party log lines (which would otherwise drop unexciting-but-required
+ * evidence like a "passed" SCA check).
+ *
+ * They also bypass processIngestedLogs, so NO correlation rule ever sees them.
+ * A rule written against one of these messages is dead on arrival — which is
+ * why the set is exported rather than local: the agent-coverage audit needs it
+ * to tell "no rule matches" apart from "no rule CAN match".
+ */
+export const AGENT_TELEMETRY_CATEGORIES = new Set([
+  "file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security",
+]);
 import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast, requirePermission } from "./rbac";
 import { setupAuth, isAuthenticated, recordLoginEvent, invalidateAuthUserCache } from "./auth";
 
@@ -5291,15 +5308,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return agent;
   }
 
-  // Categories the ExSIEM lightweight agent uses for its own structured
-  // telemetry (FIM, SCA, inventory, metrics, curated process-monitor hits).
-  // These are compliance/operational evidence, not arbitrary tailed log
-  // text — they're always persisted, bypassing the noise-reduction gate
-  // built for raw third-party log lines (which would otherwise drop
-  // unexciting-but-required evidence like a "passed" SCA check).
-  const AGENT_TELEMETRY_CATEGORIES = new Set([
-    "file-integrity", "compliance-sca", "asset-inventory", "performance", "endpoint-security",
-  ]);
+  // Moved to module scope as AGENT_TELEMETRY_CATEGORIES (see the top of this
+  // file) so tools/audit-agent-rule-coverage.ts can read the REAL set instead of
+  // keeping a copy. A copy that drifts would tell an author a rule is missing for
+  // a category whose events never reach the correlation engine at all.
 
   function normalizeAgentLogLevel(v: any): "error" | "warn" | "info" | "debug" {
     const s = String(v ?? "").toLowerCase();

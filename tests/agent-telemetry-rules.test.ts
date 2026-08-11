@@ -244,6 +244,23 @@ async function main(): Promise<void> {
       "the audit tool exports templates(), so this test and the tool read the same agent source");
     ok(/Refusing to report coverage: these can never match/.test(toolSrc),
       "the audit tool still refuses to report a gap it cannot distinguish from its own extractor being broken");
+
+    // The tool must IMPORT both category sets, never restate them. A copy that
+    // drifts would resume reporting promoted events as gaps — which is what
+    // produced four duplicate rules.
+    ok(/await import\("\.\.\/server\/agentDetectionAlerts"\)/.test(toolSrc),
+      "the audit tool reads AGENT_DETECTION_CATEGORIES from the module that owns it, not a copy");
+    ok(/await import\("\.\.\/server\/routes"\)/.test(toolSrc),
+      "the audit tool reads AGENT_TELEMETRY_CATEGORIES from the module that owns it, not a copy");
+
+    // OTLP answers 401/405/413 with `res.end(JSON.stringify({ message: … }))`.
+    // Those are what the receiver says to a caller, not telemetry, and the tool
+    // used to file all eight as "agent telemetry no rule reacts to".
+    const otlp = tmpl.filter((t) => t.module === "exsiem-otlp");
+    ok(otlp.length === 0,
+      `HTTP response bodies are not agent telemetry — exsiem-otlp contributes ${otlp.length} templates (want 0)`);
+    ok(!tmpl.some((t) => /OTLP receiver requires a valid token|OTLP payload too large/.test(t.text)),
+      "specifically, the 401 and 413 response bodies are no longer counted as events");
   }
 
   console.log("\n═══════════════════════════════════════════════════");

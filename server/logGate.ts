@@ -645,12 +645,25 @@ ${rawLogs.map((r, i) => `${i}: ${r.substring(0, 300)}`).join('\n')}`;
   // and cloud metadata stays blocked even then.
   let trustedLocal = false;
   try {
-    const h = new URL(endpoint).hostname.toLowerCase();
-    const trustedBase = (process.env.OLLAMA_BASE_URL || '').replace(/\/$/, '').toLowerCase();
+    const u = new URL(endpoint);
+    const h = u.hostname.toLowerCase();
     const trustedHosts = new Set(
       (process.env.AI_ALLOWED_LOCAL_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
     );
-    trustedLocal = (!!trustedBase && endpoint.toLowerCase().startsWith(trustedBase)) || trustedHosts.has(h);
+    // OLLAMA_BASE_URL: compare parsed ORIGINS, not a string prefix. The previous
+    // `endpoint.startsWith(trustedBase)` matched on string shape alone, so with the
+    // documented OLLAMA_BASE_URL=http://ollama.corp an endpoint of
+    // http://ollama.corp.attacker.net/v1/chat/completions was "trusted" — flipping
+    // guardedFetch into allowPrivateExceptMetadata mode and re-granting
+    // private-network reach. A tenant admin could then DNS-rebind that host to an
+    // internal 10.x/127.x target (SSRF) and exfiltrate the model's Bearer token.
+    // This mirrors the origin-comparison fix already in aiService.ts.
+    let trustedByBase = false;
+    const rawBase = (process.env.OLLAMA_BASE_URL || '').trim();
+    if (rawBase) {
+      try { trustedByBase = new URL(rawBase).origin.toLowerCase() === u.origin.toLowerCase(); } catch { /* misconfigured base — trust nothing */ }
+    }
+    trustedLocal = trustedByBase || trustedHosts.has(h);
   } catch {
     return rawLogs.map(() => ({ keep: true, reason: 'invalid-endpoint' }));
   }

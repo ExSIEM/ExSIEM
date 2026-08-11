@@ -15465,6 +15465,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes network-segments import: passes the caller's tenant to setNetworkSegmentsParent");
 }
 
+// ── 816. logGate AI-endpoint trust compares ORIGINS, not a string prefix ─────
+// The log-gate classifier flips guardedFetch into allowPrivateExceptMetadata
+// mode when the tenant-configured model.endpoint is "trusted-local". The trust
+// test used `endpoint.startsWith(OLLAMA_BASE_URL)`, so with
+// OLLAMA_BASE_URL=http://ollama.corp an endpoint of
+// http://ollama.corp.attacker.net/… was trusted — a tenant admin could then
+// DNS-rebind that host to an internal IP (SSRF) and exfil the model's Bearer
+// token. aiService.ts was already fixed to compare parsed origins; logGate must
+// match. The vulnerable prefix check must be gone.
+{
+  const lg = stripComments(read("server/logGate.ts"));
+  ok(/new URL\(rawBase\)\.origin\.toLowerCase\(\) === u\.origin\.toLowerCase\(\)/.test(lg),
+    "logGate: OLLAMA_BASE_URL trust is decided by parsed-origin equality");
+  ok(!/endpoint\.toLowerCase\(\)\.startsWith\(trustedBase\)/.test(lg),
+    "logGate: the string-prefix startsWith trust bypass is removed");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their
@@ -15656,6 +15673,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const ruleBody = rule.slice(0, rule.indexOf("},\n  //") + 1 || 900);
   ok(/\(\?i\)\^\(\?:key\|secret\|certificate\)\(\?:delete\|purge\)\$/.test(ruleBody),
     "the rule covers every destructive Key Vault operation its description claims — key/secret/certificate, delete AND the irreversible purge");
+}
+
+// ── 815. CHANGELOG version headers are unique, and the newest one IS the release
+{
+  // Two sessions publishing on the same day both write `## [X] - DATE` as the
+  // newest header. Git sees an identical line as common context, so the two
+  // release BODIES merge underneath it and the file ends up carrying the same
+  // version twice — which reads clean in a diff and means the changelog can no
+  // longer say what is in a build. Two versions were already duplicated this way
+  // (2.924.0 and 2.946.0) before anything checked.
+  const changelog = read("CHANGELOG.md");
+  const clHeaders = [...changelog.matchAll(/^## \[(\d+\.\d+\.\d+)\] - /gm)].map((m) => m[1]);
+  ok(clHeaders.length > 10,
+    `CHANGELOG.md parses as a release list (${clHeaders.length} entries) — a zero parse would make both checks below vacuous`);
+
+  const clSeen = new Set<string>();
+  const clDupes = [...new Set(clHeaders.filter((v) => (clSeen.has(v) ? true : (clSeen.add(v), false))))];
+  ok(clDupes.length === 0,
+    `no version appears twice in CHANGELOG.md (duplicated: ${clDupes.join(", ") || "none"}) — a repeated header means two different releases claim one number`);
+
+  // The newest entry must be THIS release. A version bump that forgets the
+  // changelog, and a changelog entry cut under a number the merge later renamed,
+  // both land here.
+  const clPkgVersion = JSON.parse(read("package.json")).version;
+  ok(clHeaders[0] === clPkgVersion,
+    `the newest CHANGELOG entry (${clHeaders[0]}) is the released version (${clPkgVersion}) — invariant 315 pins VERSION/package.json/README to each other; this extends the same source of truth to the file that says what shipped`);
 }
 
 console.log("\n═══════════════════════════════════════════════════");
