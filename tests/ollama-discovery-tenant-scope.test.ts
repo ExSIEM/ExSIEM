@@ -25,11 +25,12 @@ function ok(cond: boolean, msg: string) {
 
 console.log("\n=== ollamaDiscovery threads + scopes to the tenant ===");
 const od = read("server/ollamaDiscovery.ts");
-ok(/export async function autoDiscoverAndRegisterOllama\(tenantId: string\)/.test(od),
+// First parameter must be the tenantId (a prefetched discovery result may follow).
+ok(/export async function autoDiscoverAndRegisterOllama\(\s*tenantId: string[,)]/.test(od),
   "autoDiscoverAndRegisterOllama takes a tenantId");
 ok(/export async function handleOllamaDiscovery\(tenantId: string\)/.test(od),
   "handleOllamaDiscovery takes a tenantId");
-ok(/autoDiscoverAndRegisterOllama\(tenantId\)/.test(od),
+ok(/autoDiscoverAndRegisterOllama\(tenantId[,)]/.test(od),
   "handleOllamaDiscovery passes the tenantId through");
 
 // The inserted rows must carry tenantId (not null / platform-wide).

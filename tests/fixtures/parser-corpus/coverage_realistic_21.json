@@ -1,0 +1,114 @@
+[
+  {
+    "label": "vcenter-vpxd",
+    "line": "2026-08-11T14:22:31.847Z vc-01.corp.example vpxd 4821 - -  Event [4821312] [1-1] [2026-08-11T14:22:31.847382Z] [vim.event.UserLoginSessionEvent] [info] [CORP\\amcguire] [] [4821312] [User CORP\\amcguire@203.0.113.99 logged in as VMware vim-java 1.0]",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "vmware",
+      "category": "*",
+      "action": "login",
+      "user": "*",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "esxi-hostd",
+    "line": "2026-08-11T14:22:31.847Z esx-04.corp.example Hostd: info hostd[9F3C1B70] [Originator@6876 sub=Vimsvc.ha-eventmgr] Event 4821 : User amcguire@10.44.2.117 logged in as pyvmomi Python/3.11.4",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "vmware",
+      "category": "*",
+      "action": "login",
+      "user": "amcguire",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "esxi-shell",
+    "line": "2026-08-11T14:22:31.847Z esx-04.corp.example shell[48213]: [amcguire]: esxcli system settings advanced set -o /UserVars/SuppressShellWarning -i 1",
+    "wantFields": {
+      "parserUsed": "vmware",
+      "category": "*",
+      "action": "exec",
+      "level": "warn",
+      "user": "amcguire",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "esxi-vobd",
+    "line": "2026-08-11T14:22:31.847Z esx-04.corp.example vobd:  [GenericCorrelator] 4821312us: [esx.audit.ssh.enabled] SSH access has been enabled.",
+    "wantFields": {
+      "parserUsed": "vmware",
+      "category": "*",
+      "action": "modify",
+      "level": "warn",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "proxmox-pvedaemon",
+    "line": "Aug 11 14:22:31 pve-01 pvedaemon[48213]: <amcguire@pam> starting task UPID:pve-01:0000BC61:0049F3C1:689A1B2D:qmigrate:104:amcguire@pam: migrate VM 104 to node pve-02",
+    "wantFields": {
+      "parserUsed": "proxmox",
+      "category": "*",
+      "user": "amcguire@pam"
+    }
+  },
+  {
+    "label": "hyperv-vmms",
+    "line": "{\"EventTime\":\"2026-08-11 14:22:31\",\"Hostname\":\"HV-HOST-02\",\"Channel\":\"Microsoft-Windows-Hyper-V-VMMS-Admin\",\"EventID\":13003,\"Severity\":\"INFO\",\"Message\":\"'FIN-SQL-01' was deleted. (Virtual machine ID 9F3C1B2D-8E7A-4C0E-9A2D-5F81C6B0D213)\",\"UserID\":\"S-1-5-21-482131-8213847-912\",\"AccountName\":\"amcguire\",\"Domain\":\"CORP\"}",
+    "wantFields": {
+      "parserUsed": "nxlog-windows-event",
+      "category": "*",
+      "user": "amcguire",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "libvirt-qemu",
+    "line": "2026-08-11 14:22:31.847+0000: 48213: warning : qemuDomainObjTaint:6821 : Domain id=12 name='fin-sql-01' uuid=9f3c1b2d-8e7a-4c0e-9a2d-5f81c6b0d213 is tainted: custom-monitor",
+    "wantFields": {
+      "parserUsed": "libvirt",
+      "category": "*",
+      "action": "*",
+      "level": "warn"
+    }
+  },
+  {
+    "label": "xcpng-xapi",
+    "line": "Aug 11 14:22:31 xcp-01 xapi: [ info|xcp-01|4821312 INET :::80|VM.destroy R:9f3c1b2d8e7a|audit] ('trackid=9f3c1b2d8e7a4c0e' 'LOCAL_SUPERUSER' 'root' 'ALLOWED' 'OK' 'API' 'VM.destroy' (('vm' 'FIN-SQL-01' '9f3c1b2d-8e7a-4c0e-9a2d-5f81c6b0d213')))",
+    "wantFields": {
+      "parserUsed": "xapi-audit",
+      "category": "*",
+      "action": "delete",
+      "level": "warn",
+      "user": "root",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "nutanix-audit",
+    "line": "{\"affectedEntityList\":[{\"entityType\":\"vm\",\"name\":\"FIN-SQL-01\",\"uuid\":\"9f3c1b2d-8e7a-4c0e\"}],\"alertTypeUuid\":\"AuditVMDelete\",\"classificationList\":[\"UserAction\"],\"creationTimestampUsecs\":1786198951847382,\"defaultMsg\":\"VM FIN-SQL-01 deleted by amcguire@corp.example from 10.44.2.117\",\"opStartTimestampUsecs\":1786198951000000,\"originatingClusterUuid\":\"8e7a4c0e\",\"userName\":\"amcguire@corp.example\",\"operationType\":\"Delete\",\"sourceEntityType\":\"vm\"}",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "nutanix-json",
+      "category": "*",
+      "action": "delete",
+      "level": "warn",
+      "user": "*",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "ovirt-engine",
+    "line": "2026-08-11 14:22:31,847+00 WARN  [org.ovirt.engine.core.dal.dbbroker.auditloghandling.AuditLogDirector] (default task-4821) [9f3c1b2d] EVENT_ID: USER_REMOVE_VM(113), Correlation ID: 9f3c1b2d, Job ID: 8e7a4c0e, Call Stack: null, Custom Event ID: -1, Message: VM FIN-SQL-01 was removed by amcguire@corp.example@corp-authz.",
+    "wantFields": {
+      "parserUsed": "ovirt",
+      "category": "*",
+      "action": "delete",
+      "level": "warn",
+      "user": "*"
+    }
+  }
+]

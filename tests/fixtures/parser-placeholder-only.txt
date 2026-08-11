@@ -2,7 +2,7 @@
 # corpus line — every value a placeholder. These are REACHABLE but NOT
 # VERIFIED: nothing here shows the parser reads the vendor's real fields,
 # and a guard-derived line PINS the gate's behaviour even when it is wrong.
-# 1304 of 3861 as of the last run.
+# 1302 of 3865 as of the last run.
 # Replacing one with a realistic vendor record is the unit of work.
 actimize-syslog
 acunetix
@@ -1221,7 +1221,6 @@ prisma-cloud
 proofpoint-tap
 prowler-json
 prowler-syslog
-proxmox
 proxysql-json
 proxysql-syslog
 prtg
@@ -1288,7 +1287,6 @@ varonis-json
 venafi
 versa-networks-json
 vertex-ai-syslog
-vmware
 weaviate-syslog
 webroot-json
 win-rds

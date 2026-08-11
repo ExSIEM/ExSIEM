@@ -3,6 +3,43 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.989.0] - 2026-08-11
+
+Nineteenth parser sweep: ten virtualization/hypervisor formats — the layer where one command destroys forty VMs. The scenario: a compromised admin logging into vCenter from outside, enabling SSH on a host, running esxcli from the ESXi shell, and deleting VMs across five different platforms.
+
+### Fixed — an interactive shell command on a hypervisor fell to `raw`
+
+- **ESXi shell audit** (`shell[48213]: [amcguire]: esxcli system settings advanced set -o /UserVars/SuppressShellWarning`): the stream ESXi-targeting ransomware shows up in first had **no route at all** — the dispatch gate didn't know `esxcli` and the line fell to `raw` with no user. Now: warn, action exec, user and host read.
+
+### Fixed — the vmware parser glued user@ip into one field
+
+- `User CORP\amcguire@203.0.113.99 logged in` parsed with **`user: "CORP\amcguire@203.0.113.99"`** and no sourceIp — the address of an offshore vCenter login was unsearchable as an IP. Split now (user + sourceIp + action login), for vpxd and hostd alike.
+- **vobd audit events**: `esx.audit.ssh.enabled` — an attacker's first host-hardening bypass — filed at info with no action. SSH/shell/DCUI/lockdown audit events now warn with action modify.
+
+### Fixed — one theft, one blind spot, one dropped actor
+
+- **Nutanix VM-delete audits were claimed by the SAP SuccessFactors parser** — its gate accepted any JSON with `operationType`. A VM deletion rendered as "SAP SuccessFactors: Delete" with no user. The gate now requires SF's own markers; a dedicated `nutanix-json` parser reads userName, the source IP out of the message text, the affected VM and Delete → warn.
+- **Hyper-V VMMS events**: unmapped event ids kept only "Windows Event 13003" while the vendor-rendered Message — `'FIN-SQL-01' was deleted.` — sat unread. The Message now survives (both NXLog and Winlogbeat shapes).
+- **Proxmox**: `<amcguire@pam>` — pvedaemon's actor framing — was never read.
+
+### Added — three parsers for platforms with none
+
+- **libvirt/QEMU** (`libvirt`): the daemon's own stamp format fell to kv-generic; a **tainted domain** (custom monitor attached — out-of-band VM control) now files at warn.
+- **XCP-ng/XenServer xapi audit** (`xapi-audit`): `VM.destroy ALLOWED root` fell to the BSD catch at info; destructive calls now warn with actor and VM name.
+- **oVirt/RHV engine** (`ovirt`): `USER_REMOVE_VM` fell to `raw`; EVENT_ID, level, actor and the timezone-offset stamp all read now.
+
+### Added — 10 realistic virtualization records
+
+`coverage_realistic_21.json`. Corpus 3,130 → **3,140**; ratchets **2,589 → 2,593** any / **1,285 → 1,291** realistic; placeholder-only ceiling **1,304 → 1,302** (universe 3,865; four new identities). Universe **355/0**, ReDoS clean, security gate green, severity-fidelity green, smoke green, tsc clean.
+
+## [2.988.0] - 2026-08-11
+
+- **A MAC address is no longer a SentinelOne Ranger marker.** An Armis medical infusion pump was being reported as a Ranger device with Ranger's own fields empty; a genuine Ranger record still parses, and a numeric `riskLevel` of 10 is now the highest severity rather than the lowest.
+- **Armis alerts name the device and the policy.** The gate had been widened to accept the `deviceIds` reference form while the body still read only the nested `device` object, so alerts rendered `device=? type=? category=?`; `policyTitle` was dropped entirely.
+- **The generic JSON fallback no longer donates a vendor's taxonomy** (choke point, all unclaimed records). `category` is now a pass-list against the house vocabulary — an unrecognised vendor string falls back to the default instead of becoming an ExSIEM category — with case and separators normalised.
+- **Ledger, evidence-backed:** `asimily-json` dismissed (a realistic ultrasound vulnerability alert parses correctly); `ruckus-smartzone-json` and `parseClarotyXDomeAssetSyslog` stay open with proof their traffic is lost, deliberately not "fixed" on guessed field names — that is how the mis-attribution defects already in this ledger were made.
+- Two new gate invariants (825, 826). Gate 2,952.
+
 ## [2.987.0] - 2026-08-11
 
 Probed ten Linux and cloud-native techniques with the records auditd and the Kubernetes audit log actually emit. Seven were covered. Three were not — and one of those was worse than a miss.

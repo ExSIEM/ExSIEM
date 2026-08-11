@@ -397,9 +397,20 @@ export async function registerDiscoveredModels(
   }
 
   if (newRows.length > 0) {
-    await db.insert(aiModels).values(newRows).onConflictDoNothing();
-    registered = newRows.length;
+    // Count actual inserts: ai_models.name is globally unique, so a name that
+    // slipped past the dedup check (registered concurrently, or by another
+    // tenant) is swallowed by onConflictDoNothing — reporting newRows.length
+    // would claim registrations that never happened.
+    const insertedRows = await db.insert(aiModels).values(newRows)
+      .onConflictDoNothing().returning({ name: aiModels.name });
+    registered = insertedRows.length;
+    const insertedSet = new Set(insertedRows.map((r: { name: string }) => r.name));
     for (const meta of newRowMeta) {
+      if (!insertedSet.has(meta.model)) {
+        log.warn('Model not registered — name already taken (ai_models.name is globally unique)', { model: meta.model, server: meta.server });
+        skipped++;
+        continue;
+      }
       log.info('Registered model', { model: meta.model, server: meta.server, endpoint: meta.endpoint, gpuAccelerated, tier: meta.tier, needsGb: meta.needsGb });
     }
   }

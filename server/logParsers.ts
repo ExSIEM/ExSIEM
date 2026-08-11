@@ -6273,6 +6273,88 @@ function parseSysmon(line: string): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// 51a-0a. libvirt / QEMU daemon log
+//   "2026-08-11 14:22:31.847+0000: 48213: warning : qemuDomainObjTaint:6821 :
+//    Domain id=12 name='fin-sql-01' ... is tainted: custom-monitor"
+// ══════════════════════════════════════════════════════════════════════════════
+function parseLibvirt(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+[+-]\d{4}):\s+\d+:\s+(error|warning|info|debug)\s*:\s+(\w+):\d+\s*:\s+(.*)$/);
+  if (!m) return null;
+  const domName = m[4].match(/\bname='([^']+)'/)?.[1];
+  // A tainted domain means someone attached out-of-band controls (custom
+  // monitor, direct QEMU args) — a hypervisor-escape / tamper indicator.
+  const tainted = /is tainted/i.test(m[4]);
+  return {
+    timestamp: new Date(m[1].replace(" ", "T")),
+    source: "libvirt",
+    level: m[2] === "error" ? "error" : m[2] === "warning" || tainted ? "warn" : "info",
+    category: "hypervisor",
+    message: `libvirt ${m[3]}: ${m[4]}`.substring(0, 400),
+    application: domName,
+    action: tainted ? "modify" : undefined,
+    rawLine: line,
+    parserUsed: "libvirt",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-0b. XenServer / XCP-ng xapi audit line
+//   "xapi: [ info|xcp-01|4821312 INET :::80|VM.destroy R:9f3c|audit]
+//    ('trackid=...' 'LOCAL_SUPERUSER' 'root' 'ALLOWED' 'OK' 'API' 'VM.destroy' ...)"
+// ══════════════════════════════════════════════════════════════════════════════
+function parseXapiAudit(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/\bxapi:\s+\[/.test(line) || !/\|audit\]/.test(line)) return null;
+  const call = line.match(/'(?:API|HTTP)'\s+'([\w.]+)'/)?.[1] ?? line.match(/\|(\w+\.\w+)\s+R:/)?.[1];
+  const user = line.match(/'LOCAL_SUPERUSER'\s+'([^']+)'|'SUBJECT'\s+'([^']+)'/)?.slice(1).find(Boolean);
+  const allowed = /'ALLOWED'/.test(line);
+  const denied = /'DENIED'/.test(line);
+  const vmName = line.match(/\('vm'\s+'([^']+)'/)?.[1];
+  const destructive = /\b(?:destroy|revert|snapshot_destroy|hard_shutdown)\b/i.test(call ?? "");
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "xcp-ng",
+    level: denied || destructive ? "warn" : "info",
+    category: "hypervisor",
+    message: `xapi ${call ?? "call"} ${denied ? "DENIED" : allowed ? "ALLOWED" : ""}${vmName ? ` vm=${vmName}` : ""}${user ? ` by ${user}` : ""}`.substring(0, 400),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    user: safeUser(user),
+    action: denied ? "fail" : destructive ? "delete" : undefined,
+    rawLine: line,
+    parserUsed: "xapi-audit",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-0c. oVirt / RHV engine audit log
+//   "2026-08-11 14:22:31,847+02 WARN [org.ovirt...AuditLogDirector] ...
+//    EVENT_ID: USER_REMOVE_VM(113), ... Message: VM X was removed by user@domain."
+// ══════════════════════════════════════════════════════════════════════════════
+function parseOvirtEngine(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!line.includes("org.ovirt.engine")) return null;
+  const m = line.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),(\d{3})([+-]\d{2})?\s+(ERROR|WARN|INFO|DEBUG)\s/);
+  const eventId = line.match(/EVENT_ID:\s*(\w+)\(\d+\)/)?.[1];
+  const msg = line.match(/Message:\s*(.+)$/)?.[1];
+  const actor = msg?.match(/\bby\s+(\S+?)(?:@[\w-]+)?\.?$/)?.[1];
+  const tsMs = m ? Date.parse(`${m[1].replace(" ", "T")}.${m[2]}${m[3] ? m[3] + ":00" : "Z"}`) : NaN;
+  const destructive = /REMOVE|DELETE|DESTROY|FAILED|LOCKED/i.test(eventId ?? "");
+  return {
+    timestamp: isNaN(tsMs) ? new Date() : new Date(tsMs),
+    source: "ovirt",
+    level: m?.[4] === "ERROR" ? "error" : m?.[4] === "WARN" || destructive ? "warn" : "info",
+    category: "virtualization",
+    message: `oVirt ${eventId ?? "event"}: ${msg ?? line.slice(0, 300)}`.substring(0, 400),
+    user: safeUser(actor),
+    action: /REMOVE|DELETE/i.test(eventId ?? "") ? "delete" : undefined,
+    rawLine: line,
+    parserUsed: "ovirt",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // 51a-1a. Synology DSM connection log
 //   "Connection: User [amcguire] from [10.44.2.117] via [SMB] accessed shared
 //    folder [finance_backups] and deleted file [backup.vbk]."
@@ -7080,12 +7162,38 @@ function parseAkamai(obj: any): NormalizedLog | null {
 
 function parseVMware(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/vmware|vpxd|hostd|vmkernel|vobd|fdm|esxi|vcenter/i.test(line)) return null;
+  if (!/vmware|vpxd|hostd|vmkernel|vobd|fdm|esxi|vcenter|\besxcli\b|vim-cmd|vmkfstools/i.test(line)) return null;
+  const syslogHost = line.match(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z?\s+(\S+)\s/)?.[1];
+  // ESXi shell audit: "shell[48213]: [amcguire]: esxcli system settings ..." —
+  // an interactive command on a hypervisor. This fell all the way to `raw`,
+  // which is exactly the stream ESXi-targeting ransomware shows up in first.
+  const shellM = line.match(/\bshell\[\d+\]:\s+\[([^\]]+)\]:\s+(.+)$/);
+  if (shellM) {
+    return {
+      timestamp: new Date(), source: "vmware",
+      level: "warn", category: "hypervisor",
+      message: `ESXi shell (${shellM[1]}): ${shellM[2]}`.substring(0, 400),
+      hostname: syslogHost,
+      user: safeUser(shellM[1]),
+      action: "exec",
+      rawLine: line, parserUsed: "vmware",
+    };
+  }
+  // "User CORP\\amcguire@203.0.113.99 logged in ..." — the old parser never
+  // split this, so the user field carried the IP glued on and sourceIp was empty.
+  const userAt = line.match(/\bUser\s+(\S+?)@(\d{1,3}(?:\.\d{1,3}){3})/i);
+  // vobd audit events: enabling SSH/shell on a host is a state change an
+  // attacker makes — it filed at info with no action.
+  const vobdAudit = line.match(/\[(esx\.audit\.[\w.]+)\]/)?.[1];
+  const auditRisky = /ssh\.enabled|shell\.enabled|account|dcui|lockdown\.disabled/i.test(vobdAudit ?? "");
   return {
     timestamp: new Date(), source: "vmware",
-    level: /error|fail|critical|alert/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info",
+    level: /error|fail|critical|alert/i.test(line) ? "error" : /warn/i.test(line) || auditRisky ? "warn" : "info",
     category: /vpxd|vcenter/i.test(line) ? "virtualization" : "hypervisor",
-    message: line, hostname: line.match(/\b(esxi\S+|vcenter\S+)/i)?.[0],
+    message: line, hostname: syslogHost ?? line.match(/\b(esxi\S+|vcenter\S+)/i)?.[0],
+    sourceIp: safeIp(userAt?.[2]),
+    user: safeUser(userAt?.[1]),
+    action: userAt && /logged in/i.test(line) ? "login" : auditRisky ? "modify" : undefined,
     rawLine: line, parserUsed: "vmware",
   };
 }
@@ -36655,6 +36763,33 @@ function parseArgoCDJson(obj: any): NormalizedLog | null {
   };
 }
 
+// Nutanix Prism audit/alert JSON
+//   { "alertTypeUuid": "AuditVMDelete", "defaultMsg": "VM X deleted by u@d from ip",
+//     "userName": "...", "operationType": "Delete", "creationTimestampUsecs": N,
+//     "affectedEntityList": [{"entityType": "vm", "name": "..."}] }
+function parseNutanixAuditJson(obj: any): NormalizedLog | null {
+  if (obj?.creationTimestampUsecs === undefined) return null;
+  if (!Array.isArray(obj?.affectedEntityList) && obj?.alertTypeUuid === undefined) return null;
+  const entity = Array.isArray(obj.affectedEntityList) ? obj.affectedEntityList[0] : undefined;
+  const msg = String(obj.defaultMsg ?? obj.alertTypeUuid ?? "audit event");
+  const srcIp = msg.match(/\bfrom\s+(\d{1,3}(?:\.\d{1,3}){3})/)?.[1];
+  const op = String(obj.operationType ?? "");
+  const destructive = /delete|destroy|remove/i.test(op) || /delete/i.test(String(obj.alertTypeUuid ?? ""));
+  return {
+    timestamp: new Date(Number(obj.creationTimestampUsecs) / 1000),
+    source: "nutanix",
+    level: destructive ? "warn" : "info",
+    category: "virtualization",
+    message: `Nutanix ${op || "audit"}: ${msg}`.substring(0, 400),
+    sourceIp: safeIp(srcIp),
+    user: safeUser(typeof obj.userName === "string" ? obj.userName : undefined),
+    hostname: entity?.name,
+    action: destructive ? "delete" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "nutanix-json",
+  };
+}
+
 // Rubrik event JSON (Radar anomaly / event series)
 //   { "eventType": "AnomalyDetection", "objectName": "...", "severity": "Critical",
 //     "eventInfo": "Radar detected ... encrypted ...", "time": "..." }
@@ -47760,7 +47895,9 @@ function parseProxmoxVE(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/proxmox|Proxmox|pveproxy|pvedaemon|pvenetcommit|pve-manager|corosync.*proxmox/i.test(line)) return null;
   if (!/authentication|task|backup|migration|create|delete|start|stop|shutdown|qemu|lxc/i.test(line)) return null;
-  const user = line.match(/user\s+([^\s@]+@\w+)/i)?.[1] || line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/user\s+([^\s@]+@\w+)/i)?.[1] || line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1]
+    // pvedaemon frames the actor as "<amcguire@pam> starting task ..."
+    || line.match(/<([^<>\s]+@[a-z0-9]+)>/i)?.[1];
   const vmId = line.match(/\bvmid[=:\s]+(\d+)/i)?.[1] || line.match(/\bVM\s+(\d+)/i)?.[1];
   const action = line.match(/\btask[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\boperation[=:\s]+([^\s,;]+)/i)?.[1];
   const isError = /authentication failure|error|fail|denied/i.test(line);
@@ -50239,7 +50376,14 @@ function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
   const deviceType = obj.deviceType ?? obj.device?.type ?? "";
   const riskLevel = obj.riskLevel ?? obj.device?.riskLevel ?? "";
   const isIotDevice = /printer|camera|router|switch|iot|network|scanner|embedded/i.test(deviceType);
-  const hasRangerMarker = !!(obj.macAddress || obj.device?.macAddress || obj.openPorts || obj.sentinelone || obj.vendor === "sentinelone");
+  // …and `macAddress` was not a Ranger marker either. Every asset-discovery
+  // product on the market reports one, so an Armis MEDICAL INFUSION PUMP —
+  // macAddress + riskLevel, no deviceType — was claimed here and reported as a
+  // SentinelOne Ranger IoT device, under the wrong vendor, with Ranger's own
+  // fields empty (`type=`, `ports=`, `os=`). A MAC address identifies hardware,
+  // not the product that discovered it.
+  const hasRangerMarker = !!(obj.openPorts || obj.sentinelone || obj.networkStatus
+    || obj.device?.networkStatus || obj.vendor === "sentinelone" || obj.agentVersion);
   if (!isIotDevice && !hasRangerMarker) return null;
   if (!deviceType && !riskLevel) return null;
   const ip = obj.externalIp ?? obj.ip ?? obj.device?.ip ?? "";
@@ -50249,7 +50393,14 @@ function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
   // Critical and high both landed on `warn`, so the worst finding Ranger can
   // report shared a level with the second-worst — and an unmanaged critical-risk
   // device is exactly what this product exists to surface.
-  const lvl = /critical/i.test(riskLevel) ? "error" : /high/i.test(riskLevel) ? "warn" : "info";
+  // riskLevel arrives as a word ("critical") or as a 0-10 number depending on the
+  // export. Scoring a numeric 10 with a word test silently produced `info` — the
+  // highest risk the product can report, filed as the lowest severity.
+  const riskNum = typeof riskLevel === "number" ? riskLevel
+    : /^\d+(?:\.\d+)?$/.test(String(riskLevel)) ? Number(riskLevel) : NaN;
+  const lvl = Number.isFinite(riskNum)
+    ? (riskNum >= 9 ? "error" : riskNum >= 7 ? "warn" : "info")
+    : /critical/i.test(String(riskLevel)) ? "error" : /high/i.test(String(riskLevel)) ? "warn" : "info";
   const name = obj.deviceName ?? obj.device?.name ?? "";
   const managed = String(obj.networkStatus ?? obj.device?.networkStatus ?? "");
   const extras: Record<string, string> = {};
@@ -54411,21 +54562,40 @@ function parseArmisJson(obj: any): NormalizedLog | null {
   if (!obj?.category && !obj?.status) return null;
   const title = obj.title;
   const severity = obj.severity;
-  const deviceName = obj.device?.name ?? obj.device?.hostname;
-  const deviceType = obj.device?.type ?? obj.device?.deviceType;
+  // The GATE was widened to accept the `deviceIds` reference form, but the BODY
+  // still read only the nested `device` object — so the alert Armis actually
+  // emits parsed, and then rendered "device=? type=? category=?" with the device
+  // reference sitting unread in the record. A gate widened without reading the
+  // body it unlocks is not a fix; it just moves where the information is lost.
+  const deviceRefs = Array.isArray(obj.deviceIds) ? obj.deviceIds.filter((d: any) => d != null) : [];
+  const deviceName = obj.device?.name ?? obj.device?.hostname
+    ?? (deviceRefs.length ? `armis-device:${deviceRefs.slice(0, 3).join(",")}` : undefined);
+  const deviceType = obj.device?.type ?? obj.device?.deviceType ?? obj.type;
   const ipAddr = obj.device?.ipAddress ?? obj.device?.ip;
-  const category = obj.category;
+  const category = obj.category ?? obj.device?.category;
   const status = obj.status ?? obj.alertStatus;
   const level: "error" | "warn" | "info" = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  const extras: Record<string, string> = {};
+  if (deviceRefs.length) extras.armisDeviceIds = deviceRefs.slice(0, 20).join(",");
+  // WHICH policy the device broke is the actionable half of a policy violation,
+  // and it was dropped entirely.
+  if (obj.policyTitle) extras.armisPolicy = String(obj.policyTitle);
+  if (obj.alertId !== undefined) extras.armisAlertId = String(obj.alertId);
+  if (Array.isArray(obj.connectionIds) && obj.connectionIds.length) {
+    extras.armisConnectionIds = obj.connectionIds.slice(0, 20).join(",");
+  }
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : obj.time ? new Date(obj.time) : new Date(),
     source: "armis",
     level,
     category: "asset_management",
-    message: `Armis: ${title} [${severity}] device=${deviceName ?? "?"} type=${deviceType ?? "?"} category=${category ?? "?"} status=${status ?? "?"}`,
+    message: `Armis: ${title} [${severity}] device=${deviceName ?? "?"} type=${deviceType ?? "?"} category=${category ?? "?"} status=${status ?? "?"}`
+      + `${obj.policyTitle ? ` policy="${obj.policyTitle}"` : ""}`
+      + `${obj.description ? ` — ${String(obj.description).slice(0, 160)}` : ""}`,
     sourceIp: safeIp(ipAddr),
-    hostname: deviceName,
+    hostname: obj.device?.name ?? obj.device?.hostname,
     action: status,
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "armis-json",
   };
@@ -55118,7 +55288,11 @@ function parseNXLogWindowsEvent(obj: any): NormalizedLog | null {
   const srcIp = ed.IpAddress ?? ed.SourceAddress ?? ed.WorkstationName;
   const domain = ed.TargetDomainName ?? ed.SubjectDomainName;
   const fullUser = domain && user ? `${domain}\\${user}` : user;
-  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "windows", desc: `Windows Event ${eidStr}` };
+  const evt = WIN_EVENT_MAP[eidStr]
+    // An unmapped id with a vendor-rendered Message ("'FIN-SQL-01' was
+    // deleted.") kept only "Windows Event <id>" — the one informative field.
+    ?? { level: "info" as const, category: "windows",
+         desc: typeof obj.Message === "string" && obj.Message ? obj.Message.slice(0, 200) : `Windows Event ${eidStr}` };
   return {
     timestamp: obj.EventTime ? new Date(obj.EventTime) : new Date(),
     source: computer ?? "windows",
@@ -55149,7 +55323,11 @@ function parseElasticAgentWindowsEvent(obj: any): NormalizedLog | null {
   const srcIp = ed.IpAddress ?? ed.SourceAddress ?? obj.source?.ip;
   const domain = ed.TargetDomainName ?? ed.SubjectDomainName ?? obj.user?.domain;
   const fullUser = domain && user ? `${domain}\\${user}` : user;
-  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "windows", desc: `Windows Event ${eidStr}` };
+  const evt = WIN_EVENT_MAP[eidStr]
+    // An unmapped id with a vendor-rendered Message ("'FIN-SQL-01' was
+    // deleted.") kept only "Windows Event <id>" — the one informative field.
+    ?? { level: "info" as const, category: "windows",
+         desc: typeof obj.Message === "string" && obj.Message ? obj.Message.slice(0, 200) : `Windows Event ${eidStr}` };
   return {
     timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
     source: computer ?? "windows",
@@ -62128,13 +62306,42 @@ function _buildGenericJsonResult(obj: any, line: string): NormalizedLog {
     timestamp: _ts,
     source: _str(obj.source) || _str(obj.hostname) || _str(obj.host) || _str(obj.service) || "json",
     level: normalizeLevel(_str(obj.level) || _str(obj.severity) || _str(obj.log_level) || _str(obj.s) || "info"),
-    category: _str(obj.category) || _str(obj.type) || _str(obj.facility) || _str(obj.c) || "application",
+    category: _houseCategory(obj.category) || _houseCategory(obj.type) || _houseCategory(obj.facility) || _houseCategory(obj.c) || "application",
     message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
     sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.ip) || _str(obj.ipAddress)),
     hostname: _str(obj.hostname) || _str(obj.host),
     rawLine: line,
     parserUsed: "json",
   };
+}
+
+// The generic JSON fallbacks passed `obj.category` through verbatim, so a
+// vendor's own taxonomy silently became ours: "Medical Devices" (Armis),
+// "AuditEvent" (Azure Key Vault), "Enrollment" (Intune), "Firewall Deny"
+// (QRadar) all reached storage as ExSIEM categories. `category` is a filter and
+// grouping dimension — a value outside the house vocabulary is invisible to
+// every category filter in the UI and to every rule that scopes by it, and each
+// vendor inventing its own bucket fragments the taxonomy permanently, one
+// unclaimed record at a time.
+//
+// Deliberately a PASS-LIST, not a blocklist: an unrecognised value falls back to
+// the caller's default rather than being written through. Case and separators
+// are normalised first, so "Account Management" and "account-management" both
+// land on the same bucket instead of creating two more.
+const _HOUSE_CATEGORIES = new Set([
+  "security", "network", "authentication", "endpoint", "cloud", "vulnerability",
+  "system", "firewall", "application", "account_management", "threat", "database",
+  "siem", "monitoring", "identity", "compliance", "waf", "policy_change", "email",
+  "edr", "mdm", "itsm", "storage", "vpn", "soar", "process", "file_access",
+  "privilege", "persistence", "defense_evasion", "raw", "container", "dns",
+  "web", "proxy", "wireless", "virtualization", "asset_management", "ot_security",
+  "network_security", "application_security", "privilege_management", "audit",
+  "backup", "dlp", "iam",
+]);
+function _houseCategory(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const k = v.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return _HOUSE_CATEGORIES.has(k) ? k : undefined;
 }
 
 function parseJSON(line: string): NormalizedLog | null {
@@ -63414,6 +63621,7 @@ function parseJSON(line: string): NormalizedLog | null {
     const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
     const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
     const typesenseJ = parseTypesenseJson(obj); if (typesenseJ) return typesenseJ;
+    const nutanixJ = parseNutanixAuditJson(obj); if (nutanixJ) return nutanixJ;
     const rubrikEvJ = parseRubrikEventJson(obj); if (rubrikEvJ) return rubrikEvJ;
     const cohesityAlJ = parseCohesityAlertJson(obj); if (cohesityAlJ) return cohesityAlJ;
     const powerscaleJ = parsePowerScaleJson(obj); if (powerscaleJ) return powerscaleJ;
@@ -65663,7 +65871,7 @@ function parseJSON(line: string): NormalizedLog | null {
       timestamp: _ts,
       source: _str(obj.source) || _str(obj.hostname) || _str(obj.host) || _str(obj.service) || "json",
       level: normalizeLevel(_str(obj.level) || _str(obj.severity) || _str(obj.log_level) || _str(obj.s) || "info"),
-      category: _str(obj.category) || _str(obj.type) || _str(obj.facility) || _str(obj?.event?.category) || _str(obj.c) || "application",
+      category: _houseCategory(obj.category) || _houseCategory(obj.type) || _houseCategory(obj.facility) || _houseCategory(obj?.event?.category) || _houseCategory(obj.c) || "application",
       message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
       sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _nestedSrcIp),
       destinationIp: safeIp(_str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip) || _nestedDstIp),
@@ -71820,7 +72028,11 @@ function parseSapSuccessFactorsSyslog(line: string): NormalizedLog | null {
 function parseSapSuccessFactorsJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.sf_company_id && !obj.successfactors_event && !obj.operationType) return null;
+    // `operationType` ALONE is any vendor's audit record — it claimed Nutanix
+    // VM-delete audits and rendered them as "SAP SuccessFactors: Delete" with
+    // no user. Require SF's own markers, or operationType with an SF actor key.
+    if (!obj.sf_company_id && !obj.successfactors_event
+        && !(obj.operationType && (obj.changedBy || obj.sf_user_id))) return null;
     return {
       timestamp: obj.timestamp || obj.createdDate || new Date().toISOString(),
       source: "SAP SuccessFactors",
@@ -100291,7 +100503,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 38. VMware vSphere/ESXi
-  if ((NG.has(7761271)||NG.has(7762040)||NG.has(6844275)||NG.has(7761259)||NG.has(7761762)||NG.has(6710381)||NG.has(6648696)||NG.has(7758693)) && /*lit:vmware,vpxd,hostd,vmkernel,vobd,fdm,esxi,vcenter*/ /vmware|vpxd|hostd|vmkernel|vobd|fdm|esxi|vcenter/i.test(trimmed)) {
+  if ((NG.has(7761271)||NG.has(7762040)||NG.has(6844275)||NG.has(7761259)||NG.has(7761762)||NG.has(6710381)||NG.has(6648696)||NG.has(7758693)) && /*lit:vmware,vpxd,hostd,vmkernel,vobd,fdm,esxi,vcenter*/ /vmware|vpxd|hostd|vmkernel|vobd|fdm|esxi|vcenter|\besxcli\b|\besx-\d/i.test(trimmed)) {
     const parsed = parseVMware(trimmed);
     if (parsed) return _memoHit(parseVMware, parsed);
   }
@@ -108320,6 +108532,21 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7562083)||NG.has(7369327)||NG.has(6711662))) { /*lit:scc_finding,product,findingclass*/ const parsed = parseGcpSccFindingsJson(trimmed); if (parsed) return _memoHit(parseGcpSccFindingsJson, parsed); }
   if ((NG.has(7563620)||NG.has(6709612))) { /*lit:sidekick,falcosidekick*/ const parsed = parseFalcoSidekickVizSyslog(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizSyslog, parsed); }
   if ((NG.has(6709612)||NG.has(7369327))) { /*lit:falco_sidekick_viz,product,falcosidekick*/ const parsed = parseFalcoSidekickVizJson(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizJson, parsed); }
+
+  // 269a-0pre. Hypervisor daemons the generics mangled: libvirt's own stamp
+  // format, xapi audit frames, oVirt's engine log.
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+[+-]\d{4}:/.test(trimmed)) {
+    const parsed = parseLibvirt(trimmed);
+    if (parsed) return _memoHit(parseLibvirt, parsed);
+  }
+  if (trimmed.includes("xapi:")) {
+    const parsed = parseXapiAudit(trimmed);
+    if (parsed) return _memoHit(parseXapiAudit, parsed);
+  }
+  if (trimmed.includes("org.ovirt.engine")) {
+    const parsed = parseOvirtEngine(trimmed);
+    if (parsed) return _memoHit(parseOvirtEngine, parsed);
+  }
 
   // 269a-0a. NAS / disk-health daemons — BSD-framed shapes the generic catch
   // filed at info (deleted backup files, FAILED disks, FAULTED pools).

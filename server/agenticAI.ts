@@ -10,13 +10,16 @@
  *
  * If no LLM is configured, falls back to regex planning + structured reports.
  *
- * 18 ACTIONS:
+ * 20 ACTIONS:
  *   Enrichment:  enrich_ip, enrich_domain, enrich_user, enrich_cve
  *   Query:       query_logs, list_assets, list_alerts, get_offense
  *   BLADE:       get_blade_anomalies, get_entity_profile
  *   MITRE:       check_mitre_patterns, get_mitre_coverage
  *   Response:    block_ip, isolate_host, create_ticket, run_playbook
  *   Extract:     extract_iocs
+ *   Causality:   analyze_attack_chain
+ *   Query lang:  exql_query
+ *   Intel:       check_threat_intel
  *
  * #StumpIndustriesLLC;)
  */
@@ -365,7 +368,11 @@ reg({
   parameters: "title: string, description: string, severity: string", sideEffect: true,
   execute: async (params, ctx) => {
     const t0 = Date.now();
-    const [offense] = await db.insert(offenses).values({ tenantId: ctx.tenantId, title: params.title, description: params.description, severity: params.severity || "medium", status: "open", category: "ai_investigation", createdBy: ctx.userId, source: "ai-analyst" } as any).returning();
+    // params.severity is planner-LLM output ("Critical", "informational", …);
+    // offenses.severity is a CHECK'd enum — normalize or the insert throws.
+    const sevRaw = String(params.severity || "medium").toLowerCase();
+    const severity = ["critical", "high", "medium", "low"].includes(sevRaw) ? sevRaw : "medium";
+    const [offense] = await db.insert(offenses).values({ tenantId: ctx.tenantId, title: params.title, description: params.description, severity, status: "open", category: "ai_investigation", createdBy: ctx.userId, source: "ai-analyst" } as any).returning();
     if (!offense) return { actionName: "create_ticket", success: false, duration: Date.now() - t0, summary: "Failed to create offense", data: null };
     return { actionName: "create_ticket", success: true, duration: Date.now() - t0, summary: `Created "${params.title}" (${offense.id})`, data: { offenseId: offense.id } };
   },
