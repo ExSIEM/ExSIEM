@@ -6037,6 +6037,67 @@ All external addresses come from the RFC 5737 documentation ranges
 (`203.0.113.0/24`, `198.51.100.0/24`, `192.0.2.0/24`), so synthetic traffic can
 never be confused with — or attributed to — a real host.
 
+### Watching it land — `watch_seclogs`
+
+`./generate_seclogs` reports what it **sent**. `./watch_seclogs` shows what the
+SIEM actually **stored** — a live dashboard of ingest rate, alerts and offenses,
+read straight from PostgreSQL. Run the generator in one terminal and this in
+another:
+
+```bash
+./watch_seclogs                  # live dashboard, refreshes every 2s
+./watch_seclogs --interval 5     # slower refresh
+./watch_seclogs --once           # one snapshot, then exit
+./watch_seclogs --once --json    # machine-readable snapshot for scripts
+```
+
+```
+╔══════════════════════════════════════════════════════════════════╗
+║  ExSIEM — live log ingest                 2026-08-11 06:27:51    ║
+╚══════════════════════════════════════════════════════════════════╝
+
+  INGEST RATE
+    now (10s)       36.3 EPS  ████████████████████████  peak 36 EPS
+    last 60s       1,641 logs
+    last 5m        2,201 logs
+    last 1h        2,201 logs      last 24h 3,601 logs
+
+  TOTALS
+    logs stored    3,601         alerts        73  (+41 in 5m)
+    IOCs              24         offenses      42  (+15 in 5m)
+
+  TOP SOURCES (5m)              TOP CATEGORIES (5m)
+    unknown           380          authentication       978
+    fw-edge-01        321          firewall             610
+    fw-core-01        289          application          201
+```
+
+| Flag | Meaning |
+|------|---------|
+| `--interval <s>` | Refresh interval (default `2`) |
+| `--once` | Print one snapshot and exit |
+| `--json` | JSON output (implies `--once`) |
+| `--no-clear` | Append instead of redrawing — use when piping to a file |
+| `--top <n>` | Rows in the top-sources/categories tables (default `5`) |
+| `--db <url>` | PostgreSQL URL (default `$DATABASE_URL`, else the `.env` below) |
+| `--env <path>` | Read `DATABASE_URL` from this `.env` (default `/opt/exsiem/.env`, then `./.env`) |
+
+It finds the database on its own from the install `.env`, reading only the
+`DATABASE_URL` line rather than sourcing the file — an install `.env` also holds
+session secrets and the cold-master key, and none of that belongs in a monitor's
+environment.
+
+Above a million rows the stored-logs total switches to PostgreSQL's row
+estimate and is marked `~`: an exact `count(*)` walks the whole table, and a
+monitor must not become the load it is measuring. Windowed counts stay exact —
+they ride the `(tenant_id, timestamp)` index.
+
+To record throughput across an overnight soak instead of watching it:
+
+```bash
+./watch_seclogs --no-clear --interval 60 >> /var/log/exsiem-soak-rate.log &
+```
+
 ### Built for multi-day runs
 
 Constant memory (the campaign queue is hard-capped), carry-over pacing that
