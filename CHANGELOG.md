@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.978.0] - 2026-08-11
+## [2.980.0] - 2026-08-11
 
 Eighteenth parser sweep: ten storage/backup formats — the surface ransomware touches before it detonates. The scenario: an account deleting backups and snapshots ahead of encryption, plus the platforms' own anomaly engines firing. Only Veeam routed with its verdict intact.
 
@@ -31,6 +31,36 @@ Eighteenth parser sweep: ten storage/backup formats — the surface ransomware t
 ### Added — 10 realistic storage/backup records
 
 `coverage_realistic_20.json`. Corpus 3,120 → **3,130**; ratchets **2,582 → 2,589** any / **1,276 → 1,285** realistic; placeholder-only ceiling tightens **1,306 → 1,304** (universe 3,861; eight new identities). Universe **338/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
+## [2.979.0] - 2026-08-11
+
+Four rules required English words no telemetry emits, so the techniques they name were uncovered — and one of them fired on the wrong event class instead. Found by probing UNTESTED critical rules with real vendor records; of seven probed, three fired and four did not.
+
+### Fixed — four rules that required prose no telemetry emits
+
+- **`Accessibility Features Binary Replacement` needed the word "replace".** Sysmon reports the sticky-keys backdoor as `EventID=11 FileCreate TargetFilename: …\sethc.exe`, and the IFEO variant as a registry write to `…\Image File Execution Options\utilman.exe\Debugger`. Probed against both real shapes the rule fired on neither — and the **file replacement had no coverage from any other rule either**. It now keys on the accessibility binary being *written* or given a Debugger, with the trusted-installer paths that legitimately rewrite them (WinSxS, servicing, TrustedInstaller) excluded rather than matched on prose.
+- **`Antivirus Process Tampering` named the vendor, not the binary.** Its concrete alternatives were `taskkill.*crowdstrike` and friends, but a kill command names the process: `taskkill /F /IM CSFalconService.exe` matched nothing here or in any other rule. Killing the EDR agent is the step that makes the rest of an intrusion unobservable, and it was uncovered. Now listed by the process/service names the agents actually run under, across `taskkill` / `Stop-Process` / `Stop-Service` / `sc` / `net stop` / `pskill`.
+- **`Admission Webhook Modification` paired the API kind with a past participle.** A Kubernetes audit event carries a `verb` and the resource as a lowercase plural — `"verb":"delete"`, `"resource":"validatingwebhookconfigurations"` — never "modified" or "change". Deleting the admission webhook that enforces pod security was invisible, which is the point of deleting it. `get`/`list`/`watch` stay excluded: reading a webhook config is what every reconcile loop does.
+- **`Database Privilege Escalation` contained a hardcoded red-team username.** One alternative was `GRANT.*attacker`, and with `.*` bridging any distance, a **Windows** credential-access event reading `… grantedAccess=? user=attacker …` raised "Database Privilege Escalation via GRANT" at **critical**. The word "grant" inside `grantedAccess` is not a SQL GRANT, and the literal name of a test account is not a detection. Both `.*`-dependent alternatives are replaced with the statements MySQL, PostgreSQL/RDS and MSSQL actually log, bounded so they cannot bridge fields.
+
+### Fixed — the DCSync determination never worked on any log rendering
+
+`parseWindowsCredentialAccess` tested the three replication-right GUIDs against a `props` field captured as `[^\s;]+`. Windows writes `Properties: Control Access {guid}` — a value **with spaces** — so `props` was the single word "Control" and the DCSync flag was **false for every 4662 ever ingested**: the message read "credential access", the same text a routine directory read produces, on the one event that proves a domain-wide credential pull. Those GUIDs are globally unique extended-right ids, so their presence anywhere in a 4662 is now the determination — no field boundary to get wrong across the three renderings, which all delimit differently — and the message names *which* right was exercised. Two related losses on the same path: the human-readable `Account Name:` rendering (Snare/NXLog text) now resolves the actor, where the alert previously said `user=?`; and the EVTX XML `<EventID>` form now reaches this specialist instead of the generic handler that cannot make the determination.
+
+Seven attack lines and five adversarial clean lines added — including a Sysmon `GrantedAccess` event, the exact shape behind the database cross-fire. Efficacy floor **318 → 325**, UNTESTED **1372 → 1366**, NOISY 0, DEAD 0, false-positive bench **0.00%**. Regression invariant 818 pins all of it, each assertion proven to fail on revert.
+
+Two process notes worth recording. A first draft of the EDR pattern ran to 734 characters, which `isSafeRegexShape` **rejects** — and a rejected regex compiles to nothing, so the rule would have shipped enabled and inert, the exact failure this change set out to fix; 818 now pins every one of these patterns under that ceiling. And two assertions were first written loosely enough to pass on their own explanatory comments, so all of 818 reads extracted condition *values*, never the surrounding body.
+
+Security gate **2878/0**, efficacy **325/325**, rule-verification **7/7**, parser-universe **338/0**, parser detection-subject **61/0**, tsc clean.
+## [2.978.0] - 2026-08-11
+
+Continuing the create/update validation-asymmetry sweep into the custom log-parser API.
+
+### Fixed — custom-parser PATCH stored an uncompilable regex with a 200
+
+- **`PATCH /api/custom-parsers/:id` validated regex shape but not compilability.** `isSafeRegex` is a lexical ReDoS/shape check that does **not** compile the pattern. `POST /custom-parsers` runs it AND `new RegExp(...)`, rejecting an uncompilable pattern with 400; the PATCH path ran only `isSafeRegex`, so a syntactically-invalid-but-safe-shaped regex (`(unbalanced`, `[a-`) was stored with a **200 success response**. `compileParser` then silently **drops** the parser at hot-reload (it returns null on the compile throw), so a content-dev's edit reported success while killing the parser — it stopped matching anything with no error surfaced. PATCH now runs the same `new RegExp(...)` compile check for `detectRegex` and every field regex, matching create.
+
+Verified live: PATCH with `detectRegex:"(unbalanced"` or a field regex `"[a-"` → 400 (was 200); a ReDoS-shaped `(a+)+$` stays rejected; a valid pattern still 200s. Regression invariant 819 pins both compile-check sites (source-scan, proven to fail on revert); tsc clean for this change, API docs **158/158**. (Pre-existing `install.sh` F-005 invariants and `productionSiem.ts` type errors are red on `main` from the parallel tenancy sweep, which has acknowledged them for a separate fix.)
 
 ## [2.977.0] - 2026-08-11
 

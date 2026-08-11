@@ -336,13 +336,30 @@ router.patch("/custom-parsers/:id", isAuthenticated, requireContentDev, enforceT
     const parsed = customParserSchema.partial().safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
 
-    // Validate regex safety on update (same as create)
-    if (parsed.data.detectRegex && !isSafeRegex(parsed.data.detectRegex)) {
-      return res.status(400).json({ error: "detectRegex rejected: potential ReDoS pattern or too complex" });
+    // Validate regex safety AND compilability on update — exactly as create does.
+    // isSafeRegex is a lexical shape/ReDoS check that does NOT compile the pattern,
+    // so a syntactically-invalid-but-safe-shaped regex (e.g. "(unbalanced", "[a-")
+    // passed it. POST also runs `new RegExp(...)` and 400s on a throw; PATCH did
+    // not — so an uncompilable regex was stored with a 200 success response, and
+    // compileParser then silently DROPS the parser at hot-reload (returns null on
+    // the compile throw). The result: a content-dev's edit reports success while
+    // killing the parser. Reject an uncompilable pattern here, matching create.
+    if (parsed.data.detectRegex !== undefined) {
+      if (!isSafeRegex(parsed.data.detectRegex)) {
+        return res.status(400).json({ error: "detectRegex rejected: potential ReDoS pattern or too complex" });
+      }
+      try { new RegExp(parsed.data.detectRegex); } catch (e: any) {
+        return res.status(400).json({ error: `Invalid detect regex: ${e.message}` });
+      }
     }
     for (const rule of (parsed.data.fieldRules || [])) {
-      if (rule.regex && !isSafeRegex(rule.regex)) {
-        return res.status(400).json({ error: `Field "${rule.field}" regex rejected: potential ReDoS pattern or too complex` });
+      if (rule.regex) {
+        if (!isSafeRegex(rule.regex)) {
+          return res.status(400).json({ error: `Field "${rule.field}" regex rejected: potential ReDoS pattern or too complex` });
+        }
+        try { new RegExp(rule.regex); } catch (e: any) {
+          return res.status(400).json({ error: `Invalid regex for field "${rule.field}": ${e.message}` });
+        }
       }
     }
 
