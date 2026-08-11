@@ -1360,6 +1360,17 @@ SQL
              find /etc/postgresql -name pg_hba.conf 2>/dev/null | head -1)
 
     if [[ -n "$ALLOWED_DB_CLIENTS" ]]; then
+        # Discover the port PostgreSQL actually listens on (a second cluster is
+        # commonly on 5433) so the firewall rule below matches reality.
+        local _db_port
+        _db_port=$(sudo -u postgres psql -tAc "SHOW port;" 2>/dev/null | tr -d '[:space:]')
+        [[ "$_db_port" =~ ^[0-9]+$ ]] || _db_port=5432
+        # Is a host firewall active? If so we must also open the DB port per
+        # client — pg_hba alone isn't enough: UFW would drop the packets before
+        # PostgreSQL ever sees them, silently blocking the very nodes we just
+        # whitelisted (the installer opens Nginx/syslog ports but not the DB port).
+        local _ufw_active=false
+        command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active" && _ufw_active=true
         IFS=',' read -ra client_ips <<< "$ALLOWED_DB_CLIENTS"
         for client_ip in "${client_ips[@]}"; do
             client_ip="${client_ip// /}"   # trim whitespace
@@ -1376,6 +1387,13 @@ SQL
             if ! grep -qF "$client_ip" "$pg_hba" 2>/dev/null; then
                 echo "host    all    all    ${client_ip}    md5" >> "$pg_hba"
                 print_status "pg_hba: allowed ${client_ip}"
+            fi
+            # Scope the firewall opening to this client + the DB port only, so it
+            # mirrors pg_hba rather than exposing the port to the world. ufw is
+            # idempotent, so re-runs don't stack duplicate rules.
+            if [[ "$_ufw_active" == true ]]; then
+                ufw allow from "${client_ip}" to any port "${_db_port}" proto tcp >/dev/null 2>&1 \
+                    && print_status "ufw: allowed ${client_ip} → :${_db_port}"
             fi
         done
     fi
