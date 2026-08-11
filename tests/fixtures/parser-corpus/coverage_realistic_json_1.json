@@ -90,7 +90,7 @@
     }
   },
   {
-    "label": "parseTwingateJson",
+    "label": "parseTwingateJson-aws-connector",
     "line": "{\"event_type\":\"resource_access\",\"timestamp\":\"2026-08-07T10:22:03.512Z\",\"user_email\":\"a.reyes@contoso.com\",\"user_id\":\"VXNlcjoxMjM0NTY=\",\"connector_id\":\"Q29ubmVjdG9yOjQ0Mjg=\",\"connector_name\":\"aws-prod-connector\",\"remote_network_name\":\"AWS Production\",\"resource_id\":\"UmVzb3VyY2U6NzcxMg==\",\"resource_name\":\"pg-prod-primary\",\"resource_address\":\"pg-prod.internal.contoso.com\",\"action\":\"denied\",\"client_ip\":\"203.0.113.55\",\"relay_id\":\"UmVsYXk6MTE=\",\"port\":5432,\"protocol\":\"tcp\"}",
     "wantFields": {
       "category": "*"
