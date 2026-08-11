@@ -1,10 +1,6 @@
 {
   "name": "exsiem",
-<<<<<<< HEAD
-  "version": "2.974.0",
-=======
   "version": "2.980.0",
->>>>>>> origin/main
   
   "description": "ExSIEM — a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
   "author": "Stump Industries, LLC",
