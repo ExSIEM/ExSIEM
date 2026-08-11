@@ -5971,6 +5971,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const inst = read("install.sh");
   // Both install_postgresql and setup_database_node must guard on NETWORK_OFFLINE
   // before any apt-get, and fail fast if PostgreSQL is missing.
+<<<<<<< HEAD
+  // Asserted as a PROPERTY of the function, not as one command's spelling. The
+  // previous version matched the literal `DEBIAN_FRONTEND=noninteractive apt-get
+  // install -y postgresql`; install.sh later routed that through
+  // _apt_install_or_die and the assertion started failing on a function whose
+  // offline guard was intact. What F-005 actually requires is that in offline
+  // mode control LEAVES install_postgresql before it can install anything.
+  {
+    const fn = inst.slice(inst.indexOf("install_postgresql() {"));
+    // Comments stripped first. The function opens with a comment explaining that
+    // "the apt-get/wget below all hit the network" — matching the prose instead
+    // of the code put the first "fetch" ABOVE the guard and failed a function
+    // that is correct.
+    const body = fn.slice(0, fn.indexOf("\n}\n")).replace(/^\s*#.*$/gm, "");
+    const guard = body.indexOf('if [[ "$NETWORK_OFFLINE" == "true" ]]');
+    ok(guard >= 0, "install.sh: install_postgresql guards on NETWORK_OFFLINE (F-005)");
+    // The first thing that fetches packages must come AFTER the guard, and the
+    // guard must terminate the function on both of its paths — present (return)
+    // and absent (exit) — so nothing downstream can reach the network.
+    const firstFetch = Math.min(
+      ...[/_apt_install_or_die/, /apt-get install/, /\bwget\b/, /\bcurl\b/]
+        .map((re) => { const m = re.exec(body); return m ? m.index : Number.MAX_SAFE_INTEGER; }),
+    );
+    ok(guard >= 0 && guard < firstFetch,
+      "install.sh: the offline guard precedes every package fetch in install_postgresql (F-005)");
+    const guardBlock = body.slice(guard, firstFetch);
+    ok(/return 0/.test(guardBlock) && /exit 1/.test(guardBlock),
+      "install.sh: offline mode leaves install_postgresql on BOTH paths — return when PostgreSQL is present, exit when it is not (F-005)");
+  }
+=======
   // Pinned by ORDER, not by the literal apt-get line. The install was later
   // refactored behind `_apt_install_or_die`, and the old regex — which required
   // the exact string `DEBIAN_FRONTEND=noninteractive apt-get install -y
@@ -5988,6 +6018,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const offlineBranch = guardAt >= 0 ? pgBody.slice(guardAt, installAt > guardAt ? installAt : undefined) : "";
   ok(/\bexit 1\b/.test(offlineBranch) && /\breturn 0\b/.test(offlineBranch),
     "…and the offline branch both RETURNS on success and EXITS when PostgreSQL is absent, so --offline never falls through to a network call");
+>>>>>>> origin/main
 }
 
 // ── 426. v13 F-006: db:push must bootstrap required PG extensions (pg_trgm) ─
@@ -14064,6 +14095,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // install.sh: a failed index refresh must not read as success.
   const sh = read("install.sh");
+<<<<<<< HEAD
+  // Again the property, not the spelling: the refresh's status must reach _urc.
+  // install.sh now captures stderr first — `_upd_err=$(apt-get update …) || _urc=$?`
+  // — which is the same guarantee written differently, and the old literal match
+  // failed on it. A separate `apt-get update -qq || true` DOES remain in the
+  // preflight helper, deliberately non-fatal, so this is scoped to the refresh
+  // that owns _urc rather than banning the string everywhere.
+  {
+    const i = sh.indexOf("local _urc=0");
+    ok(i > 0, "install.sh: the package-index refresh tracks its own exit code in _urc");
+    const refresh = sh.slice(i, i + 900);
+    ok(/apt-get update[^\n]*\|\| _urc=\$\?/.test(refresh),
+      "install.sh: apt-get update's exit code is captured into _urc, not discarded with `|| true`");
+    ok(!/apt-get update -qq \|\| true/.test(refresh),
+      "install.sh: …and the refresh that gates every later install is not the one swallowing its status");
+  }
+=======
   // Pinned by intent: the PRIMARY index refresh must have its status tested,
   // whether that is `|| _urc=$?` or an `if ! …` wrapper. The literal form was
   // refactored to the latter, and the old regex then reported a regression
@@ -14085,6 +14133,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(captured.length > 0,
     "install.sh: apt-get update's exit code is captured into the reported variable, not discarded with `|| true`"
     + `  [${captured.length} captured, ${swallowed.length} swallowed, of ${aptUpdates.length} executable calls]`);
+>>>>>>> origin/main
   ok(/_rc -eq 0 && \$_urc -eq 0/.test(sh),
     "…and 'System up to date' requires BOTH the refresh and the upgrade to have succeeded");
   ok(/ALLOW_STALE_INDEX/.test(sh) && /--allow-stale-package-index/.test(sh),

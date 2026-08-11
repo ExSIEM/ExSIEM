@@ -45,10 +45,20 @@ ok(
 );
 
 // The new derivation gates body.tenantId behind isSuperAdmin.
-ok(
-  /isSuperAdmin\s*\?\s*\(\(req\.body\?\.tenantId as string\)\s*\|\|\s*\(req as any\)\.tenantId\)\s*:\s*\(req as any\)\.tenantId/.test(body),
-  "body.tenantId is honored ONLY for a superadmin; a regular admin uses req.tenantId",
-);
+// Asserted as the SHAPE of the derivation, not one spelling of the fallback.
+// The superadmin branch later became `requestTenantId(req)` instead of
+// `(req as any).tenantId` — the same value, read through the shared helper — and
+// a literal match failed on a route whose isolation property was untouched.
+// What must hold: body.tenantId appears ONLY inside the isSuperAdmin branch, and
+// the non-superadmin branch reads the session tenant.
+const ternary = /isSuperAdmin\s*\n?\s*\?([\s\S]{0,200}?)\n?\s*:([\s\S]{0,120}?);/.exec(body);
+ok(!!ternary, "the tenant target is chosen by an isSuperAdmin ternary");
+ok(!!ternary && /req\.body\?\.tenantId/.test(ternary[1]),
+  "the superadmin branch may target a tenant via body.tenantId");
+ok(!!ternary && !/req\.body/.test(ternary[2]),
+  "body.tenantId is honored ONLY for a superadmin — the regular-admin branch never reads the body");
+ok(!!ternary && /\(req as any\)\.tenantId|requestTenantId\(req\)/.test(ternary[2]),
+  "…and a regular admin is pinned to the session tenant");
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
