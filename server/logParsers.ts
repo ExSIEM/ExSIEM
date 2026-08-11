@@ -7511,15 +7511,37 @@ function parseSophosCentral(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.source_info?.ip),
     // 'user' is the logged-in endpoint user; customer_id is only a tenant id.
     user: safeUser(obj.user || obj.customer_id),
-    hostname: obj.location || obj.endpoint_id,
+    // On a THREAT event `location` is the malware's file path, not a host — so
+    // "C:\Users\mchen\Downloads\invoice.exe" was landing in `hostname`. That is a
+    // grouping entity: every threat on one endpoint grouped under a different
+    // "host", so no per-endpoint threshold rule could accumulate, and the real
+    // endpoint identifier was discarded because `location` won the `||`.
+    hostname: (() => {
+      const loc = typeof obj.location === "string" ? obj.location : "";
+      const looksLikePath = /^[a-zA-Z]:[\\/]|^[\\/]{1,2}[^\\/]|[\\/].*\.[a-zA-Z0-9]{2,4}$/.test(loc);
+      return (loc && !looksLikePath) ? loc
+        : (obj.endpoint_hostname || obj.hostname || obj.endpoint_id || undefined);
+    })(),
     // Explicit action when present (WebControlViolation), else the last
     // segment of the Event::Endpoint::Threat::CleanedUp type token.
     // The last segment of `Event::Endpoint::Threat::CleanedUp` is "CleanedUp",
     // which normalizeAction's anchored vocabulary does not recognise — so a
     // Sophos cleanup never reached the canonical quarantine bucket and the rule
     // that fires when an endpoint product stops malware could not see it.
-    action: normalizeAction(obj.action
-      ?? (typeof obj.type === "string" ? obj.type.split("::").pop() : undefined)),
+    // …and that fix stopped one case short. `CleanedUp` maps to quarantine, but
+    // `CleanupFailed` / `NotCleanedUp` fell straight through as themselves —
+    // values no outcome filter recognises. So the one Sophos outcome that means
+    // THE MALWARE IS STILL RUNNING was the one outside the verdict vocabulary,
+    // while the harmless successful cleanup was inside it. Map the failure to a
+    // recognised not-contained verdict so the two are distinguishable.
+    action: (() => {
+      const verb = obj.action
+        ?? (typeof obj.type === "string" ? obj.type.split("::").pop() : undefined);
+      if (typeof verb === "string" && /(?:Cleanup|Clean|Remediation)?Fail|NotCleaned|NotRemediated/i.test(verb)) {
+        return "allow";   // detected and NOT contained
+      }
+      return normalizeAction(verb);
+    })(),
     rawLine: JSON.stringify(obj), parserUsed: "sophos-central",
   };
 }
@@ -56118,8 +56140,32 @@ function parseAzureKeyVaultJson(obj: any): NormalizedLog | null {
       && !/^(?:Vault|Secret|Key|Certificate|SasDefinition|StorageAccount)[A-Z]/.test(String(obj.operationName))
       && !/AccessPolicy|Authentication/i.test(String(obj.operationName))) return null;
   if (!obj?.callerIpAddress && !obj?.resourceId) return null;
-  const isFailure = /Failed|Unauthorized|Forbidden/i.test(obj.resultType);
-  const user = obj.identity?.claim?.oid || obj.identity?.claim?.appid || obj.identity?.claim?.unique_name;
+  // Azure writes `resultType: "Failure"`. `/Failed/` does not match "Failure" —
+  // one letter, and so `isFailure` was false for every refusal Key Vault has
+  // ever logged. An UNAUTHORIZED attempt on a production database password came
+  // out at `level: "info"`, indistinguishable from the read that succeeded, and
+  // `resultSignature` — which carries the HTTP reason ("Forbidden") — was never
+  // read at all. `isFailure` is the only thing separating the two, so widening
+  // it is what makes a denial visible.
+  const isFailure = /Fail|Unauthorized|Forbidden|Denied|Error/i.test(String(obj.resultType ?? ""))
+    || /Unauthorized|Forbidden|Denied|BadRequest|Conflict/i.test(String(obj.resultSignature ?? ""));
+  // Key Vault's identity claims are keyed by their full claim URIs, so `oid` and
+  // `unique_name` never matched and every caller fell through to `appid` — the
+  // APPLICATION's id, which is the same well-known GUID for everyone using the
+  // Azure CLI. A whole tenant's Key Vault activity collapsed onto one grouping
+  // key, and no rule counting per-user access could ever separate two people.
+  const claims = obj.identity?.claim ?? {};
+  const claimBy = (suffix: string): string | undefined => {
+    for (const k of Object.keys(claims)) {
+      if (k === suffix || k.endsWith(`/${suffix}`)) {
+        const v = claims[k];
+        if (typeof v === "string" && v) return v;
+      }
+    }
+    return undefined;
+  };
+  const user = claimBy("upn") || claimBy("name") || claimBy("unique_name")
+    || claimBy("objectidentifier") || claims.oid || claims.appid;
   // ── WHICH secret, from WHICH vault ────────────────────────────────────────
   //
   // The message named the operation and the caller but never the object, so a
@@ -56145,9 +56191,14 @@ function parseAzureKeyVaultJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
     source: "azure-key-vault",
-    level: isFailure ? "warn" : "info",
+    // A SUCCESSFUL destroy is not routine either: deleting or purging a vault,
+    // key or secret is unrecoverable once the soft-delete window closes, and it
+    // used to score the same `info` as reading one.
+    level: isFailure ? "warn"
+      : /Delete|Purge/i.test(String(obj.operationName)) ? "warn"
+      : "info",
     category: "cloud",
-    message: `[Azure Key Vault] operation=${obj.operationName} result=${obj.resultType} src=${obj.callerIpAddress || ""} user=${user || ""}${kvBits}`,
+    message: `[Azure Key Vault] operation=${obj.operationName} result=${obj.resultType}${obj.resultSignature ? `/${obj.resultSignature}` : ""} src=${obj.callerIpAddress || ""} user=${user || ""}${kvBits}`,
     sourceIp: safeIp(obj.callerIpAddress),
     user: safeUser(user),
     // `action` carries the Key Vault operationName, matching every other Azure
@@ -56160,6 +56211,11 @@ function parseAzureKeyVaultJson(obj: any): NormalizedLog | null {
     // "allow". Nothing is lost — the outcome is still on `level` (warn on
     // failure) and spelled out in the message as `result=`.
     action: String(obj.operationName),
+    fields: {
+      ...(obj.operationName ? { keyVaultOperation: String(obj.operationName) } : {}),
+      ...(obj.resultSignature ? { resultSignature: String(obj.resultSignature) } : {}),
+      ...(claims.appid ? { callerAppId: String(claims.appid) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "azure-key-vault-json",
   };
