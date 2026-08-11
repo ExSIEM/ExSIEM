@@ -333,9 +333,45 @@ export async function callAIForAnalysis(
 
   } catch (error: any) {
     const msg = error instanceof Error ? error.message : String(error);
-    aiLog.error(`callAIForAnalysis failed (${modelType}/${model.name}): ${msg}`, { stack: error instanceof Error ? error.stack : undefined });
+    // A timeout is an operating condition, not a defect, and its stack is pure
+    // Node internals (AbortSignal.onAbort → listOnTimeout → processTimers) that
+    // names neither the model nor the request. A field install logged 129 of
+    // these — each with that useless stack — into a 38MB error log while a
+    // local llama3 simply could not answer inside the window on a box at
+    // load 10/12. Report it as the capacity signal it is: WARN, no stack, and
+    // say what to change. Analysis still falls back to the rule-based path.
+    const isTimeout = error?.name === "TimeoutError" || error?.name === "AbortError"
+      || /abort|timed? ?out/i.test(msg);
+    if (isTimeout) {
+      _noteAiTimeout(model.name ?? modelType, timeoutMs);
+    } else {
+      aiLog.error(`callAIForAnalysis failed (${modelType}/${model.name}): ${msg}`, { stack: error instanceof Error ? error.stack : undefined });
+    }
     return { success: false, threats: [], error: msg };
   }
+}
+
+// Repeated identical timeouts are one condition, not N incidents. Log the first
+// few per model verbatim, then collapse to a periodic summary — the difference
+// between a readable error log and 38MB of the same stack.
+const _aiTimeoutState = new Map<string, { count: number; lastLoggedAt: number }>();
+const AI_TIMEOUT_VERBOSE = 3;              // log this many per model before collapsing
+const AI_TIMEOUT_SUMMARY_MS = 5 * 60_000;  // then at most one summary per 5 min
+
+function _noteAiTimeout(modelName: string, timeoutMs: number) {
+  const now = Date.now();
+  const st = _aiTimeoutState.get(modelName) ?? { count: 0, lastLoggedAt: 0 };
+  st.count++;
+  const advice =
+    `${modelName} did not answer within ${Math.round(timeoutMs / 1000)}s — falling back to rule-based analysis. ` +
+    `A local model under load often needs longer: raise the model's timeoutMs, use a smaller model, or give the host more headroom.`;
+  if (st.count <= AI_TIMEOUT_VERBOSE) {
+    aiLog.warn(`AI analysis timed out: ${advice}`);
+  } else if (now - st.lastLoggedAt >= AI_TIMEOUT_SUMMARY_MS) {
+    aiLog.warn(`AI analysis timed out ${st.count}× so far for ${modelName}. ${advice}`);
+    st.lastLoggedAt = now;
+  }
+  _aiTimeoutState.set(modelName, st);
 }
 
 /** Rule-based threat detection — used when no AI model is available */
