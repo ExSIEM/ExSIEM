@@ -513,4 +513,13 @@ export const SCENARIOS: Scenario[] = [
   // these are the genuine techniques the narrowed patterns now require.
   { technique: "T1548.005", desc: "AWS STS role chaining — an assumed-role session assumes another role", line: '{"eventVersion":"1.08","eventSource":"sts.amazonaws.com","eventName":"AssumeRole","userIdentity":{"type":"AssumedRole","arn":"arn:aws:sts::111122223333:assumed-role/pivot-role/sess-1"},"requestParameters":{"roleArn":"arn:aws:iam::111122223333:role/admin-role"},"sourceIPAddress":"203.0.113.7"}' },
   { technique: "T1555.005", desc: "Shared privileged account password retrieved from a PAM safe", line: "<14>Jul  2 12:20:00 pam01 CyberArk Vault: Password retrieved from safe SharedAdmins account=svc_domain_admin user=attacker@corp.com reason=none dual_control=bypassed" },
+
+  // ── Azure Key Vault destruction ───────────────────────────────────────────
+  // `Azure Key Vault Key Deleted` shipped enabled and could not fire: the Key
+  // Vault parser put the allow/deny decision on `action` while the rule reads an
+  // operation name from it, and eight of the ten Key Vault operations — every
+  // destructive one — were not claimed by that parser at all. Purge is the
+  // irreversible variant: it destroys soft-deleted material past recovery.
+  { technique: "T1485", desc: "Azure Key Vault key deleted from a production vault", line: '{"time":"2026-07-02T12:30:00Z","resourceId":"/SUBSCRIPTIONS/1111/RESOURCEGROUPS/PROD-RG/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/PROD-KV","operationName":"KeyDelete","category":"AuditEvent","resultType":"Success","callerIpAddress":"203.0.113.7","identity":{"claim":{"unique_name":"attacker@corp.com"}},"properties":{"id":"https://prod-kv.vault.azure.net/keys/tde-master/9f8e7d"}}' },
+  { technique: "T1485", desc: "Azure Key Vault secret purged past recovery", line: '{"time":"2026-07-02T12:31:00Z","resourceId":"/SUBSCRIPTIONS/1111/RESOURCEGROUPS/PROD-RG/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/PROD-KV","operationName":"SecretPurge","category":"AuditEvent","resultType":"Success","callerIpAddress":"203.0.113.7","identity":{"claim":{"unique_name":"attacker@corp.com"}},"properties":{"id":"https://prod-kv.vault.azure.net/secrets/db-password/abc123"}}' },
 ];

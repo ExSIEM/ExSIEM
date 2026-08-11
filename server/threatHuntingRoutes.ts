@@ -98,6 +98,20 @@ async function ensureTableExists() {
         updated_at timestamp DEFAULT now()
       )
     `);
+    // A `pgTable` declared HERE rather than in shared/schema.ts is invisible to
+    // `drizzle-kit push`, which only reads shared/schema.ts. Its `index(...)`
+    // clauses are therefore decorative: nothing ever applies them, and the
+    // declaration reads as a promise the database never made. Measured across
+    // server/*.ts, 21 of 50 such indexes did not exist in a live database.
+    // Created explicitly here, in the same DDL that creates the table.
+    for (const ddl of [
+      `CREATE INDEX IF NOT EXISTS idx_threat_hunts_tenant ON threat_hunts(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_threat_hunts_status ON threat_hunts(status)`,
+      `CREATE INDEX IF NOT EXISTS idx_threat_hunts_priority ON threat_hunts(priority)`,
+      `CREATE INDEX IF NOT EXISTS idx_threat_hunts_assigned ON threat_hunts(assigned_to)`,
+    ]) {
+      await db.execute(sql.raw(ddl)).catch(() => {});
+    }
   } catch (err) {
     const _e = err as any;
     log.error(`Failed to ensure threat_hunts table: ${_e?.message ?? String(err)}${_e?.cause?.message ? ` | cause: ${_e.cause.message}` : ''}`, { stack: _e?.stack });

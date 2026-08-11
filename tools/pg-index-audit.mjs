@@ -154,6 +154,12 @@ const FK_ACCEPTED = new Map([
   ["alerts.source_rule_id",  "same; rule deletion is rare and bounded by alert retention"],
   ["soar_playbooks.created_by",       "1 MB table — the scan is cheaper than the index"],
   ["soar_playbooks.last_modified_by", "same as soar_playbooks.created_by"],
+  // Same judgement as soar_playbooks.created_by, one table larger: created_by is
+  // never a query predicate, user deletion is rare, and an index here would cost
+  // a write on every rule insert to speed up something that essentially never
+  // runs. Recorded rather than left as a permanent ❌ — an audit that can never
+  // reach zero stops being read, which is how the real findings get lost.
+  ["agent_detection_rules.created_by", "created_by is not a query predicate; user deletion is rare and the write cost outweighs it"],
 ]);
 
 // Declared-vs-live predicate divergence. `CREATE INDEX ... IF NOT EXISTS` matches

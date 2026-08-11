@@ -36410,6 +36410,124 @@ function parseArgoCDJson(obj: any): NormalizedLog | null {
   };
 }
 
+// GitLab audit-event JSON (audit_json.log)
+//   { "author_name": "...", "entity_type": "Project", "ip_address": "...",
+//     "custom_message": "Added deploy key", "entity_path": "acme/api", "time": "..." }
+function parseGitLabAuditJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.author_name !== "string" || typeof obj?.entity_type !== "string") return null;
+  if (obj?.ip_address === undefined && obj?.entity_path === undefined) return null;
+  const msg = obj.custom_message ?? obj.action ?? "audit event";
+  const risky = /deploy key|token|remove|delete|destroy|admin|owner|unprotect|impersonat/i.test(String(msg));
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "gitlab",
+    level: risky ? "warn" : "info",
+    category: "devops",
+    message: `GitLab audit: ${msg}${obj.entity_path ? ` on ${obj.entity_path}` : ""} by ${obj.author_name}`,
+    sourceIp: safeIp(obj.ip_address),
+    user: safeUser(obj.author_name),
+    action: risky ? "modify" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "gitlab-audit-json",
+  };
+}
+
+// Bitbucket (Server/DC) audit JSON
+//   { "audit_type": {"action": "Repository deleted", "category": "..."},
+//     "author": {"name": "..."}, "source": "1.2.3.4", "timestamp": {"epochSecond": N} }
+function parseBitbucketAuditJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.audit_type?.action !== "string" || typeof obj?.author?.name !== "string") return null;
+  const epochS = obj.timestamp?.epochSecond;
+  if (epochS === undefined && obj?.trace === undefined) return null;
+  const act = obj.audit_type.action;
+  const risky = /delete|remove|permission|admin|key|token|webhook/i.test(act);
+  const objects = Array.isArray(obj.affectedObjects) ? obj.affectedObjects.map((o: any) => o?.name).filter(Boolean).join(", ") : "";
+  return {
+    timestamp: typeof epochS === "number" ? new Date(epochS * 1000) : new Date(),
+    source: "bitbucket",
+    level: risky ? "warn" : "info",
+    category: "devops",
+    message: `Bitbucket audit: ${act}${objects ? ` [${objects}]` : ""} by ${obj.author.name}`,
+    sourceIp: safeIp(typeof obj.source === "string" ? obj.source : undefined),
+    user: safeUser(obj.author.name),
+    action: /delete|remove/i.test(act) ? "delete" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "bitbucket-audit-json",
+  };
+}
+
+// Workday activity-log JSON
+//   { "taskDisplayName": "Maintain Payment Elections", "systemAccount": "...",
+//     "requestTime": "...", "ipAddress": "...", "activityAction": "WRITE", "target": {"descriptor"} }
+function parseWorkdayJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.taskDisplayName !== "string" || typeof obj?.systemAccount !== "string") return null;
+  if (obj?.requestTime === undefined) return null;
+  const isWrite = /^WRITE$/i.test(String(obj.activityAction ?? ""));
+  // Payment-election / bank-detail writes are the payroll-diversion shape.
+  const sensitive = isWrite && /payment|bank|direct deposit|payroll|compensation/i.test(obj.taskDisplayName);
+  return {
+    timestamp: new Date(obj.requestTime),
+    source: "workday",
+    level: sensitive ? "warn" : "info",
+    category: "application",
+    message: `Workday ${obj.activityAction ?? "activity"}: ${obj.taskDisplayName}${obj.target?.descriptor ? ` (${obj.target.descriptor})` : ""} by ${obj.systemAccount}`,
+    sourceIp: safeIp(obj.ipAddress),
+    user: safeUser(obj.systemAccount),
+    action: isWrite ? "modify" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "workday-json",
+  };
+}
+
+// Zoom account/operation webhook JSON
+//   { "event": "account.settings_updated", "payload": { "account_id", "operator", ... } }
+function parseZoomWebhookJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.event !== "string" || !obj.event.includes(".")) return null;
+  if (typeof obj?.payload?.account_id !== "string" || obj?.payload?.operator === undefined) return null;
+  const tsN = obj.payload.time_stamp ?? obj.event_ts;
+  const risky = /delete|removed|disassociated|recording/i.test(obj.event);
+  return {
+    timestamp: typeof tsN === "number" ? new Date(tsN > 1e12 ? tsN : tsN * 1000) : new Date(),
+    source: "zoom",
+    level: risky ? "warn" : "info",
+    category: "application",
+    message: `Zoom ${obj.event} by ${obj.payload.operator}`,
+    user: safeUser(obj.payload.operator),
+    action: /_updated$/.test(obj.event) ? "modify"
+      : /deleted/.test(obj.event) ? "delete"
+      : /signed_in$/.test(obj.event) ? "login"
+      : /signed_out$/.test(obj.event) ? "logout"
+      : /created$/.test(obj.event) ? "create"
+      : obj.event.split(".").pop(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "zoom-json",
+  };
+}
+
+// ServiceNow sys_audit row JSON
+//   { "sys_created_on": "2026-08-09 14:22:31", "tablename": "sys_user_has_role",
+//     "newvalue": "role=admin, user=svc_deploy", "user": "...", "record_checkpoint": "INSERT" }
+//   The kv-generic fallback mangled these — the user field swallowed half the
+//   raw JSON text.
+function parseServiceNowAuditJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.sys_created_on !== "string" || typeof obj?.tablename !== "string") return null;
+  if (obj?.record_checkpoint === undefined && obj?.documentkey === undefined) return null;
+  const cp = String(obj.record_checkpoint ?? "").toUpperCase();
+  const privTable = /sys_user_has_role|sys_user_role|sys_security|sys_user_group/i.test(obj.tablename);
+  const adminGrant = privTable && /admin|security_admin/i.test(String(obj.newvalue ?? ""));
+  return {
+    timestamp: new Date(obj.sys_created_on.replace(" ", "T") + "Z"),
+    source: "servicenow",
+    level: adminGrant ? "error" : privTable ? "warn" : "info",
+    category: "application",
+    message: `ServiceNow ${cp || "audit"} ${obj.tablename}${obj.fieldname && obj.fieldname !== "*" ? `.${obj.fieldname}` : ""}${obj.newvalue ? `: ${String(obj.newvalue).slice(0, 200)}` : ""} by ${obj.user ?? "?"}`,
+    user: safeUser(typeof obj.user === "string" ? obj.user : undefined),
+    action: cp === "INSERT" ? "create" : cp === "DELETE" ? "delete" : cp ? "modify" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "servicenow-audit-json",
+  };
+}
+
 // Jamf Pro webhook JSON
 //   { "webhook": {"webhookEvent": "ComputerPolicyFinished"}, "event": { "computer":
 //     {"deviceName","username","ipAddress"}, "policy": {"name"}, "successful": false } }
@@ -54523,7 +54641,15 @@ function parseNXLogWindowsEvent(obj: any): NormalizedLog | null {
   const eidStr = String(obj.EventID);
   const eid = Number(eidStr);
   if (isNaN(eid) || eid < 1000) return null;
-  const ed = obj.EventData ?? {};
+  // NXLog's im_msvistalog — the module that actually ships Windows events —
+  // FLATTENS event data onto the top level; the nested `EventData` wrapper is a
+  // different shape. With `?? {}` every field was lost on the flattened form:
+  // a 4720 (user account created) rendered as "[EventID 4720] User account
+  // created" with no account, no creator, no domain and no source address. The
+  // same NXLog flattening was already fixed in parseWindowsPowerShellJson;
+  // this is the second parser with the same blind spot.
+  // Stump Industries, LLC
+  const ed = obj.EventData ?? obj.event_data ?? obj;
   const computer = obj.Hostname ?? obj.Computer ?? obj.hostname;
   const user = ed.TargetUserName ?? ed.SubjectUserName ?? ed.AccountName ?? ed.UserName;
   const srcIp = ed.IpAddress ?? ed.SourceAddress ?? ed.WorkstationName;
@@ -55532,7 +55658,24 @@ function parseAWSNetworkFirewallJson(obj: any): NormalizedLog | null {
 //     "callerIpAddress": "...", "identity": { "claim": { "oid": "..." } }, "resourceId": "..." }
 function parseAzureKeyVaultJson(obj: any): NormalizedLog | null {
   if (!obj?.operationName || !obj?.resultType) return null;
-  if (!/SecretGet|SecretSet|KeyCreate|CertificateGet|VaultGet|AccessPolicy/i.test(obj.operationName)) return null;
+  // parseAzureKeyVaultJson used to accept a hand-picked SIX operation names
+  // (SecretGet/SecretSet/KeyCreate/CertificateGet/VaultGet/AccessPolicy) while
+  // parseAzureLog defers EVERY `MICROSOFT.KEYVAULT` record to it. The two gates
+  // disagreed, and everything in the gap fell through both into the generic JSON
+  // handler: no source, no user, no caller IP, no action, level "info", message =
+  // the raw blob. The gap was not obscure — it was the destructive and
+  // exfiltration half of the API: KeyDelete, SecretDelete, SecretPurge,
+  // KeyBackup, KeyImport, CertificateDelete, VaultDelete, KeySign. A secret READ
+  // was parsed; wiping the vault was not.
+  //
+  // A Key Vault resourceId is the same discriminator parseAzureLog defers on, so
+  // accepting it here closes the crack by construction — no operation can be
+  // handed over and then declined. The name list stays as a fallback for exports
+  // that carry callerIpAddress but no ARM id, widened to the real prefixes.
+  const isKeyVaultResource = typeof obj.resourceId === "string" && /MICROSOFT\.KEYVAULT/i.test(obj.resourceId);
+  if (!isKeyVaultResource
+      && !/^(?:Vault|Secret|Key|Certificate|SasDefinition|StorageAccount)[A-Z]/.test(String(obj.operationName))
+      && !/AccessPolicy|Authentication/i.test(String(obj.operationName))) return null;
   if (!obj?.callerIpAddress && !obj?.resourceId) return null;
   const isFailure = /Failed|Unauthorized|Forbidden/i.test(obj.resultType);
   const user = obj.identity?.claim?.oid || obj.identity?.claim?.appid || obj.identity?.claim?.unique_name;
@@ -55566,7 +55709,16 @@ function parseAzureKeyVaultJson(obj: any): NormalizedLog | null {
     message: `[Azure Key Vault] operation=${obj.operationName} result=${obj.resultType} src=${obj.callerIpAddress || ""} user=${user || ""}${kvBits}`,
     sourceIp: safeIp(obj.callerIpAddress),
     user: safeUser(user),
-    action: isFailure ? "deny" : "allow",
+    // `action` carries the Key Vault operationName, matching every other Azure
+    // parser (parseAzureLog, parseAzureBlobJson) and the convention the Azure
+    // cloud rules were migrated onto — they key on `action contains <operation>`
+    // because `source` is a bare vendor token. This parser was the lone holdout,
+    // emitting the allow/deny DECISION instead, which is why the shipped critical
+    // rule `Azure Key Vault Key Deleted` (`action contains "KeyDelete"`) could
+    // never fire: on the only path that reaches it, `action` is the string
+    // "allow". Nothing is lost — the outcome is still on `level` (warn on
+    // failure) and spelled out in the message as `result=`.
+    action: String(obj.operationName),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "azure-key-vault-json",
   };
@@ -58918,6 +59070,16 @@ function parseGCPSCC(obj: any): NormalizedLog | null {
     level: /CRITICAL|HIGH/i.test(sev) ? "error" : /MEDIUM/i.test(sev) ? "warn" : "info",
     category: "cloud_security",
     message: `[${sev}] ${obj.category} state=${obj.state} resource=${obj.resourceName || ""}`,
+    // A PERSISTENCE_IAM_ANOMALOUS_GRANT finding is ABOUT a principal, and SCC
+    // puts it in sourceProperties.principalEmail — read by nothing, so the one
+    // field the finding exists to report was absent. The affected project is
+    // the application dimension SCC findings are grouped by.
+    // Stump Industries, LLC
+    user: safeUser(obj.sourceProperties?.principalEmail ?? obj.access?.principalEmail
+      ?? obj.sourceProperties?.principal_email),
+    application: typeof obj.resourceName === "string"
+      ? obj.resourceName.split("/").filter(Boolean).pop() : undefined,
+    action: typeof obj.state === "string" ? obj.state : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "gcp-scc",
   };
@@ -59015,7 +59177,8 @@ function parseGitHubAudit(obj: any): NormalizedLog | null {
   return {
     timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
     source: "github-enterprise",
-    level: /fail|error|deny|block|suspended|remove|delete/i.test(obj.action) ? "warn" : "info",
+    level: /fail|error|deny|block|suspended|remove|delete|destroy|transfer/i.test(obj.action)
+      || /^remove$/i.test(String(obj.operation_type ?? "")) ? "warn" : "info",
     category: "devops",
     message: `${obj.action} by ${obj.actor} on ${obj.repo || obj.org || ""}`,
     sourceIp: safeIp(obj.actor_ip || obj.user_agent),
@@ -59658,6 +59821,10 @@ function parseSalesforce(obj: any): NormalizedLog | null {
   const sfStatus = String(obj.LOGIN_STATUS || obj.STATUS || "");
   const isSuccess = /^(?:LOGIN_NO_ERROR|SUCCESS|OK)$/i.test(sfStatus.trim());
   const isFailure = !isSuccess && /fail|error|denied|invalid|lock/i.test(sfStatus);
+  // A ReportExport/DataExport pulling six figures of rows is the Salesforce
+  // exfil shape; it carried no status and filed at info.
+  const isBulkExport = /^(ReportExport|DataExport|BulkApiRequest)$/i.test(String(obj.EVENT_TYPE))
+    && Number(obj.ROWS_PROCESSED ?? 0) >= 10000;
   return {
     // TIMESTAMP_DERIVED is the ISO form and TIMESTAMP the compact
     // yyyyMMddHHmmss.SSS one; an EventLogFile export carries either, and only
@@ -59665,9 +59832,9 @@ function parseSalesforce(obj: any): NormalizedLog | null {
     // Stump Industries, LLC
     timestamp: _flexibleEventTime(obj.TIMESTAMP_DERIVED) ?? _flexibleEventTime(obj.TIMESTAMP) ?? new Date(),
     source: "salesforce",
-    level: isFailure ? "warn" : "info",
+    level: isFailure || isBulkExport ? "warn" : "info",
     category: "application",
-    message: `${obj.EVENT_TYPE} user=${obj.USER_NAME || obj.USER_ID} status=${obj.LOGIN_STATUS || obj.STATUS || "ok"}`,
+    message: `${obj.EVENT_TYPE} user=${obj.USER_NAME || obj.USER_ID} status=${obj.LOGIN_STATUS || obj.STATUS || "ok"}${isBulkExport ? ` rows=${obj.ROWS_PROCESSED}${obj.REPORT_NAME ? ` report="${obj.REPORT_NAME}"` : ""}` : ""}`,
     sourceIp: safeIp(obj.CLIENT_IP || obj.SOURCE_IP),
     user: safeUser(obj.USER_NAME || obj.USER_ID),
     action: isFailure ? "deny" : "allow",
@@ -62750,6 +62917,11 @@ function parseJSON(line: string): NormalizedLog | null {
     const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
     const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
     const typesenseJ = parseTypesenseJson(obj); if (typesenseJ) return typesenseJ;
+    const gitlabAuditJ = parseGitLabAuditJson(obj); if (gitlabAuditJ) return gitlabAuditJ;
+    const bitbucketAudJ = parseBitbucketAuditJson(obj); if (bitbucketAudJ) return bitbucketAudJ;
+    const workdayJ = parseWorkdayJson(obj); if (workdayJ) return workdayJ;
+    const zoomWhJ = parseZoomWebhookJson(obj); if (zoomWhJ) return zoomWhJ;
+    const snowAuditJ = parseServiceNowAuditJson(obj); if (snowAuditJ) return snowAuditJ;
     const jamfWhJ = parseJamfWebhookJson(obj); if (jamfWhJ) return jamfWhJ;
     const kandjiJ = parseKandjiJson(obj); if (kandjiJ) return kandjiJ;
     const chromeRepJ = parseChromeReportingJson(obj); if (chromeRepJ) return chromeRepJ;
@@ -108099,7 +108271,23 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   // the parser winning per key, which is what "may pre-populate to override"
   // actually says.
   {
-    const extracted = _extractDetectionFields(result.rawLine ?? line, result.message ?? "");
+    // Extract from the ORIGINAL line, not from `result.rawLine`. 165 parsers
+    // truncate rawLine — most commonly `JSON.stringify(obj).substring(0, 500)`
+    // — so it is a lossy, frequently INVALID copy of the record, and the
+    // extractor was reading that. A Twistlock reverse-shell incident whose
+    // `audits[].command` sits at character 856 produced `fields: undefined`:
+    // the shared sweep looked at 500 characters of a 920-character document,
+    // found no commandLine or processName, and returned nothing. CrowdStrike
+    // Spotlight (1,124 chars), Azure Sentinel (1,796) and OpenTelemetry (1,399)
+    // lose proportionally more.
+    //
+    // `line` is the input as received, so it is by construction at least as
+    // complete as any rawLine derived from it. The truncation itself is left
+    // alone: rawLine is a STORAGE field, and shortening what is persisted is a
+    // cost decision, not a parsing one. This restores the detection value
+    // without changing what is written.
+    // Stump Industries, LLC
+    const extracted = _extractDetectionFields(line || result.rawLine || "", result.message ?? "");
     if (extracted) result.fields = result.fields ? { ...extracted, ...result.fields } : extracted;
   }
   return result;

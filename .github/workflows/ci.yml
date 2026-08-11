@@ -207,6 +207,8 @@ jobs:
         run: npx tsx tests/event-time-fidelity.test.ts
       - name: 'Severity fidelity (a record declaring critical/high is not graded info; corpus-wide sweep over real vendor records)'
         run: npx tsx tests/severity-fidelity.test.ts
+      - name: 'Principal fidelity (a named principal yields a user; an SQLi payload and a tenant name do not)'
+        run: npx tsx tests/principal-fidelity.test.ts
       - name: Parser affinity (per-source sticky parser cache — hit/miss/verify contract)
         run: npx tsx tests/parser-affinity.test.ts
       - name: Universal normalization (ECS tree on every ingest path + OCSF bridge)

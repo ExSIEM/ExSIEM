@@ -861,6 +861,9 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
       `CREATE INDEX IF NOT EXISTS idx_honeypots_tenant ON honeypots(tenant_id)`,
       `CREATE INDEX IF NOT EXISTS idx_honeypots_path ON honeypots(path)`,
       `CREATE INDEX IF NOT EXISTS idx_honeypots_active ON honeypots(is_active)`,
+      // Declared on the pgTable above and never created — the DDL list here is
+      // what actually applies, and this one was simply missed.
+      `CREATE INDEX IF NOT EXISTS idx_honeypots_type ON honeypots(honeypot_type)`,
       `CREATE INDEX IF NOT EXISTS idx_deception_events_tenant ON deception_events(tenant_id)`,
       `CREATE INDEX IF NOT EXISTS idx_deception_events_honeypot ON deception_events(honeypot_id)`,
       `CREATE INDEX IF NOT EXISTS idx_deception_events_source_ip ON deception_events(source_ip)`,

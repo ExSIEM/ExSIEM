@@ -52,9 +52,15 @@ export const socAnalystMetrics = pgTable("soc_analyst_metrics", {
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
-  index("idx_soc_metrics_tenant").on(table.tenantId),
+  // NOT declared: (tenant_id) alone. It is the leading column of the UNIQUE
+  // (tenant_id, user_id, period_type) index created in ensureTables, so a
+  // separate index on it can serve no query the composite cannot, and would
+  // add a write per metrics update for nothing. NOT declared: (period_type)
+  // alone — three distinct values (daily/weekly/all_time), so the planner
+  // will seq-scan regardless. Both used to be declared and neither has ever
+  // existed in a database; removing the declaration is the honest fix, since
+  // a declaration nothing applies reads as a promise that was kept.
   index("idx_soc_metrics_user").on(table.userId),
-  index("idx_soc_metrics_period_type").on(table.periodType),
   index("idx_soc_metrics_score").on(table.score),
   // One metrics row per analyst per period. Without this, getOrCreateAllTimeRecord's
   // check-then-insert raced under concurrency (two parallel /record calls or two
@@ -74,8 +80,9 @@ export const socAchievements = pgTable("soc_achievements", {
   iconEmoji: text("icon_emoji"),
   earnedAt: timestamp("earned_at").defaultNow(),
 }, (table) => [
+  // NOT declared: (tenant_id) alone — leading column of the UNIQUE
+  // (tenant_id, user_id, achievement_id) index, same reasoning as above.
   index("idx_soc_achievements_user").on(table.userId),
-  index("idx_soc_achievements_tenant").on(table.tenantId),
   // One row per analyst per achievement. The award path (below) inserts with
   // onConflictDoNothing() but had no unique key to conflict on, so an analyst could
   // accumulate duplicate rows for the same badge on repeated qualifying actions.
@@ -400,6 +407,19 @@ export async function ensureTables(): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS soc_achievements_tenant_user_achievement_uniq
       ON soc_achievements (tenant_id, user_id, achievement_id)
   `).catch((e: any) => gamLog.warn(`achievements unique index skipped: ${e?.message ?? String(e)}`));
+
+  // These three are declared on the pgTables above and had never existed: a
+  // `pgTable` declared in server/ rather than shared/schema.ts is invisible to
+  // `drizzle-kit push`, so nothing applies its `index(...)` clauses. Each answers
+  // a query the composite UNIQUE indexes cannot — user_id and score are not
+  // leading columns of either.
+  for (const ddl of [
+    `CREATE INDEX IF NOT EXISTS idx_soc_metrics_user ON soc_analyst_metrics(user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_soc_metrics_score ON soc_analyst_metrics(score)`,
+    `CREATE INDEX IF NOT EXISTS idx_soc_achievements_user ON soc_achievements(user_id)`,
+  ]) {
+    await db.execute(sql.raw(ddl)).catch((e: any) => gamLog.warn(`index ${ddl} skipped: ${e?.message ?? String(e)}`));
+  }
 }
 
 // ─── All-Time Record Helpers ──────────────────────────────────────────────────

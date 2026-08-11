@@ -638,11 +638,15 @@ const AZURE_RULES: CloudRule[] = [
   // 32. Azure Key Vault Key Deleted
   {
     name: "Azure Key Vault Key Deleted",
-    description: "Detects deletion of keys or secrets from Azure Key Vault",
+    description: "Detects deletion or purge of keys, secrets or certificates from Azure Key Vault",
     outputCategory: "Data Protection",
     outputSeverity: "critical",
     conditions: [
-      { field: "action", operator: "contains", value: "KeyDelete" },
+      // `contains "KeyDelete"` covered one of the six destructive operations the
+      // description already claimed ("keys or secrets"), and missed SecretDelete
+      // outright. Purge is the irreversible one — it destroys soft-deleted
+      // material past recovery — so it belongs here more than Delete does.
+      { field: "action", operator: "regex", value: "(?i)^(?:key|secret|certificate)(?:delete|purge)$" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-007", threshold: 1 },
     ruleType: "pattern_match",
