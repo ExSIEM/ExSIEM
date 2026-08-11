@@ -15981,6 +15981,75 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "tests/ai-model-fit pins the two scales against each other, using classifyTier as the oracle");
 }
 
+// ── 822. A model name from a browser is an allowlist lookup, not a pull argument ─
+{
+  const installer = read("server/aiModelInstaller.ts");
+  const catalog = read("server/aiModelCatalog.ts");
+  const routes = read("server/routes.ts");
+  const recommender = read("server/aiModelRecommender.ts");
+  const bandwidth = read("server/aiHardwareBandwidth.ts");
+
+  // The install route hands a caller-supplied string to a daemon that DOWNLOADS AND
+  // EXECUTES WEIGHTS. The tag must be exact catalog membership — an allowlist, not
+  // a pattern — so traversal, a foreign registry host and shell metacharacters are
+  // refused rather than sanitised.
+  ok(/catalogModel\(String\(tag\)\)/.test(installer) && /return \{ ok: false, error: "not_in_catalog"/.test(installer),
+    "startModelInstall resolves the tag through the catalog allowlist and refuses anything absent from it");
+  ok(/export function catalogModel/.test(catalog) && /MODEL_CATALOG\.find\(\(m\) => m\.tag === tag\)/.test(catalog),
+    "…and that lookup is EXACT equality against the catalog, not a prefix or regex match on a caller string");
+
+  // Order matters: the allowlist must run before the daemon is contacted, or a
+  // rejected request is only rejected because nothing happened to answer.
+  const allowIdx = installer.indexOf('error: "not_in_catalog"');
+  const discoverIdx = installer.indexOf("await discoverOllama()");
+  ok(allowIdx > 0 && discoverIdx > 0 && allowIdx < discoverIdx,
+    "…and the allowlist check precedes discoverOllama, so a refusal is a validation result rather than a connection failure");
+
+  // The endpoint is discovered. Nothing in the request may redirect the pull.
+  ok(!/req\.body[^\n]{0,60}(endpoint|url|host|registry)/i.test(installer),
+    "the installer never reads an endpoint, host or registry from the request — the Ollama address is discovered, so this is not an SSRF primitive");
+
+  // A job id must not be a cross-tenant read, and must not be probeable.
+  ok(/\(j\.tenantId \?\? null\) !== \(tenantId \?\? null\)\) return null/.test(installer),
+    "getInstallJob returns null for a foreign tenant — the same nothing a nonexistent id returns, so an id cannot be probed for existence");
+  ok(/activeByTenant/.test(installer),
+    "…and concurrent multi-gigabyte pulls are capped per tenant rather than per process");
+
+  // Both routes are admin-gated and tenant-scoped, like the sibling discovery routes.
+  for (const route of ["/api/ai/model-recommendations", "/api/ai/models/install"]) {
+    const i = routes.indexOf(`"${route}"`);
+    ok(i > 0, `${route} is registered`);
+    const decl = routes.slice(i, i + 200);
+    ok(/isAuthenticated/.test(decl) && /requireAdmin/.test(decl) && /enforceTenantIsolation/.test(decl),
+      `${route} is authenticated, admin-only and tenant-scoped — it registers models and reads hardware`);
+  }
+
+  // The recommendation must stay computed rather than measured: no benchmark, no
+  // timing loop, no spawning an inference run to see how fast it goes.
+  ok(!/\bexecSync\b|\bspawn\b|performance\.now\(\)|Date\.now\(\)\s*-\s*start/.test(recommender),
+    "the recommender runs no benchmark and times nothing — it is arithmetic over published specifications");
+  const fitSrc = read("server/aiModelFit.ts");
+  ok(/bandwidth\.effectiveGBps \/ readGb/.test(fitSrc),
+    "…with generation speed derived as the literal division bandwidth ÷ bytes-read-per-token");
+  ok(/effectiveGBps/.test(bandwidth) && /achievable/.test(bandwidth),
+    "…over a published peak scaled by a NAMED sustained fraction, not an unexplained constant");
+  ok(/fallback: true/.test(bandwidth) && /under-states speed rather than over-stating it/.test(bandwidth),
+    "an unrecognised device falls back to a LOW bandwidth and is flagged, so speed is never over-promised");
+  ok(/estimatesAreConservative/.test(recommender) && /estimatesAreConservative/.test(routes),
+    "…and that flag reaches the API, so the console can say the figures are assumptions rather than measurements");
+
+  // Nothing may be recommended that does not fit — the defect the whole feature exists for.
+  ok(/if \(!verdict\.fits\)/.test(recommender) && /score: null/.test(recommender),
+    "a model that does not fit is scored null and cannot be ranked, let alone recommended");
+
+  const recTest = read("tests/ai-model-recommendation.test.ts");
+  const allowTest = read("tests/ai-model-install-allowlist.test.ts");
+  ok(/never gets SMALLER as the hardware gets bigger/.test(recTest),
+    "tests/ai-model-recommendation pins the ordering across a spread of real machines");
+  ok(/path traversal/.test(allowTest) && /no hostile tag reached the daemon/.test(allowTest),
+    "tests/ai-model-install-allowlist drives the real pull path with a stub daemon and asserts no hostile tag reached it");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

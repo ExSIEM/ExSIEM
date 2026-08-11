@@ -300,6 +300,47 @@ export function fitsHardware(
   };
 }
 
+export interface SpeedEstimate {
+  tokensPerSec: number;
+  /** Bytes the decode loop must read per token — the denominator of the estimate. */
+  bytesPerToken: number;
+  basis: string;
+  /** True when the hardware was not recognised and a conservative floor was used. */
+  fallback: boolean;
+}
+
+/**
+ * Generation speed, computed rather than measured.
+ *
+ * Decode is memory-bandwidth-bound: one token requires reading every weight the
+ * forward pass touches, exactly once. So the rate is a division, and needs no
+ * benchmark — see aiHardwareBandwidth for why that is the same physics a timing
+ * loop would measure.
+ *
+ * `activeWeightsGb` is what makes this correct for mixture-of-experts models:
+ * Mixtral 8x7B holds 46.7B parameters resident but routes each token through only
+ * ~12.9B of them, so it generates at roughly the speed of a 13B while occupying
+ * the memory of a 47B. Using total weights would under-state MoE speed by ~3.5×
+ * and hide the reason anyone chooses that architecture.
+ */
+export function estimateTokensPerSec(
+  weightsGb: number,
+  bandwidth: { effectiveGBps: number; basis: string; fallback: boolean },
+  activeWeightsGb?: number,
+): SpeedEstimate {
+  const readGb = Math.max(0.01, activeWeightsGb ?? weightsGb);
+  const tokensPerSec = bandwidth.effectiveGBps / readGb;
+  const moe = activeWeightsGb !== undefined && activeWeightsGb < weightsGb;
+  return {
+    tokensPerSec,
+    bytesPerToken: readGb * 1e9,
+    basis: `${tokensPerSec.toFixed(0)} tok/s = ${bandwidth.effectiveGBps.toFixed(0)} GB/s ÷ ${readGb.toFixed(2)} GB read per token`
+      + (moe ? ` (MoE: ${activeWeightsGb!.toFixed(2)} GB of ${weightsGb.toFixed(2)} GB active per token)` : "")
+      + `. ${bandwidth.basis}`,
+    fallback: bandwidth.fallback,
+  };
+}
+
 /**
  * Routing fields for a model row, derived rather than defaulted.
  *

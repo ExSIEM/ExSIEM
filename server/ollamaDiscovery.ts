@@ -60,7 +60,7 @@ interface OllamaModel {
   };
 }
 
-async function discoverOllama(): Promise<{ endpoint: string; models: OllamaModel[] } | null> {
+export async function discoverOllama(): Promise<{ endpoint: string; models: OllamaModel[] } | null> {
   for (const endpoint of OLLAMA_ENDPOINTS) {
     try {
       const resp = await fetch(`${endpoint}/api/tags`, {
