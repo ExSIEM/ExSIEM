@@ -1,6 +1,6 @@
 [
   {
-    "label": "openvpn-auth-fail",
+    "label": "openvpn-auth-failed-control",
     "line": "Fri Aug  8 14:22:31 2026 203.0.113.99:51820 SENT CONTROL [amcguire]: 'AUTH_FAILED' (status=1)",
     "wantSourceIp": "203.0.113.99",
     "wantFields": {

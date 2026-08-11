@@ -101,7 +101,7 @@
     }
   },
   {
-    "label": "zeek-conn-tsv",
+    "label": "zeek-conn-tsv-short-ssl",
     "line": "1751465000.305988\tCMdzit1AMNsmfAIiQc\t192.168.1.100\t49180\t93.184.216.34\t443\ttcp\tssl\t0.234000\t1024\t5120\tSF\tT\tF\t0\tShADadFf\t10\t1544\t12\t6512\t-",
     "wantSourceIp": "192.168.1.100",
     "wantFields": {

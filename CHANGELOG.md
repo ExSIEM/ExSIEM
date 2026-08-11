@@ -3,6 +3,85 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.990.0] - 2026-08-11
+
+### Fixed — four network feeds dropped the destination port
+
+A corpus-wide sweep asked one question of every parser: does a record that
+spells a destination port (`dstport` / `dstPort` / `destinationPort` /
+`dest_port`) come back with `NormalizedLog.port` set? Four said no. A network
+record without a port cannot answer "which service did this reach", which is
+the only reason the feed is shipped at all.
+
+- **AWS Transit Gateway flow logs** read neither port nor protocol. AWS spells
+  them `srcport`/`dstport` with no separator, so a cross-VPC flow could not be
+  joined to the service it reached.
+- **SentinelOne Deep Visibility** dropped `dstPort` on `IP Connect` events —
+  `powershell.exe` reaching `203.0.113.90` looked like every other outbound
+  connection by that process.
+- **Palo Alto Panorama** dropped the destination port and protocol on THREAT
+  records, so a vulnerability hit on an inbound web rule could not say which
+  listener it reached.
+- **SentinelOne `firewallControl`** rides the same parser as the threat
+  exports and lost its peer, port and protocol: "block outbound RDP" could be
+  neither joined to the connection it blocked nor counted per destination port.
+
+Each fix reads only the keys the vendor uses on its network event type, so a
+threat export — which has no peer — gains nothing. That is pinned as a negative
+control: a SentinelOne malware detection still comes back with no
+`destinationIp` and no `port`, because inventing one would put a null island on
+every EDR alert that a network-join rule would then match.
+
+### Added — a repo-integrity gate for the damage a hand-resolved merge leaves
+
+Three times in one session `main` was red for a reason no test could see:
+`package.json` shipped with literal `<<<<<<< HEAD` markers around the version
+key (invalid JSON — `npm install`, `npm run` and Node's own module resolution
+all fail with `ERR_INVALID_PACKAGE_CONFIG`), and twice `VERSION` and
+`package.json` disagreed after a release was cut by hand around
+`tools/release-notes.mjs`. Every one was found by the next person to merge. The
+existing version gate missed the markers because it reads `package.json` with a
+regex, and a broken file still satisfies a regex.
+
+`tests/repo-integrity.test.ts` checks the cheap, dumb things: the JSON parses,
+`"version"` is declared exactly once (a duplicate key is legal JSON and
+silently takes the last value — exactly what a half-resolved conflict leaves),
+`VERSION` agrees with it, no tracked file carries all three conflict markers,
+and no CHANGELOG version appears twice.
+
+The marker and parse checks **also** run as a pure-shell CI step ahead of
+`npm ci`, using `grep` and `python3` only. When `package.json` is unparseable
+Node refuses to start at all, so a guard written in the language the defect
+disables is no guard at all — verified by reproducing the incident.
+
+### Fixed — `package-lock.json` is the fifth version surface and nobody wrote it
+
+The lock file records the root project's version in two places, and both were
+five releases behind: `2.985.0` against a `VERSION` of `2.990.0`. It had last
+been resynced **by hand, in a commit of its own** — exactly the manual step
+`tools/release-notes.mjs` exists to remove — and drifted again immediately.
+npm warns on the mismatch, and some versions of `npm ci` refuse the install.
+
+The release tool now writes it alongside the other four, touching only the two
+root-project `version` keys (a JSON round-trip at npm's own 2-space indent is
+byte-identical otherwise, so the diff is two lines, never the dependency tree).
+Both the shell pre-flight and `repo-integrity` now check it.
+
+### Fixed — a corpus label now names exactly one fixture file
+
+Eleven labels were shared by two or three fixture files. The by-label helpers
+every corpus test uses take the first match in `readdirSync` order, which is
+the filesystem's order, not alphabetical — so an assertion written about one
+record could silently start grading a different one, and fail for a reason
+having nothing to do with the code under test. That had already happened twice,
+on `fastly-waf-block` and on `suricata-eve-alert`.
+
+The duplicates are renamed to say what makes each record different
+(`suricata-eve-alert-log4j-blocked`, `zeek-notice-ssh-guessing`,
+`github-audit-repo-destroy`, …), and `repo-integrity` now refuses a label used
+by more than one file. Several lines under one label *inside* one file remains
+legitimate, so the tests that pin a variant with `contains` keep doing so.
+
 ## [2.989.0] - 2026-08-11
 
 Nineteenth parser sweep: ten virtualization/hypervisor formats — the layer where one command destroys forty VMs. The scenario: a compromised admin logging into vCenter from outside, enabling SSH on a host, running esxcli from the ESXi shell, and deleting VMs across five different platforms.

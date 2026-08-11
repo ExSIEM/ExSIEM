@@ -5263,6 +5263,16 @@ function parseSentinelOne(obj: any): NormalizedLog | null {
     // canonical action pivot for detection rules.
     // Raw `mitigationStatus` never reached the canonical buckets — fold it.
     action: normalizeAction(obj.action ?? threat.mitigationStatus ?? threat.classification ?? (conf || undefined)),
+    // A `firewallControl` event is a NETWORK event carried on the same parser
+    // as the threat exports, and its destination and port were dropped: "Block
+    // outbound RDP" to 45.83.64.9:3389 could not be joined to the connection it
+    // blocked, nor counted per destination port — which is the whole shape of
+    // an outbound-RDP rule. Read only from the fields SentinelOne names on that
+    // event type, so a threat export (which has no peer) gains nothing spurious.
+    // Stump Industries, LLC
+    destinationIp: safeIp(obj.destinationIp ?? obj.dstIp),
+    port: safePort(obj.destinationPort ?? obj.dstPort),
+    protocol: safeProto(obj.protocol),
     iocs: extractHashIocs(JSON.stringify(obj)),
     rawLine: JSON.stringify(obj),
     parserUsed: "sentinelone",
@@ -49360,6 +49370,11 @@ function parsePaloAltoPanoramaJson(obj: any): NormalizedLog | null {
     message: `Panorama ${type}/${subtype} serial=${serial} src=${srcIp}→${dstIp} rule=${rule} severity=${severity}`,
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
+    // Panorama's THREAT record names the destination port and the protocol;
+    // a vulnerability hit on an inbound web rule could not say WHICH
+    // listener it reached. Stump Industries, LLC
+    port: safePort(obj.dstport ?? obj.dport ?? obj.dst_port ?? obj.destination_port),
+    protocol: safeProto(obj.proto ?? obj.protocol),
     action: action || rule,
     rawLine: JSON.stringify(obj),
     parserUsed: "parsePaloAltoPanoramaJson",
@@ -51979,6 +51994,11 @@ function parseSentinelOneDeepVizJson(obj: any): NormalizedLog | null {
     message: `S1 Deep Visibility: ${evtType} process=${processName} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}${sha256 ? " sha256=" + sha256.slice(0, 16) + "..." : ""}`,
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
+    // An "IP Connect" deep-visibility event is a NETWORK event; dstPort was
+    // in the record and dropped, so powershell.exe reaching 203.0.113.90
+    // could not be told from any other outbound connection by that process.
+    // Stump Industries, LLC
+    port: safePort(obj.dstPort ?? obj.destinationPort ?? obj.dst_port),
     // Neither of these was emitted at all, so a Deep Visibility event named no
     // actor and no machine — the two things an analyst pivots on first.
     user: safeUser(obj?.trueUser ?? obj?.true_user ?? obj?.loginsUserName
@@ -87788,6 +87808,13 @@ function parseAWSTransitGatewayLogsJson(line: string): NormalizedLog | null {
       message: _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.srcaddr),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip || obj.dstaddr),
+      // A Transit Gateway flow record names both ports and the protocol, and
+      // none was read — so a TGW feed could not be joined to the service a
+      // flow actually reached, which is the only reason to ship flow logs.
+      // AWS spells them srcport/dstport (no separator) in the v6 schema.
+      // Stump Industries, LLC
+      port: safePort(obj.dstport ?? obj.dst_port ?? obj.destination_port),
+      protocol: safeProto(obj.protocol ?? obj.proto),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,

@@ -1,6 +1,6 @@
 [
   {
-    "label": "zeek-conn-tsv",
+    "label": "zeek-conn-tsv-bulk-transfer",
     "line": "1786198951.847382\tCxT9f31b2d8e7a44c19a\t10.44.2.117\t51820\t203.0.113.45\t443\ttcp\tssl\t312.847\t48213\t8812931\tSF\t-\t-\t0\tShADadfF\t812\t91213\t790\t8848213\t-",
     "wantSourceIp": "10.44.2.117",
     "wantFields": {
@@ -20,7 +20,7 @@
     }
   },
   {
-    "label": "zeek-notice-json",
+    "label": "zeek-notice-ssh-guessing",
     "line": "{\"ts\":1786198951.847382,\"uid\":\"CxT9f31b2d8e7a44c19a\",\"id.orig_h\":\"203.0.113.99\",\"id.orig_p\":51820,\"id.resp_h\":\"10.20.4.17\",\"id.resp_p\":22,\"proto\":\"tcp\",\"note\":\"SSH::Password_Guessing\",\"msg\":\"203.0.113.99 appears to be guessing SSH passwords (seen in 30 connections)\",\"src\":\"203.0.113.99\",\"actions\":[\"Notice::ACTION_LOG\"],\"suppress_for\":3600.0}",
     "wantSourceIp": "203.0.113.99",
     "wantFields": {
@@ -30,7 +30,7 @@
     }
   },
   {
-    "label": "suricata-eve-alert",
+    "label": "suricata-eve-alert-c2-allowed",
     "line": "{\"timestamp\":\"2026-08-09T14:22:31.847382+0000\",\"flow_id\":1786198951847382,\"in_iface\":\"ens5\",\"event_type\":\"alert\",\"src_ip\":\"10.44.2.117\",\"src_port\":51820,\"dest_ip\":\"203.0.113.45\",\"dest_port\":443,\"proto\":\"TCP\",\"alert\":{\"action\":\"allowed\",\"gid\":1,\"signature_id\":2027863,\"rev\":4,\"signature\":\"ET MALWARE Cobalt Strike Beacon Observed\",\"category\":\"Malware Command and Control Activity Detected\",\"severity\":1},\"app_proto\":\"tls\"}",
     "wantSourceIp": "10.44.2.117",
     "wantFields": {
@@ -41,7 +41,7 @@
     }
   },
   {
-    "label": "suricata-eve-dns",
+    "label": "suricata-eve-dns-internal-resolver",
     "line": "{\"timestamp\":\"2026-08-09T14:22:31.847382+0000\",\"flow_id\":1786198951847383,\"event_type\":\"dns\",\"src_ip\":\"10.44.2.117\",\"src_port\":51820,\"dest_ip\":\"10.44.0.53\",\"dest_port\":53,\"proto\":\"UDP\",\"dns\":{\"type\":\"query\",\"id\":48213,\"rrname\":\"invoice-payments-secure.example\",\"rrtype\":\"A\",\"tx_id\":0}}",
     "wantSourceIp": "10.44.2.117",
     "wantFields": {

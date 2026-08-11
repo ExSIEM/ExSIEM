@@ -36,7 +36,7 @@
     }
   },
   {
-    "label": "suricata-eve-alert",
+    "label": "suricata-eve-alert-log4j-blocked",
     "line": "{\"timestamp\":\"2026-08-08T14:22:31.847292+0000\",\"flow_id\":2238471929384712,\"in_iface\":\"ens5\",\"event_type\":\"alert\",\"src_ip\":\"203.0.113.45\",\"src_port\":51844,\"dest_ip\":\"10.20.4.17\",\"dest_port\":443,\"proto\":\"TCP\",\"alert\":{\"action\":\"blocked\",\"gid\":1,\"signature_id\":2027067,\"rev\":4,\"signature\":\"ET EXPLOIT Apache log4j RCE Attempt (CVE-2021-44228)\",\"category\":\"Attempted Administrator Privilege Gain\",\"severity\":1},\"app_proto\":\"tls\"}",
     "wantSourceIp": "203.0.113.45",
     "wantFields": {

@@ -44,7 +44,7 @@
     }
   },
   {
-    "label": "google-chronicle",
+    "label": "google-chronicle-dcsync",
     "line": "{\"type\":\"RULE_DETECTION\",\"detection\":[{\"ruleName\":\"Possible DCSync from non-DC host\",\"severity\":\"HIGH\",\"alertState\":\"ALERTING\",\"ruleId\":\"ru_9f3c1b2d\"}],\"detectionTime\":\"2026-08-08T14:22:31Z\",\"id\":\"de_5f1c8a92-3b44-4c0e\",\"collectionElements\":[{\"label\":\"src\",\"references\":[{\"event\":{\"principal\":{\"ip\":[\"10.44.2.117\"],\"hostname\":\"FIN-WS-2214\",\"user\":{\"userid\":\"svc_backup\"}}}}]}]}",
     "wantSourceIp": "10.44.2.117",
     "wantFields": {
