@@ -54641,7 +54641,15 @@ function parseNXLogWindowsEvent(obj: any): NormalizedLog | null {
   const eidStr = String(obj.EventID);
   const eid = Number(eidStr);
   if (isNaN(eid) || eid < 1000) return null;
-  const ed = obj.EventData ?? {};
+  // NXLog's im_msvistalog — the module that actually ships Windows events —
+  // FLATTENS event data onto the top level; the nested `EventData` wrapper is a
+  // different shape. With `?? {}` every field was lost on the flattened form:
+  // a 4720 (user account created) rendered as "[EventID 4720] User account
+  // created" with no account, no creator, no domain and no source address. The
+  // same NXLog flattening was already fixed in parseWindowsPowerShellJson;
+  // this is the second parser with the same blind spot.
+  // Stump Industries, LLC
+  const ed = obj.EventData ?? obj.event_data ?? obj;
   const computer = obj.Hostname ?? obj.Computer ?? obj.hostname;
   const user = ed.TargetUserName ?? ed.SubjectUserName ?? ed.AccountName ?? ed.UserName;
   const srcIp = ed.IpAddress ?? ed.SourceAddress ?? ed.WorkstationName;
@@ -59036,6 +59044,16 @@ function parseGCPSCC(obj: any): NormalizedLog | null {
     level: /CRITICAL|HIGH/i.test(sev) ? "error" : /MEDIUM/i.test(sev) ? "warn" : "info",
     category: "cloud_security",
     message: `[${sev}] ${obj.category} state=${obj.state} resource=${obj.resourceName || ""}`,
+    // A PERSISTENCE_IAM_ANOMALOUS_GRANT finding is ABOUT a principal, and SCC
+    // puts it in sourceProperties.principalEmail — read by nothing, so the one
+    // field the finding exists to report was absent. The affected project is
+    // the application dimension SCC findings are grouped by.
+    // Stump Industries, LLC
+    user: safeUser(obj.sourceProperties?.principalEmail ?? obj.access?.principalEmail
+      ?? obj.sourceProperties?.principal_email),
+    application: typeof obj.resourceName === "string"
+      ? obj.resourceName.split("/").filter(Boolean).pop() : undefined,
+    action: typeof obj.state === "string" ? obj.state : undefined,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "gcp-scc",
   };
@@ -108227,7 +108245,23 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
   // the parser winning per key, which is what "may pre-populate to override"
   // actually says.
   {
-    const extracted = _extractDetectionFields(result.rawLine ?? line, result.message ?? "");
+    // Extract from the ORIGINAL line, not from `result.rawLine`. 165 parsers
+    // truncate rawLine — most commonly `JSON.stringify(obj).substring(0, 500)`
+    // — so it is a lossy, frequently INVALID copy of the record, and the
+    // extractor was reading that. A Twistlock reverse-shell incident whose
+    // `audits[].command` sits at character 856 produced `fields: undefined`:
+    // the shared sweep looked at 500 characters of a 920-character document,
+    // found no commandLine or processName, and returned nothing. CrowdStrike
+    // Spotlight (1,124 chars), Azure Sentinel (1,796) and OpenTelemetry (1,399)
+    // lose proportionally more.
+    //
+    // `line` is the input as received, so it is by construction at least as
+    // complete as any rawLine derived from it. The truncation itself is left
+    // alone: rawLine is a STORAGE field, and shortening what is persisted is a
+    // cost decision, not a parsing one. This restores the detection value
+    // without changing what is written.
+    // Stump Industries, LLC
+    const extracted = _extractDetectionFields(line || result.rawLine || "", result.message ?? "");
     if (extracted) result.fields = result.fields ? { ...extracted, ...result.fields } : extracted;
   }
   return result;
