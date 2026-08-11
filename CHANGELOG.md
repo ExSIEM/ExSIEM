@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.962.0] - 2026-08-11
+
+Two shipped detection rules were gated so loosely that ordinary traffic pushed them over their thresholds. Found by auditing the rules the verification ledger flags `accumulatesOnBenign` — rules whose counters climb on a benign corpus.
+
+### Fixed — two over-broad rule conditions that accumulated on benign activity
+
+- **`AWS STS Assume Role Chaining` matched every AssumeRole call.** Its condition was `message =~ (?i)(AssumeRole|sts:AssumeRole)` — which every ordinary CloudTrail role assumption satisfies. The behavior the rule is named for is an AssumeRole performed *by an already-assumed role*, and the condition never looked for the caller identity at all; at threshold 5 per 10 minutes grouped by user, any automation that assumes roles in a loop tripped it. The condition now requires **both** the AssumeRole action and an `AssumedRole` caller type in the same record, in either order.
+- **`Shared Account Password Retrieval - Multiple Users` matched on a two-letter substring.** Its source gate ended in `|PAM`, and `source` is a short host/product token — so any source string merely *containing* those three letters passed the vault check, leaving only the message regex between benign log lines and the rule. The gate now names the vaults explicitly (CyberArk, BeyondTrust, Thycotic, Delinea, HashiCorp Vault) plus spelled-out "privileged access management".
+
+Neither rule had an attack line proving it could fire at all — both were **UNTESTED**, which is how conditions this loose survived. Two proof scenarios are added (an `AssumedRole` principal chaining into AssumeRole; a CyberArk safe retrieval), so both are now **PROVEN** rather than merely narrowed: efficacy floor **305 → 307**, ledger rebuilt to 366 proven, `accumulatesOnBenign` **10 → 9**. The residual accumulation on the PAM rule is legitimate — at 3 retrievals per 30 minutes grouped by account, a genuinely shared vault account crossing that bar is the thing the rule is for.
+
+Security gate **2813/0**, efficacy **307/307**, rule-verification **7/7**, tsc clean.
+
 ## [2.961.0] - 2026-08-11
 
 ### Added — the eBPF kernel-telemetry agent now builds and its C↔Go ABI is pinned
