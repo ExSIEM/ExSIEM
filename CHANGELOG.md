@@ -3,6 +3,36 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.984.0] - 2026-08-11
+
+ExSIEM could size the models an operator already had. It could not answer the question they actually have — *given this box, which model should I be running?* — because that cannot be answered from the models present, only from candidates including ones not yet downloaded. The console now answers it, shows its arithmetic, and offers to fetch the winner.
+
+### Added — model recommendation for the detected hardware, with one-click install
+
+**Nothing is benchmarked.** Generation speed is closed-form: decode reads every weight the forward pass touches exactly once, so
+
+```
+tokens/sec = (memory bandwidth × sustained fraction) ÷ bytes read per token
+```
+
+which is the same physics a timing loop measures. That matters beyond elegance — a SIEM install must not spend minutes of the operator's GPU on a benchmark before it will answer a question.
+
+- **`server/aiHardwareBandwidth.ts`** — published memory bandwidth (bus width × clock, as the vendor states it) for ~50 NVIDIA, AMD and Apple parts, with the two sustained-fraction constants named rather than buried. Ti/Super variants match before their base cards, which have different memory. An unlisted device falls back to a deliberately **low** figure and is **flagged**, so speed is under-stated rather than over-promised — and the console says the figures are assumptions. Apple Silicon routes CPU inference through the GPU table, because unified memory means there is one bandwidth.
+- **`server/aiModelCatalog.ts`** — 15 SIEM-relevant local models. Parameter counts, quantisation and context are **facts** from the model authors; the quality ordering is explicitly a curated **judgement** distilled from published evaluations, and the file says so rather than presenting it as measured. Each entry records what the model is good and bad at for *this* workload — whether it holds a batch of log lines, whether it emits parseable JSON for IOC extraction, whether it invents MITRE technique ids — which a general-purpose leaderboard cannot tell you.
+- **`server/aiModelRecommender.ts`** — ranks the catalog on fit (a **gate**, not a score), speed, quality and context. MoE speed follows **active** parameters while memory follows total, so Mixtral is correctly reported as generating like a 13B while occupying a 47B.
+- **`server/aiModelInstaller.ts`, three routes and a console panel** — the recommendation is actionable. It names the model, shows the arithmetic behind every figure, lists the models that will **not** run and why, and offers a pull with live progress from Ollama's NDJSON stream.
+
+### Security — a model name from a browser is an allowlist lookup
+
+The install route hands a caller-supplied string to a daemon that downloads and executes weights. The tag is **exact catalog membership** — an allowlist, not a pattern — and the check runs **before anything is contacted**, so a refusal is a validation result rather than a connection that happened to fail. The Ollama endpoint is discovered and cannot be influenced by the request, so this is not an SSRF primitive. A job id is not a cross-tenant read: a foreign tenant gets the same nothing a nonexistent id gets, so an id cannot be probed for existence. Pulls are capped one per tenant. Verified by driving the real pull path against a stub daemon with path traversal, a foreign registry host, shell metacharacters, an embedded newline and a case variant — **none reached the daemon**.
+
+### Three scoring bugs, caught by exercising it rather than reasoning about it
+
+A GPU-less host penalised every candidate as a "spill" off a GPU it does not have, which flattened the ranking until a 1B looked competitive with a 14B. Sizing every model at a fixed 32k reported a spill for Llama 3.1 8B on an 8 GB card and handed the recommendation to a 3B — when an operator would simply run it at 16k; the ladder now picks the largest window that fits and scores what was achieved. And context utility is **logarithmic**, not linear: scored linearly a 16k window landed at 43/100, which was the scale being wrong rather than the models.
+
+Invariant 822 pins the security properties, each proven to fail on revert — allowlist weakened to a prefix match, tenant scope dropped from the job read, admin gate removed from the route, a rejected model given a score, and the unknown-GPU fallback reworded to over-promise.
+
+Security gate **2920/0**, ai-model-fit **66/0**, ai-model-recommendation **162/0**, ai-model-install-allowlist **29/0**, harness-hardware **94/0**, ai-local-preference **5/0**, ollama-discovery-tenant-scope **9/0**, tsc clean, client build clean.
 ## [2.983.0] - 2026-08-11
 
 A 70B model was offered to an 8 GB GPU host. ExSIEM already detected the hardware and already stored every model's size and quantisation — nothing connected the two, so the routing fields that gate model selection sat at their schema defaults.
