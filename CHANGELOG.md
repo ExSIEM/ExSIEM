@@ -148,6 +148,30 @@ Seventeenth parser sweep: ten email-security formats, probed with one coherent s
 
 `coverage_realistic_19.json`: the same phish through Proofpoint TAP, Mimecast TTP, Barracuda ESS, Cisco ESA, Exchange MSGTRK FAIL, Exim receive, Sendmail relay-reject, rspamd reject, amavis quarantine and a DMARC aggregate row. Corpus 3,110 → **3,120**; ratchets **2,577 → 2,582** any / **1,271 → 1,276** realistic (universe 3,854; five new identities). Universe **338/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
 
+## [2.973.1] - 2026-08-09
+
+*(Originally numbered 2.973.0 — two concurrent sessions released under that number; this one is renumbered to keep version history unambiguous.)*
+
+A suppression rule that can never fire still reads as "suppression configured".
+
+### Fixed
+
+- **Two degenerate condition shapes stored an inert rule instead of erroring** (`server/routes/productionSiem.ts`).
+  The create route already rejected `contains`/`startsWith`/`endsWith`/`regex` with an empty value, because an empty needle matches everything and would blanket-suppress a tenant. These are the other half of the degenerate set:
+
+  - `in` / `notIn` with an empty comma list — the engine's `l.length ? … : false` never matches.
+  - `equals` / `notEquals` with a null value — `cond.value == null => false`, so even the negated form cannot match.
+
+  Both are **safe**: they fail toward alerting rather than suppressing. That is precisely why they are worth rejecting at the door. A rule that cannot fire looks identical in the console to one that works — enabled, named, conditions listed — so the operator believes something is being silenced while every alert it was meant to silence keeps arriving, and nothing ever says the rule is inert. An error at creation is a better outcome than a rule that quietly does nothing.
+
+### Added
+
+- Invariant **818** pins both rejections, and pins them together with the engine behaviour they mirror. The engine's `cond.value == null ? false` is deliberate rather than incidental: comparing a string against a jsonb null once inverted `notEquals` into blanket over-suppression, so the door and the matcher have to stay one decision.
+
+### Noted, not caused here
+
+- The gate reports **2 failures** on `install.sh` — `install_postgresql` must check `NETWORK_OFFLINE` before `apt-get`, and `apt-get update`'s exit code is discarded with `|| true`. Both are present on a clean checkout of `main`, verified by re-running the gate on a stashed tree (2849 passed, the same 2 failed). They are not from this change and are left for whoever owns that installer work.
+
 ## [2.974.0] - 2026-08-11
 
 ### Fixed — the Go/Node parser-parity contract was broken (2 mis-claims)
@@ -174,28 +198,6 @@ Both pinned by fast in-package Go tests (`TestAuditdUserMirrorsNode`,
 `TestFortiGateRejectsNonIP`) on top of the corpus-wide parity gate. Verified:
 parity **1343/1343 agree, 0 mis-claims**; go-processor vet + tests green;
 gofmt clean.
-
-## [2.973.0] - 2026-08-09
-
-A suppression rule that can never fire still reads as "suppression configured".
-
-### Fixed
-
-- **Two degenerate condition shapes stored an inert rule instead of erroring** (`server/routes/productionSiem.ts`).
-  The create route already rejected `contains`/`startsWith`/`endsWith`/`regex` with an empty value, because an empty needle matches everything and would blanket-suppress a tenant. These are the other half of the degenerate set:
-
-  - `in` / `notIn` with an empty comma list — the engine's `l.length ? … : false` never matches.
-  - `equals` / `notEquals` with a null value — `cond.value == null => false`, so even the negated form cannot match.
-
-  Both are **safe**: they fail toward alerting rather than suppressing. That is precisely why they are worth rejecting at the door. A rule that cannot fire looks identical in the console to one that works — enabled, named, conditions listed — so the operator believes something is being silenced while every alert it was meant to silence keeps arriving, and nothing ever says the rule is inert. An error at creation is a better outcome than a rule that quietly does nothing.
-
-### Added
-
-- Invariant **818** pins both rejections, and pins them together with the engine behaviour they mirror. The engine's `cond.value == null ? false` is deliberate rather than incidental: comparing a string against a jsonb null once inverted `notEquals` into blanket over-suppression, so the door and the matcher have to stay one decision.
-
-### Noted, not caused here
-
-- The gate reports **2 failures** on `install.sh` — `install_postgresql` must check `NETWORK_OFFLINE` before `apt-get`, and `apt-get update`'s exit code is discarded with `|| true`. Both are present on a clean checkout of `main`, verified by re-running the gate on a stashed tree (2849 passed, the same 2 failed). They are not from this change and are left for whoever owns that installer work.
 
 ## [2.972.0] - 2026-08-11
 
