@@ -3,6 +3,41 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.985.0] - 2026-08-11
+
+The recommender added in 2.984.0 brought a curated quality ordering. `ollamaDiscovery` still kept its own name→score table — so there were **two** rankings of the same models, they disagreed on a third of their shared pairs, and the values ran the wrong way for the column they were written into.
+
+### Fixed — two disagreeing model rankings, one of them inverted
+
+Measured across the 36 ordered pairs the two tables shared: **12 inversions**. The name table ranked `llama3.2:3b` (a 3B) **above** `phi3:14b`, `mistral:7b` above `gemma2:27b`, and `llama3.1:8b` above `gemma2:27b`. Two rankings that disagree are not redundancy, they are a coin flip.
+
+Worse, the values ran the **wrong way** for their column. `ai_models.priority` is ascending — every consumer does `sort((a.priority || 999) - (b.priority || 999))[0]`, and the schema says *"1 = highest"* — but the table's scores meant *"higher = better model"*. Verified: on a 24 GB host holding `qwen2.5:14b`, `llama3.1:8b` and `llama3.2:3b`, the sort reached the **3B first** (priorities 95, 90, 85). Only the single model discovery explicitly elected had a correct priority, because that was written separately as `1`; every other row was backwards.
+
+And the fallback lookup scanned for any key whose name merely **starts with** the requested family, taking the first hit in insertion order:
+
+| tag | got | inherited from |
+|---|---|---|
+| `qwen2.5:32b` | 95 | the 72B's score |
+| `qwen2.5:14b` | 95 | likewise |
+| `gemma2:2b` | 86 | the 27B's score |
+| `phi3:3.8b` | 83 | the 14B's score |
+| `llama3.2:1b` | 85 | the 3B's score |
+| `llama3.3:70b` | 50 | matched nothing — unknown default |
+| `qwen2.5-coder:7b` | 50 | likewise |
+
+So the newest and best 70B ranked **below a 1B**.
+
+### Now — one ranking, on the column's own scale
+
+`MODEL_PRIORITY` and the prefix scan are gone. Priority is derived as `max(2, 100 − quality)` — ascending, matching the column — with **1 reserved** for the elected default so a top-quality model cannot tie with it and lose on insertion order. The three models the old table ranked and the catalog did not (`llama3.1:70b`, `codellama:34b`, `deepseek-coder:33b`) are **added** rather than silently demoted to the unvetted fallback. `localAiDiscovery`'s flat `priority: 10` for every model now uses the same function, so two models on one vLLM server are no longer left in insertion order. An uncatalogued model is ranked by its actual parameter count, log-scaled, capped, and pushed behind every curated model — **size is not an assessment**.
+
+The elected-default comparison had to flip with the scale (`priority < best`), which is exactly the paired edit that silently inverts a ranking when missed. Invariant **823** therefore pins the direction against `aiModelProvider`'s own sort rather than a copied constant, and pins the whole catalog's monotonicity rather than one example.
+
+### Fixed — a test that reported a tenant leak that was not there
+
+`ollama-discovery-tenant-scope` bounded the priority `UPDATE` with a fixed **220-character window**, and reported a missing tenant predicate as soon as a comment was added inside `.set({…})` — the predicate was sitting just past the cutoff. Rebounded to the statement; confirmed it still fails when the tenant predicate is genuinely removed, which is the point of it. The same false-positive shape invariant 807 already records for fixed-line windows.
+
+Security gate **2931/0**, ai-model-recommendation **201/0**, ai-model-fit **66/0**, ai-model-install-allowlist **29/0**, harness-hardware **94/0**, ai-local-preference **5/0**, ollama-discovery-tenant-scope **9/0**, tsc clean, build clean.
 ## [2.984.0] - 2026-08-11
 
 ExSIEM could size the models an operator already had. It could not answer the question they actually have — *given this box, which model should I be running?* — because that cannot be answered from the models present, only from candidates including ones not yet downloaded. The console now answers it, shows its arithmetic, and offers to fetch the winner.
