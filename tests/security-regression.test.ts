@@ -15596,6 +15596,40 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block proving critical outranks high and the risk level survives in fields");
 }
 
+// ── 814. Azure Key Vault: the deferral and the specialist agree, and `action`
+//         carries the operation the rules read ────────────────────────────────
+{
+  const lp = read("server/logParsers.ts");
+  const cdr = read("server/cloudDetectionRules.ts");
+
+  // parseAzureLog hands EVERY MICROSOFT.KEYVAULT record to the specialist. When
+  // the specialist's own gate was a hand-picked list of six operation names, the
+  // difference fell through both into the generic JSON handler — no source, no
+  // user, no caller IP, no action. The gap was the destructive half of the API:
+  // KeyDelete, SecretDelete, SecretPurge, KeyBackup, KeyImport, VaultDelete.
+  // Accepting the SAME discriminator the deferral uses closes it by construction.
+  const kv = lp.slice(lp.indexOf("function parseAzureKeyVaultJson"));
+  const kvBody = kv.slice(0, kv.indexOf("\n}\n") + 3);
+  ok(/MICROSOFT\\\.KEYVAULT/i.test(kvBody),
+    "parseAzureKeyVaultJson accepts a Key Vault resourceId — the same discriminator parseAzureLog defers on, so no operation can be handed over and then declined");
+  ok(!/if \(!\/SecretGet\|SecretSet\|KeyCreate\|CertificateGet\|VaultGet\|AccessPolicy\/i\.test\(obj\.operationName\)\) return null;/.test(kvBody),
+    "…and the six-name allowlist that created the gap is gone");
+
+  // The Azure cloud rules were migrated off a dead `source` token onto
+  // `action contains <operationName>`. This parser emitted the allow/deny
+  // DECISION there instead, so the shipped critical rule could not fire on the
+  // only path that reaches it: `action` was the literal string "allow".
+  ok(/action: String\(obj\.operationName\)/.test(kvBody),
+    "…and `action` carries the Key Vault operationName, matching every other Azure parser and what the Azure rules read");
+  ok(!/action: isFailure \? "deny" : "allow"/.test(kvBody),
+    "…not the allow/deny decision, which no Azure rule keys on (the outcome stays on `level` and in the message)");
+
+  const rule = cdr.slice(cdr.indexOf('name: "Azure Key Vault Key Deleted"'));
+  const ruleBody = rule.slice(0, rule.indexOf("},\n  //") + 1 || 900);
+  ok(/\(\?i\)\^\(\?:key\|secret\|certificate\)\(\?:delete\|purge\)\$/.test(ruleBody),
+    "the rule covers every destructive Key Vault operation its description claims — key/secret/certificate, delete AND the irreversible purge");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

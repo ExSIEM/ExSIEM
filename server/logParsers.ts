@@ -55658,7 +55658,24 @@ function parseAWSNetworkFirewallJson(obj: any): NormalizedLog | null {
 //     "callerIpAddress": "...", "identity": { "claim": { "oid": "..." } }, "resourceId": "..." }
 function parseAzureKeyVaultJson(obj: any): NormalizedLog | null {
   if (!obj?.operationName || !obj?.resultType) return null;
-  if (!/SecretGet|SecretSet|KeyCreate|CertificateGet|VaultGet|AccessPolicy/i.test(obj.operationName)) return null;
+  // parseAzureKeyVaultJson used to accept a hand-picked SIX operation names
+  // (SecretGet/SecretSet/KeyCreate/CertificateGet/VaultGet/AccessPolicy) while
+  // parseAzureLog defers EVERY `MICROSOFT.KEYVAULT` record to it. The two gates
+  // disagreed, and everything in the gap fell through both into the generic JSON
+  // handler: no source, no user, no caller IP, no action, level "info", message =
+  // the raw blob. The gap was not obscure — it was the destructive and
+  // exfiltration half of the API: KeyDelete, SecretDelete, SecretPurge,
+  // KeyBackup, KeyImport, CertificateDelete, VaultDelete, KeySign. A secret READ
+  // was parsed; wiping the vault was not.
+  //
+  // A Key Vault resourceId is the same discriminator parseAzureLog defers on, so
+  // accepting it here closes the crack by construction — no operation can be
+  // handed over and then declined. The name list stays as a fallback for exports
+  // that carry callerIpAddress but no ARM id, widened to the real prefixes.
+  const isKeyVaultResource = typeof obj.resourceId === "string" && /MICROSOFT\.KEYVAULT/i.test(obj.resourceId);
+  if (!isKeyVaultResource
+      && !/^(?:Vault|Secret|Key|Certificate|SasDefinition|StorageAccount)[A-Z]/.test(String(obj.operationName))
+      && !/AccessPolicy|Authentication/i.test(String(obj.operationName))) return null;
   if (!obj?.callerIpAddress && !obj?.resourceId) return null;
   const isFailure = /Failed|Unauthorized|Forbidden/i.test(obj.resultType);
   const user = obj.identity?.claim?.oid || obj.identity?.claim?.appid || obj.identity?.claim?.unique_name;
@@ -55692,7 +55709,16 @@ function parseAzureKeyVaultJson(obj: any): NormalizedLog | null {
     message: `[Azure Key Vault] operation=${obj.operationName} result=${obj.resultType} src=${obj.callerIpAddress || ""} user=${user || ""}${kvBits}`,
     sourceIp: safeIp(obj.callerIpAddress),
     user: safeUser(user),
-    action: isFailure ? "deny" : "allow",
+    // `action` carries the Key Vault operationName, matching every other Azure
+    // parser (parseAzureLog, parseAzureBlobJson) and the convention the Azure
+    // cloud rules were migrated onto — they key on `action contains <operation>`
+    // because `source` is a bare vendor token. This parser was the lone holdout,
+    // emitting the allow/deny DECISION instead, which is why the shipped critical
+    // rule `Azure Key Vault Key Deleted` (`action contains "KeyDelete"`) could
+    // never fire: on the only path that reaches it, `action` is the string
+    // "allow". Nothing is lost — the outcome is still on `level` (warn on
+    // failure) and spelled out in the message as `result=`.
+    action: String(obj.operationName),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "azure-key-vault-json",
   };
