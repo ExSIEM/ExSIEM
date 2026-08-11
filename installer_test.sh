@@ -265,6 +265,25 @@ else
     fail "install: no preflight callout for stale DKMS modules — foreign driver noise reads as install failure"
 fi
 
+# ── 1.21  VirtualBox can never become a dependency (permanent tripwire) ──
+#          ExSIEM has never installed VirtualBox; a field install blamed a
+#          host-leftover VirtualBox DKMS failure on the installer. This
+#          check fails the suite if any repo script ever grows code that
+#          installs it, or if install.sh/uninstall.sh gain any functional
+#          (non-comment, non-user-message) virtualbox reference.
+_vbox_install=$(grep -rniE '\b(apt-get|apt|snap|dpkg)\b[^#]*\binstall\b[^#]*(virtualbox|vbox)' \
+    --include='*.sh' --exclude='installer_test.sh' "$SCRIPT_DIR" 2>/dev/null || true)
+_vbox_code=$(grep -niE 'virtualbox|vboxdrv|vboxhost' "$INSTALL_SH" "$UNINSTALL_SH" 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' \
+    | grep -viE '(print_warning|print_error|print_status|print_info|log )' || true)
+if [[ -z "$_vbox_install" && -z "$_vbox_code" ]]; then
+    pass "virtualbox tripwire: no script installs or functionally references VirtualBox"
+else
+    fail "virtualbox tripwire: VirtualBox reference found — it must never be an ExSIEM dependency:"
+    [[ -n "$_vbox_install" ]] && echo "$_vbox_install"
+    [[ -n "$_vbox_code" ]] && echo "$_vbox_code"
+fi
+
 step "Section 2 — uninstall.sh static analysis"
 
 # ── 2.1  rm -rf safety guard ──────────────────────────────────────────────
