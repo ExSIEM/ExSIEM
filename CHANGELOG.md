@@ -3,6 +3,83 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.991.0] - 2026-08-11
+
+### Fixed — the Sysmon parser threw away the verb, so no rule could tell a read from a write
+
+Sysmon forwarded as **plain text** carries the operation in the phrase —
+`Registry value set:` versus `Registry value queried:` — while the XML and
+key-value forms carry it in an `EventType` field. The parser read *only* the
+field. For every text-forwarded Sysmon registry record the verb was therefore
+discarded, and both events reduced to the same normalized message
+(`svchost.exe target=…\CurrentVersion\Run`). Nothing downstream could tell
+**reading** the Run key from **writing** it — and the write is the persistence.
+This blinded an entire rule class rather than one rule: `compileRule` widens
+`message` positives to search the raw line too, but **negations**
+(`not_regex` / `not_contains`) read the parsed `message` field alone, so every
+rule that tried to exclude the read-only case was excluding against a string
+the verb had already been removed from. The parser now recovers the verb from
+the phrase when no `EventType` field is present, and a benign template
+(`registry-query-run-key`) pins the distinction so it cannot regress.
+
+### Fixed — sixteen rules waited for a word no device emits
+
+The vocabulary audit's remaining leads, each rewritten to key on the
+observable rather than on the analyst's conclusion:
+
+- **Active Setup persistence** — the registry path *is* the persistence.
+  Nothing logs "Active Setup registry backdoor"; Sysmon logs the `StubPath`
+  value being set under `Installed Components`.
+- **Group Policy abuse** — Windows logs `5136` against the GPO's own object
+  and the policy files land in SYSVOL (`Registry.pol`, `Machine\Scripts`).
+  Neither carries the word "malicious".
+- **DCOM lateral movement** — three COM objects and a tool
+  (`MMC20.Application`, `ShellWindows`, `dcomexec`), plus `mmc.exe` spawning a
+  shell. The old pattern required the word "remote" beside them.
+- **DLL hijacking** — a hijackable DLL name loaded from a user-writable
+  directory. Scoped so an application shipping its own copy under
+  `Program Files` is not accused.
+- **Linux capability abuse** — `setcap cap_setuid+ep` on an interpreter, and
+  the `getcap` output that reports the same finding after the fact.
+- **Dead-drop C2 over GitHub** — a raw gist or the gists API fetched by
+  something that is not a browser. A developer reading a gist in Chrome, and
+  `git clone` over HTTPS, are both pinned as clean.
+- **Dynamic DNS** — the provider list is the observable. The old pattern had a
+  good list and then required the letters `c2` beside `ddns.net`, which no
+  resolver writes, and omitted `duckdns.org` entirely.
+- **Fast flux** — a *count* and a *TTL*, both of which DNS analytics emit. The
+  old pattern wanted a literal zero TTL in one fixed word order. A CDN with a
+  60-second TTL and **one** address stays clean; the count is the signal.
+
+### Fixed — a second field-ORDER bug, in the Lambda rules
+
+`UpdateFunctionCode.*lambda` has the right two words in the wrong sequence:
+CloudTrail writes `"eventSource":"lambda.amazonaws.com"` **before**
+`"eventName":"UpdateFunctionCode"`, so the rule could never match a real
+record. Same defect class as the CloudTrail rules corrected last pass. Mailbox
+delegation had the mirror problem — it wanted prose where Exchange writes the
+cmdlet and the right (`Add-MailboxPermission` … `FullAccess`) — and a
+permission being **removed** is now pinned clean.
+
+### Fixed — seven cloud rules were scoped by a guard that never held
+
+`source contains "googleapis.com"` never matched, because the parsed source of
+a GCP audit record is `gcp`, not a hostname. Seven rules were gated on it and
+so could not fire at all; relaxed to a pattern that accepts the shapes the
+parser actually produces. Two more were the opposite problem and had no
+scoping at all: *EC2 Instance Launched in New Region* did not name a region,
+and *GCP Compute Firewall Rule Opened* did not require `0.0.0.0/0`.
+
+### Measured
+
+Detection efficacy **350/350** scenarios (floor raised 347 → 350); false
+positives **0.00%** against a **237**-template benign corpus; single-event
+alert multiplicity **1.62** mean over **309** detected techniques (down from
+1.63/306 — fewer duplicate alerts on *more* coverage); PROVEN rules **381**,
+DEAD **0**, NOISY **0**; security-regression gate **2,952** invariants, 0
+failed; integer-collision audit 0 defects; `tsc` clean.
+
+
 ## [2.990.0] - 2026-08-11
 
 ### Fixed — four network feeds dropped the destination port
