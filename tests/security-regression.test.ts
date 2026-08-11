@@ -15377,6 +15377,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes ocsf export: surfaces a truncation flag so a capped pull can't read as complete");
 }
 
+// ── 804. Invalid ?since / after:/before: dates 400/ignore, never 500 ─────────
+// `new Date("notadate")` is a truthy Invalid Date. Fed to a `gte` filter it
+// binds as NaN → Postgres error → 500 (GET /audit-events/summary), and fed to
+// `.toISOString()` it throws RangeError → 500 (POST /ai-log-search after:/before:
+// tokens). The summary path now 400s a malformed `since` (and the storage method
+// NaN-guards defensively, like its siblings on the table); the search ignores an
+// unparseable date token so one bad token can't kill the whole query.
+{
+  const sr = stripComments(read("server/securityRoutes.ts"));
+  ok(/if \(isNaN\(sinceDate\.getTime\(\)\)\) return res\.status\(400\)/.test(sr),
+    "securityRoutes audit-events/summary: a malformed ?since is rejected with 400, not 500");
+  const st = stripComments(read("server/storage.ts"));
+  ok(/if \(since && !isNaN\(since\.getTime\(\)\)\) conditions\.push\(gte\(securityAuditEvents\.createdAt, since\)\)/.test(st),
+    "storage getSecurityEventSummary: NaN-guards the since bound so an Invalid Date can't 500 the query");
+  const ps = stripLineComments(read("server/routes/productionSiem.ts"));
+  ok(/case "after": \{[\s\S]{0,220}if \(!isNaN\(d\.getTime\(\)\)\) conditions\.push\(sql`\$\{securityLogs\.timestamp\} >= \$\{d\.toISOString\(\)\}`\)/.test(ps),
+    "productionSiem ai-log-search: an unparseable after: date token is ignored, not thrown (no 500)");
+  ok(/case "before": \{[\s\S]{0,220}if \(!isNaN\(d\.getTime\(\)\)\) conditions\.push\(sql`\$\{securityLogs\.timestamp\} <= \$\{d\.toISOString\(\)\}`\)/.test(ps),
+    "productionSiem ai-log-search: an unparseable before: date token is ignored, not thrown (no 500)");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their

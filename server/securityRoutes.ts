@@ -209,10 +209,21 @@ router.get('/audit-events/summary', isAuthenticated, requireAdmin, async (req: a
     const tenantId = req.tenantId;
     const { since } = req.query;
 
-    const summary = await storage.getSecurityEventSummary(
-      tenantId,
-      since ? new Date(since as string) : new Date(Date.now() - 24 * 60 * 60 * 1000),
-    );
+    // NaN-guard `since`: `new Date("notadate")` is an Invalid Date that is
+    // truthy, so it slipped past the `since ? …` check and bound as NaN in the
+    // `gte(createdAt, since)` filter → Postgres error → 500. The sibling
+    // audit/login list+count handlers on this table already guard with
+    // `!isNaN`; only this summary path was missed. Reject a malformed date with
+    // a clear 400 instead.
+    let sinceDate: Date;
+    if (since !== undefined) {
+      sinceDate = new Date(since as string);
+      if (isNaN(sinceDate.getTime())) return res.status(400).json({ error: "invalid 'since' date" });
+    } else {
+      sinceDate = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    }
+
+    const summary = await storage.getSecurityEventSummary(tenantId, sinceDate);
 
     // Single-pass aggregation — the prior implementation ran 7 separate
     // filter+reduce passes over the same `summary` array (1 total + 4

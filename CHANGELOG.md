@@ -3,6 +3,17 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.957.0] - 2026-08-11
+
+Two endpoints 500'd on a malformed date instead of handling it. `new Date("notadate")` is a *truthy* Invalid Date, so it slipped past presence checks and blew up downstream. Found by a static date-handling audit, confirmed live.
+
+### Fixed — invalid date input crashed two endpoints
+
+- **`GET /api/security/audit-events/summary?since=…` returned 500 on a bad `since`.** The route built `new Date(since)` without a NaN guard; the Invalid Date passed the `since ? …` check and bound as `NaN` in the `gte(createdAt, since)` filter → Postgres error → 500. The sibling audit/login list+count handlers on the same table already guard with `!isNaN`; only this summary path was missed. It now rejects a malformed `since` with **400**, and `getSecurityEventSummary` NaN-guards the bound defensively (both storage implementations) so the method is safe on its own.
+- **`POST /api/siem/ai-log-search` returned 500 on a bad `after:`/`before:` token.** `new Date(value).toISOString()` throws `RangeError` on an unparseable date, and the handler's catch turned that into a 500 — **one bad token killed the entire search**. Invalid `after:`/`before:` tokens are now ignored so the rest of the query still runs.
+
+Verified live: `?since=notadate` → 400 (valid `since` still 200); `after:notadate error` → 200 with results (was 500). Regression invariant 804 pins all four guard sites (source-scan, proven to fail on revert). Security gate **2806/0**, tsc clean, API docs **158/158**.
+
 ## [2.956.0] - 2026-08-11
 
 Two export endpoints ignored the filters their list view applies, so exporting a filtered screen silently returned a broader dataset. Found by a static export/filter-parity audit, confirmed live. (Both already scope by tenant — no cross-tenant leak.)

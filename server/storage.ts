@@ -4064,7 +4064,10 @@ export class DatabaseStorage implements IStorage {
   async getSecurityEventSummary(tenantId?: string, since?: Date): Promise<{ eventType: string; count: number; severity: string }[]> {
     const conditions: any[] = [];
     if (tenantId) conditions.push(eq(securityAuditEvents.tenantId, tenantId));
-    if (since) conditions.push(gte(securityAuditEvents.createdAt, since));
+    // Defensive NaN-guard so this method is safe on its own even if a future
+    // caller forgets to validate — an Invalid Date binds as NaN and 500s the
+    // query. Matches buildAuditEventConditions / getLoginEventCount on this table.
+    if (since && !isNaN(since.getTime())) conditions.push(gte(securityAuditEvents.createdAt, since));
 
     const query = db.select({
       eventType: securityAuditEvents.eventType,
@@ -7628,7 +7631,10 @@ export class MemStorage implements IStorage {
   async getSecurityEventSummary(tenantId?: string, since?: Date): Promise<{ eventType: string; count: number; severity: string }[]> {
     const conditions: any[] = [];
     if (tenantId) conditions.push(eq(securityAuditEvents.tenantId, tenantId));
-    if (since) conditions.push(gte(securityAuditEvents.createdAt, since));
+    // Defensive NaN-guard so this method is safe on its own even if a future
+    // caller forgets to validate — an Invalid Date binds as NaN and 500s the
+    // query. Matches buildAuditEventConditions / getLoginEventCount on this table.
+    if (since && !isNaN(since.getTime())) conditions.push(gte(securityAuditEvents.createdAt, since));
 
     const query = db.select({
       eventType: securityAuditEvents.eventType,
