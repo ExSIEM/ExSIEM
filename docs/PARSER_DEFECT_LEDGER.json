@@ -30,7 +30,7 @@
     {
       "id": "parseMSDefenderForCloudJson",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": false
     },
     {
@@ -108,7 +108,7 @@
     {
       "id": "parseSentinelOneRangerJson",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": true
     },
     {
@@ -162,7 +162,7 @@
     {
       "id": "trellix-edr-json",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": true
     },
     {
@@ -205,7 +205,7 @@
     {
       "id": "parseOpenSCAPJson",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": false
     },
     {

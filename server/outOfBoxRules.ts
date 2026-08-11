@@ -3377,7 +3377,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects when the same shared/service account credentials are retrieved by multiple different users in a short timeframe.",
     ruleType: "threshold",
     conditions: [
-      { field: "source", operator: "regex", value: "(?i)(CyberArk|BeyondTrust|Thycotic|Delinea|HashiCorp.*Vault|PAM)" },
+      { field: "source", operator: "regex", value: "(?i)(cyberark|beyondtrust|thycotic|delinea|hashicorp[^\\n]{0,20}vault|privileged[^\\n]{0,10}access[^\\n]{0,10}management)" },
       { field: "message", operator: "regex", value: "(?i)(password.*retrieved|credential.*checked.*out|account.*password.*requested)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "account_name" },
@@ -7943,7 +7943,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     ruleType: "threshold",
     conditions: [
       { field: "source", operator: "contains", value: "amazonaws.com" },
-      { field: "message", operator: "regex", value: "(?i)(AssumeRole|sts:AssumeRole)" },
+      { field: "message", operator: "regex", value: "(?i)(assumerole[^\\n]{0,400}type[^\\n]{0,8}assumedrole|type[^\\n]{0,8}assumedrole[^\\n]{0,400}assumerole)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 10,

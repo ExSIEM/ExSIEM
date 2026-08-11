@@ -3,6 +3,116 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.964.0] - 2026-08-11
+
+- **Defender for Cloud names the parties involved.** The alert type is read before the alert number, `properties.entities` supplies the host / account / address, the kill-chain intent and Active-vs-Dismissed status are carried, and a resource name is no longer the severity default.
+- **Trellix EDR honours the severity it was given.** A critical detection is an error rather than a hardcoded `warn`, containment (`quarantined` vs `not remediated`) becomes the verdict, and the sample hash survives as an IOC.
+- **OpenSCAP: a scan with no score is not automatically clean.** The failure count and the highest failing severity raise the level on their own, and a benchmark run carries a pass/fail verdict.
+- **SentinelOne Ranger: a risk score is not a verdict.** `risk=critical` is out of `action` and into `fields`; critical now outranks high; device name, MAC, manufacturer and open ports survive.
+- Four new gate invariants (808-811). Gate 2,828.
+
+## [2.963.0] - 2026-08-11
+
+Fifteenth parser sweep: ten macOS / MDM / browser-management formats — the fleet-security surface. osquery routed cleanly. Everything else needed work, and the pattern was sharp: **every Apple-fleet security product either fell to a generic parser or filed its detection at info.**
+
+### Fixed — macOS unified log put the thread ID in `hostname` and XProtect at "info"
+
+- The `log show` columnar format (`<ts> 0x<thread> Default|Error 0x<activity> <pid> <ttl> process: body`) had no dedicated branch: the **0x thread id landed in `hostname`**, the type column was never read, and the process name was buried. New primary branch reads type → level, process → application, and quoted usernames (`user 'amcguire'` — the failed-auth shape) that the old pattern missed.
+- **XProtect malware detections** (`XProtect detected malware MACOS.ADLOAD.XYZ ... remediation: quarantine`) rode that same generic branch at **info/endpoint**. Now: error, category antivirus, action quarantine.
+
+### Fixed — Santa and Munki mangled by generic fallbacks
+
+- **Google Santa** (binary authorization): the pipe-delimited santad format fell to kv-generic, which split on spaces — every value kept its trailing pipe (`user=amcguire|`), and an EXEC **DENY** was indistinguishable from an allow. Dedicated parser: DENY → warn/block, sha256 → IOC, path/args/user read.
+- **Munki**: the BSD catch parsed the **version number inside "Cisco-Secure-Client-5.1.4.113" as a source IP** and filed the failed install at info. Dedicated parser: FAILED → warn/fail, package name → application, no fake IPs.
+
+### Added — four MDM/browser parsers for shapes that fell to generics
+
+- **Jamf Pro webhooks** (`jamf-json`): device, username, policy name, `successful:false` → warn/fail. (An existing `parseJamfJson` gates on a fixture-invented marker and never matches real webhooks — left for its corpus identity.)
+- **Microsoft Intune** (`intune-json`): dispatched ahead of the generic Azure parser, which was claiming Intune records on the `resourceId` and dropping user, device and the failed-policy list. NonCompliant → warn with `failed=[Require FileVault, Require Firewall]` carried.
+- **Kandji** (`kandji-json`): event_type, device, user email; `*_failed` → warn/fail.
+- **Chrome Enterprise reporting** (`chrome-enterprise-json`): `badNavigationEvent reason=MALWARE ... EVENT_RESULT_BLOCKED` → warn/block with profile user and URL. (The existing parser of similar name requires a fixture marker; real connector records now route.)
+
+### Added — 10 realistic macOS/MDM records
+
+`coverage_realistic_17.json`: session unlock, opendirectoryd auth failure, Jamf FileVault-policy failure, Intune NonCompliant with failed policies, osquery launchd persistence add, Santa DENY of a hidden binary, XProtect ADLOAD quarantine, Kandji library-item failure, Munki failed AnyConnect install, Chrome malware-navigation block. Corpus 3,090 → **3,100**; ratchets **2,566 → 2,572** any / **1,260 → 1,266** realistic (universe 3,844; six new identities). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
+## [2.962.0] - 2026-08-11
+
+Two shipped detection rules were gated so loosely that ordinary traffic pushed them over their thresholds. Found by auditing the rules the verification ledger flags `accumulatesOnBenign` — rules whose counters climb on a benign corpus.
+
+### Fixed — two over-broad rule conditions that accumulated on benign activity
+
+- **`AWS STS Assume Role Chaining` matched every AssumeRole call.** Its condition was `message =~ (?i)(AssumeRole|sts:AssumeRole)` — which every ordinary CloudTrail role assumption satisfies. The behavior the rule is named for is an AssumeRole performed *by an already-assumed role*, and the condition never looked for the caller identity at all; at threshold 5 per 10 minutes grouped by user, any automation that assumes roles in a loop tripped it. The condition now requires **both** the AssumeRole action and an `AssumedRole` caller type in the same record, in either order.
+- **`Shared Account Password Retrieval - Multiple Users` matched on a two-letter substring.** Its source gate ended in `|PAM`, and `source` is a short host/product token — so any source string merely *containing* those three letters passed the vault check, leaving only the message regex between benign log lines and the rule. The gate now names the vaults explicitly (CyberArk, BeyondTrust, Thycotic, Delinea, HashiCorp Vault) plus spelled-out "privileged access management".
+
+Neither rule had an attack line proving it could fire at all — both were **UNTESTED**, which is how conditions this loose survived. Two proof scenarios are added (an `AssumedRole` principal chaining into AssumeRole; a CyberArk safe retrieval), so both are now **PROVEN** rather than merely narrowed: efficacy floor **305 → 307**, ledger rebuilt to 366 proven, `accumulatesOnBenign` **10 → 9**. The residual accumulation on the PAM rule is legitimate — at 3 retrievals per 30 minutes grouped by account, a genuinely shared vault account crossing that bar is the thing the rule is for.
+
+Security gate **2813/0**, efficacy **307/307**, rule-verification **7/7**, tsc clean.
+
+## [2.961.0] - 2026-08-11
+
+### Added — the eBPF kernel-telemetry agent now builds and its C↔Go ABI is pinned
+
+The 2.856.0 review recorded "Go execution: dependency/toolchain download
+blocked" — the eBPF Linux addon was the last Go tree never built here. With
+`libbpf-dev` + `clang` available it now compiles end to end: `make bpf`
+produces the embedded object, `go vet` is clean, the tests pass, and a
+5.8 MB static sidecar links. No source change was needed to build it.
+
+Building it exposed a real coverage gap. `main.go` decodes each kernel event
+with `binary.Read(rec.RawSample, LittleEndian, &ktelEvent)` — a raw ABI
+contract with `struct ktel_event` in `bpf/exsiem_ktel.bpf.c`. Every existing
+decode test builds a `ktelEvent` in Go and never crosses that wire, so a Go
+struct that drifted from the C one (a field added, retyped, reordered) would
+silently misread every kernel event — pid reading uid's bytes, the remote IP
+shifting, the port from the wrong offset — while all those tests kept passing.
+
+New `agent-addons/ebpf-linux/abi_test.go` closes it: it pins the Go struct's
+wire size to the C struct's 292 bytes, and round-trips hand-built
+little-endian buffers (an IPv4 connect and an exec filename in the 256-byte
+`arg[]` tail) through the *same* `binary.Read` path the ring-buffer loop uses,
+asserting each field lands at the right offset. Verified by mutation: adding a
+field to the Go struct makes it report `wire size = 296, C struct = 292 —
+the Go mirror has drifted` and fails the wire decodes; reverting restores
+green. Runs in the existing `go test ./...` CI step, no workflow change.
+
+## [2.960.0] - 2026-08-09
+
+One security-audit event is written with no tenant. That is correct — and nothing recorded it.
+
+### Fixed
+
+- **A deliberate tenant-less audit write had no explanation and no guard** (`server/localAuth.ts`).
+  `storage.getSecurityAuditEvents` filters with `eq(tenantId, …)`, which excludes NULL, so an audit row written without a tenant is invisible in every tenant-scoped audit view.
+
+  A brace-balanced scan of all **21** `createSecurityAuditEvent` call sites found exactly **one** that omits the field: the unknown-email branch of `POST /api/auth/login`. There the submitted address matched no user, so there is no tenant to attribute the failure to, and writing NULL is the right thing to do.
+
+  That correctness is precisely what makes it dangerous. The next reader sees twenty sites carrying `tenantId` and one without, reads it as an oversight, and "fixes" it — filing another tenant's audit trail with a failure that has nothing to do with them. The reasoning is now recorded at the site, together with why the opposite remedy is also wrong: widening the reader's filter to include NULL would show **every** tenant an event that belongs to none of them, which in an MSSP deployment is a cross-tenant disclosure rather than a fix.
+
+### Added
+
+- Invariant **807** pins the count at exactly one, names the permitted site, and reports the offender's `file:line` when a second appears. **Verified by adding one**: it failed with `found: server/localAuth.ts:265, server/securityRoutes.ts:318`.
+- The scan is brace-balanced on purpose. A first version used a fixed-line window and reported 11 of 21 sites as missing the field — every one a false positive where `tenantId` simply sat further down the object literal. It also asserts the scan found at least 15 call sites, so a scan that matches nothing cannot pass the count check vacuously.
+
+### Left unresolved, deliberately
+
+- Those unattributable failed logins are a credential-stuffing signal and currently reach no audit reader. Surfacing them needs a global/admin-scoped view — a product decision with a real tenant-isolation trap in the obvious wrong direction. Documented at the call site rather than guessed at.
+- `security_logs` and 72 other tenant-scoped tables still permit NULL `tenant_id`. Only three tables contain any NULL rows today, and the ones examined were seeder residue or legitimately global. Whether the column should be `NOT NULL` per table is a schema decision that needs the same case-by-case treatment, not a sweep.
+
+### Verified
+
+- Gate **2724/0**; `tsc` clean; invariant confirmed to fail on a planted violation and pass once reverted.
+
+## [2.959.0] - 2026-08-11
+
+Defense-in-depth from the same bulk-mutation audit that confirmed the rest of the id-array paths are tenant-scoped: one storage helper wasn't safe on its own.
+
+### Hardened — `setNetworkSegmentsParent` now scopes its batch UPDATE by tenant
+
+- **`storage.setNetworkSegmentsParent(ids, parentId)` ran `UPDATE … WHERE id IN (ids)` with no tenant predicate.** It is **not exploitable today** — its only caller (the admin CSV segment import) passes ids of segments it just created in the caller's own tenant — but the method must be safe on its own so a future caller can't turn it into a mass cross-tenant parent-rewrite. It now takes an optional `tenantId` and, when given one, scopes the batch UPDATE with `AND tenant_id = <caller>` (a foreign id in the set is simply not updated), and the CSV importer passes the caller's tenant. This is the same "safe on its own" discipline the sibling `deleteNetworkSegment` already follows.
+
+Verified live: the CSV hierarchy import still links children to their parent within the tenant (success=2, child.parentSegmentId → parent.id). Regression invariant 806 pins the tenant-scoped UPDATE (source-scan, proven to fail on revert). Security gate **2813/0**, tsc clean, API docs **158/158**.
+
 ## [2.958.0] - 2026-08-11
 
 A cross-tenant IDOR: any tenant admin could lift another tenant's AI-agent kill-switch. Found by a long-tail by-id IDOR audit, confirmed with a two-tenant live probe.

@@ -249,6 +249,19 @@ export function setupLocalAuth(app: Express) {
       const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
       if (!user) {
         await bcrypt.compare(password, DUMMY_HASH); // constant-time: prevent email enumeration
+        // The ONLY security-audit event written without a tenantId, and
+        // deliberately so: the email matched no user, so there is no tenant to
+        // attribute this to. Do not "fix" this by adding one — a default or
+        // inferred tenant would file another tenant's audit trail with a failure
+        // that has nothing to do with them, which is worse than the gap.
+        //
+        // Consequence worth knowing: storage.getSecurityAuditEvents filters with
+        // eq(tenantId, …), which excludes NULL, so these rows are not visible in
+        // any tenant-scoped audit view. Failed logins against unknown addresses —
+        // a credential-stuffing signal — therefore need a global/admin-scoped
+        // reader to surface. Widening the tenant filter to include NULL is NOT
+        // the answer: in an MSSP deployment that shows every tenant an event
+        // belonging to none of them.
         storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Failed login attempt for unknown email: ${email}`, details: { email, ip }, ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
         return res.status(401).json({ message: 'Invalid email or password' });
       }

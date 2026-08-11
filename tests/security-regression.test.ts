@@ -15015,6 +15015,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…asserting bucket COUNT by shape (at least one, never more than the raw rows), not a boundary-dependent exact value");
 }
 
+
 // ── 784. Hunt DELETEs must 404 on a cross-tenant/missing id, not a blind 204 ──
 {
   // A cross-tenant IDOR probe verified the deletes ARE tenant-scoped (no
@@ -15229,7 +15230,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 }
 
 
-// ── 791. A field shippers may emit as a NUMBER must not be string-coerced raw ─
+// ── 812. A field shippers may emit as a NUMBER must not be string-coerced raw ─
 // Second occurrence of the same shape: a throw inside a parser does not lose a
 // field, it discards the whole record. TicketEncryptionType arrives as a hex
 // string ("0x17"), a decimal number (23) or a decimal string ("23"), and
@@ -15247,7 +15248,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block proving the record survives and both spellings agree");
 }
 
-// ── 792. A privilege-management verdict is not read from the event name ──────
+// ── 813. A privilege-management verdict is not read from the event name ──────
 // `event` names the request ("Elevation Request"); whether EPM allowed or refused
 // it lives in `action` / `result`. Testing only `event` scored a BLOCKED
 // elevation of a binary from a Downloads folder as `info` with no `action` at
@@ -15447,6 +15448,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes ai-agent revocations DELETE: passes the caller's tenant scope to clearRevocation");
 }
 
+// ── 806. setNetworkSegmentsParent scopes its batch UPDATE by tenant ──────────
+// Defense-in-depth: the batch `id IN (…)` parent-rewrite had no tenant predicate.
+// Not reachable cross-tenant today (its only caller passes ids of segments it
+// just created in its own tenant), but the method must be safe on its own so a
+// future caller can't turn it into a mass cross-tenant parent-rewrite — the same
+// "safe on its own" discipline the sibling deleteNetworkSegment already follows.
+{
+  const st = stripComments(read("server/storage.ts"));
+  ok(/async setNetworkSegmentsParent\(ids: string\[\], parentId: string, tenantId\?: string\)/.test(st),
+    "storage setNetworkSegmentsParent: accepts a tenant scope");
+  ok(/tenantId\s*\?\s*and\(inArray\(networkSegments\.id, ids\), eq\(networkSegments\.tenantId, tenantId\)\)/.test(st),
+    "storage setNetworkSegmentsParent: scopes the batch UPDATE by tenant when given one");
+  const rt2 = stripLineComments(read("server/routes.ts"));
+  ok(/setNetworkSegmentsParent\(childIds, parentId, user\?\.tenantId \?\? undefined\)/.test(rt2),
+    "routes network-segments import: passes the caller's tenant to setNetworkSegmentsParent");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their
@@ -15502,6 +15520,108 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
   ok(/3ah: an ordinary read-only IAM call stays info/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block proving a benign IAM read is not promoted with them");
+}
+
+// ── 807. Exactly one audit event may be written without a tenant ─────────────
+{
+  const rd = readdirSync;
+  // Brace-balanced so the check reads the whole object literal. A fixed-line
+  // window was tried first and reported 11 of 21 sites missing tenantId — every
+  // one a false positive, because the field simply sat further down the literal.
+  const files: string[] = [];
+  const walk = (d: string) => {
+    for (const e of rd(join(ROOT, d), { withFileTypes: true })) {
+      if (e.isDirectory()) walk(`${d}/${e.name}`);
+      else if (e.name.endsWith(".ts")) files.push(`${d}/${e.name}`);
+    }
+  };
+  walk("server");
+  const tenantless: string[] = [];
+  let sites = 0;
+  for (const f of files) {
+    const src = read(f);
+    for (const m of src.matchAll(/createSecurityAuditEvent\(\{/g)) {
+      let i = src.indexOf("{", m.index! + "createSecurityAuditEvent(".length);
+      let depth = 0, j = i;
+      for (; j < src.length; j++) {
+        if (src[j] === "{") depth++;
+        else if (src[j] === "}" && --depth === 0) break;
+      }
+      sites++;
+      if (!src.slice(i, j + 1).includes("tenantId")) tenantless.push(`${f}:${src.slice(0, m.index).split("\n").length}`);
+    }
+  }
+  // A security-audit row with no tenant is invisible to every tenant-scoped audit
+  // query (getSecurityAuditEvents filters with eq(tenantId, …), which excludes
+  // NULL). Exactly one site is allowed to do that — the unknown-email login
+  // failure, where no tenant exists to attribute. A NEW tenant-less site would
+  // silently drop security events out of every customer's audit trail, so it has
+  // to be a deliberate, reviewed act rather than an oversight.
+  ok(sites >= 15, `the audit-writer scan found call sites (${sites}) — a scan matching nothing would pass this vacuously`);
+  ok(tenantless.length === 1 && tenantless[0].startsWith("server/localAuth.ts"),
+    `only the unknown-email login failure writes an audit event without a tenant (found: ${tenantless.join(", ") || "none"})`);
+  const la = read("server/localAuth.ts");
+  ok(/Do not "fix" this by adding one/.test(la),
+    "…and localAuth records WHY, so it is not 'corrected' by attributing another tenant's audit trail");
+  ok(/Widening the tenant filter to include NULL is NOT/.test(la),
+    "…including why widening the reader's filter is the wrong remedy in a multi-tenant deployment");
+}
+
+// ── 808. A resource name is not a severity, and an alert id is not a verdict ─
+// `obj.name` on an ARM alert is the alert NUMBER, and reading it ahead of
+// properties.alertType made every message read "MDFC 2517" — the alert's
+// identity replaced by its serial number, then written into `action`.
+// `compromisedEntity` (a RESOURCE NAME) was the severity default, so the level
+// depended on whether a VM happened to be called "vm-high-01".
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const alertType = obj\.alertType \?\? obj\.properties\?\.alertType \?\? obj\.name/.test(lp),
+    "logParsers mdfc: the alert TYPE is read before the alert number");
+  ok(!/obj\.properties\?\.severity \?\? obj\.properties\?\.compromisedEntity/.test(lp),
+    "logParsers mdfc: a resource name is no longer the severity default");
+  ok(/const entities: any\[\] = Array\.isArray\(obj\.properties\?\.entities\)/.test(lp),
+    "logParsers mdfc: properties.entities is read, so the alert names the parties involved");
+  ok(/3ai: a low-severity alert on a host whose NAME contains "high" stays info/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving the level comes from the severity, not the hostname");
+}
+
+// ── 809. A severity that the record carries must not be hardcoded away ──────
+// Trellix EDR pinned `level: "warn"` while `threat.severity` sat in the message
+// unread, so a CRITICAL ransomware detection shared a level with a low-severity
+// PUP. It also carried no `action`, so "quarantined" and "detected but still
+// running" — opposite operational states — produced identical rows.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(!/source: "trellix-edr", level: "warn"/.test(lp),
+    "logParsers trellix-edr: the hardcoded warn level is gone");
+  ok(/const contained = \/quarantin\|block\|clean\|delet\|remov\|kill\|terminat\/i\.test\(remediation\)/.test(lp),
+    "logParsers trellix-edr: containment is read from the remediation action");
+  ok(/3ak: an uncontained threat does not read as a contained one/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving contained and uncontained differ");
+}
+
+// ── 810. A compliance scan without a score is not automatically clean ───────
+// The level came from `score` alone and an absent score defaulted to a perfect
+// 100, so a STIG report carrying only counts — 41 rules failed, the worst of them
+// high severity — was filed as routine `info`.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/\/high\|critical\/\.test\(worst\) && \(nFail \?\? 0\) > 0/.test(lp),
+    "logParsers openscap: a high-severity failure raises the level even with no score");
+  ok(/3aj: 41 failed rules with a high-severity failure is not info/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving a clean scan still reports info");
+}
+
+// ── 811. A risk score does not belong in the verdict field ──────────────────
+// Ranger inventories devices; it does not permit or refuse traffic. Writing
+// "risk=critical" into `action` put a risk score where every allow/deny filter
+// reads it as neither, and critical and high both landed on `warn`.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(!/action: `risk=\$\{riskLevel\}`/.test(lp),
+    "logParsers s1-ranger: the risk score is out of the verdict field");
+  ok(/3al: the verdict field does not hold a risk score/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving critical outranks high and the risk level survives in fields");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

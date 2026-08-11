@@ -401,7 +401,7 @@ export interface IStorage {
   getNetworkSegments(tenantId?: string): Promise<NetworkSegment[]>;
   getNetworkSegment(id: string): Promise<NetworkSegment | undefined>;
   updateNetworkSegment(id: string, segment: Partial<NetworkSegment>): Promise<NetworkSegment>;
-  setNetworkSegmentsParent(ids: string[], parentId: string): Promise<void>;
+  setNetworkSegmentsParent(ids: string[], parentId: string, tenantId?: string): Promise<void>;
   deleteNetworkSegment(id: string, tenantId?: string): Promise<void>;
 
   // Mobile device operations
@@ -2575,11 +2575,20 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async setNetworkSegmentsParent(ids: string[], parentId: string): Promise<void> {
+  async setNetworkSegmentsParent(ids: string[], parentId: string, tenantId?: string): Promise<void> {
     if (ids.length === 0) return;
+    // Scope the batch UPDATE to the caller's tenant, like deleteNetworkSegment.
+    // Today the only caller passes ids of segments it just created in its own
+    // tenant, so this isn't reachable cross-tenant — but the method must be safe
+    // on its own so a future caller can't turn `id IN (…)` into a mass
+    // cross-tenant parent-rewrite. When tenantId is supplied, a foreign id in
+    // the set is simply not updated.
+    const whereClause = tenantId
+      ? and(inArray(networkSegments.id, ids), eq(networkSegments.tenantId, tenantId))
+      : inArray(networkSegments.id, ids);
     await db.update(networkSegments)
       .set({ parentSegmentId: parentId, updatedAt: new Date() })
-      .where(inArray(networkSegments.id, ids));
+      .where(whereClause);
   }
 
   async deleteNetworkSegment(id: string, tenantId?: string): Promise<void> {
