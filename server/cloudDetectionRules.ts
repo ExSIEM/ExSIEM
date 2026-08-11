@@ -1076,11 +1076,96 @@ export async function seedCloudDetectionRules(
   let inserted = 0;
   let skipped = 0;
 
+  // Advisory lock, matching the three sibling seeders — outOfBoxRules (15204669),
+  // outOfBoxAgentRules (15204670) and outOfBoxPlaybooks (15204671). This one had
+  // none, and it is the only unguarded member of the set.
+  //
+  // The dedup below is a read-then-insert: SELECT the sigmaIds this tenant
+  // already has, insert the difference. Two workers running it concurrently both
+  // read before either commits, both compute the same "missing" set, and both
+  // insert it. `onConflictDoNothing()` cannot save that — `correlation_rules`
+  // has exactly one unique index, the primary key on `id`, and every row is
+  // built with a fresh `randomUUID()`, so the conflict target can never collide.
+  // The clause is decorative.
+  //
+  // routes.ts fans this out across every tenant at boot on EVERY worker, so an
+  // N-worker cluster duplicates all 50 cloud rules per tenant. Duplicate
+  // correlation rules are duplicate ALERTS: one S3-made-public event raising N
+  // identical offenses, during exactly the cloud-compromise scenarios these
+  // rules exist to catch.
+  //
+  // Session-level advisory locks bind to the CONNECTION that took them, so this
+  // MUST run on a pinned client — taking it through the pooled db.execute()
+  // would land the paired unlock on a different backend and leak the lock.
+  const _lockClient = await (await import("./db")).pool.connect();
+  let _got: any;
+  try {
+    _got = await _lockClient.query("SELECT pg_try_advisory_lock($1) AS ok", [15204672]);
+  } catch (e) {
+    // Release before rethrowing, or a statement timeout here leaks the client
+    // permanently; this runs fire-and-forget per tenant on every boot, so a few
+    // leaks exhaust the per-worker pool and every later query on it hangs.
+    _lockClient.release();
+    throw e;
+  }
+  if (!_got.rows[0]?.ok) {
+    // Another worker is already seeding. Seeding is idempotent, so SKIP rather
+    // than block — blocking could wait on a leaked lock forever.
+    _lockClient.release();
+    return { inserted: 0, skipped: 0 };
+  }
+
+  try {
+  // ── Collapse duplicates an unlocked boot already created ─────────────────
+  // The advisory lock above stops NEW duplication; it does nothing for installs
+  // that already ran unlocked. Those carry N copies of every cloud rule, and a
+  // duplicate detection rule is a duplicate ALERT — one S3-made-public event
+  // raising N identical offenses. Shipping only the lock would leave every
+  // affected install permanently noisy.
+  //
+  // Grouped by sigmaId, which is the shipped rule's identity; keep the OLDEST
+  // row (it is the one whose id any offense or tuning already references) and
+  // withdraw the rest. Same safety rule the self-heal below uses: only rows
+  // UNTOUCHED since creation (updated_at within 2s of created_at) are removed,
+  // so a customer-tuned copy is never destroyed — it is left in place, and the
+  // count is logged rather than silently skipped.
+  try {
+    const res: any = await db.execute(sql`
+      DELETE FROM correlation_rules c USING (
+        SELECT id, ROW_NUMBER() OVER (
+          PARTITION BY rule_logic->>'sigmaId'
+          ORDER BY created_at ASC NULLS LAST, id
+        ) AS rn
+        FROM correlation_rules
+        WHERE tenant_id = ${tenantId}
+          AND rule_logic->>'sigmaId' IS NOT NULL
+          AND COALESCE(updated_at, created_at) - created_at <= interval '2 seconds'
+      ) d
+      WHERE c.id = d.id AND d.rn > 1
+      RETURNING c.id
+    `);
+    const removed = (res?.rows ?? res ?? []).length;
+    if (removed > 0) {
+      log.warn(`Withdrew ${removed} duplicate cloud rule row(s) left by an unlocked seed — each was firing a redundant alert`, { tenantId, removed });
+    }
+  } catch (e: any) {
+    // Non-fatal: seeding below is still correct, the install just stays noisy.
+    log.warn("Duplicate cloud-rule collapse failed", { tenantId, error: e?.message ?? String(e) });
+  }
+
   // Batch dedup check: one JSONB query for all sigmaIds (N queries → 1)
   const allSigmaIds = ALL_CLOUD_RULES.map(r => r.ruleLogic.sigmaId).filter(Boolean);
   // Drizzle's sql template doesn't serialize JS arrays as PG arrays —
   // build the array literal ourselves and cast.
   const allSigmaIdsLit = '{' + allSigmaIds.map((s: string) => `"${s.replace(/"/g, '\\"')}"`).join(',') + '}';
+  // NO `.catch(() => [])` here, deliberately. This SELECT is the ONLY thing
+  // preventing a re-insert: an empty result means "this tenant has none of these
+  // rules yet". Swallowing a failure therefore does not degrade gracefully — it
+  // asserts the opposite of what is known and duplicates all 50 rules. A
+  // connection reset, a statement timeout, or a future sigmaId containing a
+  // comma or brace (which would malform the hand-built array literal below) all
+  // reach that path. Letting it throw aborts the seed instead, which is the
+  // recoverable outcome: the next boot retries and nothing was written.
   const existingRows = allSigmaIds.length > 0
     ? await db.execute(sql`
         SELECT rule_logic->>'sigmaId' AS sigma_id
@@ -1088,7 +1173,6 @@ export async function seedCloudDetectionRules(
         WHERE tenant_id = ${tenantId}
           AND rule_logic->>'sigmaId' = ANY(${allSigmaIdsLit}::text[])
       `).then((r: any) => r.rows ?? [])
-      .catch(() => [])
     : [];
   const existingSigmaIds = new Set(existingRows.map((r: any) => r.sigma_id));
 
@@ -1206,6 +1290,11 @@ export async function seedCloudDetectionRules(
     log.warn("Azure cloud rule self-heal failed", { error: err?.message });
   }
 
-  log.info("Cloud detection rules seeded", { tenantId, inserted, skipped });
-  return { inserted, skipped };
+    log.info("Cloud detection rules seeded", { tenantId, inserted, skipped });
+    return { inserted, skipped };
+  } finally {
+    // Paired with the pg_try_advisory_lock above, on the SAME pinned client.
+    await _lockClient.query("SELECT pg_advisory_unlock($1)", [15204672]).catch(() => {});
+    _lockClient.release();
+  }
 }

@@ -107,7 +107,13 @@ else
         *)                     pass "$var present" ;;
       esac
     else
-      if [[ "$FIX_MODE" == true && "$var" == "EXSIEM_COLD_MASTER_KEY" ]]; then
+      if [[ "$var" == "EXSIEM_COLD_MASTER_KEY" ]] && grep -qE "^EXSIEM_COLD_MASTER_KEY_FILE=.+" "$ENV" 2>/dev/null; then
+        # File/KMS-managed key: the operator deliberately left the inline value
+        # empty and set EXSIEM_COLD_MASTER_KEY_FILE. coldTierEncryption reads that
+        # file ONLY when the inline key is empty, so appending an inline key here
+        # would override it — re-keying and orphaning existing cold-tier data.
+        pass "$var not set (using EXSIEM_COLD_MASTER_KEY_FILE)"
+      elif [[ "$FIX_MODE" == true && "$var" == "EXSIEM_COLD_MASTER_KEY" ]]; then
         echo "EXSIEM_COLD_MASTER_KEY=$(openssl rand -hex 32)" >> "$ENV"
         fix "appended EXSIEM_COLD_MASTER_KEY to $ENV"
       else

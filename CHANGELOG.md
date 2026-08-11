@@ -5,33 +5,35 @@ All notable changes to ExSIEM will be documented in this file.
 
 ## [2.976.0] - 2026-08-11
 
-A sixth invariant sweep, and a repair to two gates that had gone stale on `main`.
+The cloud-rule seeder was the only out-of-box seeder without an advisory lock. Duplicate detection rules are duplicate alerts.
 
-### The sweep
+### Fixed
 
-**Which real vendor records land on a CATCH-ALL parser when a dedicated parser for that vendor exists?** A record degraded to generic syslog gets `source: "syslog"`, so every rule scoped to that product is silent on it — and the vendor's own fields are never extracted. The check derives its vendor tokens from the parser names in the codebase, so it cannot invent a vendor that has no parser.
+- **`seedCloudDetectionRules` seeded without a lock** (`server/cloudDetectionRules.ts`).
 
-**One hit across 1,037 real records**, and it was a real gap:
+  Its three siblings each take a dedicated PostgreSQL advisory lock before seeding — `outOfBoxRules` (15204669), `outOfBoxAgentRules` (15204670), `outOfBoxPlaybooks` (15204671). This one took none, and it is the only unguarded member of the set.
 
-- **nginx ingress ERROR logs fell through to the generic syslog catch-all.** Only the access log (CLF) was handled, and nginx's error log is a completely different shape — `2026/08/08 12:45:17 [error] 41#41: *8821 upstream timed out … client: 198.51.100.77, server: siem.corp.example, upstream: "http://10.244.1.9:5000/…"`. The anchored CLF match failed, so the half of an ingress feed an operator actually watches — upstream timeouts, 502s, connection refused — arrived with no client, no upstream, no server name and no ingress attribution. It now yields the client IP, the upstream host **and port**, the server name, the request, nginx's own severity, and nginx's own `YYYY/MM/DD` clock (which `new Date` will not take unaided). The CLF branch is untouched; the error branch runs only when the CLF anchor fails.
+  The dedup is a read-then-insert: SELECT the `sigmaId`s this tenant already has, insert the difference. Two workers running it concurrently both read before either commits, both compute the same "missing" set, and both insert it. `onConflictDoNothing()` cannot save that — `correlation_rules` has exactly **one** unique index, the primary key on `id`, and every row is built with a fresh `randomUUID()`, so the conflict target can never collide. The clause was decorative.
 
-### Two stale gates on main
+  `routes.ts` fans this out across every tenant at boot on **every worker**, so an N-worker cluster duplicated all 50 cloud rules per tenant. A duplicate correlation rule is a duplicate ALERT: one "S3 Bucket Made Public" event raising N identical offenses, during exactly the cloud-compromise scenario the rule exists to catch. A live database was found carrying 28 copies of single rules and 21,778 excess rows.
 
-`main` was failing its own security gate on two `install.sh` invariants. Both were **stale literals, not code regressions** — the same class already fixed twice this session for the Cortex XDR gates:
+  Now takes lock **15204672** on a pinned client, releases it in a `finally`, and skips rather than blocks when another worker holds it.
 
-- **F-005 (`--offline` must not apt-get PostgreSQL)** required the exact string `DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql` to follow the offline guard. The install was later refactored behind `_apt_install_or_die`, so the regex failed against code that honours the invariant perfectly. It is now pinned by **order**: no package install or download may be reachable before the offline guard, and the offline branch must both `return 0` on success and `exit 1` when PostgreSQL is absent.
-- **The apt-get index refresh** required `apt-get update -qq || _urc=$?` adjacently. The call was refactored to capture stderr too — `_upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?` — which the adjacent-literal regex could not see.
+- **The dedup query failed OPEN** (same file).
+  The existence SELECT ended in `.catch(() => [])`. That SELECT is the only thing preventing a re-insert, and an empty result *means* "this tenant has none of these rules yet" — so swallowing a failure did not degrade gracefully, it asserted the opposite of what was known and re-inserted all 50. A connection reset, a statement timeout, or a future `sigmaId` containing a comma or brace (which would malform the hand-built array literal) all reached it. It now throws, aborting the seed: the next boot retries and nothing was written.
 
-A gate that breaks on a rename is a gate that gets muted, which is why both were rewritten rather than the code bent to match them.
+- **Installs that already ran unlocked now repair themselves.**
+  The lock stops new duplication and does nothing for the copies already in the field, which would have stayed noisy forever. Each seed now collapses duplicate rows per `sigmaId`, keeping the **oldest** (the id any existing offense or tuning already references). Only rows untouched since creation are withdrawn — the same 2-second rule this file's self-heal already uses — so a customer-tuned copy is never destroyed.
 
 ### Verification
 
-Four mutations against the nginx branch, three against the rewritten gates — all caught, but **three needed a second attempt, and the reasons are worth recording**:
+`tests/cloud-rule-seed-concurrency.test.ts` — 25 assertions, all passing against a **live PostgreSQL**, not a structural claim about the source. Eight concurrent seeders against one tenant produce 49 rows and zero duplicate names.
 
-- Replacing nginx's clock with `new Date()` passed, because the syslog header carried the *same* time and `parseLogLine`'s backfill rescued it. Rewritten with a line whose relay header is 14 minutes later than the app clock — which is the realistic case anyway.
-- Swallowing the primary `apt-get update` passed twice: first because I mutated a *pre-flight* refresh rather than either of the two primary sites, and then because my "intent" rewrite of the gate accepted any checked call anywhere in the file, including that pre-flight. The gate now pins the `_urc` capture specifically — the construct that actually reports the failure.
+The negative control is the point: with the lock reverted, the same eight seeders produce **392 rows** — exactly 8x — and 49 duplicated names. The defect is reproduced, not argued.
 
-Gate 2852/0, smoke 13308/0, parser-universe 338/0, `test:health` 7/7 suites, `tsc` clean, `bash -n install.sh` clean.
+Also measured: a deliberately damaged install (two copies of everything) collapses back to one copy on the next seed; a duplicate whose `updated_at` is an hour past `created_at` **survives**, so the repair never deletes edited content; and seeding one tenant leaves a neighbour tenant's 50 rows untouched. That last one is a destructive statement against the table holding every customer's detection content, and "scoped by construction" deserved a measurement rather than a reading.
+
+`npm run test:gate` 2854 passed, 0 failed. `tsc --noEmit` reports 5 errors, all pre-existing on pristine `main` in `server/routes/productionSiem.ts` (a `string | null` tenantId that TypeScript cannot narrow through a compound guard) and none of them in this change — verified by stashing this work and re-running, which gives the identical 5. Fixed separately rather than folded in here.
 
 ## [2.975.0] - 2026-08-11
 

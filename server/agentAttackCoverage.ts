@@ -32,7 +32,7 @@
 
 import type { Express, Request, Response } from "express";
 import { isAuthenticated } from "./auth";
-import { enforceTenantIsolation } from "./security";
+import { enforceTenantIsolation, requestTenantId } from "./security";
 import { CacheService } from "./cacheService";
 import { createChildLogger } from "./logger";
 import { storage } from "./storage";
@@ -596,7 +596,7 @@ export function registerAgentAttackCoverageRoutes(app: Express): void {
     enforceTenantIsolation,
     async (req: Request, res: Response) => {
       try {
-        const tenantId: string = (req as any).tenantId;
+        const tenantId = requestTenantId(req);
         if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
         const cache = CacheService.getInstance();

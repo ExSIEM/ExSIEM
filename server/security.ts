@@ -273,6 +273,40 @@ async function passesIpAccessGate(req: Request, tenantId: string | null | undefi
   }
 }
 
+/**
+ * The tenant a handler should use when it needs ONE concrete tenant.
+ *
+ * enforceTenantIsolation resolves a superadmin's aggregate "All tenants"
+ * selection (X-Selected-Tenant: all) to req.tenantId = null, so reads in that
+ * view span every tenant. Handlers that require a single tenant — creates,
+ * updates, and any query built as `WHERE tenant_id = $1` — read that null and
+ * historically answered 400 "Tenant context required". The effect on a fresh
+ * install was severe and confusing: the moment an operator touched the tenant
+ * switcher's "All tenants" entry, dozens of ordinary actions started failing
+ * with a tenant error on a deployment that has exactly one tenant.
+ *
+ * Falling back to the caller's own tenant matches what enforceTenantIsolation
+ * already does for a superadmin with NO explicit selection ("→ the shared
+ * default tenant"), so the aggregate view degrades to that same scope instead
+ * of erroring.
+ *
+ * Security note: this can only ever widen a SUPERADMIN's resolution, because
+ * req.tenantId is null solely in the superadmin aggregate-view branch. Every
+ * other caller — analyst, viewer, API key — always reaches here with a concrete
+ * req.tenantId and is returned it unchanged, so no one gains reach into a
+ * tenant they could not already use. It still returns null when there is
+ * genuinely no tenant to be had, and callers must keep refusing that rather
+ * than writing unscoped.
+ *
+ * For an action addressed to ONE existing row, prefer deriving the tenant from
+ * that row (see resolveAlertTenant in routes/productionSiem.ts): it lets a
+ * superadmin in the aggregate view act on any tenant's record, which this
+ * own-tenant fallback cannot do.
+ */
+export function requestTenantId(req: any): string | null {
+  return req?.tenantId || req?.user?.tenantId || null;
+}
+
 export const enforceTenantIsolation = async (req: Request, res: Response, next: NextFunction) => {
   const user = (req as any).user;
 

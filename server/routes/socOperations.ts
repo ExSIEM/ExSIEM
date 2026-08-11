@@ -23,7 +23,7 @@ import {
 } from "@shared/schema";
 import { eq, and, or, desc, sql, ilike, inArray, gte } from "drizzle-orm";
 import { isAuthenticated } from "../auth";
-import { enforceTenantIsolation, apiLimiter, auditLog, SecurityEvents } from "../security";
+import { enforceTenantIsolation, apiLimiter, auditLog, SecurityEvents, requestTenantId } from "../security";
 import { batchLogWriter } from "../batchLogWriter";
 import { parseLogLine } from "../logParsers";
 import { gateLog } from "../logGate";
@@ -664,7 +664,7 @@ export default router;
 
 router.get("/offenses/:id/export", isAuthenticated, requireScope("read:offenses"), enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const offenseId = req.params.id;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
@@ -792,7 +792,7 @@ router.get("/offenses/:id/export", isAuthenticated, requireScope("read:offenses"
 
 router.get("/enrich/:type/:value", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const { type, value } = req.params;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     // Escape LIKE wildcards so user-supplied value is treated as a literal pattern
@@ -866,7 +866,7 @@ router.get("/enrich/:type/:value", isAuthenticated, enforceTenantIsolation, asyn
 
 router.post("/iocs/quick-import", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const { text, source, threatLevel } = req.body;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     if (!text || typeof text !== "string") return res.status(400).json({ error: "text is required" });
@@ -956,7 +956,7 @@ router.post("/iocs/quick-import", isAuthenticated, requireContentDev, enforceTen
 
 router.get("/log-sources/health", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
     const { logIngestionSources } = await import("@shared/schema");
@@ -1043,7 +1043,7 @@ router.get("/log-sources/health", isAuthenticated, enforceTenantIsolation, async
 
 router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = requestTenantId(req);
     const { type, value } = req.params;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const likeValue = value.replace(/[%_\\]/g, c => `\\${c}`);

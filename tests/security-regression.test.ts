@@ -5971,6 +5971,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const inst = read("install.sh");
   // Both install_postgresql and setup_database_node must guard on NETWORK_OFFLINE
   // before any apt-get, and fail fast if PostgreSQL is missing.
+<<<<<<< HEAD
   // Pinned by ORDER, not by the literal apt-get line. The install was later
   // refactored behind `_apt_install_or_die`, and the old regex — which required
   // the exact string `DEBIAN_FRONTEND=noninteractive apt-get install -y
@@ -5988,6 +5989,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const offlineBranch = guardAt >= 0 ? pgBody.slice(guardAt, installAt > guardAt ? installAt : undefined) : "";
   ok(/\bexit 1\b/.test(offlineBranch) && /\breturn 0\b/.test(offlineBranch),
     "…and the offline branch both RETURNS on success and EXITS when PostgreSQL is absent, so --offline never falls through to a network call");
+=======
+  // The install was refactored behind _apt_install_or_die (which itself runs
+  // DEBIAN_FRONTEND=noninteractive apt-get install); accept either spelling —
+  // the invariant is the NETWORK_OFFLINE guard preceding the install call.
+  ok(/install_postgresql\(\)\s*\{[\s\S]*?if \[\[ "\$NETWORK_OFFLINE" == "true" \]\][\s\S]*?(?:DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql|_apt_install_or_die postgresql)/.test(inst),
+    "install.sh: install_postgresql must check NETWORK_OFFLINE before apt-get (F-005)");
+>>>>>>> origin/main
 }
 
 // ── 426. v13 F-006: db:push must bootstrap required PG extensions (pg_trgm) ─
@@ -14064,6 +14072,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // install.sh: a failed index refresh must not read as success.
   const sh = read("install.sh");
+<<<<<<< HEAD
   // Pinned by intent: the PRIMARY index refresh must have its status tested,
   // whether that is `|| _urc=$?` or an `if ! …` wrapper. The literal form was
   // refactored to the latter, and the old regex then reported a regression
@@ -14085,6 +14094,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(captured.length > 0,
     "install.sh: apt-get update's exit code is captured into the reported variable, not discarded with `|| true`"
     + `  [${captured.length} captured, ${swallowed.length} swallowed, of ${aptUpdates.length} executable calls]`);
+=======
+  // Now also captures stderr for the repo-quarantine path:
+  //   _upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?
+  ok(/apt-get update -qq[^\n]*\|\| _urc=\$\?/.test(sh),
+    "install.sh: apt-get update's exit code is captured, not discarded with `|| true`");
+>>>>>>> origin/main
   ok(/_rc -eq 0 && \$_urc -eq 0/.test(sh),
     "…and 'System up to date' requires BOTH the refresh and the upgrade to have succeeded");
   ok(/ALLOW_STALE_INDEX/.test(sh) && /--allow-stale-package-index/.test(sh),
@@ -15775,6 +15790,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const benign = read("tests/fixtures/benign-corpus.ts");
   ok(/rds-snapshot-unpublish/.test(benign) && /valuesToRemove/.test(benign),
     "…and the revoke is in the CLEAN corpus, so a rule that fires on the remediation is counted as the false positive it is");
+}
+
+// ── 818. A suppression rule that can never fire reads as "configured" ───────
+{
+  const psiem = read("server/routes/productionSiem.ts");
+  // The empty-string operators were already rejected at the door because an empty
+  // needle would blanket-suppress. These are the other half of the degenerate set:
+  // they fail toward alerting in the engine, so they are safe — but they store a
+  // rule that can NEVER fire, which an operator reads as "suppression configured"
+  // while every alert it was meant to silence keeps arriving. Nothing says so.
+  ok(/requires a non-empty comma-separated list/.test(psiem),
+    "POST /suppression-rules rejects in/notIn with an empty list (the engine never matches it, so the rule is inert)");
+  ok(/requires a value \(a null value never matches/.test(psiem),
+    "…and equals/notEquals with a null value, which cannot match even in its negated form");
+  // Pinned together so the door and the engine stay one decision: matchCondition
+  // returns false for both, deliberately — comparing against null once inverted
+  // notEquals into blanket suppression.
+  const se = read("server/suppressionEngine.ts");
+  ok(/cond\.value == null \? false/.test(se),
+    "…matching the engine, where a null condition value fails toward alerting rather than inverting notEquals");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

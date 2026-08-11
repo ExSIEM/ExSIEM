@@ -25,7 +25,7 @@
  *
  * Usage: npx tsx tests/alert-actions-all-tenants-view.test.ts
  */
-import { readFileSync } from "fs";
+import { readFileSync, readdirSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 
@@ -82,6 +82,36 @@ for (const [needle, label] of ROUTES) {
 // superadmin, no row) still has to be refused rather than writing unscoped.
 ok(SRC.includes('return res.status(400).json({ error: "Tenant context required" })'),
    "an unresolvable tenant is still refused (guard not simply deleted)");
+
+// ── 5. No handler anywhere reads the raw tenant and then refuses it ──────────
+// The alert actions were one instance of a class: 52 handlers across 8 files
+// did `const tenantId = (req as any).tenantId;` and 400'd on the aggregate
+// view's deliberate null. They now go through requestTenantId() (own-tenant
+// fallback) or derive the tenant from the addressed row. Anything reverting to
+// the raw read while keeping the guard reintroduces the outage on that route.
+const BARE = /^\s*const tenantId(\s*:\s*[\w\s|]+)?\s*=\s*(\(req as any\)|req)\.tenantId\s*(as [\w\s|]+)?;\s*$/;
+const offenders: string[] = [];
+for (const rel of readdirSync(join(__dirname, "../server"), { recursive: true, encoding: "utf8" })) {
+  if (!rel.endsWith(".ts")) continue;
+  const path = join(__dirname, "../server", rel);
+  let lines: string[];
+  try { lines = readFileSync(path, "utf8").split("\n"); } catch { continue; }
+  lines.forEach((l, i) => {
+    if (!BARE.test(l)) return;
+    if (lines.slice(i, i + 14).join("\n").includes("Tenant context required")) {
+      offenders.push(`server/${rel}:${i + 1}`);
+    }
+  });
+}
+ok(offenders.length === 0,
+   `no handler reads req.tenantId raw and then refuses it${offenders.length ? ` — ${offenders.join(", ")}` : ""}`);
+
+// ── 6. The shared fallback keeps its security property ──────────────────────
+const SEC = readFileSync(join(__dirname, "../server/security.ts"), "utf8");
+const fn = SEC.slice(SEC.indexOf("export function requestTenantId"),
+                     SEC.indexOf("export function requestTenantId") + 220);
+ok(/req\?\.tenantId\s*\|\|\s*req\?\.user\?\.tenantId/.test(fn),
+   "requestTenantId prefers the request tenant, then the caller's own — never a client-supplied value");
 
 console.log(`\n  ${passed} passed, ${failed} failed\n`);
 process.exit(failed === 0 ? 0 : 1);
