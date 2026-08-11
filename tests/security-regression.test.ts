@@ -15743,6 +15743,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the revoke is in the CLEAN corpus, so a rule that fires on the remediation is counted as the false positive it is");
 }
 
+// ── 818. A suppression rule that can never fire reads as "configured" ───────
+{
+  const psiem = read("server/routes/productionSiem.ts");
+  // The empty-string operators were already rejected at the door because an empty
+  // needle would blanket-suppress. These are the other half of the degenerate set:
+  // they fail toward alerting in the engine, so they are safe — but they store a
+  // rule that can NEVER fire, which an operator reads as "suppression configured"
+  // while every alert it was meant to silence keeps arriving. Nothing says so.
+  ok(/requires a non-empty comma-separated list/.test(psiem),
+    "POST /suppression-rules rejects in/notIn with an empty list (the engine never matches it, so the rule is inert)");
+  ok(/requires a value \(a null value never matches/.test(psiem),
+    "…and equals/notEquals with a null value, which cannot match even in its negated form");
+  // Pinned together so the door and the engine stay one decision: matchCondition
+  // returns false for both, deliberately — comparing against null once inverted
+  // notEquals into blanket suppression.
+  const se = read("server/suppressionEngine.ts");
+  ok(/cond\.value == null \? false/.test(se),
+    "…matching the engine, where a null condition value fails toward alerting rather than inverting notEquals");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
