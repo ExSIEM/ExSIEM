@@ -1534,14 +1534,54 @@ router.post("/alerts", isAuthenticated, requireAnalyst, enforceTenantIsolation, 
   }
 });
 
+/**
+ * Resolve the tenant to scope a write that addresses ONE alert by id.
+ *
+ * enforceTenantIsolation deliberately sets req.tenantId = null for a superadmin
+ * in the aggregate "All tenants" view: reads there must match every tenant. A
+ * write needs one concrete tenant, and every alert action here answered that
+ * null with 400 "Tenant context required" — so a superadmin who picked "All
+ * tenants" (the only way to see every alert at once, and a view the operator
+ * lands on as soon as they use the switcher) could not acknowledge, resolve,
+ * escalate, annotate or edit ANY alert. Out of the box that reads as the
+ * product being broken.
+ *
+ * In that view the scope belongs to the alert, not the viewer: look the row up
+ * by id and use its own tenant. This grants nothing new — enforceTenantIsolation
+ * only nulls the tenant for a superadmin, whose isSuperAdmin flag already
+ * authorizes any tenant. Every other caller keeps a concrete req.tenantId and
+ * takes the unchanged path, so a non-superadmin can still only ever touch their
+ * own tenant's rows.
+ *
+ * Returns notFound when no alert has that id, so callers answer 404 rather than
+ * a misleading "tenant" error.
+ */
+async function resolveAlertTenant(
+  req: Request,
+  alertId: string,
+): Promise<{ tenantId: string | null; notFound: boolean }> {
+  const reqTenant = (req as any).tenantId as string | null | undefined;
+  if (reqTenant) return { tenantId: reqTenant, notFound: false };
+  if (!(req as any).isSuperAdmin) return { tenantId: null, notFound: false };
+  const [row] = await db
+    .select({ tenantId: alerts.tenantId })
+    .from(alerts)
+    .where(eq(alerts.id, alertId));
+  if (!row) return { tenantId: null, notFound: true };
+  return { tenantId: row.tenantId, notFound: false };
+}
+
 router.patch("/alerts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) {
+      return res.status(404).json({ error: "Alert not found" });
+    }
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
+
     const validation = alertUpdateSchema.safeParse(req.body);
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
@@ -1612,8 +1652,11 @@ router.patch("/alerts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolat
 
 router.post("/alerts/:id/notes", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) {
+      return res.status(404).json({ error: "Alert not found" });
+    }
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1676,8 +1719,11 @@ router.get("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async (
 
 router.post("/alerts/:id/escalate", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) {
+      return res.status(404).json({ error: "Alert not found" });
+    }
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1728,8 +1774,11 @@ router.post("/alerts/:id/escalate", isAuthenticated, requireAnalyst, enforceTena
 // Quick acknowledge endpoint
 router.post("/alerts/:id/acknowledge", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) {
+      return res.status(404).json({ error: "Alert not found" });
+    }
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1784,8 +1833,11 @@ const alertResolveSchema = z.object({
 
 router.post("/alerts/:id/resolve", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
+    const { tenantId, notFound } = await resolveAlertTenant(req, req.params.id);
+    if (notFound) {
+      return res.status(404).json({ error: "Alert not found" });
+    }
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
