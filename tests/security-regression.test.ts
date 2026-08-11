@@ -15701,6 +15701,48 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `the newest CHANGELOG entry (${clHeaders[0]}) is the released version (${clPkgVersion}) — invariant 315 pins VERSION/package.json/README to each other; this extends the same source of truth to the file that says what shipped`);
 }
 
+// ── 817. A CloudTrail grant and its revoke are not the same event ────────────
+{
+  const lp = read("server/logParsers.ts");
+  const cdr = read("server/cloudDetectionRules.ts");
+  const oob = read("server/outOfBoxRules.ts");
+
+  // cloudTrailReqMarkers walked requestParameters and emitted bare LEAF VALUES,
+  // discarding every key. ModifyDBSnapshotAttribute carries the grant in
+  // `valuesToAdd` and the revoke in `valuesToRemove` under ONE eventName, so
+  // both rendered as `req:[… restore all]` — identical text for exposing a
+  // production database and for closing that exposure.
+  const rm = lp.slice(lp.indexOf("function cloudTrailReqMarkers"));
+  const rmBody = rm.slice(0, rm.indexOf("\n}\n") + 3);
+  ok(/vals\.push\(key && key !== "items" \? `\$\{key\}=\$\{s\}` : s\)/.test(rmBody),
+    "cloudTrailReqMarkers keeps the KEY with each value — the only thing that distinguishes a grant from a revoke under one event name");
+
+  // The critical rule required the event name and the word "restore" and nothing
+  // else, so it paged on the remediation and called a one-account share "public".
+  const pub = cdr.slice(cdr.indexOf('name: "AWS RDS Snapshot Made Public"'));
+  const pubBody = pub.slice(0, pub.indexOf("alertTitle"));
+  // Matched against the CONDITION, not the surrounding prose: an earlier version
+  // of this check passed on the explanatory comment alone, which would have let
+  // the condition be deleted while the invariant stayed green.
+  ok(/operator: "regex", value: "[^"]*valuesToAdd/.test(pubBody),
+    "…and the 'Made Public' rule requires the GRANT direction, so revoking public access does not page the responder who revoked it");
+  ok(/\\"\?all/.test(pubBody),
+    "…and requires AWS's public token \"all\", so a share with one named account is not reported as public");
+  ok(/ModifyDB\(\?:Cluster\)\?SnapshotAttribute/.test(pubBody),
+    "…and covers the Aurora CLUSTER variant, which production uses and no rule matched");
+  ok(cdr.includes('name: "AWS RDS Snapshot Shared With Another Account"'),
+    "…with cross-account sharing kept as its own rule, so narrowing the critical one corrected the coverage instead of dropping it");
+
+  // Every alternative in the root-key rule was prose a human writes in a report.
+  const root = oob.slice(oob.indexOf('name: "AWS IAM AccessKey Created for Root Account"'));
+  ok(/createaccesskey\[\^\\\\n\]\{0,160\}:root\\\\b/.test(root.slice(0, 2000)),
+    "the AWS root access-key rule matches the shape CloudTrail actually emits (a `:root` ARN on CreateAccessKey), not only prose descriptions of the finding");
+
+  const benign = read("tests/fixtures/benign-corpus.ts");
+  ok(/rds-snapshot-unpublish/.test(benign) && /valuesToRemove/.test(benign),
+    "…and the revoke is in the CLEAN corpus, so a rule that fires on the remediation is counted as the false positive it is");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

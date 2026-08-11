@@ -3883,14 +3883,28 @@ const CT_EVASION = /^(StopLogging|DeleteTrail|UpdateTrail|PutEventSelectors|Dele
 function cloudTrailReqMarkers(obj: any): string {
   if (!obj?.requestParameters || !REQ_MARKER_EVENTS.has(obj.eventName)) return "";
   const vals: string[] = [];
-  const walk = (v: any, depth: number): void => {
+  // The walk used to emit bare LEAF VALUES and throw every key away. For the two
+  // events in this set that is not a cosmetic loss — it erases the direction of
+  // the change. ModifyDBSnapshotAttribute carries the grant in `valuesToAdd` and
+  // the revoke in `valuesToRemove` under one eventName, so
+  //   {attributeName:"restore", valuesToAdd:["all"]}       → req:[… restore all]
+  //   {attributeName:"restore", valuesToRemove:["all"]}    → req:[… restore all]
+  // came out byte-for-byte identical. Making a snapshot public and putting it
+  // back private were the same event to every rule downstream, and so was
+  // sharing it with one named partner account. Keeping `key=value` restores the
+  // only discriminator there is. `contains` matches on the bare token still hit
+  // (`restore` matches `attributeName=restore`, `22` matches `fromPort=22`), so
+  // no existing rule loses its match.
+  const walk = (v: any, key: string, depth: number): void => {
     if (depth > 6 || vals.length > 24 || v == null) return;
-    if (Array.isArray(v)) { for (const e of v) walk(e, depth + 1); return; }
-    if (typeof v === "object") { for (const k of Object.keys(v)) walk(v[k], depth + 1); return; }
+    if (Array.isArray(v)) { for (const e of v) walk(e, key, depth + 1); return; }
+    if (typeof v === "object") { for (const k of Object.keys(v)) walk(v[k], k, depth + 1); return; }
     const s = String(v);
-    if (s && s.length <= 40) vals.push(s);
+    // `items` is AWS's array wrapper, not a field name — it would label every
+    // nested scalar `items=…` and say nothing.
+    if (s && s.length <= 40) vals.push(key && key !== "items" ? `${key}=${s}` : s);
   };
-  walk(obj.requestParameters, 0);
+  walk(obj.requestParameters, "", 0);
   return vals.length ? ` req:[${vals.join(" ")}]`.slice(0, 240) : "";
 }
 

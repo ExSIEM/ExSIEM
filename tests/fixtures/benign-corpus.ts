@@ -620,4 +620,8 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Aug  3 12:00:00 {host} Sysmon: Process Create: Image: C:\\Windows\\System32\\msiexec.exe CommandLine: msiexec.exe /i "C:\\Program Files\\Vendor\\setup{i}.msi" /qn` },
   { id: "ec2-home-region-launch", bucket: "clean", why: "An instance launched where the company actually operates.",
     line: `{"eventVersion":"1.08","eventSource":"ec2.amazonaws.com","eventName":"RunInstances","awsRegion":"eu-west-2","userIdentity":{"userName":"{user}"},"requestParameters":{"instanceType":"t3.medium","maxCount":{i}}}` },
+  { id: "rds-snapshot-unpublish", bucket: "clean", why: "The REMEDIATION for a public RDS snapshot — revoking the 'all' grant. 'AWS RDS Snapshot Made Public' used to fire on this identically to the grant, so fixing the exposure paged the person who fixed it.",
+    line: `{"eventVersion":"1.08","userIdentity":{"type":"IAMUser","userName":"secops"},"eventSource":"rds.amazonaws.com","eventName":"ModifyDBSnapshotAttribute","sourceIPAddress":"10.0.0.{i}","requestParameters":{"dBSnapshotIdentifier":"prod-db-snap","attributeName":"restore","valuesToRemove":["all"]},"eventType":"AwsApiCall"}` },
+  { id: "rds-snapshot-unshare", bucket: "clean", why: "Withdrawing a partner account's access to a snapshot — the same event name as the grant, distinguished only by valuesToRemove.",
+    line: `{"eventVersion":"1.08","userIdentity":{"type":"IAMUser","userName":"secops"},"eventSource":"rds.amazonaws.com","eventName":"ModifyDBSnapshotAttribute","sourceIPAddress":"10.0.0.{i}","requestParameters":{"dBSnapshotIdentifier":"reporting-snap","attributeName":"restore","valuesToRemove":["999988887777"]},"eventType":"AwsApiCall"}` },
 ];

@@ -522,4 +522,16 @@ export const SCENARIOS: Scenario[] = [
   // irreversible variant: it destroys soft-deleted material past recovery.
   { technique: "T1485", desc: "Azure Key Vault key deleted from a production vault", line: '{"time":"2026-07-02T12:30:00Z","resourceId":"/SUBSCRIPTIONS/1111/RESOURCEGROUPS/PROD-RG/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/PROD-KV","operationName":"KeyDelete","category":"AuditEvent","resultType":"Success","callerIpAddress":"203.0.113.7","identity":{"claim":{"unique_name":"attacker@corp.com"}},"properties":{"id":"https://prod-kv.vault.azure.net/keys/tde-master/9f8e7d"}}' },
   { technique: "T1485", desc: "Azure Key Vault secret purged past recovery", line: '{"time":"2026-07-02T12:31:00Z","resourceId":"/SUBSCRIPTIONS/1111/RESOURCEGROUPS/PROD-RG/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/PROD-KV","operationName":"SecretPurge","category":"AuditEvent","resultType":"Success","callerIpAddress":"203.0.113.7","identity":{"claim":{"unique_name":"attacker@corp.com"}},"properties":{"id":"https://prod-kv.vault.azure.net/secrets/db-password/abc123"}}' },
+
+  // ── AWS snapshot exposure, and the root key AWS says never to create ───────
+  // "AWS RDS Snapshot Made Public" required only the event name and the word
+  // "restore", so it fired on the REVOKE too (now a clean-corpus line) and on a
+  // one-account share. Requiring the public grant is what makes the two lines
+  // below the rule's proof rather than its whole event class.
+  { technique: "T1537", desc: "RDS snapshot restore attribute granted to all — publicly exposed", line: '{"eventVersion":"1.08","userIdentity":{"type":"IAMUser","userName":"attacker"},"eventSource":"rds.amazonaws.com","eventName":"ModifyDBSnapshotAttribute","sourceIPAddress":"203.0.113.7","requestParameters":{"dBSnapshotIdentifier":"prod-db-snap","attributeName":"restore","valuesToAdd":["all"]},"eventType":"AwsApiCall"}' },
+  { technique: "T1537", desc: "Aurora cluster snapshot shared to an unrecognized AWS account", line: '{"eventVersion":"1.08","userIdentity":{"type":"IAMUser","userName":"attacker"},"eventSource":"rds.amazonaws.com","eventName":"ModifyDBClusterSnapshotAttribute","sourceIPAddress":"203.0.113.7","requestParameters":{"dBClusterSnapshotIdentifier":"prod-cluster-snap","attributeName":"restore","valuesToAdd":["999988887777"]},"eventType":"AwsApiCall"}' },
+  // The critical rule for this event matched only PROSE ("root account AccessKey
+  // create"); the CloudTrail record renders as `CreateAccessKey by
+  // arn:aws:iam::<id>:root` and fired none of its alternatives.
+  { technique: "T1098", desc: "AWS root account programmatic access key created", line: '{"eventVersion":"1.08","userIdentity":{"type":"Root","arn":"arn:aws:iam::111122223333:root","accountId":"111122223333"},"eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","sourceIPAddress":"203.0.113.7","responseElements":{"accessKey":{"accessKeyId":"AKIAEXAMPLE","status":"Active","userName":"root"}},"eventType":"AwsApiCall"}' },
 ];

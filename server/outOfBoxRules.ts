@@ -13306,7 +13306,17 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects creation of access keys for the AWS root account, violating security best practices.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(root.*account.*AccessKey.*create|AWS.*root.*API.*key.*created|CreateAccessKey.*root.*account|root.*access.*key.*AWS.*new|AWS.*root.*programmatic.*key)" },
+      // Every alternative was PROSE — "root account AccessKey create", "AWS root
+      // API key created" — phrasings a human writes in a report, not text any
+      // AWS log emits. The actual CloudTrail record renders as
+      //   CreateAccessKey by arn:aws:iam::111122223333:root
+      // which matches none of them: `CreateAccessKey.*root.*account` needs the
+      // word "account" AFTER "root", and the account number precedes it. So the
+      // one AWS event this critical rule exists for did not fire it. The first
+      // alternative below is the real shape — a root ARN (`::<digits>:root`,
+      // which `user/root-admin` does not satisfy) on a CreateAccessKey — and the
+      // prose forms are kept for upstream products that pre-label the finding.
+      { field: "message", operator: "regex", value: "(?i)(createaccesskey[^\\n]{0,160}:root\\b|:root\\b[^\\n]{0,160}createaccesskey|root.*account.*AccessKey.*create|AWS.*root.*API.*key.*created|CreateAccessKey.*root.*account|root.*access.*key.*AWS.*new|AWS.*root.*programmatic.*key)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
