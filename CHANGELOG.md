@@ -3,6 +3,17 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.954.0] - 2026-08-11
+
+Two list endpoints reported a total that a client couldn't trust — one dropped it on cache hits, the other capped it at the page size. Found by a static pagination audit, confirmed live.
+
+### Fixed — X-Total-Count / total inconsistencies on two list endpoints
+
+- **`GET /api/users` dropped `X-Total-Count` on cache hits.** The handler cached only the sliced page, so the *first* request for a given `(tenant, limit, offset)` returned the header but every repeat within the 5-minute TTL returned the same rows with the header **absent** — the admin UI flipped between "knows the total" and "has no total" for identical requests (and `X-Total-Count` is CORS-exposed, so the browser sees the omission). The cache now stores `{ items, total }` and the cache-hit path sets the header, matching the `handleGetIocs`/`/api/offenses` pattern. Verified live: two back-to-back requests both return `X-Total-Count: 9`.
+- **`GET /api/purple-team/runs` reported `total` as the capped page length.** `getRecentRuns` slices to `limit` (max 50), so `total: summaries.length` could never exceed the page size — a tenant with 200 runs always saw `total ≤ 50` and could not learn more existed. Added a slice-free `countRuns(tenantId)`; `total` now comes from it. Verified live: with 2 runs, `?limit=1` returns `{ runs: [1 row], total: 2 }`.
+
+Regression invariants 800–801 pin both (source-scan, proven to fail on revert). Security gate **2795/0**, tsc clean, API docs **158/158**.
+
 ## [2.953.0] - 2026-08-11
 
 Thirteenth parser sweep: ten Windows-native event shapes — the endpoint formats a Windows estate actually forwards. Six routed well (Sysmon NXLog JSON, 4688/4771 kv, 4698 scheduled task, 7045 service install, RDP 4624). Four did not, and two of the four are the loudest signals Windows emits.

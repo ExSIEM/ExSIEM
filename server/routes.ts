@@ -3154,15 +3154,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const _offset = Math.max(0, parseInt(String(req.query.offset ?? "0"), 10) || 0);
       const userCache = CacheService.getInstance();
       const userCacheKey = `users:${listTenantId ?? 'all'}:${_limit}:${_offset}`;
-      const cachedUsers = userCache.get<any[]>('query', userCacheKey);
-      if (cachedUsers) return res.json(cachedUsers);
+      // Cache the page AND its total. The header must ride the cache-hit path
+      // too: caching only the page (as before) meant the first request for a
+      // (tenant,limit,offset) returned X-Total-Count but every repeat within the
+      // 5-min TTL returned the same rows with the header ABSENT — so the UI's
+      // truncation/paging logic flipped between "knows the total" and "has no
+      // total" for identical requests. (X-Total-Count is CORS-exposed.)
+      const cached = userCache.get<{ items: any[]; total: number }>('query', userCacheKey);
+      if (cached) {
+        res.setHeader("X-Total-Count", String(cached.total));
+        return res.json(cached.items);
+      }
 
       const allUsers = await storage.getAllUsers(listTenantId);
       const totalCount = allUsers.length;
       const users = allUsers.slice(_offset, _offset + _limit);
       // Strip sensitive fields before returning user list
       const safeUsers = users.map(({ passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...u }: any) => u);
-      userCache.set('query', userCacheKey, safeUsers, 5 * 60 * 1000);
+      userCache.set('query', userCacheKey, { items: safeUsers, total: totalCount }, 5 * 60 * 1000);
       // Surface total count via header so callers can detect truncation
       // without bumping limit blindly.
       res.setHeader("X-Total-Count", String(totalCount));

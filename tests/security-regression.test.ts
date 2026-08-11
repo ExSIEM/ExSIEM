@@ -15309,6 +15309,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes misp-configs PATCH: a non-positive/non-integer syncInterval is rejected");
 }
 
+// ── 800. GET /api/users emits X-Total-Count on the cache-hit path too ────────
+// The list cached only the sliced page, so the first request for a
+// (tenant,limit,offset) returned X-Total-Count but every repeat within the
+// 5-min TTL returned the same rows with the header ABSENT — the UI flipped
+// between knowing and not knowing the total for identical requests. The cache
+// now stores {items,total} and the hit path sets the header.
+{
+  const r = stripComments(read("server/routes.ts"));
+  ok(/userCache\.get<\{ items: any\[\]; total: number \}>\('query', userCacheKey\)/.test(r),
+    "routes users: the list cache stores the page AND its total");
+  ok(/if \(cached\) \{\s*res\.setHeader\("X-Total-Count", String\(cached\.total\)\);\s*return res\.json\(cached\.items\);/.test(r),
+    "routes users: the cache-hit path sets X-Total-Count before returning");
+}
+
+// ── 801. purple-team runs `total` is the full count, not the capped page ─────
+// getRecentRuns slices to `limit` (max 50), so `total: summaries.length` could
+// never exceed the page size — a tenant with 200 runs always saw total ≤ 50 and
+// could not learn more existed. `total` now comes from countRuns (no slice).
+{
+  const pe = stripComments(read("server/purpleTeamEngine.ts"));
+  ok(/export function countRuns\(tenantId: string\): number/.test(pe),
+    "purpleTeamEngine: a slice-free run counter exists");
+  const pr = stripComments(read("server/purpleTeamRoutes.ts"));
+  ok(/res\.json\(\{ runs: summaries, total: countRuns\(tenantId\) \}\)/.test(pr),
+    "purpleTeamRoutes: the runs list reports the true total, not the page length");
+  ok(!/total: summaries\.length/.test(pr),
+    "purpleTeamRoutes: the capped page length is no longer used as `total`");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their

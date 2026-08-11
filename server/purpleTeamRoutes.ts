@@ -30,6 +30,7 @@ import {
   isSimulationRunning,
   getSimulationRun,
   getRecentRuns,
+  countRuns,
   type PurpleTeamScenario,
   type SimulationRun,
   type ScenarioResult,
@@ -392,7 +393,11 @@ export function registerPurpleTeamRoutes(
           partialCount: run.partialCount,
         }));
 
-        res.json({ runs: summaries, total: summaries.length });
+        // `total` is the tenant's FULL run count, not the returned page length —
+        // getRecentRuns caps at `limit` (max 50), so `summaries.length` could
+        // never exceed the page size and a tenant with 200 runs would always see
+        // total ≤ 50, unable to learn more exist.
+        res.json({ runs: summaries, total: countRuns(tenantId) });
       } catch (err: any) {
         log.error(`GET /api/purple-team/runs failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(500).json({ error: "Failed to retrieve simulation runs" });
