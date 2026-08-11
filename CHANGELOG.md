@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.972.0] - 2026-08-11
+
+A critical AWS rule fired on the remediation, and another could not fire at all. Found by probing UNTESTED critical rules with real CloudTrail records — the same method that surfaced the Key Vault defect in 2.967.0.
+
+### Fixed — an AWS snapshot grant and its revoke were the same event to every rule
+
+- **`AWS RDS Snapshot Made Public` (critical) paged on the fix.** Its whole condition was the event name plus the word `restore`. The restore attribute is edited to **grant and to revoke** under one `eventName`, so the rule fired identically on exposing a production database, on putting it back private — paging the responder for the remediation itself — and on sharing it with a single named partner account, which is not public at all. It now requires the grant direction (`valuesToAdd`) and AWS's public token `all`, and covers the Aurora **cluster** variant that production uses and no rule matched. Cross-account sharing is kept as its own `high` rule (`AWS RDS Snapshot Shared With Another Account`) rather than dropped — narrowing the critical rule had to *correct* that coverage, not delete it.
+- **`AWS IAM AccessKey Created for Root Account` (critical) never fired.** Every alternative in its regex was **prose a human writes in a report** — "root account AccessKey create", "AWS root API key created". The record CloudTrail actually emits renders as `CreateAccessKey by arn:aws:iam::<id>:root`, which matches none of them: `CreateAccessKey.*root.*account` needs the word "account" *after* "root", and the account number precedes it. The one AWS event this rule exists for did not fire it. It now matches the shape CloudTrail emits (a `:root` ARN on `CreateAccessKey`, which `user/root-admin` does not satisfy), with the prose forms kept for upstream products that pre-label the finding.
+- **`cloudTrailReqMarkers` discarded every `requestParameters` key.** It emitted bare leaf values, so `{attributeName:"restore", valuesToAdd:["all"]}` and `{…, valuesToRemove:["all"]}` both rendered as `req:[… restore all]` — the analyst-facing message for exposing a database and for closing that exposure was byte-for-byte identical, in the alert, in the console and in search. It now keeps `key=value`. Bare-token `contains` matches still hit (`restore` matches `attributeName=restore`, `22` matches `fromPort=22`), so no existing rule loses its match — verified against all three security-group rules.
+
+The rule conditions accept both the `key=value` marker and the raw CloudTrail JSON, since positive `message` conditions search the parser summary **and** the raw line — so they do not depend on either rendering.
+
+Three attack lines added (public grant, Aurora cross-account share, root key) and the two revokes added to the **clean** benign corpus, so a rule that fires on a remediation is counted as the false positive it is. Efficacy floor **315 → 318**, ledger PROVEN **357 → 361**, UNTESTED **1377 → 1372**, NOISY 0, DEAD 0. Regression invariant 817 pins all seven properties, each proven to fail on revert — including one assertion first written loosely enough to pass on its own explanatory comment, now matched against the condition itself.
+
+Security gate **2851/0**, efficacy **318/318**, rule-verification **7/7**, parser-universe **338/0**, false-positive bench **0.00%**, tsc clean.
 ## [2.971.0] - 2026-08-11
 
 Thirteenth pass over the untested rule library. Instead of probing techniques and finding vocabulary defects nine at a time, this one took the list the **vocabulary audit already produces** — rules where *every* way to fire runs through a word that names the analyst's conclusion — and wrote a real vendor line for each. Sixteen leads down to ten.
