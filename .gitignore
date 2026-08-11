@@ -46,3 +46,9 @@ logs/*
 __pycache__/
 *.py[cod]
 *$py.class
+
+# Scratch outputs from tools/verify-api-docs.mjs when run from the repo root
+# (it defaults SCRATCH to cwd). These are transient diff/results dumps, not
+# source — regenerated on every run, and committing them is review noise.
+route-diff.json
+verify-results.json
