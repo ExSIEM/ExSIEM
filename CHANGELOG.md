@@ -3,6 +3,109 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.976.0] - 2026-08-11
+
+A sixth invariant sweep, and a repair to two gates that had gone stale on `main`.
+
+### The sweep
+
+**Which real vendor records land on a CATCH-ALL parser when a dedicated parser for that vendor exists?** A record degraded to generic syslog gets `source: "syslog"`, so every rule scoped to that product is silent on it — and the vendor's own fields are never extracted. The check derives its vendor tokens from the parser names in the codebase, so it cannot invent a vendor that has no parser.
+
+**One hit across 1,037 real records**, and it was a real gap:
+
+- **nginx ingress ERROR logs fell through to the generic syslog catch-all.** Only the access log (CLF) was handled, and nginx's error log is a completely different shape — `2026/08/08 12:45:17 [error] 41#41: *8821 upstream timed out … client: 198.51.100.77, server: siem.corp.example, upstream: "http://10.244.1.9:5000/…"`. The anchored CLF match failed, so the half of an ingress feed an operator actually watches — upstream timeouts, 502s, connection refused — arrived with no client, no upstream, no server name and no ingress attribution. It now yields the client IP, the upstream host **and port**, the server name, the request, nginx's own severity, and nginx's own `YYYY/MM/DD` clock (which `new Date` will not take unaided). The CLF branch is untouched; the error branch runs only when the CLF anchor fails.
+
+### Two stale gates on main
+
+`main` was failing its own security gate on two `install.sh` invariants. Both were **stale literals, not code regressions** — the same class already fixed twice this session for the Cortex XDR gates:
+
+- **F-005 (`--offline` must not apt-get PostgreSQL)** required the exact string `DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql` to follow the offline guard. The install was later refactored behind `_apt_install_or_die`, so the regex failed against code that honours the invariant perfectly. It is now pinned by **order**: no package install or download may be reachable before the offline guard, and the offline branch must both `return 0` on success and `exit 1` when PostgreSQL is absent.
+- **The apt-get index refresh** required `apt-get update -qq || _urc=$?` adjacently. The call was refactored to capture stderr too — `_upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?` — which the adjacent-literal regex could not see.
+
+A gate that breaks on a rename is a gate that gets muted, which is why both were rewritten rather than the code bent to match them.
+
+### Verification
+
+Four mutations against the nginx branch, three against the rewritten gates — all caught, but **three needed a second attempt, and the reasons are worth recording**:
+
+- Replacing nginx's clock with `new Date()` passed, because the syslog header carried the *same* time and `parseLogLine`'s backfill rescued it. Rewritten with a line whose relay header is 14 minutes later than the app clock — which is the realistic case anyway.
+- Swallowing the primary `apt-get update` passed twice: first because I mutated a *pre-flight* refresh rather than either of the two primary sites, and then because my "intent" rewrite of the gate accepted any checked call anywhere in the file, including that pre-flight. The gate now pins the `_urc` capture specifically — the construct that actually reports the failure.
+
+Gate 2852/0, smoke 13308/0, parser-universe 338/0, `test:health` 7/7 suites, `tsc` clean, `bash -n install.sh` clean.
+
+## [2.975.0] - 2026-08-11
+
+Seventeenth parser sweep: ten email-security formats, probed with one coherent scenario — a spoofed invoice-phish with a trojan attachment — run through every gateway a mail path crosses. Proofpoint, Exim and Sendmail routed cleanly. The rest is the worst-routing family any sweep has found, including two thefts by parsers from entirely different product categories.
+
+### Fixed — two cross-category thefts
+
+- **Cisco ESA mail logs were claimed by the McAfee ePO parser** — because ESA *names its AV engine* ("verdict using engine: McAfee"). A `MALICIOUS` verdict with quarantine action filed as "McAfee event" at info with an ingest timestamp. The ePO parser now declines ESA's MID/ICID framing, and the ESA parser itself was taught what it never read: the engine verdict (**MALICIOUS → error**), the line's own ctime stamp, and category email_threat.
+- **rspamd verdicts were claimed by the JFrog Artifactory parser** — `subject`+`action`+`user` matches an artifact-repo event *and* a mail-filter verdict. A 16.8-point PHISHING reject rendered as "Artifactory: reject on Overdue invoice". JFrog now declines records carrying rspamd's `symbols`/`required_score`, and a dedicated `rspamd-json` parser reads the score, the top-scoring symbols, sender, IP and subject.
+
+### Fixed — amavis mangled by a CSV sniffer
+
+- **amavisd-new verdicts** were claimed by the message-trace CSV parser: a BSD-syslog line with an '@' and six commas satisfied its sniffer, and the parsed `user` field contained `203.0.113.99]:51820 [203.0.113.99] <billing@...> -> <amcguire@...>`. The CSV parser now declines syslog-framed lines outright, and a dedicated `amavis` parser reads Blocked/Passed, INFECTED (→ **error**), the malware name, both addresses and the quarantine action.
+
+### Added — three parsers and a schema catch
+
+- **Mimecast TTP** (`mimecast-json` via a new TTP-shape handler): URL Protect blocks with `scanResult: malicious` fell to generic JSON; the existing Mimecast parser only knew the MTA-log shape.
+- **Barracuda ESS** (`barracuda-json`): recipient verdicts (`blocked`/`av`/trojan name) fell to generic JSON; AV blocks file at error.
+- **DMARC aggregate records** (`dmarc-json`): 4,821 spoofed messages rejected by policy — dkim=fail spf=fail from one source — fell to generic JSON at info; ≥100 fully-failed messages now warn.
+- **Exchange MSGTRK**: verified the positional parser handles the modern schema (network-message-id column present, quoted subject, FAIL → warn) — the corpus now pins it.
+
+### Added — 10 realistic email-security records
+
+`coverage_realistic_19.json`: the same phish through Proofpoint TAP, Mimecast TTP, Barracuda ESS, Cisco ESA, Exchange MSGTRK FAIL, Exim receive, Sendmail relay-reject, rspamd reject, amavis quarantine and a DMARC aggregate row. Corpus 3,110 → **3,120**; ratchets **2,577 → 2,582** any / **1,271 → 1,276** realistic (universe 3,854; five new identities). Universe **338/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
+## [2.973.0] - 2026-08-09
+
+A suppression rule that can never fire still reads as "suppression configured".
+
+### Fixed
+
+- **Two degenerate condition shapes stored an inert rule instead of erroring** (`server/routes/productionSiem.ts`).
+  The create route already rejected `contains`/`startsWith`/`endsWith`/`regex` with an empty value, because an empty needle matches everything and would blanket-suppress a tenant. These are the other half of the degenerate set:
+
+  - `in` / `notIn` with an empty comma list — the engine's `l.length ? … : false` never matches.
+  - `equals` / `notEquals` with a null value — `cond.value == null => false`, so even the negated form cannot match.
+
+  Both are **safe**: they fail toward alerting rather than suppressing. That is precisely why they are worth rejecting at the door. A rule that cannot fire looks identical in the console to one that works — enabled, named, conditions listed — so the operator believes something is being silenced while every alert it was meant to silence keeps arriving, and nothing ever says the rule is inert. An error at creation is a better outcome than a rule that quietly does nothing.
+
+### Added
+
+- Invariant **818** pins both rejections, and pins them together with the engine behaviour they mirror. The engine's `cond.value == null ? false` is deliberate rather than incidental: comparing a string against a jsonb null once inverted `notEquals` into blanket over-suppression, so the door and the matcher have to stay one decision.
+
+### Noted, not caused here
+
+- The gate reports **2 failures** on `install.sh` — `install_postgresql` must check `NETWORK_OFFLINE` before `apt-get`, and `apt-get update`'s exit code is discarded with `|| true`. Both are present on a clean checkout of `main`, verified by re-running the gate on a stashed tree (2849 passed, the same 2 failed). They are not from this change and are left for whoever owns that installer work.
+
+## [2.974.0] - 2026-08-11
+
+### Fixed — the Go/Node parser-parity contract was broken (2 mis-claims)
+
+The `parser-parity` CI job (`tools/parity-go-node.mjs`) requires zero
+identity-field disagreements between the firehose lane (`go-processor/`) and
+the Node full chain over the whole corpus. Two lines diverged — the harness
+exits non-zero on any, so the check was red:
+
+- **auditd user attribution.** Go's `parseAuditd` read a bare `kv["uid"]`, so
+  a `SYSCALL` record running as root (`uid=0`) emitted `user="0"` — losing the
+  login user and rendering a bare number that reads like a username. Node
+  deliberately prefers `auid` (the human behind a privilege change), skips the
+  `0xFFFFFFFF` UNSET sentinel, and renders `uid=<n>`. Go now mirrors that
+  exactly: `auid=1001 uid=0` → `user="uid=1001"` on both lanes. This is a real
+  attribution fix on every auditd record, not just the corpus line.
+- **Non-address values in address fields.** `go-processor` did no IP
+  validation, so FortiGate `srcip=` carrying a non-address landed in
+  `SourceIP` verbatim, while Node's `safeIp()` drops it. New `ipOrEmpty()`
+  (net.ParseIP — the same accept set) guards the FortiGate `srcip`/`dstip`
+  mapping; valid addresses pass through untouched, non-addresses become "".
+
+Both pinned by fast in-package Go tests (`TestAuditdUserMirrorsNode`,
+`TestFortiGateRejectsNonIP`) on top of the corpus-wide parity gate. Verified:
+parity **1343/1343 agree, 0 mis-claims**; go-processor vet + tests green;
+gofmt clean.
+
 ## [2.972.0] - 2026-08-11
 
 A critical AWS rule fired on the remediation, and another could not fire at all. Found by probing UNTESTED critical rules with real CloudTrail records — the same method that surfaced the Key Vault defect in 2.967.0.
