@@ -3,6 +3,38 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.965.0] - 2026-08-11
+
+Three more invariant sweeps over the corpus. Two came back **clean**, which is reported here as a result rather than quietly dropped, and the third found two real defects plus two that would have been actively harmful to "fix".
+
+### Clean — no findings
+
+- **Direction inversion.** For every record naming an explicit source *and* destination, checked that the parsed `sourceIp`/`destinationIp` are not swapped. Zero hits across 1,017 real vendor records. This was worth checking precisely because the failure mode is silent and dangerous: an inverted record sends an analyst to block the victim.
+- **Verdict inversion.** For every record stating `blocked`/`denied`/`dropped`, checked that `action` does not come back as allow. Zero hits on real records. (66 hits on machine-generated gate probes, whose lines carry `status=200 state=success … action=blocked` — contradictory by construction, so a parser reading the status is not wrong there.)
+
+### Fixed
+
+- **GCP Security Command Center findings named nobody.** SCC puts the principal in `sourceProperties.principalEmail` and nothing read it — so a `PERSISTENCE_IAM_ANOMALOUS_GRANT` finding, whose entire subject *is* a principal, carried no user.
+
+- **NXLog Windows events lost every field.** `im_msvistalog` — the module that actually ships Windows events — **flattens** event data onto the top level, and the parser read `obj.EventData ?? {}`. On the shape NXLog really sends, a 4720 (user account created) rendered as `[EventID 4720] User account created` with no account, no creator, no domain and no source address. This is the **second** parser found with this exact blind spot; the first was `parseWindowsPowerShellJson`. Both shapes now work — the top-level read is a fallback, so a shipper that does wrap its data is unaffected.
+
+- **The shared extractor was reading a truncated copy of the record.** `_extractDetectionFields` took `result.rawLine`, and **165 parsers truncate it** — most as `JSON.stringify(obj).substring(0, 500)`, which for anything longer is not merely short but invalid JSON. It now reads the line as received, which is by construction at least as complete.
+
+  **On the size of that last one:** the failure is real and reproducible — a record with `ProcessName`/`CommandLine` past character 500 yielded `fields: undefined` before and both fields after — but on the current corpus it changes only **2 records**, because most corpus lines are under 500 characters. The truncation itself is left alone: `rawLine` is a storage field, and shortening what gets persisted is a cost decision, not a parsing one.
+
+### Deliberately not fixed
+
+Half the principal sweep's hits were things that must stay unset, and both are pinned as negative controls:
+
+- The AWS WAF record's `user=admin` sits inside `httpRequest.args` — it is the **SQL-injection payload**. Promoting it would attribute an attacker's query string to an account that may well exist. The attacker's `clientIp` *is* captured, which is what that record genuinely identifies someone by.
+- SentinelOne Ranger's `accountName: "Contoso Ltd"` is the **tenant**, not a person. A company name in the identity column poisons every user-keyed rule that groups by it.
+
+### Verification
+
+`tests/principal-fidelity.test.ts` — 13 assertions including a corpus-wide sweep restricted to *documented* principal fields (a bare `user=` anywhere in the text is exactly what produced the AWS WAF false positive). Four mutations attempted, four caught — after one was **re-aimed**: the first attempt at the negative control mutated the GCP parser, which cannot affect the AWS WAF record, so it proved nothing until pointed at the right parser.
+
+Gate 2813/0, smoke 13469/0, parser-universe green, `test:health` 7/7 suites, `tsc` clean.
+
 ## [2.964.0] - 2026-08-11
 
 - **Defender for Cloud names the parties involved.** The alert type is read before the alert number, `properties.entities` supplies the host / account / address, the kill-chain intent and Active-vs-Dismissed status are carried, and a resource name is no longer the severity default.
