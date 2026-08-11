@@ -9,6 +9,7 @@
  */
 
 import { Router, Request, Response, type Express } from "express";
+import { requestTenantId } from "./security";
 import { db } from "./db";
 import { isAuthenticated } from "./auth";
 import { networkFlows } from "./netflowCollector";
@@ -20,10 +21,19 @@ const router = Router();
 
 // Fail-closed: reject any request where tenant context is missing rather than
 // silently returning or deleting cross-tenant data.
+//
+// "Missing" must not include a superadmin's aggregate "All tenants" view, where
+// enforceTenantIsolation sets req.tenantId = null deliberately — that made every
+// NetFlow route 400 as soon as the operator used the tenant switcher. Resolve
+// their own tenant instead (requestTenantId), and pin it on the request so the
+// handlers below read one concrete tenant. Any caller who still has no tenant
+// after that is refused exactly as before.
 router.use((req: Request, res: Response, next) => {
-  if (!(req as any).tenantId) {
+  const tenantId = requestTenantId(req);
+  if (!tenantId) {
     return res.status(400).json({ error: "Tenant context required" });
   }
+  (req as any).tenantId = tenantId;
   next();
 });
 
