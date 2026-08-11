@@ -18,7 +18,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
-import { CATALOG } from "../client/src/lib/navigation";
+import { CATALOG, NAV_SECTIONS, effectiveMinRole } from "../client/src/lib/navigation";
 import { searchCatalog } from "../client/src/lib/searchIndex";
 import type { Role } from "../client/src/hooks/useRole";
 
@@ -159,6 +159,49 @@ console.log("\n4. Recents influence order without overriding relevance");
     searchCatalog("cve", canAccessAs("admin"), ["/branding"])[0]?.entry.href === stillRelevant,
     "a recent unrelated page does not hijack a specific query",
   );
+}
+
+console.log("\n5. The sidebar advertises only pages the role can open");
+{
+  // Mirrors the filter in AppShell's Sidebar. Viewer is exempt there (see the
+  // comment on gateOnPageGuard) and is asserted separately below.
+  const sidebarFor = (role: Role, gateOnPageGuard = true) =>
+    NAV_SECTIONS
+      .filter((s) => !s.minRole || canAccessAs(role)(s.minRole))
+      .flatMap((s) =>
+        s.items.filter((item) => {
+          if (item.hidden) return false;
+          const gate = gateOnPageGuard ? effectiveMinRole(item, s) : item.minRole;
+          return !gate || canAccessAs(role)(gate);
+        }).map((item) => ({ item, section: s })),
+      );
+
+  for (const role of ["analyst", "content_developer", "admin", "superadmin"] as Role[]) {
+    const dead = sidebarFor(role)
+      .filter(({ item, section }) => {
+        const gate = effectiveMinRole(item, section);
+        return gate && !canAccessAs(role)(gate);
+      })
+      .map(({ item }) => item.href);
+    ok(dead.length === 0, `${role}: no sidebar item leads to Access Restricted${dead.length ? ` — ${dead.join(", ")}` : ""}`);
+    ok(sidebarFor(role).length > 10, `${role}: still has a usable sidebar (${sidebarFor(role).length} items)`);
+  }
+
+  // The items this change removes are exactly the ones that could only 403.
+  const analystNow = sidebarFor("analyst").map((e) => e.item.href);
+  for (const href of ["/observability", "/agents", "/data-fields", "/notifications", "/correlation-rules", "/detection-rules"]) {
+    ok(!analystNow.includes(href), `analyst no longer sees ${href} (its page requires a higher role)`);
+  }
+  ok(analystNow.includes("/offenses") && analystNow.includes("/cases"),
+    "…while the analyst's actual working pages stay put");
+
+  // Viewer keeps the full map: nearly every page requires analyst, so gating
+  // their sidebar by page guard would leave a freshly provisioned SSO user with
+  // an empty app and no explanation.
+  const viewerUngated = sidebarFor("viewer", false).length;
+  const viewerGated = sidebarFor("viewer", true).length;
+  ok(viewerUngated > 50, `viewer's sidebar is unchanged (${viewerUngated} items)`);
+  ok(viewerGated < 5, `…and gating it on page guards would have left only ${viewerGated} — which is why viewer is exempt`);
 }
 
 console.log(`\n${failed === 0 ? "PASS" : "FAIL"} — ${passed} passed, ${failed} failed\n`);

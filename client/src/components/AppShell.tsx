@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
-import { NAV_SECTIONS } from "@/lib/navigation";
+import { NAV_SECTIONS, effectiveMinRole } from "@/lib/navigation";
 import { GlobalSearch } from "@/components/GlobalSearch";
 import { useTheme } from "@/contexts/ThemeContext";
 import { Button } from "@/components/ui/button";
@@ -59,13 +59,34 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
   const { canAccess, role } = useRole();
   const chip = ROLE_CHIP[role] ?? ROLE_CHIP.analyst;
 
-  // `hidden` items live in the catalog for global search only (profile pages,
+  // Sidebar items are gated on the role that can actually OPEN the page — the
+  // strictest of the section gate, the item's own gate and the page's RoleGuard
+  // — not on the item gate alone. Ten items (Observability, Agents, Data Fields,
+  // Notifications, Correlation Rules, Detection Rules, …) carried no item gate
+  // while their pages require admin or content_developer, so an analyst was
+  // shown a link whose only possible outcome was "Access Restricted". Same
+  // reasoning as the Fleet item in the catalogue: navigation should not
+  // advertise a page that cannot work for the person reading it.
+  //
+  // Viewer is deliberately exempt. It is the default role for a JIT/SSO-
+  // provisioned user (OIDC_DEFAULT_ROLE, server/auth.ts) and almost every page
+  // requires analyst, so filtering by page guard would hand a brand-new user a
+  // near-empty sidebar and no explanation. Access Restricted at least names the
+  // role they need and the role they have. Their nav is unchanged until an admin
+  // elevates them — the fix for a viewer is a role, not a shorter menu.
+  //
+  // `hidden` items live in the catalogue for global search only (profile pages,
   // the onboarding wizard, the home route) — they were never sidebar entries.
+  const gateOnPageGuard = role !== "viewer";
   const visibleSections = NAV_SECTIONS
     .filter((s) => !s.minRole || canAccess(s.minRole))
     .map((s) => ({
       ...s,
-      items: s.items.filter((item) => !item.hidden && (!item.minRole || canAccess(item.minRole))),
+      items: s.items.filter((item) => {
+        if (item.hidden) return false;
+        const gate = gateOnPageGuard ? effectiveMinRole(item, s) : item.minRole;
+        return !gate || canAccess(gate);
+      }),
     }))
     .filter((s) => s.items.length > 0);
 

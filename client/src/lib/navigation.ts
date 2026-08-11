@@ -621,6 +621,17 @@ function stricter(a?: Role, b?: Role): Role | undefined {
 }
 
 /**
+ * The role a user actually needs to *use* this destination: the strictest of the
+ * section's gate, the item's own sidebar gate, and the page's RoleGuard.
+ *
+ * Both the sidebar and global search gate on this, so neither can advertise a
+ * page that answers with "Access Restricted".
+ */
+export function effectiveMinRole(item: NavItem, section?: NavSection): Role | undefined {
+  return stricter(stricter(item.minRole, item.requires), section?.minRole);
+}
+
+/**
  * Flattened catalog, deduplicated by href. When two nav entries point at the
  * same page (e.g. "Autonomous Investigator" → /offenses) the first one wins and
  * the duplicate's label and keywords are folded in as extra search terms, so the
@@ -642,7 +653,7 @@ export const CATALOG: CatalogEntry[] = (() => {
       byHref.set(item.href, {
         ...item,
         section: section.label,
-        effectiveRole: stricter(stricter(item.minRole, item.requires), section.minRole),
+        effectiveRole: effectiveMinRole(item, section),
       });
     }
   }
