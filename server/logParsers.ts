@@ -6190,7 +6190,10 @@ function parseSysmon(line: string): NormalizedLog | null {
     timestamp: time ? new Date(time) : new Date(),
     source: "sysmon", level: evt.level, category: evt.category,
     message: sysmonMessage.slice(0, 800),
-    sourceIp: safeIp(srcIp || extractIPs(line)[0]),
+    // When the only IP on the line is the DestinationIp field, the old
+    // extractIPs fallback copied it into sourceIp too — the victim's outbound
+    // C2 address showed up as the "attacker" IP.
+    sourceIp: safeIp(srcIp || (dstIp ? undefined : extractIPs(line)[0])),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPortRaw),
     user, hostname: computer,
@@ -6202,6 +6205,83 @@ function parseSysmon(line: string): NormalizedLog | null {
     // an IOC so detection rules and threat-intel enrichment can pivot on it.
     iocs: hash ? [`${hash.length === 64 ? "sha256" : hash.length === 40 ? "sha1" : "md5"}:${hash.toLowerCase()}`] : undefined,
     rawLine: line, parserUsed: "sysmon",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51b. Snare Windows agent (tab-delimited MSWinEventLog)
+//   Host\tMSWinEventLog\tCrit\tChannel\tCounter\tDate\tEventID\tSource\tUser\tSIDType\tLogType\tComputer\tCategory\t...\tBody
+//   The classic Windows->syslog shipper; without this the single most common
+//   forwarded 4625 fell all the way to the raw fallback.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSnareWindows(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!line.includes("\tMSWinEventLog\t")) return null;
+  // ADFS event-log forwards carry the same framing but have a dedicated parser.
+  if (/Microsoft-Windows-ADFS/i.test(line)) return null;
+  const parts = line.split("\t");
+  const mswIdx = parts.indexOf("MSWinEventLog");
+  if (mswIdx < 0 || parts.length < mswIdx + 11) return null;
+  const p = (i: number) => parts[mswIdx + i]?.trim();
+  const channel = p(2), dateStr = p(4), eventId = p(5), provider = p(6), logType = p(9), computer = p(10) || parts[0]?.replace(/^.*\s/, "");
+  if (!/^\d+$/.test(eventId ?? "")) return null;
+  const body = parts.slice(mswIdx + 12).filter(Boolean).join(" ").trim();
+  // "Sun Aug 09 14:22:31 2026" — ctime with the year at the end
+  const ct = dateStr?.match(/^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/);
+  const ctMs = ct ? Date.UTC(+ct[6], "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(ct[1]) / 3, +ct[2], +ct[3], +ct[4], +ct[5]) : NaN;
+  const isFailure = /^Failure/i.test(logType ?? "") || /^(4625|4771|4776|4740|4776)$/.test(eventId!);
+  // The Subject block's Account Name is usually "-" on failures; the account
+  // that matters is the LAST one named on the line.
+  const acctMatches = [...body.matchAll(/Account Name:\s*([^\s]+)/gi)].map(m => m[1]).filter(a => a && a !== "-");
+  const user = acctMatches.length ? acctMatches[acctMatches.length - 1] : undefined;
+  const srcIp = body.match(/Source Network Address:\s*([0-9a-fA-F.:]+)/i)?.[1];
+  const logonType = body.match(/Logon Type:\s*(\d+)/i)?.[1];
+  return {
+    timestamp: isNaN(ctMs) ? new Date() : new Date(ctMs),
+    source: "windows",
+    level: /^Error/i.test(logType ?? "") ? "error" : isFailure || /^Warning/i.test(logType ?? "") ? "warn" : "info",
+    category: /^Security$/i.test(channel ?? "") ? "authentication" : "endpoint",
+    message: `[EventID ${eventId}] ${body || provider || channel || "Windows event"}`.substring(0, 500),
+    sourceIp: safeIp(srcIp),
+    user: safeUser(user),
+    hostname: computer,
+    action: isFailure ? "fail" : undefined,
+    protocol: logonType ? `logon-type-${logonType}` : undefined,
+    rawLine: line,
+    parserUsed: "snare-windows",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51c. Windows Defender detection events forwarded as syslog text (1116/1117)
+//   "... Windows Defender Antivirus has detected malware ... Name: Trojan:...
+//    Severity: Severe ... Action: Quarantine"
+//   The BSD catch was claiming these at level info — a Severe trojan detection
+//   with the severity, threat name and file path all discarded.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseWindowsDefenderText(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/Windows Defender(?: Antivirus)? has (?:detected|taken action)|Microsoft-Windows-Windows-Defender/i.test(line)) return null;
+  const threat = line.match(/\bName:\s*([^\s]+)/)?.[1];
+  const sev = line.match(/\bSeverity:\s*(\w+)/i)?.[1];
+  const path = line.match(/\bPath:\s*(?:file:_)?([^\s]+)/i)?.[1];
+  const user = line.match(/\bUser:\s*(?:[A-Za-z0-9_.-]+\\)?([A-Za-z0-9_.@-]+)/)?.[1];
+  const act = line.match(/\bAction:\s*(\w+)/i)?.[1];
+  const procName = line.match(/\bProcess Name:\s*([^\s]+)/i)?.[1];
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  const host = bsdTs ? line.split(/\s+/)[3] : undefined;
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "windows-defender",
+    level: /severe|high|critical/i.test(sev ?? "") ? "error" : "warn",
+    category: "antivirus",
+    message: `Defender detection: ${threat ?? "malware"}${sev ? ` severity=${sev}` : ""}${path ? ` path=${path}` : ""}${act ? ` action=${act}` : ""}`.substring(0, 400),
+    user: safeUser(user),
+    hostname: host,
+    application: procName,
+    action: act?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "windows-defender-text",
   };
 }
 
@@ -50290,7 +50370,8 @@ function parseWindowsPowerShellJson(obj: any): NormalizedLog | null {
   // entire fleet of 4104s collapsed into one indistinguishable bucket.
   // Stump Industries, LLC
   const user = ed?.UserName ?? obj?.UserName ?? obj?.user?.name
-    ?? (ed?.AccountName ?? obj?.AccountName);
+    ?? (ed?.AccountName ?? obj?.AccountName)
+    ?? (ed?.UserID ?? obj?.UserID);
   const computer = obj?.Computer ?? obj?.host?.name ?? obj?.Hostname ?? obj?.hostname;
   if (!scriptText && !path) return null;
   const isSuspicious = /invoke-expression|iex\s*\(|downloadstring|system\.net\.webclient|frombase64|encodedcommand|-bypass|-noprofile|-hidden|amsiutils|mimikatz|invoke-mimikatz|invoke-bloodhound|sharphound|cobalt|rubeus/i.test(scriptText ?? path ?? "");
@@ -107223,6 +107304,17 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7562083)||NG.has(7369327)||NG.has(6711662))) { /*lit:scc_finding,product,findingclass*/ const parsed = parseGcpSccFindingsJson(trimmed); if (parsed) return _memoHit(parseGcpSccFindingsJson, parsed); }
   if ((NG.has(7563620)||NG.has(6709612))) { /*lit:sidekick,falcosidekick*/ const parsed = parseFalcoSidekickVizSyslog(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizSyslog, parsed); }
   if ((NG.has(6709612)||NG.has(7369327))) { /*lit:falco_sidekick_viz,product,falcosidekick*/ const parsed = parseFalcoSidekickVizJson(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizJson, parsed); }
+
+  // 269a-2. Snare tab-delimited Windows events + Defender detection text —
+  // both arrive syslog-ish and MUST beat the generic BSD catch below.
+  if (trimmed.includes("\tMSWinEventLog\t")) {
+    const parsed = parseSnareWindows(trimmed);
+    if (parsed) return _memoHit(parseSnareWindows, parsed);
+  }
+  if (/Windows Defender|Microsoft-Windows-Windows-Defender/i.test(trimmed)) {
+    const parsed = parseWindowsDefenderText(trimmed);
+    if (parsed) return _memoHit(parseWindowsDefenderText, parsed);
+  }
 
   // 269b. Last-resort BSD-syslog catch — used to be at gate 44 with a much
   // broader shape, which stole lines that belonged to specific vendor

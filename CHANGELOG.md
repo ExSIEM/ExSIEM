@@ -3,6 +3,27 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.953.0] - 2026-08-11
+
+Thirteenth parser sweep: ten Windows-native event shapes — the endpoint formats a Windows estate actually forwards. Six routed well (Sysmon NXLog JSON, 4688/4771 kv, 4698 scheduled task, 7045 service install, RDP 4624). Four did not, and two of the four are the loudest signals Windows emits.
+
+### Fixed — the classic Windows syslog agent format had no parser at all
+
+- **Snare tab-delimited `MSWinEventLog`** — the format the Snare agent (and its many clones) has been shipping Windows events over syslog in for two decades — fell to the **raw** fallback: a 4625 failed logon arrived with no user, no source address, ingest-time stamp. New `snare-windows` parser splits the tab framing, reads EventID/Channel/audit-type/computer, parses the ctime stamp, takes the **last** `Account Name:` on the line (the Subject block's is `-` on failures), pulls `Source Network Address:` and `Logon Type:`, and maps Failure Audit → warn/fail. ADFS event forwards (same framing, dedicated parser) are declined.
+
+### Fixed — a Severe trojan detection filed at "info"
+
+- **Windows Defender detection text** (event 1116/1117 forwarded as syslog): the generic BSD catch claimed it — `Trojan:PowerShell/Empire.A`, `Severity: Severe`, path, user and `Action: Quarantine` all reduced to an info-level "syslog" line. New `windows-defender-text` parser: Severe/High/Critical → error, category antivirus, threat name/path/process/action all read.
+
+### Fixed — two field bugs in existing Windows parsers
+
+- **Sysmon XML (event 3, network connect)**: when the only IP on the line was `DestinationIp`, the extractIPs fallback copied it into `sourceIp` too — the victim's outbound C2 address doubled as the "attacker" IP. The fallback now yields to an explicit destination.
+- **PowerShell 4104 JSON**: NXLog emits the account as `UserID`, which the parser didn't read — script-block events showed `user=?` while naming the account one key away.
+
+### Added — 10 realistic Windows records
+
+`coverage_realistic_15.json`: Snare 4625 with source workstation, Sysmon EID 1 encoded-PowerShell process create, 4104 script block with a stage-2 download (callback IP pinned as destination), Defender Empire.A quarantine, 4688 whoami /priv, 4698 task masquerading as UpdateHealthCheck running from C:\Users\Public, Sysmon EID 3 raw XML C2 connect, 7045 PSEXESVC install, 4771 Kerberos pre-auth failure, RDP type-10 logon from an external address. Corpus 3,070 → **3,080**; ratchets **2,562 → 2,564** any / **1,256 → 1,258** realistic (universe 3,836; snare-windows and windows-defender-text are new). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
 ## [2.952.0] - 2026-08-11
 
 Two PATCH endpoints validated an enum/numeric field on create but accepted anything on update — the same create/update asymmetry class. Found by a static audit and confirmed live.
