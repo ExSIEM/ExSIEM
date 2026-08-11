@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.981.0] - 2026-08-11
+
+- **Azure Key Vault: a denied secret read is visible again.** `resultType: "Failure"` never matched the `/Failed/` test, so every refusal scored `info`; `resultSignature` is now read, the caller is resolved from the full claim URIs (the person, not the Azure CLI's app id), and deletes/purges outrank reads. `action` deliberately keeps the operation name — the shipped rule `Azure Key Vault Key Deleted` keys on it — now pinned by a test so it is not "corrected" into a verdict.
+- **Sophos Central: `CleanupFailed` reaches the verdict vocabulary.** The one outcome meaning the threat is still live no longer falls through untranslated, and the malware's file path no longer lands in `hostname`.
+- **Ledger:** `winlogbeat` dismissed with its reason recorded — `parseWinlogbeat` is dead, shadowed for every probed event ID by parsers producing strictly better records.
+- **Gate repair:** two independent pairs of unresolved conflict markers were committed to `tests/security-regression.test.ts`, leaving the whole suite unparseable and silently not running. Both resolved keeping every invariant (one duplicate-numbered block renumbered), and the apt-index-refresh check strengthened from "matches somewhere" to "both the primary refresh and its retry capture" — verified by reintroducing the regression and watching it fire.
+- **Build repair:** nine tenant-scoped Drizzle clauses failed `tsc` after the tenancy sweep, narrowed by a real check rather than a non-null assertion.
+
 ## [2.980.0] - 2026-08-11
 
 Eighteenth parser sweep: ten storage/backup formats — the surface ransomware touches before it detonates. The scenario: an account deleting backups and snapshots ahead of encryption, plus the platforms' own anomaly engines firing. Only Veeam routed with its verdict intact.
