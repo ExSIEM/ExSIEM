@@ -3,6 +3,35 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.978.0] - 2026-08-11
+
+Eighteenth parser sweep: ten storage/backup formats — the surface ransomware touches before it detonates. The scenario: an account deleting backups and snapshots ahead of encryption, plus the platforms' own anomaly engines firing. Only Veeam routed with its verdict intact.
+
+### Fixed — the backup-deletion actor was invisible
+
+- **NetApp ONTAP EMS**: `wafl.snap.delete` — a snapshot deletion — filed at info with the audit tail (`Requested by admin_amcguire from 10.44.2.117 via ontapi`) never read. Destructive EMS events (snap delete, volume destroy, snapmirror break) now file at warn with actor, source IP and action `delete`.
+- **Synology DSM** and **QNAP QuLog**: both NAS connection logs fell to the generic BSD catch at info — `deleted file [FIN-SQL-01-full-backup.vbk]` with no user field. Dedicated parsers read user, source IP, protocol, the touched file, and file deletions at warn.
+- **Dell PowerScale/Isilon** protocol audit fell to generic JSON — userName, clientIpAddr and the delete of a backup file all unread. New `powerscale-json` parser (denied operations → warn).
+
+### Fixed — three ransomware-anomaly engines nobody could hear
+
+- **Rubrik Radar**: "482,137 files encrypted since the last snapshot. Suspected ransomware activity." — generic JSON, no object name, no category. New `rubrik-json`: Critical → error, category anomaly.
+- **Cohesity**: `kCritical` — the k-prefixed enum defeats generic severity detection, so a **DataLock violation attempt** (expiring immutable snapshots early, by name) filed at **info**. New `cohesity-json`: kCritical → error, the violating user extracted from the description.
+- **Commvault**: the file-activity anomaly (482k files renamed to `.locked`) parsed at error but with client, subsystem and description unread. New `commvault-json`: category anomaly, client as hostname.
+
+### Fixed — disks and pools failing silently
+
+- **smartd**: `FAILED SMART self-check. BACK UP DATA NOW!` — info, via the BSD catch. Now error.
+- **ZFS zed**: `vdev_state=FAULTED` on a pool — info. Now error (DEGRADED → warn).
+
+### Fixed — main was red on tsc
+
+- The tenancy sweep from the concurrent session passed a `string | null` tenant id into five `eq()` calls in `server/routes/productionSiem.ts`; each site already guards non-null at runtime, so the fix is the repo's existing guarded-assertion convention.
+
+### Added — 10 realistic storage/backup records
+
+`coverage_realistic_20.json`. Corpus 3,120 → **3,130**; ratchets **2,582 → 2,589** any / **1,276 → 1,285** realistic; placeholder-only ceiling tightens **1,306 → 1,304** (universe 3,861; eight new identities). Universe **338/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
 ## [2.977.0] - 2026-08-11
 
 A sixth invariant sweep, and a repair to two gates that had gone stale on `main`.
