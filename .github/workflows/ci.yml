@@ -375,6 +375,8 @@ jobs:
         run: npx tsx tests/agent-telemetry-rules.test.ts
       - name: Agent event loss is reported, not just counted (all four drop paths emit; recovery carries the total; a rule reacts)
         run: npx tsx tests/agent-event-loss-reported.test.ts
+      - name: A missing tenant fails closed (tenantPredicate throws rather than silently unscoping a query)
+        run: npx tsx tests/tenant-predicate-fail-closed.test.ts
       - name: Signed add-on (sidecar) distribution manifest (canonical/sha256/HMAC, download whitelist)
         run: npx tsx tests/agent-addons.test.ts
       - name: Agent installer generation (identity embed, Node auto-download server-first + checksum, shell bash -n, Windows escaping, injection resistance, .deb)
