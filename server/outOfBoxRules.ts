@@ -6947,7 +6947,10 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects communication with dynamic DNS domains (no-ip.com, dyndns.com, freedns.org) commonly used to host C2 infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(no-ip\\.com|dyndns\\.org|freedns\\.afraid\\.org|changeip\\.com|dynu\\.com|hopto\\.org|myftp\\.biz|ddns\\.net.*c2|dynamic.*dns.*c2)" },
+      // The provider list was good and then asked for the letters "c2" next to
+      // ddns.net, which no resolver writes. It also predated the two services now
+      // most used for this — duckdns and ngrok — and had no entry for either.
+      { field: "message", operator: "regex", value: "(?i)((no-ip\\.(com|org)|noip\\.me|ddns\\.net|duckdns\\.org|dyndns\\.(org|biz)|freedns\\.afraid\\.org|changeip\\.com|dynu\\.(com|net)|hopto\\.org|zapto\\.org|serveo\\.net|myftp\\.(biz|org)|sytes\\.net|redirectme\\.net|ngrok\\.(io|app)|trycloudflare\\.com|loca\\.lt)\\b|dynamic[\\s_]?dns[^\\n]{0,20}(c2|beacon|tunnel))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -8798,7 +8801,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects unauthorized modifications to Lambda function code which could indicate backdoor insertion.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(UpdateFunctionCode.*lambda|lambda.*function.*code.*updated|PutFunctionCode.*unauthorized|lambda.*backdoor.*deploy)" },
+      // Field ORDER. CloudTrail writes `eventSource: lambda.amazonaws.com` BEFORE
+      // `eventName: UpdateFunctionCode`, so `UpdateFunctionCode.*lambda` had the
+      // right two words in the wrong sequence and could not match a real record.
+      // Both orders now, plus AddPermission with a wildcard principal — the way a
+      // Lambda is actually backdoored for anyone to invoke.
+      { field: "message", operator: "regex", value: "(?i)((UpdateFunctionCode|CreateFunction|UpdateFunctionConfiguration|AddPermission)[^\\n]{0,400}lambda|lambda[^\\n]{0,400}(UpdateFunctionCode|CreateFunction|AddPermission[^\\n]{0,200}(\\*|AllowAll))|lambda[^\\n]{0,40}(backdoor|reverse[\\s_]?shell)|PutFunctionCode)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -10823,7 +10831,11 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects addition of account delegation allowing access to another user's mailbox.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mailbox.*delegation.*added|SendAs.*permission.*grant|FullAccess.*mailbox.*new|email.*delegate.*external|Add-MailboxPermission.*suspicious)" },
+      // Exchange writes the cmdlet and the right it granted. Every branch here
+      // wanted a judgement word beside them — "suspicious", "external", "new" —
+      // so full access to the chief executive's mailbox produced nothing.
+      // Remove-MailboxPermission stays out: revoking access is not granting it.
+      { field: "message", operator: "regex", value: "(?i)((Add-MailboxPermission|Add-RecipientPermission|Add-MailboxFolderPermission)[^\\n]{0,400}(FullAccess|SendAs|SendOnBehalf|Owner)|(FullAccess|SendAs|SendOnBehalf)[^\\n]{0,300}(Add-MailboxPermission|Add-RecipientPermission)|mailbox[^\\n]{0,20}delegation[^\\n]{0,20}(added|granted)|Set-Mailbox[^\\n]{0,80}GrantSendOnBehalfTo)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -16993,7 +17005,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects use of Active Setup registry keys for user-level persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HKLM.*Active.*Setup.*Installed.*Components.*new|Active.*Setup.*persist.*registry|StubPath.*Active.*Setup.*malicious|Active.*Setup.*registry.*backdoor|HKLM.*Software.*Microsoft.*Active.*Setup.*new)" },
+      // The registry path IS the persistence. Sysmon writes the key and the value;
+      // it does not write "Active Setup registry backdoor", which is what four of
+      // the five branches were waiting for. Active Setup runs its StubPath once
+      // per user at logon and is one of the quietest footholds on Windows.
+      { field: "message", operator: "regex", value: "(?i)(Active[\\s_]?Setup[^\\n]{0,60}Installed[\\s_]?Components[^\\n]{0,120}(StubPath|\\{[0-9A-Fa-f-]{36}\\})|StubPath[^\\n]{0,120}(\\.exe|\\.dll|\\.bat|\\.ps1|\\.vbs|cmd|powershell)|Active[\\s_]?Setup[^\\n]{0,40}(persist|backdoor))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -18342,7 +18358,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects use of the AWS root account, which violates CIS AWS Benchmark 1.1 and should never be used for routine operations.",
     ruleType: "pattern_match",
     conditions: [
+      // Root doing ANYTHING is worth knowing, but when the thing it did was
+      // create an access key the rule above says so with the right name on it.
+      // Stepping aside there turns four alerts on one event into one.
       { field: "message", operator: "regex", value: "(?i)(\"userIdentity\"[^\\n]{0,80}\"type\"\\s*:\\s*\"Root\"|arn:aws:iam::\\d{12}:root|ConsoleLogin[^\\n]{0,120}\\broot\\b|\\broot\\b[^\\n]{0,40}(console|API)[^\\n]{0,20}(login|call)|userType[^\\n]{0,6}Root)" },
+      { field: "message", operator: "not_contains", value: "CreateAccessKey" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -22960,7 +22980,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects malware using GitHub Issues, Gists, or repositories as C2 dead drop command channels.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(github.*gist.*C2|github.*issue.*command.*control|github.*repo.*dead.*drop.*C2|gist.*github.*malware.*beacon|github.*API.*C2.*dead.*drop|github.*issue.*malware.*command)" },
+      // A dead-drop resolver leaves a request to a raw gist or the GitHub API from
+      // something that is not a browser. "github … C2" is the analyst's summary
+      // written after the fact. A developer browsing github.com over CONNECT, and
+      // a git clone, both stay quiet.
+      { field: "message", operator: "regex", value: "(?i)(gist\\.githubusercontent\\.com|gist\\.github\\.com/[^\\n]{0,60}/raw|raw\\.githubusercontent\\.com[^\\n]{0,120}(python-requests|curl/|Go-http-client|powershell|WinHttp)|api\\.github\\.com/(gists|repos/[^\\n]{0,40}/issues)[^\\n]{0,120}(python-requests|curl/|Go-http-client|powershell)|github[^\\n]{0,20}(gist|issue|repo)[^\\n]{0,20}(dead[\\s-]?drop|c2|beacon))" },
     ],
     ruleLogic: { threshold: 5 },
     timeWindowMinutes: 15,
@@ -25415,7 +25439,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects fast-flux DNS patterns associated with botnet C2",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(fast.flux.*dns|dns.*ttl.*0.*multiple.*ip|dns.*rapid.*ip.*change|domain.*flux.*detect|dns.*botnet.*c2|flux.*network.*detect|dns.*low.*ttl.*rotating|single.*domain.*many.*ip.*rapid)" },
+      // Fast flux is a COUNT and a TTL, both of which DNS analytics emit. The old
+      // pattern wanted a literal zero TTL — real flux uses 60 to 300 — and one
+      // fixed word order. A CDN with a low TTL and ONE address stays quiet, which
+      // is the whole distinction.
+      { field: "message", operator: "regex", value: "(?i)(fast[\\s-]?flux|\\bTTL\\s*[=:]?\\s*([0-9]|[1-9][0-9]|1[0-7][0-9])\\b[^\\n]{0,120}(\\b\\d{2,}\\b[^\\n]{0,30}(distinct|unique|different)[^\\n]{0,20}(A record|IP|address)|distinct[^\\n]{0,20}ASN)|\\b\\d{2,}[^\\n]{0,30}(distinct|unique)[^\\n]{0,20}(A record|IP|address)[^\\n]{0,60}TTL|domain[^\\n]{0,10}flux|dns[^\\n]{0,20}rapid[^\\n]{0,20}ip[^\\n]{0,20}(change|rotat))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -26343,7 +26371,13 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects creation of new AWS IAM access keys which may enable persistent access.",
     ruleType: "pattern_match",
     conditions: [
+      // A root access key raised FOUR criticals/highs: this rule, the root-specific
+      // one, "AWS Root Account Usage Detected", and the cloud pack's own copy.
+      // "Someone created an access key" and "someone created an access key FOR
+      // ROOT" are not two findings — the second is strictly more specific and
+      // owns the event. This one now steps aside for it.
       { field: "message", operator: "regex", value: "(?i)(CreateAccessKey|eventName.*CreateAccessKey|iam.*create.*access.*key|aws.*iam.*key.*creat|CreateAccessKey.*backdoor)" },
+      { field: "message", operator: "not_contains", value: ":root" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -26993,7 +27027,12 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
       // ones, so a single command line doing both recon and persistence would
       // have been excluded — trading a false positive for a false negative on
       // the more dangerous half.
-      { field: "message", operator: "not_regex", value: "(?i)\\b(?:reg(?:\\.exe)?\\s+(?:query|export)|get-itemproperty)\\b" },
+      // A third read form, found the same way the comment above describes: a
+      // benign template for Sysmon's own `Registry value queried:` put this rule
+      // at 100/100 on clean traffic. `reg query` and Get-ItemProperty were
+      // excluded; Sysmon's wording for the identical act was not, and reading
+      // the Run key is what every installer and inventory sweep does.
+      { field: "message", operator: "not_regex", value: "(?i)(\\b(?:reg(?:\\.exe)?\\s+(?:query|export)|get-itemproperty)\\b|Registry value queried|RegistryEvent[^\\n]{0,40}(QueryValue|EnumerateKey))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

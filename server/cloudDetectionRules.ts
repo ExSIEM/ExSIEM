@@ -360,6 +360,9 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "medium",
     conditions: [
       { field: "message", operator: "contains", value: "CreateAccessKey" },
+      // The root case belongs to the out-of-box root-specific rule; without this
+      // a single root key creation alerted from two packs at once.
+      { field: "message", operator: "not_contains", value: ":root" },
       { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-016", threshold: 1 },

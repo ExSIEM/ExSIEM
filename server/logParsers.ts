@@ -6231,7 +6231,18 @@ function parseSysmon(line: string): NormalizedLog | null {
   const queryName    = xField("QueryName");
   const pipeName     = xField("PipeName");
   const targetFile   = xField("TargetFilename");
-  const eventType    = xField("EventType");
+  let eventType      = xField("EventType");
+  // Sysmon forwarded as PLAIN TEXT carries the verb in the phrase rather than in
+  // an EventType field — "Registry value set:" versus "Registry value queried:".
+  // Only the XML/key-value form was read, so for text-forwarded Sysmon both
+  // events reduced to the same message (`svchost.exe target=…\CurrentVersion\Run`)
+  // and NOTHING downstream could tell reading the Run key from writing it. The
+  // Run-key rule's own exclusion list — `reg query`, Get-ItemProperty — worked
+  // only because those verbs survive inside a command line.
+  if (!eventType) {
+    const verb = /\b(Registry value (?:set|queried|deleted)|Registry object (?:added|deleted|renamed)|Registry key (?:created|deleted|renamed))\b/i.exec(line);
+    if (verb) eventType = verb[1];
+  }
   // Ordered so the verb precedes the object, which is how the shipped registry
   // rules are written ("registry value set … Run") and how it reads to a human.
   const subjectParts = [

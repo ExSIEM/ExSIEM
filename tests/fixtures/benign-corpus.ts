@@ -647,4 +647,20 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Aug  3 12:00:00 {host} Sysmon: EventID=10 ProcessAccess: SourceImage: C:\\Program Files\\Windows Defender\\MsMpEng.exe TargetImage: C:\\Windows\\System32\\svchost.exe GrantedAccess: 0x1000 User: NT AUTHORITY\\SYSTEM CallTrace: 10.0.0.{i}` },
   { id: "mysql-grant-select", bucket: "clean", why: "Granting read access on one reporting schema — routine onboarding. The privilege-escalation rule keys on ALL PRIVILEGES / SUPERUSER / sysadmin, not on the word GRANT.",
     line: `<14>Aug  3 12:00:00 db0{i} mysqld: Query GRANT SELECT, SHOW VIEW ON reporting.* TO 'analyst'@'10.0.0.%'` },
+
+  // The routine counterparts of the fifteenth pass.
+  { id: "github-browse", bucket: "clean", why: "A developer with a browser open on github.com. The dead-drop rule needs an automation user-agent on a raw gist.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: 10.0.0.{i} TCP_TUNNEL/200 41200 CONNECT github.com:443 - HIER_DIRECT/140.82.121.4 user-agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0"` },
+  { id: "git-clone-https", bucket: "clean", why: "A git clone over HTTPS — the git user-agent, not a scripting one.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: 10.0.0.{i} TCP_MISS/200 8120 GET https://github.com/corp/app.git/info/refs?service=git-upload-pack - HIER_DIRECT/140.82.121.4 user-agent="git/2.43.0"` },
+  { id: "lambda-invoke", bucket: "clean", why: "A Lambda being invoked, which is what Lambdas are for. Only code and permission changes are the finding.",
+    line: `{"eventVersion":"1.08","eventSource":"lambda.amazonaws.com","eventName":"Invoke","awsRegion":"eu-west-2","userIdentity":{"userName":"{user}"},"requestParameters":{"functionName":"prod-auth-handler-{i}"}}` },
+  { id: "mailbox-permission-removed", bucket: "clean", why: "A leaver's mailbox access being revoked. Revoking is not granting.",
+    line: `{"CreationTime":"2026-08-03T12:00:00","Operation":"Remove-MailboxPermission","Workload":"Exchange","UserId":"admin@corp.com","Parameters":[{"Name":"Identity","Value":"ceo@corp.com"},{"Name":"User","Value":"{user}"},{"Name":"AccessRights","Value":"FullAccess"}]}` },
+  { id: "cdn-low-ttl-single-a", bucket: "clean", why: "A CDN with a 60-second TTL and ONE address. Low TTL alone is not fast flux — the count is.",
+    line: `<14>Aug  3 12:00:00 dns01 named[912]: client 10.0.0.{i}#51234: query: assets.example.com IN A + (10.0.0.53) TTL=60 answer 203.0.113.10` },
+  { id: "jsdelivr-cdn", bucket: "clean", why: "A public CDN lookup — not a dynamic-DNS provider.",
+    line: `<14>Aug  3 12:00:00 dns01 named[912]: client 10.0.0.{i}#51234: query: cdn.jsdelivr.net IN A + (10.0.0.53)` },
+  { id: "registry-query-run-key", bucket: "clean", why: "Reading the Run key, not writing it. Sysmon distinguishes 'value queried' from 'value set'.",
+    line: `<13>Aug  3 12:00:00 {host} Sysmon: Registry value queried: TargetObject: HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run Image: C:\\Windows\\System32\\svchost.exe` },
 ];
