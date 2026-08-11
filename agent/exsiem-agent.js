@@ -3403,11 +3403,20 @@ async function actionsTick() {
         outcome = { status: "failed", result: { message: `execute threw: ${e.message}`, stdout: "", stderr: "", exitCode: null, commands: [] } };
       }
 
+      // A containment that DID NOT take is the most dangerous outcome this
+      // function has, and it used to log at the same level as one that did.
+      // "isolate-host -> failed" and "isolate-host -> completed" were both
+      // `warn`, so the failure carried no more weight in the log store than the
+      // success, and an analyst reading the offence timeline saw a containment
+      // dispatched with nothing to say it had not landed. The level now follows
+      // the outcome: a failure is an error, a success is routine.
+      const failed = outcome.status !== "completed";
       enqueue({
         message: `Active response ${action.actionType} -> ${outcome.status}` +
-          (outcome.result && outcome.result.message ? `: ${outcome.result.message}` : ""),
+          (outcome.result && outcome.result.message ? `: ${outcome.result.message}` : "") +
+          (failed ? " — the endpoint is NOT contained" : ""),
         source: "active-response",
-        level: "warn",
+        level: failed ? "error" : "info",
         category: "active-response",
         metadata: {
           actionId: action.id,

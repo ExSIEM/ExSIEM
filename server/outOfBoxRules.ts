@@ -28272,6 +28272,21 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1565.001"],
   },
+  {
+    name: "Endpoint Containment Failed — Host Is Not Isolated",
+    description: "A containment action reached the endpoint, the agent tried to apply it, and it did not take. The result was recorded in agent_actions and nothing else happened: an analyst reading the offence sees a containment dispatched, with nothing to say the host is still reachable, still talking to its C2, and still able to move laterally. Invariant 681 already forbids the server-side effector from downgrading an unreachable effector to success; this closes the same hole on the agent-executed path, where the outcome comes back from the endpoint rather than from an integration. Anchored on the agent's own wording, and deliberately narrow: only the failed outcome matches, so a containment that worked stays quiet.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)Active response \\S+ -> failed" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Response Failure",
+    alertTitle: "Endpoint Containment Failed — the Host Is Still Live",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1489"],
+  },
 ];
 
 
