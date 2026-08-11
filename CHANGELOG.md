@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.964.0] - 2026-08-11
+## [2.965.0] - 2026-08-11
 
 Sixteenth parser sweep: ten SaaS / collaboration audit formats — where account takeover and insider exfil actually leave their tracks. GitHub, Jira, Box, Dropbox and Salesforce routed to their vendor parsers already. The finds were four products on generic JSON, one mangled by the kv fallback, and two severity gaps on the exact events an investigation pivots on.
 
@@ -26,6 +26,14 @@ Sixteenth parser sweep: ten SaaS / collaboration audit formats — where account
 ### Added — 10 realistic SaaS audit records
 
 `coverage_realistic_18.json`: repo.destroy from an offshore IP, GitLab deploy-key add, Bitbucket repository deletion, Jira admin-group membership add, the half-million-row Salesforce export, Workday payment-election write, Zoom auto-recording settings change, Box download of a finance export, Dropbox public share-link on the same file, ServiceNow admin grant. Corpus 3,100 → **3,110**; ratchets **2,572 → 2,577** any / **1,266 → 1,271** realistic (universe 3,849; five new identities). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
+## [2.964.0] - 2026-08-11
+
+- **Defender for Cloud names the parties involved.** The alert type is read before the alert number, `properties.entities` supplies the host / account / address, the kill-chain intent and Active-vs-Dismissed status are carried, and a resource name is no longer the severity default.
+- **Trellix EDR honours the severity it was given.** A critical detection is an error rather than a hardcoded `warn`, containment (`quarantined` vs `not remediated`) becomes the verdict, and the sample hash survives as an IOC.
+- **OpenSCAP: a scan with no score is not automatically clean.** The failure count and the highest failing severity raise the level on their own, and a benchmark run carries a pass/fail verdict.
+- **SentinelOne Ranger: a risk score is not a verdict.** `risk=critical` is out of `action` and into `fields`; critical now outranks high; device name, MAC, manufacturer and open ports survive.
+- Four new gate invariants (808-811). Gate 2,828.
 
 ## [2.963.0] - 2026-08-11
 
