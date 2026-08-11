@@ -379,7 +379,15 @@ preflight_checks() {
             print_warning "Offline mode: missing base tools (${missing[*]}) will be reported by the offline preflight — not installing."
         else
             print_status "Installing: ${missing[*]}"
-            apt-get update -qq || true
+            # Non-fatal refresh, but self-heal stale installer-managed repos
+            # (leftover TimescaleDB/NodeSource entries from a previous run)
+            # so the tool install below isn't gambling on a poisoned index.
+            local _pf_err=""
+            if ! _pf_err=$(apt-get update -qq 2>&1 >/dev/null); then
+                if _quarantine_broken_managed_repos "$_pf_err"; then
+                    apt-get update -qq || true
+                fi
+            fi
             apt-get install -y "${missing[@]}" -qq
         fi
     fi
@@ -753,6 +761,34 @@ _wait_for_dpkg_lock() {
     done
 }
 
+# Quarantine installer-managed third-party apt repos whose entries break
+# `apt-get update`. A previous (possibly interrupted or since-uninstalled) run
+# can leave /etc/apt/sources.list.d/{timescaledb,nodesource}.list behind with a
+# missing, empty, or rotated signing key — apt then fails EVERY subsequent
+# `apt-get update` on the host with NO_PUBKEY / "not signed", which used to
+# abort a re-install at the very first metadata refresh with a misleading
+# "fix connectivity" message. Both repo files are re-created with freshly
+# fetched keys later in this install (Node.js / PostgreSQL steps), so removing
+# a broken one here is always safe. Takes the failed update's output on stdin
+# context via $1; returns 0 if anything was removed (caller should retry).
+_quarantine_broken_managed_repos() {
+    local _apt_err="$1"
+    local _fixed=false
+    if grep -qE 'packagecloud\.io/timescale' <<<"$_apt_err" \
+        && [[ -e /etc/apt/sources.list.d/timescaledb.list ]]; then
+        print_warning "Removing broken TimescaleDB apt repo left by a previous run (re-added with a fresh signing key during the PostgreSQL step)."
+        rm -f /etc/apt/sources.list.d/timescaledb.list /etc/apt/keyrings/timescaledb.gpg
+        _fixed=true
+    fi
+    if grep -qE 'deb\.nodesource\.com' <<<"$_apt_err" \
+        && [[ -e /etc/apt/sources.list.d/nodesource.list ]]; then
+        print_warning "Removing broken NodeSource apt repo left by a previous run (re-added with a fresh signing key during the Node.js step)."
+        rm -f /etc/apt/sources.list.d/nodesource.list /etc/apt/keyrings/nodesource.gpg
+        _fixed=true
+    fi
+    [[ "$_fixed" == "true" ]]
+}
+
 update_system() {
     print_step "System packages"
     # True offline (--offline): make ZERO outbound calls. apt update/upgrade both hit the
@@ -782,16 +818,26 @@ update_system() {
     # with --allow-stale-package-index, which is deliberately explicit: the risk is
     # installing packages from an index that may be months old, including missing
     # security updates.
-    local _urc=0
-    apt-get update -qq || _urc=$?
+    local _urc=0 _upd_err=""
+    # -qq keeps success silent; stderr is captured so a failure can be (a) shown
+    # and (b) inspected for stale installer-managed repos (see quarantine above).
+    _upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?
+    if [[ $_urc -ne 0 ]] && _quarantine_broken_managed_repos "$_upd_err"; then
+        print_status "Retrying package index refresh without the broken repo(s)..."
+        _urc=0
+        _upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?
+    fi
     if [[ $_urc -ne 0 ]]; then
+        [[ -n "$_upd_err" ]] && printf '%s\n' "$_upd_err" >&2
         if [[ "$ALLOW_STALE_INDEX" == "true" ]]; then
             print_warning "apt-get update failed (exit $_urc) — continuing with the package index already on disk because --allow-stale-package-index was given. Packages may be outdated and may be missing security updates."
         else
             print_error "apt-get update failed (exit $_urc): the package index could not be refreshed."
             echo "  Every package install below would use whatever index is already on disk," >&2
             echo "  which is how a mirror/DNS outage turns into a confusing PostgreSQL failure" >&2
-            echo "  much later in the install. Fix connectivity, or re-run with:" >&2
+            echo "  much later in the install. If the error above names a third-party repository" >&2
+            echo "  (not an Ubuntu mirror), remove its file from /etc/apt/sources.list.d/ and" >&2
+            echo "  re-run. For mirror/DNS problems, fix connectivity, or re-run with:" >&2
             echo "    --offline                     air-gapped install, skips apt entirely" >&2
             echo "    --allow-stale-package-index   proceed with the cached index anyway" >&2
             exit 1
@@ -1030,25 +1076,54 @@ install_postgresql() {
     fi
     print_success "PostgreSQL $(psql --version | awk '{print $3}') running"
 
-    # TimescaleDB (optional — improves query performance at scale)
-    # Ubuntu 24.04 deprecates apt-key; use signed-by with a dearmored key in /etc/apt/keyrings/
-    # (falls back gracefully on older releases that still accept the legacy form).
+    # TimescaleDB (optional — improves query performance at scale).
+    # Ubuntu 24.04 removed apt-key entirely, so the repo is ONLY ever added with
+    # a signed-by keyring — there is deliberately no unsigned fallback: an
+    # unsigned (or keyless) entry in sources.list.d breaks every later
+    # `apt-get update` on the host with NO_PUBKEY, including future re-runs of
+    # this installer. TimescaleDB is optional; a working apt is not.
     log "Installing TimescaleDB extension..."
     apt-get install -y gnupg postgresql-common apt-transport-https lsb-release wget 2>/dev/null || true
     install -d -m 0755 /etc/apt/keyrings 2>/dev/null || true
     local _tsdb_keyring="/etc/apt/keyrings/timescaledb.gpg"
-    if wget --quiet -O- https://packagecloud.io/timescale/timescaledb/gpgkey 2>/dev/null \
-        | gpg --dearmor 2>/dev/null > "$_tsdb_keyring"; then
+    local _tsdb_list="/etc/apt/sources.list.d/timescaledb.list"
+    local _tsdb_key_tmp
+    _tsdb_key_tmp=$(mktemp)
+    local _tsdb_repo_ok=false
+    # Fetch → validate → dearmor → move, all via temp files. The old
+    # `wget | gpg --dearmor > keyring` created the keyring file even when the
+    # fetch failed, leaving an empty keyring behind that poisoned apt forever.
+    if wget --quiet -O "$_tsdb_key_tmp" https://packagecloud.io/timescale/timescaledb/gpgkey 2>/dev/null \
+        && [[ -s "$_tsdb_key_tmp" ]] \
+        && gpg --dearmor --yes -o "${_tsdb_keyring}.tmp" "$_tsdb_key_tmp" 2>/dev/null \
+        && [[ -s "${_tsdb_keyring}.tmp" ]]; then
+        mv "${_tsdb_keyring}.tmp" "$_tsdb_keyring"
+        chmod 644 "$_tsdb_keyring"
         echo "deb [signed-by=${_tsdb_keyring}] https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" \
-            > /etc/apt/sources.list.d/timescaledb.list
+            > "$_tsdb_list"
+        # Prove apt accepts the repo NOW (key actually matches what the repo is
+        # signed with, release is supported, packagecloud reachable). If not,
+        # take the repo back out and restore a working index rather than leave
+        # a time bomb for every later apt operation and the next install run.
+        if apt-get update -qq 2>/dev/null; then
+            _tsdb_repo_ok=true
+        else
+            print_warning "TimescaleDB apt repository failed verification after adding — removing it and continuing without TimescaleDB."
+            rm -f "$_tsdb_list" "$_tsdb_keyring"
+            apt-get update -qq 2>/dev/null || true
+        fi
     else
-        # Legacy fallback (defensive only — Ubuntu 24.04+ always ships dearmor)
-        echo "deb https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" \
-            > /etc/apt/sources.list.d/timescaledb.list
-        wget --quiet -O - https://packagecloud.io/timescale/timescaledb/gpgkey \
-            | apt-key add - 2>/dev/null || true
+        rm -f "${_tsdb_keyring}.tmp" 2>/dev/null || true
+        # Also clear any stale entry from a previous run so it can't break the
+        # host's apt after this install finishes.
+        rm -f "$_tsdb_list"
+        print_warning "Could not fetch/verify the TimescaleDB signing key — skipping TimescaleDB (PostgreSQL runs fine without it)."
     fi
-    apt-get update -qq 2>/dev/null || true
+    rm -f "$_tsdb_key_tmp" 2>/dev/null || true
+    if [[ "$_tsdb_repo_ok" != "true" ]]; then
+        log "TimescaleDB installation skipped (will use standard PostgreSQL)"
+        return 0
+    fi
     # Detect installed PostgreSQL major version to select matching TimescaleDB package
     local _pg_major
     _pg_major=$(psql --version 2>/dev/null | awk '{print $3}' | cut -d. -f1)

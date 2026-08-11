@@ -207,6 +207,51 @@ else
     fail "exsiem-update: git-fetch die message doesn't mention the --source fallback"
 fi
 
+# ── 1.16  TimescaleDB repo: no unsigned/apt-key fallback ──────────────────
+#          The old legacy fallback wrote a sources.list.d entry WITHOUT
+#          signed-by and piped the key to apt-key (removed on Ubuntu 24.04,
+#          error swallowed) — the keyless repo then failed EVERY later
+#          `apt-get update` on the host with NO_PUBKEY, aborting re-installs
+#          at the first metadata refresh.
+if grep -q 'apt-key add' "$INSTALL_SH"; then
+    fail "install: still references apt-key (removed on Ubuntu 24.04) — leaves unsigned repo behind"
+else
+    pass "install: no apt-key usage — TimescaleDB repo is signed-by only"
+fi
+if grep -qE '^\s*echo "deb https://packagecloud\.io/timescale' "$INSTALL_SH"; then
+    fail "install: writes TimescaleDB repo without signed-by keyring"
+else
+    pass "install: TimescaleDB repo only ever written with signed-by keyring"
+fi
+
+# ── 1.17  TimescaleDB keyring built via temp file, not '| gpg > keyring' ──
+#          Redirection creates the keyring even when the fetch fails, leaving
+#          an empty keyring that poisons apt.
+if grep -qE 'gpg --dearmor[^|]*>\s*"\$_tsdb_keyring"' "$INSTALL_SH"; then
+    fail "install: TimescaleDB keyring written via redirection — empty file on fetch failure"
+elif grep -q '_tsdb_keyring}.tmp' "$INSTALL_SH"; then
+    pass "install: TimescaleDB keyring built via temp file + validate + move"
+else
+    fail "install: TimescaleDB keyring temp-file pattern not found"
+fi
+
+# ── 1.18  TimescaleDB repo verified with apt-get update, removed if broken ─
+if grep -q 'TimescaleDB apt repository failed verification' "$INSTALL_SH"; then
+    pass "install: TimescaleDB repo verified after add, removed if apt rejects it"
+else
+    fail "install: TimescaleDB repo not verified after add — broken repo left on host"
+fi
+
+# ── 1.19  update_system self-heals stale installer-managed repos ──────────
+#          A leftover timescaledb/nodesource .list from a previous run must
+#          not abort a fresh install at the first apt-get update.
+if grep -q '_quarantine_broken_managed_repos()' "$INSTALL_SH" \
+   && grep -q 'Retrying package index refresh' "$INSTALL_SH"; then
+    pass "install: apt-get update failure quarantines stale TimescaleDB/NodeSource repos and retries"
+else
+    fail "install: no self-heal for stale installer-managed apt repos — re-install dies on NO_PUBKEY"
+fi
+
 step "Section 2 — uninstall.sh static analysis"
 
 # ── 2.1  rm -rf safety guard ──────────────────────────────────────────────
@@ -260,6 +305,21 @@ if grep -q 'userdel "$SERVICE_USER"' "$UNINSTALL_SH" && \
     pass "uninstall: userdel without -r (home/install dir removed separately)"
 else
     fail "uninstall: userdel may use -r (dangerous if install dir is important)"
+fi
+
+# ── 2.7  Apt repo files placed by install.sh are cleaned up ───────────────
+#         Leaving timescaledb.list behind (with a rotated/missing key) broke
+#         the next install's first apt-get update with NO_PUBKEY.
+if grep -q '/etc/apt/sources.list.d/timescaledb.list' "$UNINSTALL_SH" \
+   && grep -q '/etc/apt/keyrings/timescaledb.gpg' "$UNINSTALL_SH"; then
+    pass "uninstall: removes TimescaleDB repo list + keyring"
+else
+    fail "uninstall: TimescaleDB repo left behind — poisons apt for the next install"
+fi
+if grep -q '/etc/apt/keyrings/nodesource.gpg' "$UNINSTALL_SH"; then
+    pass "uninstall: removes NodeSource keyring at the path install.sh writes"
+else
+    fail "uninstall: NodeSource keyring path mismatch (/etc/apt/keyrings/nodesource.gpg not removed)"
 fi
 
 step "Section 3 — runtime behaviour tests"
