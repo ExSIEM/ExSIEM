@@ -898,6 +898,16 @@ function pushToQueue(event) {
     // already counted inside spoolFailedBatch.
     if (!spoolFailedBatch(batch)) {
       stats.totalDropped += batch.length;
+      // COUNTING A DROP IS NOT REPORTING IT. stats.totalDropped only ever reached
+      // the agent's own stdout, so the server — and therefore the ingest
+      // accounting, the operator and every rule — never learned these events
+      // existed. Say it out loud, rate-limited per cause by queueMetaEvent.
+      reportEventLoss(
+        "drop-spool-unwritable",
+        batch.length,
+        "the disk spool could not be written (disk full, read-only filesystem, or permissions)",
+        { spoolBytes: logSpool.sizeBytes(), queueMaxDiskMb: config.queueMaxDiskMb },
+      );
     }
   }
 }
@@ -906,6 +916,29 @@ function pushToQueue(event) {
 // rate-limited per kind so a flapping connection can't produce an event loop.
 const QUEUE_META_MIN_INTERVAL_MS = 60_000;
 const queueMetaLastSent = new Map(); // kind -> last emit epoch ms
+
+/**
+ * Report events the agent DISCARDED and will never send.
+ *
+ * Every drop path already incremented stats.totalDropped, and three of the four
+ * stopped there — the number went to the agent's stdout and nowhere else. The
+ * server-side ingest accounting (generated = accepted + refused) cannot see a
+ * loss that happens before the POST, so a soak could report a clean run while
+ * endpoints quietly discarded events.
+ *
+ * These fire exactly when delivery is already broken, so the report itself may
+ * be queued, spooled, or lost with everything else. That is why the recovery
+ * event also states the cumulative total: whatever happens to the per-drop
+ * notice, the number survives the outage and arrives when the link comes back.
+ */
+function reportEventLoss(kind, count, why, metadata) {
+  queueMetaEvent(
+    kind,
+    `Agent event loss: ${count} event${count === 1 ? "" : "s"} discarded and unrecoverable — ${why}`,
+    "error",
+    { ...metadata, droppedThisEvent: count, totalDropped: stats.totalDropped, reason: kind },
+  );
+}
 
 function queueMetaEvent(kind, message, level, metadata) {
   const now = Date.now();
@@ -936,11 +969,15 @@ function spoolFailedBatch(batch) {
   }
   if (result.dropped > 0) {
     stats.totalDropped += result.dropped;
-    queueMetaEvent(
+    // Routed through reportEventLoss so all four drop paths say the same thing.
+    // One phrase, one rule: an operator should not need four rules to learn that
+    // their endpoint is throwing security events away. Severity rises from warn
+    // to error with it — this was always unrecoverable loss, not a warning.
+    reportEventLoss(
       "spool-drop",
-      `Disk spool cap reached — dropped ${result.dropped} oldest spooled events (cap ${config.queueMaxDiskMb} MB)`,
-      "warn",
-      { dropped: result.dropped, spoolBytes: logSpool.sizeBytes(), queueMaxDiskMb: config.queueMaxDiskMb },
+      result.dropped,
+      `the disk spool reached its ${config.queueMaxDiskMb} MB cap and the oldest spooled events were discarded`,
+      { spoolBytes: logSpool.sizeBytes(), queueMaxDiskMb: config.queueMaxDiskMb },
     );
   }
   return true;
@@ -966,10 +1003,16 @@ async function drainSpool() {
   if (spoolMode && !logSpool.hasData()) {
     spoolMode = false;
     console.log("[queue] Delivery restored — disk spool fully drained.");
+    // The loss total goes in the MESSAGE, not just metadata. This is the one
+    // report guaranteed to reach the server — it is sent the moment the link is
+    // healthy again — so it has to carry the number in text a rule can match.
     queueMetaEvent(
       "spool-leave",
-      "Log delivery restored — disk spool fully drained",
-      "info",
+      "Log delivery restored — disk spool fully drained" +
+        (stats.totalDropped > 0
+          ? ` — but ${stats.totalDropped} event${stats.totalDropped === 1 ? " was" : "s were"} discarded and unrecoverable during the outage`
+          : ""),
+      stats.totalDropped > 0 ? "error" : "info",
       { totalSent: stats.totalSent, totalDropped: stats.totalDropped },
     );
   }
@@ -1010,6 +1053,12 @@ async function flushQueue() {
             logQueue = batch.concat(logQueue);
           } else {
             stats.totalDropped += batch.length;
+            reportEventLoss(
+              "drop-queue-full",
+              batch.length,
+              "delivery is failing and the in-memory queue is full, with no disk spool to fall back on",
+              { queueLength: logQueue.length, spoolEnabled: logSpool.enabled(), lastError: stats.lastError },
+            );
           }
         }
         return; // delivery just failed — don't attempt spool replay now
@@ -3651,7 +3700,15 @@ async function pullRemoteConfig() {
     }
     if (changedKeys.includes("queueMaxDiskMb")) {
       const dropped = logSpool.setMaxDiskMb(config.queueMaxDiskMb);
-      if (dropped > 0) stats.totalDropped += dropped;
+      if (dropped > 0) {
+        stats.totalDropped += dropped;
+        reportEventLoss(
+          "drop-cap-lowered",
+          dropped,
+          `the disk-spool cap was lowered to ${config.queueMaxDiskMb} MB, discarding the oldest spooled events`,
+          { queueMaxDiskMb: config.queueMaxDiskMb },
+        );
+      }
     }
     // Active response: (dis)arm the poll loop live. Enabling re-resolves the
     // SIEM IP/gateway context the guardrails depend on.

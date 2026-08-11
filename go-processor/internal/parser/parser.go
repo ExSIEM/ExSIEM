@@ -538,9 +538,27 @@ func parseAuditd(line string) *ParsedLog {
 		return nil
 	}
 	kv := extractKV(m[2])
+	// User resolution MUST mirror Node parseAuditd exactly, or the firehose and
+	// full-chain lanes disagree on identity for every auditd record — which the
+	// Go/Node parity harness (tools/parity-go-node.mjs) flags as a mis-claim.
+	// Node: prefer the account NAME; otherwise the first of [auid, uid] that is
+	// neither the UNSET sentinel (4294967295 = 0xFFFFFFFF) nor "?", rendered as
+	// "uid=<n>" so a bare number is never mistaken for a username. auid (the
+	// login uid — the human behind a privilege change) is preferred over the
+	// effective uid, which on a `sudo`/SYSCALL record is 0. Reading `uid` alone
+	// (the old code) both lost that attribution and emitted a bare "0".
 	user := kv["acct"]
+	if user == "?" {
+		user = ""
+	}
 	if user == "" {
-		user = kv["uid"]
+		const auditUnset = "4294967295"
+		for _, v := range []string{kv["auid"], kv["uid"]} {
+			if v != "" && v != auditUnset && v != "?" {
+				user = "uid=" + v
+				break
+			}
+		}
 	}
 	// Category + level from the record type (Node parity), not the message body.
 	auditType := m[1]

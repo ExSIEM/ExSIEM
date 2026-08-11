@@ -49,6 +49,33 @@ A suppression rule that can never fire still reads as "suppression configured".
 
 - The gate reports **2 failures** on `install.sh` — `install_postgresql` must check `NETWORK_OFFLINE` before `apt-get`, and `apt-get update`'s exit code is discarded with `|| true`. Both are present on a clean checkout of `main`, verified by re-running the gate on a stashed tree (2849 passed, the same 2 failed). They are not from this change and are left for whoever owns that installer work.
 
+## [2.974.0] - 2026-08-11
+
+### Fixed — the Go/Node parser-parity contract was broken (2 mis-claims)
+
+The `parser-parity` CI job (`tools/parity-go-node.mjs`) requires zero
+identity-field disagreements between the firehose lane (`go-processor/`) and
+the Node full chain over the whole corpus. Two lines diverged — the harness
+exits non-zero on any, so the check was red:
+
+- **auditd user attribution.** Go's `parseAuditd` read a bare `kv["uid"]`, so
+  a `SYSCALL` record running as root (`uid=0`) emitted `user="0"` — losing the
+  login user and rendering a bare number that reads like a username. Node
+  deliberately prefers `auid` (the human behind a privilege change), skips the
+  `0xFFFFFFFF` UNSET sentinel, and renders `uid=<n>`. Go now mirrors that
+  exactly: `auid=1001 uid=0` → `user="uid=1001"` on both lanes. This is a real
+  attribution fix on every auditd record, not just the corpus line.
+- **Non-address values in address fields.** `go-processor` did no IP
+  validation, so FortiGate `srcip=` carrying a non-address landed in
+  `SourceIP` verbatim, while Node's `safeIp()` drops it. New `ipOrEmpty()`
+  (net.ParseIP — the same accept set) guards the FortiGate `srcip`/`dstip`
+  mapping; valid addresses pass through untouched, non-addresses become "".
+
+Both pinned by fast in-package Go tests (`TestAuditdUserMirrorsNode`,
+`TestFortiGateRejectsNonIP`) on top of the corpus-wide parity gate. Verified:
+parity **1343/1343 agree, 0 mis-claims**; go-processor vet + tests green;
+gofmt clean.
+
 ## [2.972.0] - 2026-08-11
 
 A critical AWS rule fired on the remediation, and another could not fire at all. Found by probing UNTESTED critical rules with real CloudTrail records — the same method that surfaced the Key Vault defect in 2.967.0.

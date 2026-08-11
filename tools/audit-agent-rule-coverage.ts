@@ -289,13 +289,29 @@ export function templates(): Array<{ module: string; text: string; category: str
     const modName = f.replace(/\.js$/, "");
     const modCats = categoriesOf(src);
     const seen = new Set<string>();
-    for (const m of src.matchAll(/message:\s*(?=[`"'])/g)) {
-      if (!isEnqueuedEvent(src, m.index!)) continue;
+    // Two shapes. `message:` covers events built as object literals. The second
+    // covers queueMetaEvent(kind, message, level, metadata), which passes the
+    // text POSITIONALLY — every queue-health event the agent emits, including
+    // all four "events discarded and unrecoverable" reports, is invisible to a
+    // `message:`-only reader.
+    const sites = [
+      ...[...src.matchAll(/message:\s*(?=[`"'])/g)].map((m) => ({ at: m.index!, start: m.index! + m[0].length })),
+      ...[...src.matchAll(/queueMetaEvent\(\s*(?:[`"'][^`"']*[`"']|\w+)\s*,\s*(?=[`"'])/g)]
+        .map((m) => ({ at: m.index!, start: m.index! + m[0].length, viaMeta: true })),
+    ].sort((a, b) => a.start - b.start) as Array<{ at: number; start: number; viaMeta?: boolean }>;
+    // queueMetaEvent hardcodes the category inside its OWN body, so the call
+    // site has none to read. Take it from that body rather than guessing — every
+    // queue-health event, including all four event-loss reports, lands here.
+    const metaCat = /function queueMetaEvent[\s\S]{0,400}?category:\s*["']([a-z0-9-]+)["']/.exec(src)?.[1] ?? null;
+    for (const site of sites) {
+      const m = { index: site.at, 0: "", length: 0 } as unknown as RegExpMatchArray & { index: number };
+      if (!isEnqueuedEvent(src, site.at)) continue;
       const category =
-        categoryAt(src, m.index!) ??
+        (site.viaMeta ? metaCat : null) ??
+        categoryAt(src, site.at) ??
         WRAPPED_CATEGORY[modName] ??
         (modCats.length === 1 ? modCats[0] : null);
-      const expr = readExpression(src, m.index! + m[0].length);
+      const expr = readExpression(src, site.start);
       if (expr.length > 1200) continue;
       let combos: string[] = [""];
       for (const op of splitTopLevelPlus(expr)) {
