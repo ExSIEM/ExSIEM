@@ -3,6 +3,33 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.960.0] - 2026-08-09
+
+One security-audit event is written with no tenant. That is correct — and nothing recorded it.
+
+### Fixed
+
+- **A deliberate tenant-less audit write had no explanation and no guard** (`server/localAuth.ts`).
+  `storage.getSecurityAuditEvents` filters with `eq(tenantId, …)`, which excludes NULL, so an audit row written without a tenant is invisible in every tenant-scoped audit view.
+
+  A brace-balanced scan of all **21** `createSecurityAuditEvent` call sites found exactly **one** that omits the field: the unknown-email branch of `POST /api/auth/login`. There the submitted address matched no user, so there is no tenant to attribute the failure to, and writing NULL is the right thing to do.
+
+  That correctness is precisely what makes it dangerous. The next reader sees twenty sites carrying `tenantId` and one without, reads it as an oversight, and "fixes" it — filing another tenant's audit trail with a failure that has nothing to do with them. The reasoning is now recorded at the site, together with why the opposite remedy is also wrong: widening the reader's filter to include NULL would show **every** tenant an event that belongs to none of them, which in an MSSP deployment is a cross-tenant disclosure rather than a fix.
+
+### Added
+
+- Invariant **807** pins the count at exactly one, names the permitted site, and reports the offender's `file:line` when a second appears. **Verified by adding one**: it failed with `found: server/localAuth.ts:265, server/securityRoutes.ts:318`.
+- The scan is brace-balanced on purpose. A first version used a fixed-line window and reported 11 of 21 sites as missing the field — every one a false positive where `tenantId` simply sat further down the object literal. It also asserts the scan found at least 15 call sites, so a scan that matches nothing cannot pass the count check vacuously.
+
+### Left unresolved, deliberately
+
+- Those unattributable failed logins are a credential-stuffing signal and currently reach no audit reader. Surfacing them needs a global/admin-scoped view — a product decision with a real tenant-isolation trap in the obvious wrong direction. Documented at the call site rather than guessed at.
+- `security_logs` and 72 other tenant-scoped tables still permit NULL `tenant_id`. Only three tables contain any NULL rows today, and the ones examined were seeder residue or legitimately global. Whether the column should be `NOT NULL` per table is a schema decision that needs the same case-by-case treatment, not a sweep.
+
+### Verified
+
+- Gate **2724/0**; `tsc` clean; invariant confirmed to fail on a planted violation and pass once reverted.
+
 ## [2.959.0] - 2026-08-11
 
 Defense-in-depth from the same bulk-mutation audit that confirmed the rest of the id-array paths are tenant-scoped: one storage helper wasn't safe on its own.

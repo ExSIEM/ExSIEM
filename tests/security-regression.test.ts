@@ -14987,6 +14987,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…asserting bucket COUNT by shape (at least one, never more than the raw rows), not a boundary-dependent exact value");
 }
 
+
 // ── 784. Hunt DELETEs must 404 on a cross-tenant/missing id, not a blind 204 ──
 {
   // A cross-tenant IDOR probe verified the deletes ARE tenant-scoped (no
@@ -15491,6 +15492,51 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
   ok(/3ah: an ordinary read-only IAM call stays info/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block proving a benign IAM read is not promoted with them");
+}
+
+// ── 807. Exactly one audit event may be written without a tenant ─────────────
+{
+  const rd = readdirSync;
+  // Brace-balanced so the check reads the whole object literal. A fixed-line
+  // window was tried first and reported 11 of 21 sites missing tenantId — every
+  // one a false positive, because the field simply sat further down the literal.
+  const files: string[] = [];
+  const walk = (d: string) => {
+    for (const e of rd(join(ROOT, d), { withFileTypes: true })) {
+      if (e.isDirectory()) walk(`${d}/${e.name}`);
+      else if (e.name.endsWith(".ts")) files.push(`${d}/${e.name}`);
+    }
+  };
+  walk("server");
+  const tenantless: string[] = [];
+  let sites = 0;
+  for (const f of files) {
+    const src = read(f);
+    for (const m of src.matchAll(/createSecurityAuditEvent\(\{/g)) {
+      let i = src.indexOf("{", m.index! + "createSecurityAuditEvent(".length);
+      let depth = 0, j = i;
+      for (; j < src.length; j++) {
+        if (src[j] === "{") depth++;
+        else if (src[j] === "}" && --depth === 0) break;
+      }
+      sites++;
+      if (!src.slice(i, j + 1).includes("tenantId")) tenantless.push(`${f}:${src.slice(0, m.index).split("\n").length}`);
+    }
+  }
+  // A security-audit row with no tenant is invisible to every tenant-scoped audit
+  // query (getSecurityAuditEvents filters with eq(tenantId, …), which excludes
+  // NULL). Exactly one site is allowed to do that — the unknown-email login
+  // failure, where no tenant exists to attribute. A NEW tenant-less site would
+  // silently drop security events out of every customer's audit trail, so it has
+  // to be a deliberate, reviewed act rather than an oversight.
+  ok(sites >= 15, `the audit-writer scan found call sites (${sites}) — a scan matching nothing would pass this vacuously`);
+  ok(tenantless.length === 1 && tenantless[0].startsWith("server/localAuth.ts"),
+    `only the unknown-email login failure writes an audit event without a tenant (found: ${tenantless.join(", ") || "none"})`);
+  const la = read("server/localAuth.ts");
+  ok(/Do not "fix" this by adding one/.test(la),
+    "…and localAuth records WHY, so it is not 'corrected' by attributing another tenant's audit trail");
+  ok(/Widening the tenant filter to include NULL is NOT/.test(la),
+    "…including why widening the reader's filter is the wrong remedy in a multi-tenant deployment");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
