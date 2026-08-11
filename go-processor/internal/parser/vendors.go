@@ -10,11 +10,27 @@ package parser
 // can never violate parity, a wrong one can.
 
 import (
+	"net"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// ipOrEmpty returns s only if it is a valid IPv4/IPv6 literal, else "". The
+// firehose lane extracts key=value fields verbatim, so a placeholder or garbage
+// value in an address field (e.g. FortiGate `srcip=` carrying a non-address on
+// a malformed record) would otherwise land in SourceIP/DestIP as-is. The Node
+// full chain runs every address through safeIp(), which drops non-addresses;
+// without this the two lanes disagree on identity for such a line, which the
+// Go/Node parity harness flags as a mis-claim. net.ParseIP is the same accept
+// set — valid literals pass through untouched, so real addresses are unaffected.
+func ipOrEmpty(s string) string {
+	if s == "" || net.ParseIP(s) == nil {
+		return ""
+	}
+	return s
+}
 
 var (
 	reCiscoFac = regexp.MustCompile(`%(\w+)-(\d)-([\w_]+):\s*(.*)`)
@@ -417,7 +433,7 @@ func parseFortiGateKV(line string) *ParsedLog {
 	p := &ParsedLog{
 		Timestamp: time.Now().UTC(), Source: "fortigate", Hostname: kv["devname"],
 		Level: level, Category: category, Message: line,
-		SourceIP: kv["srcip"], DestIP: kv["dstip"], User: kv["user"],
+		SourceIP: ipOrEmpty(kv["srcip"]), DestIP: ipOrEmpty(kv["dstip"]), User: kv["user"],
 		Action: kv["action"], ParserUsed: "fortigate", RawLine: line,
 	}
 	if n, err := strconv.Atoi(kv["dstport"]); err == nil && n > 0 && n < 65536 {

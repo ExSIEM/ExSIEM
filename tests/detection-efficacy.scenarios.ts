@@ -437,6 +437,8 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1562.001", desc: "Endpoint agent config edited on the host, outside a server push", line: "<13>Jul  2 11:18:00 lnx01 exsiem-agent: Agent self-protection: local agent-config.json changed — enableRootcheck true→false, enableKernelTelemetry true→false" },
   { technique: "T1562.001", desc: "Endpoint agent stopped with no service-manager or upgrade to account for it", line: "<13>Jul  2 11:19:00 lnx01 exsiem-agent: Agent self-protection: received SIGKILL stop signal — UNEXPECTED, possible tamper" },
   { technique: "T1562.001", desc: "Endpoint agent's previous run left no clean-shutdown marker", line: "<13>Jul  2 11:20:00 lnx01 exsiem-agent: Agent self-protection: previous run terminated unexpectedly — no clean-shutdown marker (possible kill -9 or crash)" },
+  { technique: "T1565.001", desc: "Endpoint agent discarded security events it can never resend", line: "<11>Jul  2 11:28:00 web01 exsiem-agent: Agent event loss: 4120 events discarded and unrecoverable — the disk spool could not be written (disk full, read-only filesystem, or permissions)" },
+  { technique: "T1565.001", desc: "Agent reconnects and reports the loss that happened during the outage", line: "<11>Jul  2 11:29:00 web01 exsiem-agent: Log delivery restored — disk spool fully drained — but 4120 events were discarded and unrecoverable during the outage" },
   { technique: "T1552.005", desc: "Instance metadata reachable without a session token (IMDSv1)", line: "<13>Jul  2 11:22:00 ec2-web01 exsiem-agent: Cloud posture: EC2 instance i-0a1b2c3d4e5f has IMDSv1 ENABLED (metadata reachable without a session token) — an SSRF could steal the 'app-prod-role' role credentials. Set HttpTokens=required (IMDSv2-only)." },
 
   // ── Twelfth pass: how an attacker gets IN ─────────────────────────────────
@@ -523,6 +525,21 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1485", desc: "Azure Key Vault key deleted from a production vault", line: '{"time":"2026-07-02T12:30:00Z","resourceId":"/SUBSCRIPTIONS/1111/RESOURCEGROUPS/PROD-RG/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/PROD-KV","operationName":"KeyDelete","category":"AuditEvent","resultType":"Success","callerIpAddress":"203.0.113.7","identity":{"claim":{"unique_name":"attacker@corp.com"}},"properties":{"id":"https://prod-kv.vault.azure.net/keys/tde-master/9f8e7d"}}' },
   { technique: "T1485", desc: "Azure Key Vault secret purged past recovery", line: '{"time":"2026-07-02T12:31:00Z","resourceId":"/SUBSCRIPTIONS/1111/RESOURCEGROUPS/PROD-RG/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/PROD-KV","operationName":"SecretPurge","category":"AuditEvent","resultType":"Success","callerIpAddress":"203.0.113.7","identity":{"claim":{"unique_name":"attacker@corp.com"}},"properties":{"id":"https://prod-kv.vault.azure.net/secrets/db-password/abc123"}}' },
 
+  // ── Fourteenth pass: settling the conjunction audit's SPLIT list ──────────
+  // The conjunction audit flags multi-condition rules where every condition
+  // matched real traffic but no ONE corpus line matched them all — a multi-stage
+  // detection written as a single-event AND. Eight were flagged. All eight turn
+  // out to WORK: the corpus simply had no line carrying both halves, which is
+  // exactly what the audit says its output means ("SPLIT is evidence, not
+  // proof"). These are the lines that settle it, so the class empties instead of
+  // sitting there looking like eight defects.
+  { technique: "T1098.001", desc: "GCP owner role granted via setIamPolicy", line: '{"protoPayload":{"@type":"type.googleapis.com/google.cloud.audit.AuditLog","serviceName":"cloudresourcemanager.googleapis.com","methodName":"SetIamPolicy","authenticationInfo":{"principalEmail":"attacker@corp.com"},"serviceData":{"policyDelta":{"bindingDeltas":[{"action":"ADD","role":"roles/owner","member":"user:attacker@corp.com"}]}}},"resource":{"type":"project"}}' },
+  { technique: "T1562.007", desc: "GCP firewall rule opened to 0.0.0.0/0", line: '{"protoPayload":{"serviceName":"compute.googleapis.com","methodName":"v1.compute.firewalls.insert","authenticationInfo":{"principalEmail":"attacker@corp.com"},"request":{"name":"allow-all","sourceRanges":["0.0.0.0/0"],"allowed":[{"IPProtocol":"tcp","ports":["22"]}]}}}' },
+  { technique: "T1098.001", desc: "GCP service account key created for persistence", line: '{"protoPayload":{"serviceName":"iam.googleapis.com","methodName":"google.iam.admin.v1.CreateServiceAccountKey","authenticationInfo":{"principalEmail":"attacker@corp.com"},"resourceName":"projects/corp/serviceAccounts/svc@corp.iam.gserviceaccount.com"}}' },
+  { technique: "T1567.002", desc: "GCS bucket opened to allUsers", line: '{"protoPayload":{"serviceName":"storage.googleapis.com","methodName":"storage.buckets.setIamPolicy","authenticationInfo":{"principalEmail":"attacker@corp.com"},"resourceName":"projects/_/buckets/corp-data","serviceData":{"policyDelta":{"bindingDeltas":[{"action":"ADD","role":"roles/storage.objectViewer","member":"allUsers"}]}}}}' },
+  { technique: "T1070.008", desc: "Mailbox emptied in one hard-delete operation", line: '{"CreationTime":"2026-08-03T12:00:00","Operation":"HardDelete","Workload":"Exchange","UserId":"cfo@corp.com","ClientIP":"203.0.113.9","AffectedItems":[{"Subject":"Invoice"}],"ItemCount":412}' },
+  { technique: "T1204.002", desc: "EDR quarantined a malware execution", line: '{"agent":{"hostname":"WIN01"},"threat":{"name":"Trojan:Win32/Emotet","classification":"malware"},"action":"quarantine","category":"malware","severity":"high","filePath":"C:\\\\Users\\\\bob\\\\Downloads\\\\invoice.exe","sha256":"9b74c98"}' },
+
   // ── AWS snapshot exposure, and the root key AWS says never to create ───────
   // "AWS RDS Snapshot Made Public" required only the event name and the word
   // "restore", so it fired on the REVOKE too (now a clean-corpus line) and on a
@@ -534,4 +551,20 @@ export const SCENARIOS: Scenario[] = [
   // create"); the CloudTrail record renders as `CreateAccessKey by
   // arn:aws:iam::<id>:root` and fired none of its alternatives.
   { technique: "T1098", desc: "AWS root account programmatic access key created", line: '{"eventVersion":"1.08","userIdentity":{"type":"Root","arn":"arn:aws:iam::111122223333:root","accountId":"111122223333"},"eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","sourceIPAddress":"203.0.113.7","responseElements":{"accessKey":{"accessKeyId":"AKIAEXAMPLE","status":"Active","userName":"root"}},"eventType":"AwsApiCall"}' },
+
+  // ── Three techniques that had NO coverage from any rule ────────────────────
+  // Each named rule required an English word no telemetry emits — "replace",
+  // the vendor's brand name instead of its binary, a past participle instead of
+  // a Kubernetes verb — and probing the real shape matched nothing at all.
+  { technique: "T1546.008", desc: "sethc.exe overwritten with cmd.exe — sticky-keys backdoor", line: "<13>Jul  2 12:40:00 WS01 Sysmon: EventID=11 FileCreate: TargetFilename: C:\\Windows\\System32\\sethc.exe Image: C:\\Windows\\System32\\cmd.exe User: CORP\\attacker ProcessId: 4412" },
+  { technique: "T1546.012", desc: "utilman.exe Debugger set via Image File Execution Options", line: "<13>Jul  2 12:41:00 WS01 Sysmon: EventID=13 Registry value set: TargetObject: HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\utilman.exe\\Debugger Details: C:\\Windows\\System32\\cmd.exe Image: C:\\Windows\\reg.exe" },
+  { technique: "T1562.001", desc: "EDR agent process killed with taskkill", line: "<13>Jul  2 12:42:00 WS01 Sysmon: EventID=1 Process Create: Image: C:\\Windows\\System32\\taskkill.exe CommandLine: taskkill /F /IM CSFalconService.exe ParentImage: C:\\Windows\\System32\\cmd.exe User: CORP\\attacker" },
+  { technique: "T1562.001", desc: "Kubernetes admission webhook enforcing pod security deleted", line: '{"kind":"Event","apiVersion":"audit.k8s.io/v1","level":"RequestResponse","verb":"delete","user":{"username":"system:serviceaccount:kube-system:attacker"},"objectRef":{"resource":"validatingwebhookconfigurations","name":"pod-security-webhook","apiGroup":"admissionregistration.k8s.io"},"responseStatus":{"code":200},"sourceIPs":["203.0.113.7"]}' },
+  // 4662 forwarded as human-readable TEXT — the shape where the parser reported
+  // `properties=Control` and could not label the replication pull as DCSync.
+  { technique: "T1003.006", desc: "DCSync — replication rights exercised, forwarded as event text", line: "<13>Jul  2 12:43:00 DC01 Microsoft-Windows-Security-Auditing: EventID=4662 An operation was performed on an object. Subject: Account Name: attacker Account Domain: CORP Object Type: domainDNS Object Name: DC=corp,DC=com Properties: Control Access {1131f6ad-9c07-11d1-f79f-00c04fc2dcd2} Access Mask: 0x100" },
+  // The database rule's `GRANT.*attacker` alternative was a hardcoded test
+  // username; these are the statements the databases actually log.
+  { technique: "T1078.004", desc: "MySQL GRANT ALL PRIVILEGES to a new account", line: "<14>Jul  2 12:44:00 db01 mysqld: Query GRANT ALL PRIVILEGES ON *.* TO 'svc_report'@'%' IDENTIFIED BY 'x' WITH GRANT OPTION" },
+  { technique: "T1078.004", desc: "PostgreSQL role escalated to SUPERUSER", line: "<14>Jul  2 12:45:00 db02 postgres[4412]: statement: ALTER ROLE reporting_user WITH SUPERUSER;" },
 ];

@@ -1,0 +1,119 @@
+[
+  {
+    "label": "proofpoint-tap",
+    "line": "{\"GUID\":\"9f3c1b2d8e7a4c0e\",\"campaignId\":\"8e7a4c0e\",\"classification\":\"phish\",\"threatID\":\"9f3c1b2d\",\"threatStatus\":\"active\",\"threatType\":\"url\",\"threatUrl\":\"http://invoice-payments-secure.example/login\",\"threatTime\":\"2026-08-10T14:22:31.000Z\",\"messageTime\":\"2026-08-10T14:20:12.000Z\",\"recipient\":[\"amcguire@acme.example\"],\"sender\":\"billing@vendor-invoices.example\",\"senderIP\":\"203.0.113.99\",\"subject\":\"Overdue invoice - action required\",\"quarantineFolder\":\"Phish\",\"quarantineRule\":\"inbound-phish\"}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "proofpoint-tap-json",
+      "category": "*",
+      "level": "warn",
+      "user": "*"
+    }
+  },
+  {
+    "label": "mimecast-ttp",
+    "line": "{\"userEmailAddress\":\"amcguire@acme.example\",\"fromUserEmailAddress\":\"billing@vendor-invoices.example\",\"url\":\"http://invoice-payments-secure.example/login\",\"ttpDefinition\":\"Default URL Protect\",\"action\":\"block\",\"adminOverride\":\"N/A\",\"userOverride\":\"None\",\"scanResult\":\"malicious\",\"category\":\"Phishing\",\"date\":\"2026-08-10T14:22:31+0000\",\"emailPartsDescription\":\"Body\",\"sendingIp\":\"203.0.113.99\"}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "mimecast-json",
+      "category": "*",
+      "action": "block",
+      "level": "warn",
+      "user": "*"
+    }
+  },
+  {
+    "label": "barracuda-ess",
+    "line": "{\"timestamp\":\"2026-08-10T14:22:31Z\",\"message_id\":\"9f3c1b2d8e7a\",\"src_ip\":\"203.0.113.99\",\"ptr_record\":\"mail99.vendor-invoices.example\",\"hdr_from\":\"billing@vendor-invoices.example\",\"env_from\":\"bounce@vendor-invoices.example\",\"hdr_to\":\"amcguire@acme.example\",\"recipients\":[{\"action\":\"blocked\",\"reason\":\"av\",\"reason_extra\":\"Trojan.GenericKD.9f3c1b2d\",\"delivered\":\"rejected\",\"email\":\"amcguire@acme.example\"}],\"subject\":\"Overdue invoice - action required\",\"size\":812048}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "barracuda-json",
+      "category": "*",
+      "action": "block",
+      "level": "error",
+      "user": "*"
+    }
+  },
+  {
+    "label": "cisco-esa",
+    "line": "Sun Aug 10 14:22:31 2026 Info: MID 4821312 ICID 9213847 From: <billing@vendor-invoices.example> To: <amcguire@acme.example> Subject: 'Overdue invoice - action required' Antivirus: MALICIOUS Trojan.GenericKD verdict; interim verdict using engine: McAfee action: quarantined to Policy",
+    "wantFields": {
+      "parserUsed": "cisco-esa",
+      "category": "email_threat",
+      "action": "*",
+      "level": "error",
+      "user": "*"
+    }
+  },
+  {
+    "label": "exchange-mtl",
+    "line": "2026-08-10T14:22:31.847Z,203.0.113.99,mail99.vendor-invoices.example,10.44.0.25,mx-01.acme.example,08D9F3C1B2D8E7A;2026-08-10T14:22:31.512Z;0,mx-01\\Default mx-01,SMTP,FAIL,48213,<9f3c1b2d@vendor-invoices.example>,9f3c1b2d-8e7a-4c0e-9a2d-5f81c6b0d213,amcguire@acme.example,550 5.7.1 Message rejected as spam,812048,1,,,\"Overdue invoice - action required\",billing@vendor-invoices.example,bounce@vendor-invoices.example,,Incoming,9f3c1b2d-8e7a,203.0.113.99,10.44.0.25",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "exchange",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "*"
+    }
+  },
+  {
+    "label": "exim",
+    "line": "2026-08-10 14:22:31 1sK9f3-0008e7-Ac <= billing@vendor-invoices.example H=mail99.vendor-invoices.example [203.0.113.99] P=esmtps X=TLS1.3:ECDHE_SECP256R1__RSA_PSS_RSAE_SHA256__AES_256_GCM:256 S=812048 id=9f3c1b2d@vendor-invoices.example T=\"Overdue invoice - action required\" for amcguire@acme.example",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "exim",
+      "category": "*",
+      "action": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "sendmail",
+    "line": "Aug 10 14:22:31 mx-01 sendmail[48213]: 47AEMVxx048213: ruleset=check_rcpt, arg1=<amcguire@acme.example>, relay=mail99.vendor-invoices.example [203.0.113.99], reject=550 5.7.1 <amcguire@acme.example>... Relaying denied. IP name possibly forged",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "sendmail",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "*"
+    }
+  },
+  {
+    "label": "rspamd",
+    "line": "{\"action\":\"reject\",\"symbols\":{\"PHISHING\":{\"score\":8.5,\"options\":[\"invoice-payments-secure.example\"]},\"DMARC_POLICY_REJECT\":{\"score\":7.5},\"FORGED_SENDER\":{\"score\":0.3}},\"score\":16.8,\"required_score\":15.0,\"message-id\":\"9f3c1b2d@vendor-invoices.example\",\"time_real\":0.412,\"user\":\"amcguire@acme.example\",\"ip\":\"203.0.113.99\",\"from\":\"billing@vendor-invoices.example\",\"subject\":\"Overdue invoice - action required\"}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "rspamd-json",
+      "category": "*",
+      "action": "block",
+      "level": "warn",
+      "user": "*"
+    }
+  },
+  {
+    "label": "amavis",
+    "line": "Aug 10 14:22:31 mx-01 amavis[48213]: (48213-01) Blocked INFECTED (Trojan.GenericKD.9f3c1b2d) {DiscardedInbound,Quarantined}, [203.0.113.99]:51820 [203.0.113.99] <billing@vendor-invoices.example> -> <amcguire@acme.example>, quarantine: virus-9f3c1b2d, Message-ID: <9f3c1b2d@vendor-invoices.example>, mail_id: 9f3c1b2d, Hits: -, size: 812048, 412 ms",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "amavis",
+      "category": "email_threat",
+      "action": "quarantine",
+      "level": "error",
+      "user": "*",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "dmarc-forensic",
+    "line": "{\"report_metadata\":{\"org_name\":\"acme.example\",\"report_id\":\"9f3c1b2d8e7a\",\"date_range\":{\"begin\":1786112531,\"end\":1786198931}},\"policy_published\":{\"domain\":\"acme.example\",\"p\":\"reject\",\"pct\":100},\"record\":{\"row\":{\"source_ip\":\"203.0.113.99\",\"count\":4821,\"policy_evaluated\":{\"disposition\":\"reject\",\"dkim\":\"fail\",\"spf\":\"fail\"}},\"identifiers\":{\"header_from\":\"acme.example\"},\"auth_results\":{\"spf\":{\"domain\":\"vendor-invoices.example\",\"result\":\"fail\"}}}}",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "parserUsed": "dmarc-json",
+      "category": "*",
+      "action": "block",
+      "level": "warn"
+    }
+  }
+]

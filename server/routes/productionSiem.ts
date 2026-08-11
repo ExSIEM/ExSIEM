@@ -42,6 +42,28 @@ import {
   insertDataFieldSchema
 } from "@shared/schema";
 import { eq, and, or, desc, sql, ilike, inArray, gte, lte, count, isNull } from "drizzle-orm";
+
+/**
+ * The tenant predicate for a non-superadmin request, or undefined for a
+ * superadmin (who is deliberately unscoped).
+ *
+ * WHY THIS EXISTS. requestTenantId() returns `string | null`, and every call
+ * site guards with `if (!isSuperAdmin && !tenantId) return 400`. TypeScript
+ * cannot carry that guard through to a later ternary, so `eq(column, tenantId)`
+ * on a NOT NULL column was `eq(col, string | null)` — five TS2769 errors, and
+ * `tsc` failing outright on main.
+ *
+ * Narrowing once here beats asserting past it five times. The throw is a
+ * fail-closed backstop, not a reachable path: the guards above already answer
+ * 400. It matters that this THROWS rather than returning undefined — returning
+ * undefined would drop the tenant filter entirely and hand a tenant-less user
+ * every tenant's rows, turning a type error into a tenant-isolation break.
+ */
+export function tenantPredicate(column: any, isSuperAdmin: boolean, tenantId: string | null) {
+  if (isSuperAdmin) return undefined;
+  if (!tenantId) throw new Error("tenant context required but absent at query time");
+  return eq(column, tenantId);
+}
 import { randomBytes, createHash, timingSafeEqual } from "crypto";
 import { z } from "zod";
 
@@ -276,7 +298,11 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
     const status = req.query.status as string | undefined;
 
     // Superadmins see all tenants; regular users see only their own
-    const conditions: any[] = isSuperAdmin ? [] : [eq(logIngestionSources.tenantId, tenantId)];
+    const conditions: any[] = [];
+    {
+      const t = tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId);
+      if (t) conditions.push(t);
+    }
     if (search) conditions.push(ilike(logIngestionSources.name, `%${search}%`));
     if (sourceType) conditions.push(eq(logIngestionSources.sourceType as any, sourceType));
     if (status) conditions.push(eq(logIngestionSources.status as any, status));
@@ -336,9 +362,10 @@ router.get("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (r
     // Previously this single-source read always applied the tenant filter, so a
     // superadmin operating without a tenant context got a 404 for sources they
     // could otherwise list and edit.
-    const whereClause = isSuperAdmin
-      ? eq(logIngestionSources.id, id)
-      : and(eq(logIngestionSources.id, id), eq(logIngestionSources.tenantId, tenantId));
+    const whereClause = and(
+      eq(logIngestionSources.id, id),
+      tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId ?? null),
+    );
     const [source] = await db.select().from(logIngestionSources).where(whereClause);
     if (!source) return res.status(404).json({ error: "Log source not found" });
     // Match the list endpoint's masking — webhookToken authenticates inbound
@@ -444,9 +471,10 @@ router.patch("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIso
     }
 
     // Superadmins can update any source; regular users only their own tenant's sources
-    const whereClause = isSuperAdmin
-      ? eq(logIngestionSources.id, req.params.id)
-      : and(eq(logIngestionSources.id, req.params.id), eq(logIngestionSources.tenantId, tenantId));
+    const whereClause = and(
+      eq(logIngestionSources.id, req.params.id),
+      tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId),
+    );
 
     // Sync isEnabled with status: pausing a source must also disable ingest
     const updateData: Record<string, any> = { ...validation.data, updatedAt: new Date() };
@@ -496,9 +524,10 @@ router.delete("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIs
       return res.status(400).json({ error: "Tenant context required" });
     }
 
-    const whereClause = isSuperAdmin
-      ? eq(logIngestionSources.id, req.params.id)
-      : and(eq(logIngestionSources.id, req.params.id), eq(logIngestionSources.tenantId, tenantId));
+    const whereClause = and(
+      eq(logIngestionSources.id, req.params.id),
+      tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId),
+    );
 
     const [deleted] = await db.delete(logIngestionSources)
       .where(whereClause)
@@ -529,9 +558,10 @@ router.post("/log-sources/:id/rotate-token", isAuthenticated, requireAdmin, enfo
     const isSuperAdmin = (req as any).isSuperAdmin;
     const userId = (req.user as any)?.id;
 
-    const whereClause = isSuperAdmin
-      ? eq(logIngestionSources.id, sourceId)
-      : and(eq(logIngestionSources.id, sourceId), eq(logIngestionSources.tenantId, tenantId));
+    const whereClause = and(
+      eq(logIngestionSources.id, sourceId),
+      tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId ?? null),
+    );
 
     const [source] = await db.select({ id: logIngestionSources.id }).from(logIngestionSources).where(whereClause).limit(1);
     if (!source) return res.status(404).json({ error: "Log source not found" });
@@ -584,9 +614,10 @@ router.post("/log-sources/:id/test", isAuthenticated, requireAdmin, enforceTenan
     const tenantId = (req as any).tenantId;
     const isSuperAdmin = (req as any).isSuperAdmin;
 
-    const whereClause = isSuperAdmin
-      ? eq(logIngestionSources.id, sourceId)
-      : and(eq(logIngestionSources.id, sourceId), eq(logIngestionSources.tenantId, tenantId));
+    const whereClause = and(
+      eq(logIngestionSources.id, sourceId),
+      tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId ?? null),
+    );
 
     const [source] = await db.select().from(logIngestionSources).where(whereClause).limit(1);
     if (!source) return res.status(404).json({ error: "Log source not found" });
@@ -670,9 +701,10 @@ router.post("/log-sources/:id/poll-now", isAuthenticated, enforceTenantIsolation
     const tenantId = (req as any).tenantId;
     const isSuperAdmin = (req as any).isSuperAdmin;
 
-    const whereClause = isSuperAdmin
-      ? eq(logIngestionSources.id, sourceId)
-      : and(eq(logIngestionSources.id, sourceId), eq(logIngestionSources.tenantId, tenantId));
+    const whereClause = and(
+      eq(logIngestionSources.id, sourceId),
+      tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId ?? null),
+    );
 
     const [source] = await db.select({ id: logIngestionSources.id, sourceType: logIngestionSources.sourceType })
       .from(logIngestionSources).where(whereClause).limit(1);
@@ -3714,9 +3746,10 @@ router.post("/integrations/:id/test", isAuthenticated, requireAdmin, enforceTena
       return res.status(400).json({ error: "Tenant context required" });
     }
 
-    const whereClause = isSuperAdmin
-      ? eq(integrationConnectors.id, req.params.id)
-      : and(eq(integrationConnectors.id, req.params.id), eq(integrationConnectors.tenantId, tenantId as string));
+    const whereClause = and(
+      eq(integrationConnectors.id, req.params.id),
+      tenantPredicate(integrationConnectors.tenantId, isSuperAdmin, tenantId ?? null),
+    );
 
     const [connector] = await db.select().from(integrationConnectors).where(whereClause);
 
@@ -6320,9 +6353,10 @@ router.get("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, as
     const tenantId = requestTenantId(req);
     const isSuperAdmin = (req as any).isSuperAdmin;
     if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
-    const where = isSuperAdmin
-      ? eq(correlationRules.id, req.params.id)
-      : and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId));
+    const where = and(
+      eq(correlationRules.id, req.params.id),
+      tenantPredicate(correlationRules.tenantId, isSuperAdmin, tenantId),
+    );
     const [rule] = await db.select().from(correlationRules).where(where);
     if (!rule) return res.status(404).json({ error: "Rule not found" });
     res.json(rule);
@@ -6337,9 +6371,10 @@ router.get("/sla-configs/:id", isAuthenticated, enforceTenantIsolation, async (r
     const tenantId = requestTenantId(req);
     const isSuperAdmin = (req as any).isSuperAdmin;
     if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
-    const where = isSuperAdmin
-      ? eq(slaConfigurations.id, req.params.id)
-      : and(eq(slaConfigurations.id, req.params.id), eq(slaConfigurations.tenantId, tenantId));
+    const where = and(
+      eq(slaConfigurations.id, req.params.id),
+      tenantPredicate(slaConfigurations.tenantId, isSuperAdmin, tenantId),
+    );
     const [cfg] = await db.select().from(slaConfigurations).where(where);
     if (!cfg) return res.status(404).json({ error: "SLA config not found" });
     res.json(cfg);

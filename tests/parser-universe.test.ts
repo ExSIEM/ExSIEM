@@ -2241,7 +2241,7 @@ const covered = new Set<string>();
   // pass left behind. Universe 3832 → 3829; two of the three were headline-
   // covered, so 2557 → 2555 is exactly the deletion. The ratio rose either way
   // (66.73% → 66.73%), so nothing regressed.
-  const FLOOR = 2577;
+  const FLOOR = 2589;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
@@ -2883,7 +2883,7 @@ const covered = new Set<string>();
   // 2026-08-10: -2, the Wazuh parsers that had realistic fixtures (see FLOOR above).
   // 2026-08-10, second pass: -1, the one OSSEC parser of the remaining three that
   // had a realistic fixture. 1250 → 1249 is that deletion and nothing else.
-  const REAL_FLOOR = 1271;
+  const REAL_FLOOR = 1285;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {
@@ -2891,7 +2891,7 @@ const covered = new Set<string>();
   }
   // Guard-derived-only coverage may only SHRINK — every realistic record written
   // for one of these converts it, and none may be added back.
-  const PLACEHOLDER_ONLY_CEILING = 1306;
+  const PLACEHOLDER_ONLY_CEILING = 1304;
   ok(onlyPlaceholder.length <= PLACEHOLDER_ONLY_CEILING,
     `3o: identities backed ONLY by a guard-derived line may only shrink: ${onlyPlaceholder.length} <= ceiling ${PLACEHOLDER_ONLY_CEILING}`);
   if (onlyPlaceholder.length < PLACEHOLDER_ONLY_CEILING - 10) {
@@ -3723,6 +3723,104 @@ const covered = new Set<string>();
 }
 
 
+// ── 3am. One letter turned every denied secret read into an allow ─────────
+// Azure writes `resultType: "Failure"`. The test looked for `Failed`, which does
+// not match it — so an UNAUTHORIZED attempt on a production database password
+// came out `action: "allow"` at `info`, filed as a routine permitted access.
+// `resultSignature` ("Forbidden") was never read at all. Two further problems in
+// the same parser: Key Vault keys its identity claims by full claim URIs, so
+// every caller fell through to `appid` — the APPLICATION's id, the same
+// well-known GUID for everyone using the Azure CLI, collapsing a whole tenant
+// onto one grouping key — and the operation list omitted every destructive verb,
+// so VaultDelete was not claimed here at all.
+{
+  const kv = (over: any) => JSON.stringify({
+    time: "2026-08-09T22:14:03.1234567Z", category: "AuditEvent",
+    operationName: "SecretGet", resultType: "Success", resultSignature: "OK",
+    durationMs: "12", callerIpAddress: "203.0.113.44", correlationId: "7d1e",
+    identity: { claim: {
+      "http://schemas.microsoft.com/identity/claims/objectidentifier": "9f2b",
+      appid: "04b07795-8ddb-461a-bbee-02f9e1bf7b46",
+      "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn": "kwong@acme.com",
+    } },
+    properties: { id: "https://acme-kv.vault.azure.net/secrets/db-password/abc123",
+      clientInfo: "azure-cli/2.57.0" },
+    resourceId: "/SUBSCRIPTIONS/AAA/RESOURCEGROUPS/PROD/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/ACME-KV",
+    operationVersion: "7.4", ...over,
+  });
+  const allowed: any = parseLogLine(kv({}));
+  const refused: any = parseLogLine(kv({
+    resultType: "Failure", resultSignature: "Forbidden", resultDescription: "Caller is not authorized",
+  }));
+  ok(allowed?.source === "azure-key-vault", `3am: a Key Vault audit event routes to Key Vault (got ${allowed?.source})`);
+  // `action` deliberately carries the OPERATION here, not the decision: the
+  // shipped critical rule "Azure Key Vault Key Deleted" keys on
+  // `action contains "KeyDelete"`, and every other Azure parser follows the same
+  // convention. Pinned so this is not "corrected" back into a verdict, which
+  // would silently stop that rule firing.
+  ok(String(allowed?.action) === "SecretGet",
+    `3am: action carries the Key Vault operation the cloud rules key on (got ${allowed?.action})`);
+  ok(String(parseLogLine(kv({ operationName: "KeyDelete" })).action) === "KeyDelete",
+    "3am: `action contains KeyDelete` — the shipped critical rule can still fire");
+  // The decision therefore has to be visible on `level`, and it was not: the
+  // failure test looked for "Failed" while Azure writes "Failure".
+  ok(refused?.level === "warn",
+    `3am: an unauthorized secret read is not routine info (got ${refused?.level})`);
+  ok(refused?.level !== allowed?.level,
+    `3am: refused and allowed reads are distinguishable at all ` +
+    `(refused=${refused?.level} allowed=${allowed?.level})`);
+  ok(/Forbidden/.test(String(refused?.message)),
+    "3am: the HTTP reason for the refusal survives");
+
+  ok(allowed?.user === "kwong@acme.com",
+    `3am: the PERSON is named, not the Azure CLI's application id (got ${allowed?.user})`);
+  ok(!/04b07795/.test(String(allowed?.user ?? "")),
+    "3am: the well-known azure-cli app id is not the grouping key for every caller");
+
+  const destroyed: any = parseLogLine(kv({ operationName: "VaultDelete" }));
+  ok(destroyed?.source === "azure-key-vault",
+    `3am: VaultDelete is claimed by Key Vault, not the generic JSON reader (got ${destroyed?.source})`);
+  ok(destroyed?.category === "cloud",
+    `3am: Azure's own "AuditEvent" category does not leak in as ours (got ${destroyed?.category})`);
+  ok(destroyed?.level === "warn",
+    `3am: destroying a vault outranks reading from one (got ${destroyed?.level})`);
+  ok(/db-password/.test(String(allowed?.message)),
+    "3am: WHICH secret was read still survives");
+}
+
+// ── 3an. The one Sophos outcome that means "still running" ────────────────
+// `CleanedUp` maps to quarantine, but `CleanupFailed` fell through as itself — a
+// value no outcome filter recognises. So the single Sophos outcome that means
+// THE MALWARE IS STILL ON THE ENDPOINT sat outside the verdict vocabulary while
+// the harmless successful cleanup sat inside it. And on a THREAT event
+// `location` is the malware's FILE PATH, not a host, so
+// "C:\Users\…\invoice.exe" was landing in `hostname` — a grouping entity, so
+// every threat on one endpoint grouped under a different "host" and no
+// per-endpoint threshold rule could accumulate.
+{
+  const sx = (type: string) => JSON.stringify({
+    type, name: "Malware detected: Troj/Agent-BFG", severity: "high",
+    source_info: { ip: "10.4.9.31" }, endpoint_id: "a1b2c3", endpoint_type: "computer",
+    created_at: "2026-08-09T23:00:00Z", threat: "Troj/Agent-BFG",
+    location: "C:\\Users\\mchen\\Downloads\\invoice.exe", user: "ACME\\mchen",
+  });
+  const cleaned: any = parseLogLine(sx("Event::Endpoint::Threat::CleanedUp"));
+  const failed: any = parseLogLine(sx("Event::Endpoint::Threat::CleanupFailed"));
+  ok(cleaned?.source === "sophos-central", `3an: a Sophos threat event routes to Sophos (got ${cleaned?.source})`);
+  ok(!/[\\/]/.test(String(cleaned?.hostname ?? "")),
+    `3an: a file path does not land in hostname (got ${JSON.stringify(cleaned?.hostname)})`);
+  ok(cleaned?.hostname === "a1b2c3",
+    `3an: the endpoint identifier is the host (got ${JSON.stringify(cleaned?.hostname)})`);
+  ok(/quarantine|block|deny/i.test(String(cleaned?.action)),
+    `3an: a successful cleanup reaches the containment vocabulary (got ${cleaned?.action})`);
+  ok(/allow|permit/i.test(String(failed?.action)),
+    `3an: a FAILED cleanup reads as not-contained, not as its own untranslated label (got ${failed?.action})`);
+  ok(String(failed?.action) !== String(cleaned?.action),
+    `3an: contained and uncontained do not present the same verdict ` +
+    `(failed=${failed?.action} cleaned=${cleaned?.action})`);
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -3756,8 +3854,8 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  const OPEN_CEILING = 8;    // may only shrink
-  const FIXED_FLOOR = 40;    // may only grow
+  const OPEN_CEILING = 5;    // may only shrink
+  const FIXED_FLOOR = 42;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
