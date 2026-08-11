@@ -3,6 +3,17 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.956.0] - 2026-08-11
+
+Two export endpoints ignored the filters their list view applies, so exporting a filtered screen silently returned a broader dataset. Found by a static export/filter-parity audit, confirmed live. (Both already scope by tenant — no cross-tenant leak.)
+
+### Fixed — filtered exports returned the wrong (broader) dataset
+
+- **`GET /api/soc/iocs/export` dropped every list filter.** The handler ran a fixed `tenant + isActive` query and ignored `?type`, `?severity`/`?threatLevel`, and `?search` — so an analyst viewing `type=IP&severity=critical` and clicking Export received the tenant's entire active IOC set (up to 100k rows), a CSV/STIX/JSON file that didn't match the screen and leaked rows they'd filtered out. It now builds the same conditions the list applies (type canonicalized `ip→IP`, `severity` honored as the `threatLevel` alias, `search` over value+description with LIKE metacharacters escaped). The active-only default is kept for feed/STIX pulls but can be widened with `?includeInactive=true` to mirror the list.
+- **`GET /api/logs/ocsf/export` dropped all filters and could silently truncate.** It called `getSecurityLogs(tenantId, limit)`, ignoring `level/search/from/to/sourceIp/user` and capping at 1000 with no truncation signal — a >1000-match forensic/SIEM-ingest pull was delivered as a plain 200 that read as complete. It now runs the same filtered `getSecurityLogsPaginated` the `/api/logs/export` sibling uses, **NaN-guards `?from`/`?to`** (invalid date → 400, not a silent Invalid Date), and surfaces a `truncated` flag plus `X-Export-Truncated`/`X-Export-Total` headers.
+
+Verified live: IOC export of `?type=ip` returns the IP IOC and excludes the domain; OCSF export of `?level=error` returns only the error log, reports `truncated`, and 400s on `?from=not-a-date`. Regression invariants 802–803 pin both (source-scan, proven to fail on revert). Security gate **2802/0**, tsc clean, API docs **158/158**.
+
 ## [2.955.0] - 2026-08-11
 
 Fourteenth parser sweep: ten network-security-monitoring and DNS formats — Zeek (conn TSV, dns JSON, notice JSON), Suricata EVE (alert + dns), BIND9, dnsmasq, Windows DNS debug, Cisco Umbrella, MikroTik. Zeek conn, both Suricata streams, Umbrella and MikroTik routed well. The misses cluster on DNS — the exact telemetry DNS-tunnel and C2-domain detection depends on.

@@ -15338,6 +15338,45 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "purpleTeamRoutes: the capped page length is no longer used as `total`");
 }
 
+// ── 802. IOC export forwards the list's type/severity/search filters ─────────
+// GET /iocs/export previously ran a fixed query (tenant + isActive) and dropped
+// every filter — an analyst exporting a filtered view got the whole active set,
+// a file that didn't match the screen and leaked filtered-out rows. It must
+// build the same type/threatLevel(severity)/search conditions the list applies.
+{
+  const so = stripComments(read("server/routes/socOperations.ts"));
+  ok(/const conds: any\[\] = \[eq\(iocEntries\.tenantId, tenantId\)\];/.test(so),
+    "socOperations iocs/export: builds a filter condition list, not a fixed query");
+  ok(/conds\.push\(eq\(iocEntries\.type, \(IOC_CANON\[rawType\.toLowerCase\(\)\] \?\? rawType\)/.test(so),
+    "socOperations iocs/export: honors and canonicalizes the ?type filter");
+  ok(/\(typeof req\.query\.severity === "string" && req\.query\.severity !== "all"\) \? req\.query\.severity/.test(so),
+    "socOperations iocs/export: honors ?severity as the threatLevel alias");
+  ok(/conds\.push\(or\(ilike\(iocEntries\.value, like\), ilike\(iocEntries\.description, like\)\)\)/.test(so),
+    "socOperations iocs/export: honors the ?search filter over value+description");
+}
+
+// ── 803. OCSF log export honors list filters and cannot silently truncate ────
+// GET /api/logs/ocsf/export called getSecurityLogs(tenantId, limit), dropping
+// level/search/from/to/sourceIp/user and capping at 1000 with no truncation
+// signal — a >1000-match forensic pull read as complete. It now runs the same
+// filtered getSecurityLogsPaginated the /api/logs/export sibling uses, guards
+// bad dates with a 400, and surfaces a truncated flag/header.
+{
+  // Use line-only stripping: routes.ts has string/regex literals containing
+  // stray `/*` that make the block-comment regex over-strip and delete code
+  // (see stripLineComments' note), which would break this positional slice.
+  const r = stripLineComments(read("server/routes.ts"));
+  // Scope the checks to the OCSF export handler body.
+  const at = r.indexOf('app.get("/api/logs/ocsf/export"');
+  const body = at >= 0 ? r.slice(at, at + 2400) : "";
+  ok(/storage\.getSecurityLogsPaginated\(\{[\s\S]*level: q\.level,[\s\S]*sourceIp: q\.sourceIp,/.test(body),
+    "routes ocsf export: uses the filtered paginated query with level/search/date/sourceIp/user");
+  ok(/if \(isNaN\(startDate\.getTime\(\)\)\) return res\.status\(400\)/.test(body),
+    "routes ocsf export: an invalid ?from date is rejected with 400, not passed as Invalid Date");
+  ok(/const truncated = result\.total > result\.logs\.length;/.test(body) && /X-Export-Truncated/.test(body),
+    "routes ocsf export: surfaces a truncation flag so a capped pull can't read as complete");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their

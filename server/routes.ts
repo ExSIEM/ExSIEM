@@ -2568,8 +2568,45 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const tenantId = req.tenantId;
       const limit = Math.min(10_000, Math.max(1, parseInt(req.query.limit as string, 10) || 1000));
-      const logs = await storage.getSecurityLogs(tenantId, limit);
-      res.json({ version: OCSF_VERSION, count: logs.length, events: logs.map((l: any) => toOcsf(l)) });
+      // Honor the SAME filters as the /api/security-logs list and /api/logs/export
+      // sibling (level/search/from/to/sourceIp/user). Previously this called
+      // getSecurityLogs(tenantId, limit) and dropped every filter — an operator
+      // exporting a filtered or date-ranged view as OCSF instead got the most
+      // recent N logs across all levels/time, i.e. rows outside their filter, and
+      // a >limit pull was silently truncated with no indication.
+      const q = req.query as Record<string, string | undefined>;
+      // NaN-guard the date bounds: an invalid ?from/?to must 400, not silently
+      // become an Invalid Date that matches nothing (or is ignored).
+      let startDate: Date | undefined;
+      let endDate: Date | undefined;
+      if (q.from) { startDate = new Date(q.from); if (isNaN(startDate.getTime())) return res.status(400).json({ message: "invalid 'from' date" }); }
+      if (q.to)   { endDate   = new Date(q.to);   if (isNaN(endDate.getTime()))   return res.status(400).json({ message: "invalid 'to' date" }); }
+      const result = await storage.getSecurityLogsPaginated({
+        tenantId,
+        page: 1,
+        limit,
+        maxLimit: 10_000,
+        level: q.level,
+        search: q.search,
+        startDate,
+        endDate,
+        userFilter: q.user,
+        sourceIp: q.sourceIp,
+      });
+      // Surface truncation: result.total is the full matching COUNT (no LIMIT);
+      // when it exceeds the returned rows the OCSF pull was capped and must say so
+      // — a forensic/SIEM-ingest export that reads as complete but silently omits
+      // older matching events is worse than an explicit truncation flag.
+      const truncated = result.total > result.logs.length;
+      res.setHeader("X-Export-Truncated", String(truncated));
+      res.setHeader("X-Export-Total", String(result.total));
+      res.json({
+        version: OCSF_VERSION,
+        count: result.logs.length,
+        total: result.total,
+        truncated,
+        events: result.logs.map((l: any) => toOcsf(l)),
+      });
     } catch (err: any) {
       routeLog.error(`OCSF export failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "OCSF export failed" });
