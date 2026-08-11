@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.976.0** | Free & Open Source | Enterprise-Grade Security | **3,856 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.977.0** | Free & Open Source | Enterprise-Grade Security | **3,856 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -118,6 +118,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > **v2.918.0 — the RICH-but-partial list, round four.** Five more parsers where a vendor names a field something no generic reader would try: Check Point calls the destination port `service`, FortiNAC calls the isolated endpoint `hostName`, CyberArk PTA calls the stolen account `account`. 59 → 54.
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
+
+> **v2.977.0 — nginx ingress error logs were falling through to the generic catch-all**, so upstream timeouts and 502s arrived with no client, no upstream and no ingress attribution. Also repairs two `install.sh` gates that had gone stale on main — pinned to literals that a refactor renamed, not to the invariants themselves.
 
 > **Latest (2.975.0) — the mail-gateway verdict was claimed by the ePO parser, because ESA names its AV engine.** Seventeenth sweep ran one spoofed invoice-phish through ten email-security formats. Two cross-category thefts: **Cisco ESA logs went to the McAfee parser** on the words "engine: McAfee" — a MALICIOUS quarantine verdict filed as "McAfee event" at info — and **rspamd verdicts went to JFrog Artifactory** on `subject`+`action`+`user` — a 16.8-point PHISHING reject rendered as "Artifactory: reject". amavis was mangled by the message-trace CSV sniffer (a syslog line with six commas; the `user` field held addresses, brackets and ports). New parsers for Mimecast TTP, Barracuda ESS (AV block → error), rspamd and DMARC aggregates (4,821 spoofed mails ≥ warn); the ESA parser now reads the verdict it always dropped (MALICIOUS → error) plus its own ctime stamp. Ten realistic records pin the same phish across every hop. Corpus 3,110 → **3,120**; ratchets **2,582** any / **1,276** realistic over 3,854 identities. Gates green; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
