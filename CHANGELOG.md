@@ -3,6 +3,59 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.965.0] - 2026-08-10
+
+Thirteenth pass over the untested rule library. Instead of probing techniques and finding vocabulary defects nine at a time, this one took the list the **vocabulary audit already produces** — rules where *every* way to fire runs through a word that names the analyst's conclusion — and wrote a real vendor line for each. Sixteen leads down to ten.
+
+### Fixed — the audit's own worklist
+
+- **`Group Policy Object Modification for Persistence`** wanted "GPO modify unauthorized". Group Policy is edited through the **directory**: Windows logs 5136 against the GPO's own object, and the policy itself lands in SYSVOL as scripts and `Registry.pol`. The most durable domain persistence there is had no working detection.
+- **`DCOM Lateral Movement Detected`** required the word "remote" beside `MMC20.Application`. Sysmon writes the ProgID and nothing else.
+- **`DLL Search Order Hijacking`** waited for a product to have already worked it out and said "hijack". It now reads the load event itself — one of the DLL names attackers plant, loaded from a user-writable directory. Program Files is excluded on purpose: applications legitimately ship their own `dbghelp`, and accusing them would drown the real one.
+- **`Linux Capabilities Abuse`** wanted "capabilities privesc"; `setcap` is the observable and it is one command. Scoped to the capabilities that actually grant root, so `cap_net_bind_service+ep` on nginx — which every web-server package does — stays quiet.
+- **`Lateral Movement via Trusted Binary`** needed the word "lateral" next to each of seven LOLBAS binaries. A command line shows the remote target instead.
+- **`Cloud Resource Created in Unusual Region`** was not vocabulary at all but an over-tight tail: it read the API call and the region correctly, then *also* demanded the words "unexpected" or "first time", which CloudTrail does not supply.
+
+Three of those shipped **twice** under one name, both twins pure vocabulary. Keeping a twin would mean one rule that works and one that never can, alerting under the same name.
+
+### Fixed — two more false positives the new decoys exposed
+
+Both pre-existing, both severe:
+
+- **`Process Masquerading as System Process`** had a branch with **no path test at all** — it matched any line ending in `Image: …\explorer.exe`, which is every explorer start on every machine, at **critical**. A previous fix to this rule had added a comment about lsass-as-target while leaving that branch untouched. 100/100 on clean traffic once a benign System32 DLL-load line existed to catch it.
+- **`AWS EC2 Instance Launched in New Region`** had **no region condition**. Every `RunInstances` raised it, which on an autoscaling account is continuous.
+
+### Fixed — eighteen rules folded into six
+
+Four cryptomining rules on one miner. Four on one `reg save HKLM\SAM`. Four out-of-box rules on one bucket opened to the world. Four on one `xp_cmdshell` — that one shipped **three** times under a single name plus a fourth carrying only half of it. Four log-clearing rules at two severities. Two NTDS, two WMI, three CloudTrail.
+
+Each survivor was widened to the **union** and proven a superset case-by-case first, and each merge turned up something none of its members had:
+
+| gained in the merge | why it matters |
+|---|---|
+| `PutPublicAccessBlock … false` | how an S3 bucket is actually opened up now |
+| `PutEventSelectors … ReadWriteType None` | a CloudTrail left *enabled*, recording nothing |
+| `journalctl --vacuum`, `truncate /var/log` | the Linux half of log clearing |
+| `xp_dirtree \\host\share` | SQL Server coerced into authenticating to an attacker |
+
+### Fixed — two regression invariants that pinned text instead of behaviour
+
+Both broke during the folding, and both were right to fail — but for the wrong reason. Each asserted the **literal pattern text** of a rule, so merging rules broke them while the property they protected still held. Worse, in the masquerading case the pinned literal `(image|process|sourceimage|newprocessname)` was present the entire time the rule was firing on every `explorer.exe` start: the text was there, the property was not. Both invariants now compile the surviving rule's own regex and put a real log line in front of it.
+
+### Not fixed, on purpose
+
+The ten vocabulary leads that remain are ATM jackpotting, medical-device network anomalies, trading-system manipulation, process historians and lab information systems — verticals this product does not serve — plus two that genuinely need correlation state (fallback C2 channel, attacker infrastructure attribution). The source now records which is which.
+
+### Measured
+
+- efficacy 305 → **313** scenarios, **313/313** detected; floor raised
+- rule ledger PROVEN **356**, UNTESTED 1391 → **1378**, DEAD **0**, NOISY **0**
+- library 1758 → **1736** shipped rules
+- vocabulary audit **16 leads → 10**
+- false positives **0.00%** held; benign corpus 196 → **202** templates
+- alert multiplicity **1.66 → 1.64** while detected coverage rose 270 → **275**
+- security-regression **2834** invariants pass; shipped-rule compile gate 0 failures; tsc clean
+
 ## [2.964.0] - 2026-08-11
 
 - **Defender for Cloud names the parties involved.** The alert type is read before the alert number, `properties.entities` supplies the host / account / address, the kill-chain intent and Active-vs-Dismissed status are carried, and a resource name is no longer the severity default.
