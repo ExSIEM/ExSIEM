@@ -1720,6 +1720,13 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     ruleType: "pattern_match",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(\\.\\./\\.\\./|\\.\\.\\\\\\.\\.|%2e%2e%2f|%2e%2e/|\\.\\.%2[Ff]|%252e%252e|\\.\\.%5[Cc]|/etc/(passwd|shadow)|\\bwin\\.ini\\b|boot\\.ini|directory.*traversal|path.*traversal|dotdot.*path|\\.\\.%252f)" },
+      // The bare `/etc/(passwd|shadow)` alternative is a traversal indicator in a URL
+      // and nothing at all in a host audit record — but the rule had no context
+      // guard, so `cat /etc/shadow` logged by auditd raised "Path Traversal Attack —
+      // Directory traversal sequence detected in web request". A local file read is
+      // not a web request. Host audit records are excluded; every genuine web
+      // traversal (../../, %2e%2e, LFI on a real URL) still matches.
+      { field: "message", operator: "not_regex", value: "(?i)type=(?:SYSCALL|EXECVE|PATH|AVC|USER_[A-Z]+)\\b" },
     ],
     ruleLogic: { threshold: 5, timeWindowSeconds: 60 },
     timeWindowMinutes: 2,
@@ -3728,7 +3735,17 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects changes to /etc/sudoers or sudoers.d that could grant unauthorized privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/etc/sudoers.*modified|visudo.*modified|sudoers\\.d.*new.*file|NOPASSWD.*ALL|!authenticate.*sudoers)" },
+      // Every alternative needed an English word the logs never carry: "modified",
+      // or "new" AND "file". auditd reports a sudoers write as
+      //   type=SYSCALL … syscall=257 … name="/etc/sudoers.d/99-attacker" key="sudoers_change"
+      // and never says "modified" — so this rule could not fire on the event it is
+      // named for. Worse, the passwd/shadow rules DID match it (they list
+      // /etc/sudoers in their own gate), so the alert an operator actually received
+      // said /etc/passwd had been touched when it had not.
+      //
+      // Split into the FILE and the WRITE, which is what the record carries.
+      { field: "message", operator: "regex", value: "(?i)(/etc/sudoers|\\bvisudo\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(syscall=(?:82|87|263|316|257)|\\btee\\b|\\bsed\\s|>>|truncat|chmod|chown|\\bwrite\\b|creat|rename|NOPASSWD|!authenticate|modif|key=\\S*sudoer)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -3758,7 +3775,12 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects direct modifications to /etc/passwd or /etc/shadow which could indicate account backdooring or privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/etc/passwd|/etc/shadow|/etc/sudoers)" },
+      // /etc/sudoers was in this gate, so a sudoers write raised an alert titled
+      // "/etc/passwd or /etc/shadow Modified" — a mislabelled true positive. A responder following the title
+      // inspects /etc/passwd and finds nothing changed. Sudoers is its own
+      // technique with its own response, and "Sudo Rule Modified for Privilege
+      // Escalation" now actually fires on it, so coverage is corrected rather than dropped.
+      { field: "message", operator: "regex", value: "(?i)(/etc/passwd|/etc/shadow)" },
       { field: "message", operator: "regex", value: "(?i)(modif|chang|written|\\bwrite\\b|\\bw\\b.{0,6}open|creat|chmod|chown|usermod|useradd|\\bvim?\\b|nano|sed\\s|tee\\s|>>|truncat)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -10616,7 +10638,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized modifications to /etc/passwd for account manipulation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/etc/passwd|/etc/shadow|/etc/sudoers|useradd|usermod)" },
+      // /etc/sudoers was in this gate, so a sudoers write raised an alert titled
+      // "Linux /etc/passwd Modification" — a mislabelled true positive. A responder following the title
+      // inspects /etc/passwd and finds nothing changed. Sudoers is its own
+      // technique with its own response, and "Sudo Rule Modified for Privilege
+      // Escalation" now actually fires on it, so coverage is corrected rather than dropped.
+      { field: "message", operator: "regex", value: "(?i)(/etc/passwd|/etc/shadow|useradd|usermod)" },
       { field: "message", operator: "regex", value: "(?i)(modif|chang|written|creat|chmod|chown|uid[= ]*0\\b|-u\\s*0\\b|\\bvim?\\b|nano|sed\\s|tee\\s|>>)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -16185,7 +16212,14 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects creation of malicious systemd service units for persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/etc/systemd/system.*new.*service|systemctl.*enable.*suspicious|systemd.*unit.*malicious.*create|/lib/systemd/system.*new.*file|systemd.*service.*persistence)" },
+      // Needed "new", "suspicious", "malicious" or the literal word "persistence".
+      // auditd reports the real thing as
+      //   type=SYSCALL … name="/etc/systemd/system/backdoor.service"
+      // so neither this rule nor its sibling ("Systemd Service Unit File Backdoor",
+      // which needs "malicious"/"backdoor"/"malware") fired on a unit file being
+      // written. The prose forms are kept for products that pre-label the finding.
+      { field: "message", operator: "regex", value: "(?i)((?:/etc|/run|/usr/lib|/lib)/systemd/system[^\\n]{0,80}\\.(?:service|timer|socket|path)|systemctl[^\\n]{0,60}(?:enable|link|--now)|/etc/systemd/system.*new.*service|systemd.*service.*persistence)" },
+      { field: "message", operator: "regex", value: "(?i)(syscall=(?:82|87|263|316|257)|\\btee\\b|\\bsed\\s|>>|truncat|chmod|chown|creat|rename|\\bwrite\\b|systemctl|daemon-reload|enable)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
