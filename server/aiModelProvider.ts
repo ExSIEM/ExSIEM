@@ -175,10 +175,10 @@ export class AIModelProvider {
       // octal IPs, IPv4-mapped-IPv6 metadata, and CGNAT, and skipped ALL validation
       // for local model types. isAllowedFetchUrl(endpoint, modelType) permits an
       // operator's own loopback endpoint for local runtimes while still blocking
-      // metadata / .internal / rebinding targets. On failure fall back to the
-      // provider default (never dial the disallowed host).
+      // metadata / .internal / rebinding targets. On failure fall through to the
+      // provider default below (never dial the disallowed host) — the default must
+      // match modelType, or a google model's key gets sent to api.openai.com.
       if (isAllowedFetchUrl(endpoint, modelType)) return endpoint;
-      return 'https://api.openai.com/v1';
     }
 
     switch (modelType) {
@@ -186,6 +186,12 @@ export class AIModelProvider {
         return 'https://api.openai.com/v1';
       case 'google':
         return 'https://generativelanguage.googleapis.com/v1beta/openai/';
+      case 'anthropic':
+        // Reached only when an anthropic row carries a custom endpoint that the
+        // guard rejected (buildClient uses the native SDK when endpoint is null).
+        // Anthropic's OpenAI-compat surface — NOT api.openai.com, which would
+        // receive the Anthropic key as a Bearer token.
+        return 'https://api.anthropic.com/v1/';
       default:
         return 'https://api.openai.com/v1';
     }
@@ -390,7 +396,9 @@ export class AIModelProvider {
           client: this.buildClient(model.apiKey, model.modelType, model.endpoint),
           model: model.name,
           maxTokens: model.maxTokens || 4096,
-          temperature: model.temperature || 0.7,
+          // ?? not ||: temperature 0 is a deliberate setting (deterministic JSON
+          // tasks), not an absent one — || silently ran those models at 0.7.
+          temperature: model.temperature ?? 0.7,
           modelName: model.displayName,
           modelType: model.modelType
         };
@@ -618,7 +626,8 @@ export class AIModelProvider {
         client: this.buildClient(m.apiKey, m.modelType, m.endpoint),
         model: m.name,
         maxTokens: m.maxTokens || 4096,
-        temperature: m.temperature || 0.7,
+        // ?? not ||: an explicit temperature of 0 must survive the fallback chain.
+        temperature: m.temperature ?? 0.7,
         modelName: m.displayName,
         modelType: m.modelType,
       }));
