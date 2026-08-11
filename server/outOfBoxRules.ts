@@ -1566,7 +1566,18 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
       // four criticals on one 4662. The union keeps every real observable: the
       // extended-right GUIDs 1131f6aa/1131f6ad, the DRSUAPI call, and the tool
       // names. `dcsync` is word-bounded so it cannot match inside another token.
-      { field: "message", operator: "regex", value: "(?i)(DS-Replication-Get-Changes(-All)?|GetNCChanges|replicateSingleObject|drsuapi|\\\\b4662\\\\b[^\\\\n]{0,300}1131f6a[ad]|1131f6a[ad][^\\\\n]{0,200}(replicat|4662)|(mimikatz|lsadump)[^\\\\n]{0,20}::?dcsync|\\\\bdcsync\\\\b|impacket[^\\\\n]{0,20}secretsdump)" },
+      //
+      // The first version of this union shipped DOUBLE-ESCAPED — `\\b4662\\b` in
+      // the source, which the engine reads as a literal backslash. It compiled,
+      // passed the ReDoS shape gate, and matched nothing at all. Two efficacy
+      // scenarios failed on the next run, which is the entire reason they exist:
+      // a pattern that compiles is not a pattern that works.
+      //
+      // A second gap the same run exposed: Windows renders the extended right in
+      // two forms. The GUID-bearing 4662 is one; a collector that resolves the
+      // GUID writes "Properties: Replicating Directory Changes All" and no GUID
+      // at all. Only the twin being folded away had covered that spelling.
+      { field: "message", operator: "regex", value: "(?i)(DS-Replication-Get-Changes(-All)?|Replicating Directory Changes|GetNCChanges|replicateSingleObject|drsuapi|\\b4662\\b[^\\n]{0,400}1131f6a[ad]|1131f6a[ad][^\\n]{0,200}(replicat|4662)|(mimikatz|lsadump)[^\\n]{0,20}::?dcsync|\\bdcsync\\b|impacket[^\\n]{0,20}secretsdump)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

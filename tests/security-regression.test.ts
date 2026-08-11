@@ -15844,6 +15844,90 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…matching the engine, where a null condition value fails toward alerting rather than inverting notEquals");
 }
 
+// ── 818b. A rule condition must be satisfiable by TELEMETRY, not by prose ───
+{
+  const lp = read("server/logParsers.ts");
+  const oob = read("server/outOfBoxRules.ts");
+  // The cap is READ FROM SOURCE rather than imported: importing
+  // customParserEngine pulls in server/db.ts, and this gate must run with no
+  // database. Reading it also means lowering the cap in source is reflected here
+  // instead of drifting from a copied number.
+  const shapeCap = Number(/if \(pattern\.length > (\d+)\) return false;/
+    .exec(read("server/customParserEngine.ts"))?.[1] ?? 0);
+  ok(shapeCap > 0, `isSafeRegexShape's length ceiling was located in source (${shapeCap}) — a failed parse would make the shape checks below vacuous`);
+
+  // ── DCSync: the determination never worked on any real rendering ───────────
+  // Windows writes `Properties: Control Access {guid}` — a value WITH SPACES —
+  // and the extractor captured `[^\s;]+`, so `props` was the single word
+  // "Control" and the DCSync flag was false for every 4662 ever ingested. The
+  // three GUIDs are globally unique extended-right ids, so their presence
+  // anywhere in a 4662 is the determination, with no field boundary to get
+  // wrong across the text / key=value / XML renderings.
+  ok(/const isDcSync = eid === "4662" && DCSYNC_GUIDS\.test\(line\)/.test(lp),
+    "the DCSync determination tests the replication GUIDs against the whole 4662, not a space-truncated `props` field that was always the word 'Control'");
+  ok(/<EventID\(\?:\\s\[\^>\]\*\)\?>\(\\d\+\)<\\\/EventID>/.test(lp),
+    "…and the credential-access specialist reads the EVTX XML `<EventID>` form, so the XML shape is not handed to the generic handler that cannot make that determination");
+  ok(/\\bAccount\\s\+Name\[=:\\s\]\+/.test(lp),
+    "…and the human-readable 'Account Name:' rendering (Snare/NXLog text) resolves the actor, so the alert can say who ran it");
+
+  // ── Three techniques that had NO coverage from any rule ────────────────────
+  // Each named rule required an English word no telemetry emits. Assertions are
+  // written against the SHAPE the log carries, so restoring a prose-only gate
+  // fails here.
+  const ruleBody = (name: string) => {
+    const i = oob.indexOf(`name: "${name}"`);
+    return i < 0 ? "" : oob.slice(i, oob.indexOf("alertTitle", i));
+  };
+  // CONDITION VALUES ONLY — never the surrounding body. A `!/…/` assertion run
+  // against the body passes or fails on the explanatory COMMENT next to the
+  // condition, which is how an earlier check in invariant 817 came to pass on its
+  // own prose. Everything below that asserts a pattern is present or absent reads
+  // this, so the comments cannot satisfy or break it.
+  const condVals = (body: string) =>
+    [...body.matchAll(/operator: "(?:not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)]
+      .map((m) => m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, ""));
+  const acc = ruleBody("Accessibility Features Binary Replacement");
+  const accV = condVals(acc).join("\n");
+  ok(/filecreate\|createfile\|targetfilename/i.test(accV),
+    "the accessibility-backdoor rule keys on the binary being WRITTEN (Sysmon FileCreate), not on the word 'replace' that nothing emits");
+  ok(/image file execution options/i.test(accV) && /not_regex/.test(acc),
+    "…covers the IFEO Debugger variant, and excludes the trusted-installer paths that legitimately rewrite those binaries");
+
+  const avV = condVals(ruleBody("Antivirus Process Tampering")).join("\n");
+  ok(/csfalcon/i.test(avV) && /msmpeng/i.test(avV),
+    "the EDR-tamper rule names the agent BINARIES (CSFalconService, MsMpEng) — a kill command names the binary, never the vendor");
+
+  const whV = condVals(ruleBody("Admission Webhook Modification")).join("\n");
+  ok(/webhookconfiguration/i.test(whV) && /delete\|update\|patch/i.test(whV),
+    "the admission-webhook rule keys on a Kubernetes VERB plus the lowercase-plural resource, which is what an audit event carries");
+
+  // ── A hardcoded test username in a shipped critical rule ──────────────────
+  const dbV = condVals(ruleBody("Database Privilege Escalation")).join("\n");
+  ok(!/attacker/i.test(dbV),
+    "the database privilege-escalation rule no longer matches the literal red-team username 'attacker' — with `.*` bridging, `grantedAccess=? user=attacker` on a WINDOWS event raised a critical DATABASE alert");
+  ok(/sp_addsrvrolemember|alter server role/i.test(dbV) && /superuser/i.test(dbV),
+    "…and matches the statements MySQL/PostgreSQL/MSSQL actually log instead");
+
+  // Every regex here must pass the runtime shape gate. A rejected regex compiles
+  // to NOTHING, so an over-long pattern ships the rule enabled and inert — which
+  // is what a 734-char first draft of the EDR rule would have done.
+  for (const label of ["Accessibility Features Binary Replacement", "Antivirus Process Tampering",
+                       "Admission Webhook Modification", "Database Privilege Escalation"] as const) {
+    const vals = condVals(ruleBody(label));
+    ok(vals.length > 0, `${label}: the regex extractor found conditions — a zero parse would make the shape check vacuous`);
+    const tooLong = vals.filter((v) => v.length > shapeCap).map((v) => v.length);
+    ok(tooLong.length === 0,
+      `${label}: every condition is within isSafeRegexShape's ${shapeCap}-char ceiling (over: ${tooLong.join(", ") || "none"}) — a rejected regex compiles to nothing and the rule would ship enabled and inert`);
+    const broken = vals.filter((v) => { try { new RegExp(v, "i"); return false; } catch { return true; } });
+    ok(broken.length === 0, `${label}: every condition compiles as a JS regex (${broken.length} broken)`);
+  }
+
+  const benign = read("tests/fixtures/benign-corpus.ts");
+  for (const id of ["accessibility-binary-read", "edr-agent-upgrade-restart", "k8s-webhook-list", "sysmon-lsass-granted-access", "mysql-grant-select"]) {
+    ok(benign.includes(id), `the clean corpus holds the routine counterpart '${id}', so the narrowed gate is held from both sides`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

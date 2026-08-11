@@ -156,7 +156,7 @@
     {
       "id": "sophos-intercept-x",
       "severity": "low",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": false
     },
     {
@@ -241,8 +241,9 @@
     {
       "id": "winlogbeat",
       "severity": "medium",
-      "status": "open",
-      "hasRealisticFixture": false
+      "status": "dismissed",
+      "hasRealisticFixture": false,
+      "note": "Not a defect to fix: parseWinlogbeat is dead. Every winlogbeat-shaped record probed (4624/4672/4688/4689/5140/1102/7040) is claimed first by elastic-agent-windows-event or a specific Windows JSON parser, all of which produce a strictly better record — correct per-event category, hostname populated, sensible level. Fixing parseWinlogbeat would be fixing unreachable code; the shadow is an improvement, not a loss."
     },
     {
       "id": "parseCyberArkEPMJson",
@@ -259,7 +260,7 @@
     {
       "id": "parseAzureKeyVaultB302Json",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": false
     },
     {

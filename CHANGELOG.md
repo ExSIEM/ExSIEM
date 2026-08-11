@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.981.0] - 2026-08-11
+## [2.982.0] - 2026-08-11
 
 Fourteenth pass over the untested rule library, driven by the **conjunction audit** this time rather than the vocabulary one. That audit flags multi-condition rules where every condition matched real traffic but no *one* line matched them all — a multi-stage detection written as a single-event AND. Eight were flagged.
 
@@ -49,9 +49,13 @@ The same breakage, in the gate that is supposed to catch breakage: three committ
 
 And `CHANGELOG.md` carried **2.973.0 twice**, which main's own invariant 815 forbids. Merged under one header with a note, the remedy main used for its earlier collision, so neither release loses its published number.
 
-### Fixed — four DCSync rules on one 4662
+### Fixed — four DCSync rules on one 4662, and two bugs the fold introduced
 
 One `DS-Replication-Get-Changes` raised four criticals: a "Directory Replication Request" rule, a "Domain Replication Request" twin, and "DCSync Attack Detected" which shipped twice. Folded to one carrying the union — both extended-right GUIDs, the DRSUAPI call and the tool names — with `dcsync` word-bounded so it cannot match inside another token.
+
+The first version of that union shipped **double-escaped**: `\\b4662\\b` in the source, which the regex engine reads as a literal backslash. It compiled, it passed the ReDoS shape gate, and it matched **nothing at all**. Two efficacy scenarios failed on the next run, which is the entire reason they exist — a pattern that compiles is not a pattern that works, and no amount of reading it would have shown that.
+
+The same run exposed a second gap: Windows renders the extended right in **two** forms. The GUID-bearing 4662 is one; a collector that resolves the GUID writes `Properties: Replicating Directory Changes All` and no GUID at all. Only the twin being folded away had ever covered that spelling — exactly the kind of coverage a consolidation silently drops if the merge is not checked case by case.
 
 ### Measured
 
@@ -66,6 +70,15 @@ One `DS-Replication-Get-Changes` raised four criticals: a "Directory Replication
   AWS access-key family, certutil. Those are the next targets; the trend across the session
   is 1.75 → 1.65 on 171 → 292 detected coverage.
 - security-regression **2862** invariants pass (three of which were not running until this merge); shipped-rule compile gate 0 failures; tsc clean
+
+
+## [2.981.0] - 2026-08-11
+
+- **Azure Key Vault: a denied secret read is visible again.** `resultType: "Failure"` never matched the `/Failed/` test, so every refusal scored `info`; `resultSignature` is now read, the caller is resolved from the full claim URIs (the person, not the Azure CLI's app id), and deletes/purges outrank reads. `action` deliberately keeps the operation name — the shipped rule `Azure Key Vault Key Deleted` keys on it — now pinned by a test so it is not "corrected" into a verdict.
+- **Sophos Central: `CleanupFailed` reaches the verdict vocabulary.** The one outcome meaning the threat is still live no longer falls through untranslated, and the malware's file path no longer lands in `hostname`.
+- **Ledger:** `winlogbeat` dismissed with its reason recorded — `parseWinlogbeat` is dead, shadowed for every probed event ID by parsers producing strictly better records.
+- **Gate repair:** two independent pairs of unresolved conflict markers were committed to `tests/security-regression.test.ts`, leaving the whole suite unparseable and silently not running. Both resolved keeping every invariant (one duplicate-numbered block renumbered), and the apt-index-refresh check strengthened from "matches somewhere" to "both the primary refresh and its retry capture" — verified by reintroducing the regression and watching it fire.
+- **Build repair:** nine tenant-scoped Drizzle clauses failed `tsc` after the tenancy sweep, narrowed by a real check rather than a non-null assertion.
 
 ## [2.980.0] - 2026-08-11
 
@@ -212,7 +225,9 @@ Seventeenth parser sweep: ten email-security formats, probed with one coherent s
 
 `coverage_realistic_19.json`: the same phish through Proofpoint TAP, Mimecast TTP, Barracuda ESS, Cisco ESA, Exchange MSGTRK FAIL, Exim receive, Sendmail relay-reject, rspamd reject, amavis quarantine and a DMARC aggregate row. Corpus 3,110 → **3,120**; ratchets **2,577 → 2,582** any / **1,271 → 1,276** realistic (universe 3,854; five new identities). Universe **338/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
 
-## [2.973.0] - 2026-08-09
+## [2.973.1] - 2026-08-09
+
+*(Originally numbered 2.973.0 — two concurrent sessions released under that number; this one is renumbered to keep version history unambiguous.)*
 
 A suppression rule that can never fire still reads as "suppression configured".
 
