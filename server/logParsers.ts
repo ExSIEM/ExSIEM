@@ -3174,12 +3174,31 @@ function parseMcAfeeJSON(obj: any): NormalizedLog | null {
       || (obj.traceId && (obj.MalwareDetected || obj.Threats || obj.threatName || obj.firstDetected || obj.hostName))
       || (obj.sha256 && (obj.threatName || obj.MalwareDetected || obj.Threats || obj.firstDetected))) {
     const threat = obj.Threats?.[0] || obj;
+    // `level: "warn"` was hardcoded while the record carried its own severity, so
+    // a CRITICAL ransomware detection shared a level with a low-severity PUP —
+    // and the field that said so was sitting in the message, unread.
+    const tSev = String(threat.severity ?? obj.severity ?? "").toLowerCase();
+    const tLevel: "error" | "warn" | "info" =
+      /critical|high|4|5/.test(tSev) ? "error" : /low|informational/.test(tSev) ? "info" : "warn";
+    // What the EDR DID about it is the verdict. Quarantined and "detected but
+    // still running" are opposite operational states and produced identical rows.
+    const remediation = String(threat.remediationAction ?? threat.status ?? obj.remediationAction ?? obj.status ?? "");
+    const contained = /quarantin|block|clean|delet|remov|kill|terminat/i.test(remediation);
+    const notContained = /allow|permit|not.?remediat|detect(ed)?.only|none|failed/i.test(remediation);
+    const tExtras: Record<string, string> = {};
+    if (remediation) tExtras.remediationAction = remediation;
+    if (tSev) tExtras.threatSeverity = tSev;
+    const tHash = threat.sha256 ?? obj.sha256 ?? threat.md5 ?? obj.md5;
+    if (typeof tHash === "string") tExtras.fileHash = tHash;
     return {
       timestamp: obj.firstDetected || obj.detectedDate ? new Date(obj.firstDetected || obj.detectedDate) : new Date(),
-      source: "trellix-edr", level: "warn", category: "edr",
-      message: `${threat.name || threat.type || ""} severity=${threat.severity || ""} on ${threat.hostname || obj.hostName || ""}`,
+      source: "trellix-edr", level: tLevel, category: "edr",
+      message: `${threat.name || threat.type || ""} severity=${threat.severity || ""} on ${threat.hostname || obj.hostName || ""}`
+        + `${remediation ? ` action=${remediation}` : ""}`,
       sourceIp: safeIp(threat.sourceIp || obj.sourceIpAddress),
       user: safeUser(obj.userName || threat.userName), hostname: threat.hostname || obj.hostName,
+      action: contained ? "deny" : notContained ? "allow" : (remediation || undefined),
+      fields: Object.keys(tExtras).length ? tExtras : undefined,
       rawLine: JSON.stringify(obj), parserUsed: "trellix-edr-json",
     };
   }
@@ -49585,21 +49604,48 @@ function parseMSIntuneJson(obj: any): NormalizedLog | null {
 function parseMSDefenderForCloudJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // MDFC alerts: alertType + compromisedEntity + severity + productName
-  const alertType = obj.alertType ?? obj.name ?? obj.properties?.alertType ?? "";
+  // `obj.name` on an ARM alert is the alert NUMBER ("2517"), and reading it ahead
+  // of properties.alertType made every message read "MDFC 2517" — the alert's
+  // identity replaced by its serial number, and the same string then written into
+  // `action` as the verdict.
+  const alertType = obj.alertType ?? obj.properties?.alertType ?? obj.name ?? "";
   const prodName = obj.productName ?? obj.properties?.productName ?? "";
   if (!/Defender.*Cloud|Security.*Center|ASC|MDFC|Azure.*Defender/i.test(prodName + alertType)) return null;
   if (!alertType) return null;
-  const severity = obj.severity ?? obj.properties?.severity ?? obj.properties?.compromisedEntity ?? "Medium";
+  // …and `compromisedEntity` is a RESOURCE NAME, not a severity. As the default
+  // it made the level depend on whether a VM happened to be called "vm-high-01".
+  const severity = String(obj.severity ?? obj.properties?.severity ?? "Medium");
   const resource = obj.compromisedEntity ?? obj.properties?.compromisedEntity ?? obj.resourceId ?? "";
-  const desc = obj.description ?? obj.properties?.description ?? alertType;
+  const display = obj.alertDisplayName ?? obj.properties?.alertDisplayName ?? "";
+  const desc = obj.description ?? obj.properties?.description ?? display ?? alertType;
   const lvl = /High|Critical/i.test(severity) ? "error" : /Medium/i.test(severity) ? "warn" : "info";
+  // Every party to the alert is in properties.entities — the host it happened on,
+  // the account that did it, the address it talked to. None of them was read, so
+  // a high-severity host compromise named nobody and nothing to pivot on.
+  const entities: any[] = Array.isArray(obj.properties?.entities) ? obj.properties.entities
+    : Array.isArray(obj.entities) ? obj.entities : [];
+  const ent = (t: string) => entities.find(e => String(e?.type ?? "").toLowerCase() === t);
+  const hostEnt = ent("host"), acctEnt = ent("account"), ipEnt = ent("ip");
+  const status = String(obj.properties?.status ?? obj.status ?? "");
+  const intent = String(obj.properties?.intent ?? obj.intent ?? "");
+  const extras: Record<string, string> = {};
+  if (status) extras.alertStatus = status;
+  if (intent) extras.killChainIntent = intent;
+  if (alertType) extras.alertType = String(alertType);
+  if (resource) extras.compromisedEntity = String(resource);
   return {
     timestamp: obj.timeGeneratedUtc ? new Date(obj.timeGeneratedUtc) : obj.properties?.timeGeneratedUtc ? new Date(obj.properties.timeGeneratedUtc) : new Date(),
     source: "microsoft-defender-cloud",
     level: lvl,
     category: "threat",
-    message: `MDFC ${alertType} severity=${severity} resource=${resource}: ${String(desc).slice(0, 120)}`,
-    action: alertType,
+    message: `MDFC ${display || alertType} severity=${severity}${intent ? ` intent=${intent}` : ""} resource=${resource}${status ? ` status=${status}` : ""}: ${String(desc).slice(0, 120)}`,
+    sourceIp: safeIp(ipEnt?.address ?? obj.properties?.sourceAddress),
+    hostname: (typeof hostEnt?.hostName === "string" && hostEnt.hostName) || (typeof resource === "string" ? resource : undefined) || undefined,
+    user: safeUser(acctEnt?.name ?? obj.properties?.userName),
+    // A dismissed alert is not a live one. `action` is the verdict field, and it
+    // used to hold the alert type — a label, not an outcome.
+    action: /dismissed|resolved/i.test(status) ? "allow" : "deny",
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseMSDefenderForCloudJson",
   };
@@ -49623,15 +49669,33 @@ function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
   const mac = obj.macAddress ?? obj.device?.macAddress ?? "";
   const os = obj.osType ?? obj.device?.osType ?? "";
   const ports = Array.isArray(obj.openPorts) ? obj.openPorts.join(",") : (obj.openPorts ?? "");
-  const lvl = /high|critical/i.test(riskLevel) ? "warn" : "info";
+  // Critical and high both landed on `warn`, so the worst finding Ranger can
+  // report shared a level with the second-worst — and an unmanaged critical-risk
+  // device is exactly what this product exists to surface.
+  const lvl = /critical/i.test(riskLevel) ? "error" : /high/i.test(riskLevel) ? "warn" : "info";
+  const name = obj.deviceName ?? obj.device?.name ?? "";
+  const managed = String(obj.networkStatus ?? obj.device?.networkStatus ?? "");
+  const extras: Record<string, string> = {};
+  if (mac) extras.macAddress = String(mac);
+  if (name) extras.deviceName = String(name);
+  if (managed) extras.networkStatus = managed;
+  if (obj.manufacturer) extras.manufacturer = String(obj.manufacturer);
+  if (ports) extras.openPorts = String(ports);
+  if (riskLevel) extras.riskLevel = String(riskLevel);
   return {
     timestamp: obj.firstSeen ? new Date(obj.firstSeen) : new Date(),
     source: "sentinelone-ranger",
     level: lvl,
     category: "network",
-    message: `Ranger IoT ${deviceType} mac=${mac} riskLevel=${riskLevel} ports=${ports} os=${os}`,
+    message: `Ranger IoT ${deviceType}${name ? ` name=${name}` : ""} mac=${mac} riskLevel=${riskLevel} ports=${ports} os=${os}${managed ? ` status=${managed}` : ""}`,
     sourceIp: safeIp(ip),
-    action: `risk=${riskLevel}`,
+    hostname: (typeof name === "string" && name) || undefined,
+    // Ranger inventories devices; it does not permit or refuse traffic. Writing
+    // "risk=critical" into `action` put a risk score in the verdict field, where
+    // every allow/deny filter reads it as neither. The risk level belongs in
+    // fields, and an unmanaged device is the only thing resembling a verdict.
+    action: /unmanaged|rogue|unauthorized/i.test(managed) ? "deny" : undefined,
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSentinelOneRangerJson",
   };
@@ -51609,13 +51673,36 @@ function parseOpenSCAPJson(obj: any): NormalizedLog | null {
   const hostname = scanResult?.hostname ?? scanResult?.target;
   const fail = scanResult?.fail ?? scanResult?.failed ?? scanResult?.rule_result_fail;
   if (!profile && !score) return null;
+  // A STIG report that carries only counts — no `score` — scored `info` no matter
+  // how many rules failed, because the level was derived from the score alone and
+  // an absent score defaulted to a perfect 100. A scan with 41 failed rules and a
+  // high-severity failure among them was filed as routine.
+  const nScore = score === undefined || score === null || score === "" ? undefined : Number(score);
+  const nFail = typeof fail === "number" ? fail : /^\d+$/.test(String(fail ?? "")) ? Number(fail) : undefined;
+  const worst = String(scanResult?.severity_of_highest_failure ?? scanResult?.highest_severity ?? "").toLowerCase();
+  const level: "error" | "warn" | "info" =
+      (nScore !== undefined && Number.isFinite(nScore) && nScore < 60) ? "error"
+    : (/high|critical/.test(worst) && (nFail ?? 0) > 0) ? "error"
+    : (nScore !== undefined && Number.isFinite(nScore) && nScore < 80) ? "warn"
+    : (nFail !== undefined && nFail > 0) ? "warn"
+    : "info";
+  const extras: Record<string, string> = {};
+  if (nFail !== undefined) extras.rulesFailed = String(nFail);
+  if (scanResult?.pass !== undefined) extras.rulesPassed = String(scanResult.pass);
+  if (worst) extras.highestFailureSeverity = worst;
+  if (profile) extras.scapProfile = String(profile);
+  if (scanResult?.benchmark) extras.scapBenchmark = String(scanResult.benchmark);
   return {
     timestamp: scanResult?.start_time ? new Date(scanResult.start_time) : new Date(),
     source: "openscap",
-    level: (score ?? 100) < 60 ? "error" : (score ?? 100) < 80 ? "warn" : "info",
+    level,
     category: "compliance",
-    message: `OpenSCAP: ${profile ?? "scan"} score=${score ?? "?"}% fail=${fail ?? "?"} host=${hostname ?? "?"}`,
+    message: `OpenSCAP: ${profile ?? "scan"} score=${score ?? "?"}% fail=${fail ?? "?"}${worst ? ` worst=${worst}` : ""} host=${hostname ?? "?"}`,
     hostname: hostname,
+    // A benchmark run either passed the host or it did not. Without a verdict no
+    // outcome filter could separate a clean scan from a failing one.
+    action: (nFail ?? 0) > 0 ? "deny" : "allow",
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseOpenSCAPJson",
   };

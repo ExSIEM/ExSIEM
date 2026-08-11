@@ -3583,6 +3583,146 @@ const covered = new Set<string>();
 }
 
 
+// ── 3ai. A Defender for Cloud alert names the parties involved ────────────
+// `obj.name` on an ARM alert is the alert NUMBER ("2517"), and reading it ahead
+// of properties.alertType made every message read "MDFC 2517" — the alert's
+// identity replaced by its serial number, then written into `action` as the
+// verdict. `compromisedEntity` (a RESOURCE NAME) was the severity default, so
+// the level depended on whether a VM happened to be called "vm-high-01". And
+// properties.entities — the host, the account, the address it talked to — was
+// never read, so a high-severity host compromise named nobody to pivot on.
+{
+  const mdfc = (over: any) => JSON.stringify({
+    id: "/subscriptions/aaa/resourceGroups/prod/providers/Microsoft.Security/locations/eastus/alerts/2517",
+    name: "2517", type: "Microsoft.Security/Locations/alerts",
+    properties: {
+      status: "Active", timeGeneratedUtc: "2026-08-09T20:11:04Z",
+      vendorName: "Microsoft", productName: "Microsoft Defender for Cloud",
+      alertType: "VM_SuspiciousScreensaver",
+      alertDisplayName: "Suspicious screensaver process executed",
+      description: "Analysis of host data detected a screensaver process running from an unusual location",
+      severity: "High", intent: "Execution", compromisedEntity: "vm-prod-01",
+      entities: [
+        { type: "host", hostName: "vm-prod-01" },
+        { type: "account", name: "svc_deploy", ntDomain: "ACME" },
+        { type: "ip", address: "185.220.101.44", location: { countryName: "Netherlands" } },
+      ],
+      isIncident: false, ...over,
+    },
+  });
+  const live: any = parseLogLine(mdfc({}));
+  ok(live?.source === "microsoft-defender-cloud",
+    `3ai: an MDFC alert routes to Defender for Cloud (got ${live?.source})`);
+  ok(!/MDFC 2517/.test(String(live?.message)),
+    `3ai: the alert's identity is not its serial number (got ${String(live?.message).slice(0, 70)})`);
+  ok(live?.sourceIp === "185.220.101.44",
+    `3ai: the address the host talked to survives (got ${live?.sourceIp})`);
+  ok(live?.hostname === "vm-prod-01", `3ai: the compromised host is named (got ${live?.hostname})`);
+  ok(live?.user === "svc_deploy", `3ai: the account involved is named (got ${live?.user})`);
+  ok(live?.fields?.killChainIntent === "Execution",
+    `3ai: the kill-chain stage survives (got ${live?.fields?.killChainIntent})`);
+  ok(live?.action != null && !/2517/.test(String(live.action)),
+    `3ai: the verdict field holds a verdict, not the alert number (got ${live?.action})`);
+
+  const dismissed: any = parseLogLine(mdfc({ status: "Dismissed" }));
+  ok(String(dismissed?.action) !== String(live?.action),
+    `3ai: a dismissed alert does not present a live alert's verdict ` +
+    `(dismissed=${dismissed?.action} live=${live?.action})`);
+
+  // The severity must come from the severity, not from what the VM is called.
+  const named: any = parseLogLine(mdfc({ severity: "Low", compromisedEntity: "vm-high-critical-01" }));
+  ok(named?.level === "info",
+    `3ai: a low-severity alert on a host whose NAME contains "high" stays info (got ${named?.level})`);
+}
+
+// ── 3aj. A compliance scan with no score is not automatically clean ───────
+// The level came from `score` alone and an absent score defaulted to a perfect
+// 100, so a STIG report carrying only counts — 41 rules failed, the worst of them
+// high severity — was filed as routine `info`.
+{
+  const scan = (sr: any) => JSON.stringify({ "scan-result": {
+    profile: "xccdf_org.ssgproject.content_profile_stig", hostname: "db-prod-01",
+    start_time: "2026-08-09T03:00:00Z", benchmark: "RHEL9 STIG", ...sr } });
+  const failing: any = parseLogLine(scan({ fail: 41, pass: 92, error: 2, severity_of_highest_failure: "high" }));
+  ok(failing?.level === "error",
+    `3aj: 41 failed rules with a high-severity failure is not info (got ${failing?.level})`);
+  ok(failing?.action != null && /deny|block/i.test(String(failing.action)),
+    `3aj: a failing benchmark run carries a failing verdict (got ${failing?.action})`);
+  ok(failing?.fields?.rulesFailed === "41",
+    `3aj: the failure count survives (got ${failing?.fields?.rulesFailed})`);
+
+  const clean: any = parseLogLine(scan({ fail: 0, pass: 133, error: 0, score: 100 }));
+  ok(clean?.level === "info", `3aj: a clean scan stays info (got ${clean?.level})`);
+  ok(String(clean?.action) !== String(failing?.action),
+    `3aj: clean and failing scans do not present the same verdict ` +
+    `(clean=${clean?.action} failing=${failing?.action})`);
+}
+
+// ── 3ak. Critical detections outrank warnings, and containment is a verdict ─
+// Trellix EDR hardcoded `level: "warn"` while the record carried its own
+// severity, so a CRITICAL Conti ransomware detection shared a level with a
+// low-severity PUP — the field that said so sat in the message, unread. It also
+// carried no `action`, so "quarantined" and "detected but still running" —
+// opposite operational states — produced identical rows.
+{
+  const edr = (over: any) => JSON.stringify({
+    Threats: [{ name: "Trojan-Ransom.Win32.Conti", type: "malware", severity: "critical",
+      hostname: "WIN-FIN-0221", userName: "ACME\\mchen", sourceIp: "10.9.4.12",
+      status: "quarantined", remediationAction: "Quarantined",
+      detectionDate: "2026-08-09T21:03:00Z",
+      sha256: "b1946ac92492d2347c6235b4d2611184e29a1c1d3b5f8d3a9e0c1b2a3d4e5f60", ...over }],
+    firstDetected: "2026-08-09T21:03:00Z", hostName: "WIN-FIN-0221",
+    MalwareDetected: true, userName: "ACME\\mchen",
+  });
+  const contained: any = parseLogLine(edr({}));
+  ok(contained?.source === "trellix-edr", `3ak: a Trellix detection routes to Trellix (got ${contained?.source})`);
+  ok(contained?.level === "error",
+    `3ak: a critical ransomware detection is an error, not a warning (got ${contained?.level})`);
+  ok(contained?.action != null && /deny|block/i.test(String(contained.action)),
+    `3ak: a quarantined threat carries a containment verdict (got ${contained?.action})`);
+  ok(String(contained?.fields?.fileHash ?? "").startsWith("b1946ac9"),
+    "3ak: the sample hash survives as an IOC");
+
+  const loose: any = parseLogLine(edr({ status: "not remediated", remediationAction: "None" }));
+  ok(String(loose?.action) !== String(contained?.action),
+    `3ak: an uncontained threat does not read as a contained one ` +
+    `(uncontained=${loose?.action} contained=${contained?.action})`);
+
+  const pup: any = parseLogLine(edr({ name: "PUP.Optional.Toolbar", severity: "low" }));
+  ok(pup?.level !== "error",
+    `3ak: a low-severity PUP does not share the ransomware's level (got ${pup?.level})`);
+}
+
+// ── 3al. A risk score is not a verdict ───────────────────────────────────
+// Ranger inventories devices; it does not permit or refuse traffic. Writing
+// "risk=critical" into `action` put a risk score in the verdict field, where
+// every allow/deny filter reads it as neither. Critical and high also both
+// landed on `warn`, so the worst finding Ranger can report shared a level with
+// the second-worst.
+{
+  const dev = (over: any) => JSON.stringify({
+    deviceType: "camera", riskLevel: "critical", macAddress: "00:1A:2B:3C:4D:5E",
+    externalIp: "10.20.4.77", osType: "embedded linux", openPorts: [80, 554, 8000],
+    firstSeen: "2026-08-09T07:00:00Z", networkStatus: "unmanaged",
+    manufacturer: "Hikvision", deviceName: "CAM-LOBBY-02", siteName: "HQ", ...over,
+  });
+  const crit: any = parseLogLine(dev({}));
+  ok(crit?.source === "sentinelone-ranger", `3al: a Ranger record routes to Ranger (got ${crit?.source})`);
+  ok(crit?.level === "error",
+    `3al: a critical-risk unmanaged device outranks a high-risk one (got ${crit?.level})`);
+  ok(!/^risk=/.test(String(crit?.action ?? "")),
+    `3al: the verdict field does not hold a risk score (got ${crit?.action})`);
+  ok(crit?.fields?.riskLevel === "critical",
+    `3al: the risk level survives in fields where it belongs (got ${crit?.fields?.riskLevel})`);
+  ok(crit?.hostname === "CAM-LOBBY-02",
+    `3al: the device name survives (got ${crit?.hostname})`);
+
+  const high: any = parseLogLine(dev({ riskLevel: "high" }));
+  ok(high?.level === "warn",
+    `3al: a high-risk device is still a warning, not an error (got ${high?.level})`);
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -3616,8 +3756,8 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  const OPEN_CEILING = 12;   // may only shrink
-  const FIXED_FLOOR = 36;    // may only grow
+  const OPEN_CEILING = 8;    // may only shrink
+  const FIXED_FLOOR = 40;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
