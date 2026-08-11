@@ -7000,6 +7000,30 @@ function parseAwsELBAccess(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 function parseMacOsUnifiedLog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
+  // `log show` / log stream columnar output:
+  //   <ts> 0x<thread> Default|Info|Debug|Error|Fault 0x<activity> <pid> <ttl> process: (framework) [subsystem] body
+  // The old fallback put the 0x-thread id into hostname and never read the
+  // type column, so an Error-type XProtect malware detection filed at info.
+  const ls = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4})\s+0x[0-9a-f]+\s+(Default|Info|Debug|Error|Fault)\s+0x[0-9a-f]+\s+\d+\s+\d+\s+([\w.-]+):\s+(.*)/);
+  if (ls) {
+    const body = ls[4];
+    const isMalware = /detected malware|XProtect.*malware|MRT.*remediat/i.test(body);
+    const quotedUser = body.match(/\buser\s+'([^']+)'/i)?.[1] ?? body.match(/\buser\s+([A-Za-z_][\w.-]*)/i)?.[1];
+    return {
+      timestamp: new Date(ls[1].replace(" ", "T")),
+      source: "macos",
+      level: isMalware ? "error" : /^(Error|Fault)$/.test(ls[2]) || /authentication failed|invalid credentials/i.test(body) ? "warn" : "info",
+      category: isMalware ? "antivirus" : "endpoint",
+      message: `${ls[3]}: ${body}`.substring(0, 400),
+      application: ls[3],
+      sourceIp: safeIp(extractIPs(body)[0]),
+      port: safePort(body.match(/\bport\s+(\d{1,5})\b/)?.[1]),
+      user: safeUser(quotedUser),
+      action: isMalware ? (body.match(/remediation:\s*(\w+)/i)?.[1]?.toLowerCase() ?? "detect") : undefined,
+      rawLine: line,
+      parserUsed: "macos-unified-log",
+    };
+  }
   const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4})\s+(\S+)\s+(\S+)\s+<(\w+)>\s+(.*)/);
   if (!m) {
     // Fallback: simpler format without level tag
@@ -7034,6 +7058,65 @@ function parseMacOsUnifiedLog(line: string): NormalizedLog | null {
     user: safeUser(m[5].match(/\buser\s+([A-Za-z_][\w.-]*)/)?.[1]),
     rawLine: line,
     parserUsed: "macos-unified-log",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Google Santa (macOS binary authorization) pipe-delimited santad log
+//   [ts] I santad: action=EXEC|decision=DENY|reason=BINARY|sha256=...|path=...|user=...
+//   The kv-generic fallback split on spaces, so every value kept its trailing
+//   pipe ("user=amcguire|") and a DENY was indistinguishable from an ALLOW.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSanta(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/\bsantad?:\s/.test(line) || !/\bdecision=/.test(line)) return null;
+  const kv: Record<string, string> = {};
+  for (const part of (line.split(/santad?:\s+/)[1] ?? "").split("|")) {
+    const eq = part.indexOf("=");
+    if (eq > 0) kv[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
+  }
+  const deny = /^DENY/i.test(kv.decision ?? "");
+  const ts = line.match(/^\[(\d{4}-\d{2}-\d{2}T[0-9:.]+Z?)\]/)?.[1];
+  return {
+    timestamp: ts ? new Date(ts) : new Date(),
+    source: "santa",
+    level: deny ? "warn" : "info",
+    category: "endpoint",
+    message: `Santa ${kv.action ?? "EXEC"} ${kv.decision ?? ""}${kv.reason ? ` (${kv.reason})` : ""}: ${kv.path ?? ""}${kv.args ? ` ${kv.args}` : ""}`.substring(0, 400),
+    user: safeUser(kv.user),
+    application: kv.path,
+    action: deny ? "block" : "allow",
+    iocs: kv.sha256 ? [`sha256:${kv.sha256.toLowerCase()}`] : undefined,
+    rawLine: line,
+    parserUsed: "santa",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Munki managedsoftwareupdate (macOS software deployment)
+//   "managedsoftwareupdate[812]: Install of Cisco-Secure-Client-5.1.4.113: FAILED with return code: 1"
+//   The BSD catch parsed the VERSION NUMBER as a source IP (5.1.4.113) and
+//   filed the failure at info.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseMunki(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/managedsoftwareupdate\[\d+\]:\s+(.*)$/);
+  if (!m) return null;
+  const body = m[1];
+  const failed = /\bFAILED\b|\berror\b/i.test(body);
+  const pkg = body.match(/Install of ([^:]+):/)?.[1];
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "munki",
+    level: failed ? "warn" : "info",
+    category: "endpoint",
+    message: body.substring(0, 400),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    application: pkg,
+    action: failed ? "fail" : undefined,
+    rawLine: line,
+    parserUsed: "munki",
   };
 }
 
@@ -36308,6 +36391,95 @@ function parseArgoCDJson(obj: any): NormalizedLog | null {
   };
 }
 
+// Jamf Pro webhook JSON
+//   { "webhook": {"webhookEvent": "ComputerPolicyFinished"}, "event": { "computer":
+//     {"deviceName","username","ipAddress"}, "policy": {"name"}, "successful": false } }
+function parseJamfWebhookJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.webhook?.webhookEvent !== "string" || typeof obj?.event !== "object") return null;
+  const ev = obj.event, comp = ev?.computer ?? ev?.mobileDevice;
+  const failed = ev?.successful === false;
+  const tsN = typeof ev?.timestamp === "number" ? ev.timestamp : undefined;
+  return {
+    timestamp: tsN ? new Date(tsN > 1e12 ? tsN : tsN * 1000) : new Date(),
+    source: "jamf",
+    level: failed ? "warn" : "info",
+    category: "mdm",
+    message: `Jamf ${obj.webhook.webhookEvent}${ev?.policy?.name ? `: ${ev.policy.name}` : ""}${failed ? " FAILED" : ""}${comp?.deviceName ? ` device=${comp.deviceName}` : ""}`,
+    user: safeUser(comp?.username),
+    hostname: comp?.deviceName,
+    sourceIp: safeIp(comp?.ipAddress),
+    action: failed ? "fail" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "jamf-json",
+  };
+}
+
+// Microsoft Intune diagnostic-settings export
+//   { "resourceId": ".../Microsoft.Intune/deviceCompliance", "operationName": "...",
+//     "resultType": "NonCompliant", "properties": { "UserPrincipalName", "DeviceName", ... } }
+function parseIntuneJson(obj: any): NormalizedLog | null {
+  const rid = typeof obj?.resourceId === "string" ? obj.resourceId : "";
+  if (!/Microsoft\.Intune/i.test(rid) && !/^DeviceCompliance|^IntuneDevice/i.test(String(obj?.operationName ?? ""))) return null;
+  const p = obj.properties ?? {};
+  const nonCompliant = /noncompliant|failed|error/i.test(String(obj.resultType ?? p.ComplianceState ?? ""));
+  const failedPolicies = Array.isArray(p.FailedPolicies) ? p.FailedPolicies.join(", ") : undefined;
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "intune",
+    level: nonCompliant ? "warn" : "info",
+    category: "mdm",
+    message: `Intune ${obj.operationName ?? "event"}: ${obj.resultType ?? ""}${p.DeviceName ? ` device=${p.DeviceName}` : ""}${failedPolicies ? ` failed=[${failedPolicies}]` : ""}`,
+    user: safeUser(p.UserPrincipalName),
+    hostname: p.DeviceName,
+    action: nonCompliant ? "fail" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "intune-json",
+  };
+}
+
+// Kandji MDM event JSON
+//   { "event_type": "library_item_failed", "device": {"device_name","serial_number",
+//     "user": {"email"}}, "library_item": {"name"}, "occurred_at": "..." }
+function parseKandjiJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.event_type !== "string" || typeof obj?.device !== "object") return null;
+  if (obj.device?.device_name === undefined || obj.device?.serial_number === undefined) return null;
+  const failed = /fail|error|noncompliant/i.test(obj.event_type);
+  return {
+    timestamp: obj.occurred_at ? new Date(obj.occurred_at) : new Date(),
+    source: "kandji",
+    level: failed ? "warn" : "info",
+    category: "mdm",
+    message: `Kandji ${obj.event_type}${obj.library_item?.name ? `: ${obj.library_item.name}` : ""} device=${obj.device.device_name}`,
+    user: safeUser(obj.device.user?.email),
+    hostname: obj.device.device_name,
+    action: failed ? "fail" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "kandji-json",
+  };
+}
+
+// Chrome Enterprise security-reporting connector JSON
+//   { "event": "badNavigationEvent", "reason": "MALWARE", "url": "...",
+//     "profileUserName": "...", "eventResult": "EVENT_RESULT_BLOCKED", "clientType": "CHROME_BROWSER" }
+function parseChromeReportingJson(obj: any): NormalizedLog | null {
+  const isChrome = obj?.clientType === "CHROME_BROWSER" || /^EVENT_RESULT_/.test(String(obj?.eventResult ?? ""));
+  if (!isChrome || typeof obj?.event !== "string") return null;
+  const blocked = /BLOCKED|WARNED/i.test(String(obj.eventResult ?? ""));
+  const bad = blocked || /malware|phishing|unsafe|password_reuse|data_leak/i.test(String(obj.reason ?? obj.event));
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "chrome-enterprise",
+    level: bad ? "warn" : "info",
+    category: "endpoint",
+    message: `Chrome ${obj.event}${obj.reason ? ` reason=${obj.reason}` : ""}${obj.url ? ` url=${obj.url}` : ""}${obj.eventResult ? ` result=${obj.eventResult}` : ""}`.substring(0, 400),
+    user: safeUser(obj.profileUserName),
+    hostname: obj.deviceName,
+    action: blocked ? "block" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "chrome-enterprise-json",
+  };
+}
+
 // Keycloak event-listener JSON (jboss / keycloak-event-listener exports)
 //   { "type": "LOGIN_ERROR", "realmId": "corp", "clientId": "portal",
 //     "ipAddress": "1.2.3.4", "error": "invalid_user_credentials",
@@ -61276,6 +61448,11 @@ function parseJSON(line: string): NormalizedLog | null {
     const mcp = parseMCPJson(obj);
     if (mcp) return mcp;
 
+    // Intune diagnostic exports carry an Azure-style resourceId, so the
+    // generic Azure parser claimed them and dropped user/device/compliance.
+    const intuneJ = parseIntuneJson(obj);
+    if (intuneJ) return intuneJ;
+
     const azure = parseAzureLog(obj);
     if (azure) return azure;
 
@@ -62486,6 +62663,9 @@ function parseJSON(line: string): NormalizedLog | null {
     const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
     const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
     const typesenseJ = parseTypesenseJson(obj); if (typesenseJ) return typesenseJ;
+    const jamfWhJ = parseJamfWebhookJson(obj); if (jamfWhJ) return jamfWhJ;
+    const kandjiJ = parseKandjiJson(obj); if (kandjiJ) return kandjiJ;
+    const chromeRepJ = parseChromeReportingJson(obj); if (chromeRepJ) return chromeRepJ;
     const argocdJ = parseArgoCDJson(obj); if (argocdJ) return argocdJ;
     const zapJ = parseZapJson(obj); if (zapJ) return zapJ;
     const keycloakEvJ = parseKeycloakEventJson(obj); if (keycloakEvJ) return keycloakEvJ;
@@ -107376,6 +107556,17 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7562083)||NG.has(7369327)||NG.has(6711662))) { /*lit:scc_finding,product,findingclass*/ const parsed = parseGcpSccFindingsJson(trimmed); if (parsed) return _memoHit(parseGcpSccFindingsJson, parsed); }
   if ((NG.has(7563620)||NG.has(6709612))) { /*lit:sidekick,falcosidekick*/ const parsed = parseFalcoSidekickVizSyslog(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizSyslog, parsed); }
   if ((NG.has(6709612)||NG.has(7369327))) { /*lit:falco_sidekick_viz,product,falcosidekick*/ const parsed = parseFalcoSidekickVizJson(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizJson, parsed); }
+
+  // 269a-1. macOS Santa and Munki — pipe-kv and version-string shapes the
+  // generic kv/BSD fallbacks mangle (trailing pipes; versions read as IPs).
+  if (/\bsantad?:\s/.test(trimmed)) {
+    const parsed = parseSanta(trimmed);
+    if (parsed) return _memoHit(parseSanta, parsed);
+  }
+  if (trimmed.includes("managedsoftwareupdate[")) {
+    const parsed = parseMunki(trimmed);
+    if (parsed) return _memoHit(parseMunki, parsed);
+  }
 
   // 269a-2. Snare tab-delimited Windows events + Defender detection text —
   // both arrive syslog-ish and MUST beat the generic BSD catch below.

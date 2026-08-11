@@ -3,6 +3,31 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.963.0] - 2026-08-11
+
+Fifteenth parser sweep: ten macOS / MDM / browser-management formats — the fleet-security surface. osquery routed cleanly. Everything else needed work, and the pattern was sharp: **every Apple-fleet security product either fell to a generic parser or filed its detection at info.**
+
+### Fixed — macOS unified log put the thread ID in `hostname` and XProtect at "info"
+
+- The `log show` columnar format (`<ts> 0x<thread> Default|Error 0x<activity> <pid> <ttl> process: body`) had no dedicated branch: the **0x thread id landed in `hostname`**, the type column was never read, and the process name was buried. New primary branch reads type → level, process → application, and quoted usernames (`user 'amcguire'` — the failed-auth shape) that the old pattern missed.
+- **XProtect malware detections** (`XProtect detected malware MACOS.ADLOAD.XYZ ... remediation: quarantine`) rode that same generic branch at **info/endpoint**. Now: error, category antivirus, action quarantine.
+
+### Fixed — Santa and Munki mangled by generic fallbacks
+
+- **Google Santa** (binary authorization): the pipe-delimited santad format fell to kv-generic, which split on spaces — every value kept its trailing pipe (`user=amcguire|`), and an EXEC **DENY** was indistinguishable from an allow. Dedicated parser: DENY → warn/block, sha256 → IOC, path/args/user read.
+- **Munki**: the BSD catch parsed the **version number inside "Cisco-Secure-Client-5.1.4.113" as a source IP** and filed the failed install at info. Dedicated parser: FAILED → warn/fail, package name → application, no fake IPs.
+
+### Added — four MDM/browser parsers for shapes that fell to generics
+
+- **Jamf Pro webhooks** (`jamf-json`): device, username, policy name, `successful:false` → warn/fail. (An existing `parseJamfJson` gates on a fixture-invented marker and never matches real webhooks — left for its corpus identity.)
+- **Microsoft Intune** (`intune-json`): dispatched ahead of the generic Azure parser, which was claiming Intune records on the `resourceId` and dropping user, device and the failed-policy list. NonCompliant → warn with `failed=[Require FileVault, Require Firewall]` carried.
+- **Kandji** (`kandji-json`): event_type, device, user email; `*_failed` → warn/fail.
+- **Chrome Enterprise reporting** (`chrome-enterprise-json`): `badNavigationEvent reason=MALWARE ... EVENT_RESULT_BLOCKED` → warn/block with profile user and URL. (The existing parser of similar name requires a fixture marker; real connector records now route.)
+
+### Added — 10 realistic macOS/MDM records
+
+`coverage_realistic_17.json`: session unlock, opendirectoryd auth failure, Jamf FileVault-policy failure, Intune NonCompliant with failed policies, osquery launchd persistence add, Santa DENY of a hidden binary, XProtect ADLOAD quarantine, Kandji library-item failure, Munki failed AnyConnect install, Chrome malware-navigation block. Corpus 3,090 → **3,100**; ratchets **2,566 → 2,572** any / **1,260 → 1,266** realistic (universe 3,844; six new identities). Universe **312/0**, ReDoS clean, security gate green, severity-fidelity **20/0**, smoke green, tsc clean.
+
 ## [2.962.0] - 2026-08-11
 
 Two shipped detection rules were gated so loosely that ordinary traffic pushed them over their thresholds. Found by auditing the rules the verification ledger flags `accumulatesOnBenign` — rules whose counters climb on a benign corpus.
