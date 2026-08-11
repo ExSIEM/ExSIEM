@@ -3,6 +3,36 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.977.0] - 2026-08-11
+
+A sixth invariant sweep, and a repair to two gates that had gone stale on `main`.
+
+### The sweep
+
+**Which real vendor records land on a CATCH-ALL parser when a dedicated parser for that vendor exists?** A record degraded to generic syslog gets `source: "syslog"`, so every rule scoped to that product is silent on it — and the vendor's own fields are never extracted. The check derives its vendor tokens from the parser names in the codebase, so it cannot invent a vendor that has no parser.
+
+**One hit across 1,037 real records**, and it was a real gap:
+
+- **nginx ingress ERROR logs fell through to the generic syslog catch-all.** Only the access log (CLF) was handled, and nginx's error log is a completely different shape — `2026/08/08 12:45:17 [error] 41#41: *8821 upstream timed out … client: 198.51.100.77, server: siem.corp.example, upstream: "http://10.244.1.9:5000/…"`. The anchored CLF match failed, so the half of an ingress feed an operator actually watches — upstream timeouts, 502s, connection refused — arrived with no client, no upstream, no server name and no ingress attribution. It now yields the client IP, the upstream host **and port**, the server name, the request, nginx's own severity, and nginx's own `YYYY/MM/DD` clock (which `new Date` will not take unaided). The CLF branch is untouched; the error branch runs only when the CLF anchor fails.
+
+### Two stale gates on main
+
+`main` was failing its own security gate on two `install.sh` invariants. Both were **stale literals, not code regressions** — the same class already fixed twice this session for the Cortex XDR gates:
+
+- **F-005 (`--offline` must not apt-get PostgreSQL)** required the exact string `DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql` to follow the offline guard. The install was later refactored behind `_apt_install_or_die`, so the regex failed against code that honours the invariant perfectly. It is now pinned by **order**: no package install or download may be reachable before the offline guard, and the offline branch must both `return 0` on success and `exit 1` when PostgreSQL is absent.
+- **The apt-get index refresh** required `apt-get update -qq || _urc=$?` adjacently. The call was refactored to capture stderr too — `_upd_err=$(apt-get update -qq 2>&1 >/dev/null) || _urc=$?` — which the adjacent-literal regex could not see.
+
+A gate that breaks on a rename is a gate that gets muted, which is why both were rewritten rather than the code bent to match them.
+
+### Verification
+
+Four mutations against the nginx branch, three against the rewritten gates — all caught, but **three needed a second attempt, and the reasons are worth recording**:
+
+- Replacing nginx's clock with `new Date()` passed, because the syslog header carried the *same* time and `parseLogLine`'s backfill rescued it. Rewritten with a line whose relay header is 14 minutes later than the app clock — which is the realistic case anyway.
+- Swallowing the primary `apt-get update` passed twice: first because I mutated a *pre-flight* refresh rather than either of the two primary sites, and then because my "intent" rewrite of the gate accepted any checked call anywhere in the file, including that pre-flight. The gate now pins the `_urc` capture specifically — the construct that actually reports the failure.
+
+Gate 2852/0, smoke 13308/0, parser-universe 338/0, `test:health` 7/7 suites, `tsc` clean, `bash -n install.sh` clean.
+
 ## [2.976.0] - 2026-08-11
 
 The cloud-rule seeder was the only out-of-box seeder without an advisory lock. Duplicate detection rules are duplicate alerts.

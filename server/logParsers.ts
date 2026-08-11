@@ -9666,7 +9666,50 @@ function parseNginxIngress(line: string): NormalizedLog | null {
   // anchor was written for, which is the form that actually reaches a SIEM.
   const body = _extSyslogBody(line).replace(/^[\w.-]+(?:\[\d+\])?:\s+/, "");
   const m = body.match(/^(\S+)\s+-\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+)/);
-  if (!m) return null;
+  // Only the ACCESS log (CLF) was handled. nginx's ERROR log is a completely
+  // different shape —
+  //   2026/08/08 12:45:17 [error] 41#41: *8821 upstream timed out (110: …)
+  //   while reading response header from upstream, client: 198.51.100.77,
+  //   server: siem.corp.example, request: "GET /api/search HTTP/1.1",
+  //   upstream: "http://10.244.1.9:5000/…", host: "siem.corp.example"
+  // — so the anchored CLF match failed and every ingress error fell through to
+  // the generic syslog catch-all. That is the half of an ingress feed an
+  // operator actually watches (upstream timeouts, 502s, connection refused),
+  // and it arrived with source="syslog": no client IP, no upstream, no server
+  // name, and invisible to every rule scoped to the ingress controller.
+  // Stump Industries, LLC
+  if (!m) {
+    const err = body.match(/^(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(\w+)\]\s+\d+#\d+:\s*(.*)$/s);
+    if (!err) return null;
+    const detail = err[3];
+    const client = detail.match(/\bclient:\s*((?:\d{1,3}\.){3}\d{1,3})/)?.[1];
+    const server = detail.match(/\bserver:\s*([^\s,]+)/)?.[1];
+    const request = detail.match(/\brequest:\s*"([^"]{0,300})"/)?.[1];
+    const upstream = detail.match(/\bupstream:\s*"?(?:https?:\/\/)?((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?/);
+    const reason = detail.split(/,\s*client:/)[0].trim();
+    const sev = err[2].toLowerCase();
+    return {
+      // nginx writes `YYYY/MM/DD HH:MM:SS`, which `new Date` will not take.
+      timestamp: new Date(err[1].replace(/\//g, "-").replace(" ", "T") + "Z"),
+      source: "nginx-ingress",
+      level: sev === "emerg" || sev === "alert" || sev === "crit" || sev === "error" ? "error"
+        : sev === "warn" ? "warn" : "info",
+      category: "webserver",
+      message: `[${sev}] ${reason}`.slice(0, 400),
+      sourceIp: safeIp(client),
+      destinationIp: safeIp(upstream?.[1]),
+      port: safePort(upstream?.[2]),
+      protocol: "http",
+      hostname: server,
+      fields: {
+        ...(request ? { requestUrl: request.split(/\s+/)[1] ?? request, httpMethod: request.split(/\s+/)[0] } : {}),
+        ...(upstream?.[1] ? { upstream: `${upstream[1]}${upstream[2] ? ":" + upstream[2] : ""}` } : {}),
+        nginxLevel: sev,
+      },
+      rawLine: line,
+      parserUsed: "nginx-ingress",
+    };
+  }
   const status = parseInt(m[6]);
   return {
     // CLF bracket date "10/Oct/2000:13:55:36 -0700" isn't parseable by `new Date`
