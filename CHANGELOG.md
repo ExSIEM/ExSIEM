@@ -3,6 +3,14 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.964.0] - 2026-08-11
+
+- **Defender for Cloud names the parties involved.** The alert type is read before the alert number, `properties.entities` supplies the host / account / address, the kill-chain intent and Active-vs-Dismissed status are carried, and a resource name is no longer the severity default.
+- **Trellix EDR honours the severity it was given.** A critical detection is an error rather than a hardcoded `warn`, containment (`quarantined` vs `not remediated`) becomes the verdict, and the sample hash survives as an IOC.
+- **OpenSCAP: a scan with no score is not automatically clean.** The failure count and the highest failing severity raise the level on their own, and a benchmark run carries a pass/fail verdict.
+- **SentinelOne Ranger: a risk score is not a verdict.** `risk=critical` is out of `action` and into `fields`; critical now outranks high; device name, MAC, manufacturer and open ports survive.
+- Four new gate invariants (808-811). Gate 2,828.
+
 ## [2.963.0] - 2026-08-11
 
 Fifteenth parser sweep: ten macOS / MDM / browser-management formats — the fleet-security surface. osquery routed cleanly. Everything else needed work, and the pattern was sharp: **every Apple-fleet security product either fell to a generic parser or filed its detection at info.**
