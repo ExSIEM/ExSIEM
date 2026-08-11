@@ -3,6 +3,17 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.952.0] - 2026-08-11
+
+Two PATCH endpoints validated an enum/numeric field on create but accepted anything on update — the same create/update asymmetry class. Found by a static audit and confirmed live.
+
+### Fixed — severity/enum validation missing on two update paths
+
+- **`PATCH /api/agent-detection-rules/:id` accepted an off-enum `severity`.** `validateDetectionRule` enforces the severity enum on create and on a definition-bearing PATCH, but a **severity-only** PATCH (no `definition` in the body) skipped it and wrote the raw value — a live probe stored `severity:"p1"`. That severity ships fleet-wide to endpoint agents, which map it through `SEVERITY_TO_LEVEL`; an off-enum value maps to no log level and silently degrades the rule. Now guarded like the sibling `PATCH /api/threat-rules`, using **predetect's** severity set (`critical/high/medium/low`) — the exact set `validateDetectionRule` checks — so a severity-only PATCH accepts precisely what a definition-bearing PATCH does (it correctly rejects `warn`/`info`, which are in threatScan's wider set but not predetect's).
+- **`PATCH /api/misp-configs/:id` accepted an off-enum `syncDirection` and an untyped `syncInterval`.** `insertMispConfigurationSchema` validates both on create, but PATCH copied them straight through — a live probe stored `syncDirection:"sideways"`. `MispService` switches on that value, so an unknown direction makes **every sync silently no-op**. Both are now validated on update: `syncDirection` against `pull/push/bidirectional`, `syncInterval` as a positive integer (a clean 400 instead of a raw DB error, and no 0/negative period that would busy-loop the poller).
+
+Verified live: both off-enum values are now rejected with 400 on PATCH while valid values (`bidirectional`, `critical`, `syncInterval:7200`) still persist. Regression invariants 798–799 pin both guards (source-scan, proven to fail on revert). Security gate **2790/0**, tsc clean, API docs **158/158**.
+
 ## [2.951.0] - 2026-08-10
 
 Twelfth parser sweep: ten container/orchestration/secrets formats — Kubernetes audit, Falco, Vault audit, containerd, etcd, ingress-nginx, ArgoCD, dockerd, cert-manager, Nomad. Four routed cleanly (k8s-audit, Falco, Vault, ingress access). The rest exposed a theft, a thrown-away severity, and three shapes with no parser.

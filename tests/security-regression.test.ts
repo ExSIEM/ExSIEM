@@ -15277,6 +15277,38 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes iocs: both POST and PATCH reject an out-of-range confidence (>=2 guarded call sites)");
 }
 
+// ── 798. Agent-detection-rule severity is enum-guarded on a severity-only PATCH ─
+// The row's severity ships fleet-wide to endpoint agents (mapped via
+// SEVERITY_TO_LEVEL); an off-enum value maps to no level and silently kills the
+// rule. validateDetectionRule enforces the enum on create and on a
+// definition-bearing PATCH, but a severity-ONLY PATCH skipped it and wrote the
+// raw value. The guard must use predetect's severity set (the one
+// validateDetectionRule checks), NOT threatScan's wider set — else a
+// severity-only PATCH would accept values a definition-bearing PATCH rejects.
+{
+  const r = stripComments(read("server/routes.ts"));
+  ok(/VALID_SEVERITIES as AGENT_DETECTION_SEVERITIES.*from '\.\/predetect'/.test(r),
+    "routes agent-detection-rules: the PATCH severity guard sources predetect's severity set");
+  ok(/if \(!AGENT_DETECTION_SEVERITIES\.has\(sev\)\) \{\s*return res\.status\(400\)/.test(r),
+    "routes agent-detection-rules PATCH: a severity-only PATCH rejects an off-enum severity");
+}
+
+// ── 799. MISP-config PATCH validates syncDirection/syncInterval like create ──
+// syncDirection is a text-enum column (pull/push/bidirectional) with no DB
+// CHECK; create validates it via insertMispConfigurationSchema, but PATCH wrote
+// it raw — so an off-enum value persisted and MispService, which switches on it,
+// silently no-ops every sync. syncInterval reached the integer column as a raw
+// DB error. Both are now guarded on the update path.
+{
+  const r = stripComments(read("server/routes.ts"));
+  ok(/const MISP_SYNC_DIRECTIONS = \["pull", "push", "bidirectional"\];/.test(r),
+    "routes misp-configs PATCH: the syncDirection enum is defined for the update guard");
+  ok(/if \(!MISP_SYNC_DIRECTIONS\.includes\(syncDirection\)\) \{\s*return res\.status\(400\)/.test(r),
+    "routes misp-configs PATCH: an off-enum syncDirection is rejected");
+  ok(/if \(!Number\.isInteger\(n\) \|\| n < 1\) \{\s*return res\.status\(400\)[\s\S]{0,120}syncInterval must be a positive integer/.test(r),
+    "routes misp-configs PATCH: a non-positive/non-integer syncInterval is rejected");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their

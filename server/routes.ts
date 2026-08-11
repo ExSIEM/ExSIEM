@@ -147,7 +147,7 @@ import { assembleLogPipelineBlock, validatePipelineRule } from './logPipeline';
 import { resolveAgentConfig, effectiveConfigUpdatedAt } from './agentConfig';
 import { buildAgentVersionManifest } from './agentVersion';
 import { buildAgentAddonsManifest, ADDON_DOWNLOADABLES } from './agentAddons';
-import { assembleDetectionRuleBlock, validateDetectionRule } from './predetect';
+import { assembleDetectionRuleBlock, validateDetectionRule, VALID_SEVERITIES as AGENT_DETECTION_SEVERITIES } from './predetect';
 import { subscribeLiveLogs, liveSubscriberCount, withSseSessionCheck } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedAiSecurityRules } from './aiSecurityRules';
@@ -12175,8 +12175,31 @@ Be specific, actionable, and concise. Use security terminology.`;
       // webhook / notification-channel PATCH handlers.)
       if (apiKey       !== undefined && apiKey !== "***hidden***") updateData.apiKey = apiKey;
       if (isEnabled    !== undefined) updateData.isEnabled    = isEnabled;
-      if (syncDirection !== undefined) updateData.syncDirection = syncDirection;
-      if (syncInterval !== undefined) updateData.syncInterval = syncInterval;
+      // Validate the enum/numeric fields like create does (insertMispConfigurationSchema
+      // rejects both on POST). syncDirection is a text-enum column with no DB CHECK,
+      // so PATCH {syncDirection:"sideways"} persisted an off-enum value — and
+      // MispService switches on it, so no branch matches and every sync silently
+      // no-ops. syncInterval is the polling period in seconds; an unvalidated value
+      // reached the integer column as a raw DB error (or a non-positive interval
+      // that would hammer the MISP server). Guard both here.
+      if (syncDirection !== undefined) {
+        const MISP_SYNC_DIRECTIONS = ["pull", "push", "bidirectional"];
+        if (!MISP_SYNC_DIRECTIONS.includes(syncDirection)) {
+          return res.status(400).json({ message: `syncDirection must be one of: ${MISP_SYNC_DIRECTIONS.join(", ")}` });
+        }
+        updateData.syncDirection = syncDirection;
+      }
+      if (syncInterval !== undefined) {
+        // Create validates this via zod (.int()); PATCH bypassed it, so a
+        // non-integer reached the integer column as a raw DB error. Require a
+        // positive integer — a clean 400 instead, and a 0/negative period (which
+        // would busy-loop the poller) is rejected too.
+        const n = Number(syncInterval);
+        if (!Number.isInteger(n) || n < 1) {
+          return res.status(400).json({ message: "syncInterval must be a positive integer number of seconds" });
+        }
+        updateData.syncInterval = n;
+      }
 
       const config = await storage.updateMispConfiguration(id, updateData);
       auditLog(SecurityEvents.CONFIG_CHANGED, { mispConfigId: id, changes: Object.keys(updateData) }, req);
@@ -13224,7 +13247,23 @@ Be specific, actionable, and concise. Use security terminology.`;
       const updates: any = {};
       if (typeof req.body?.enabled === "boolean") updates.enabled = req.body.enabled;
       if (typeof req.body?.name === "string" && req.body.name.trim()) updates.name = req.body.name.trim().slice(0, 200);
-      if (typeof req.body?.severity === "string") updates.severity = req.body.severity.toLowerCase();
+      if (typeof req.body?.severity === "string") {
+        // Same guard as POST (validateDetectionRule): this row-level severity is
+        // shipped fleet-wide to endpoint agents, which map it through
+        // SEVERITY_TO_LEVEL — an off-enum value (e.g. "P1") maps to no log level
+        // and silently degrades the rule. A severity-only PATCH never reached
+        // validateDetectionRule (that runs only when `definition` is present),
+        // so without this it wrote an unvalidated severity, unlike the sibling
+        // PATCH /api/threat-rules which already guards this.
+        // NB: use predetect's severity set (critical/high/medium/low) that
+        // validateDetectionRule enforces — NOT threatScan's wider set — so a
+        // severity-only PATCH accepts exactly what a definition-bearing PATCH does.
+        const sev = req.body.severity.toLowerCase();
+        if (!AGENT_DETECTION_SEVERITIES.has(sev)) {
+          return res.status(400).json({ message: `severity must be one of: ${[...AGENT_DETECTION_SEVERITIES].join(", ")}` });
+        }
+        updates.severity = sev;
+      }
       if (typeof req.body?.mitre === "string") updates.mitre = req.body.mitre.trim() || null;
       if (typeof req.body?.source === "string") updates.source = req.body.source.slice(0, 120);
       if (req.body?.definition !== undefined) {
