@@ -947,6 +947,18 @@ export function registerBreachCalculatorRoutes(app: Express): void {
           updated_at timestamp DEFAULT now()
         )
       `);
+    // A `pgTable` declared HERE rather than in shared/schema.ts is invisible to
+    // `drizzle-kit push`, which only reads shared/schema.ts. Its `index(...)`
+    // clauses are therefore decorative: nothing ever applies them, and the
+    // declaration reads as a promise the database never made. Measured across
+    // server/*.ts, 21 of 50 such indexes did not exist in a live database.
+    // Created explicitly here, in the same DDL that creates the table.
+    for (const ddl of [
+      `CREATE INDEX IF NOT EXISTS idx_breach_assessments_tenant ON breach_assessments(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_breach_assessments_status ON breach_assessments(status)`,
+    ]) {
+      await db.execute(sql.raw(ddl)).catch(() => {});
+    }
 
       const tenantId = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ error: "No tenant ID" });

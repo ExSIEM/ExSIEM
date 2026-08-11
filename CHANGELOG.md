@@ -3,6 +3,42 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.968.0] - 2026-08-10
+
+Twenty-one declared indexes had never existed in any database.
+
+### Fixed
+
+- **A `pgTable` declared outside `shared/schema.ts` has decorative indexes** (7 modules).
+
+  `drizzle-kit push` reads `shared/schema.ts` and nothing else. A `pgTable` declared in `server/*.ts` is therefore invisible to it, and the `index(...)` clauses attached to that table are applied by **nothing**. Each such module creates its own table with hand-written `CREATE TABLE IF NOT EXISTS` DDL, and seven of them created the table without the indexes declared two screens above.
+
+  Measured against a live database: **21 of the 50** indexes declared across `server/*.ts` did not exist. A static scan of the declarations independently reproduces the same 21, so the two methods agree.
+
+  `zero_trust_assessments`, `supply_chain_scans` and `system_metrics` had nothing but their primary key. Every tenant-scoped read on them was a sequential scan — and the first two carry `tenant_id … ON DELETE CASCADE`, so deleting a tenant (offboarding, a GDPR erasure) scanned the entire child table to find rows to cascade, holding locks the whole way.
+
+  The declaration is what made this invisible. `index("idx_threat_hunts_tenant")` sitting in the table definition reads as a promise the database kept; a reviewer has no reason to suspect it is inert.
+
+  Created explicitly in each module's own DDL — the only thing that will ever apply them: `threat_hunts` (4), `supply_chain_risks` (4) plus `supply_chain_scans.tenant_id`, `breach_assessments` (2), `attack_chains` (2), `zero_trust_assessments` (2), `honeypots` (1), and three on the `soc_*` tables.
+
+- **`system_metrics` had no index at all** (`shared/schema.ts`, `server/dbOptimize.ts`).
+  `getLatestSystemMetrics` runs `WHERE tenant_id = ? ORDER BY recorded_at DESC LIMIT 1` and a `WHERE tenant_id IS NULL` fallback against a table holding only a primary key on `id`. Added as `(tenant_id, recorded_at DESC)` in **both** places on purpose: `shared/schema.ts` so a fresh push creates it, and dbOptimize's boot list because that is what every *existing* install actually applies.
+
+- **Three declarations were removed rather than created** (`server/socGamificationRoutes.ts`).
+  `idx_soc_metrics_tenant` and `idx_soc_achievements_tenant` are leading-column prefixes of UNIQUE indexes that already exist, so creating them would have manufactured exactly the redundancy `tools/pg-index-audit.mjs` reports; `idx_soc_metrics_period_type` is on a three-value column the planner will never use. Leaving a declaration while knowingly not creating it is the same defect with a comment attached, so the declarations are gone.
+
+- **One unindexed foreign key recorded as accepted** (`tools/pg-index-audit.mjs`).
+  `agent_detection_rules.created_by` is not a query predicate and user deletion is rare — the same judgement already recorded for `soar_playbooks.created_by`. Recorded rather than left as a permanent ❌: an audit that can never reach zero stops being read, which is how the real findings get lost.
+
+  `tools/pg-index-audit.mjs` now reports **✅ No redundant indexes** — the first clean run.
+
+### Verification
+
+`tests/declared-index-reachability.test.ts` — 14 assertions, all passing. Negative control (fix reverted) names all **21** orphaned indexes by file and by name. Deliberately a **static** check: the live-database proof was run by hand (all 20 new indexes present; audit clean), but a test requiring a migrated Postgres would be skipped in exactly the CI where a regression lands. `npm run test:gate` 2778 passed, 0 failed; `tsc --noEmit` clean.
+
+### Not a defect, checked and dismissed
+
+`tools/pg-index-audit.mjs` initially reported 19 findings. Fifteen were an artifact of a local database that had never run boot-time optimisation — including `idx_offense_artifacts_expires`, which is declared partial and was live as full. That one was traced to its origin (the index was first declared *without* the predicate, and `CREATE INDEX IF NOT EXISTS` matches on name alone) and then **disproved**: `reconcileDivergentIndexes` already repairs exactly that case, and running it converted the index to partial. The existing reconciler is correct and needed no change.
 ## [2.967.0] - 2026-08-11
 
 A critical cloud rule that shipped enabled could not fire, and the Azure Key Vault operations behind it reached no parser at all. Found by a field-satisfiability sweep: does each non-message rule condition match ANY value that field takes across the parser corpus, the attack lines and the benign corpus? Seven of 100 analyzable conditions were unsatisfiable; six were corpus gaps (verified satisfiable against hand-built vendor records), and the seventh was two defects stacked.
