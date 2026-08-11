@@ -15795,7 +15795,6 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the revoke is in the CLEAN corpus, so a rule that fires on the remediation is counted as the false positive it is");
 }
 
-<<<<<<< HEAD
 // ── 818. A suppression rule that can never fire reads as "configured" ───────
 {
   const psiem = read("server/routes/productionSiem.ts");
@@ -15814,8 +15813,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const se = read("server/suppressionEngine.ts");
   ok(/cond\.value == null \? false/.test(se),
     "…matching the engine, where a null condition value fails toward alerting rather than inverting notEquals");
-=======
-// ── 818. A rule condition must be satisfiable by TELEMETRY, not by prose ─────
+}
+
+// ── 818b. A rule condition must be satisfiable by TELEMETRY, not by prose ───
 {
   const lp = read("server/logParsers.ts");
   const oob = read("server/outOfBoxRules.ts");
@@ -15897,7 +15897,6 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   for (const id of ["accessibility-binary-read", "edr-agent-upgrade-restart", "k8s-webhook-list", "sysmon-lsass-granted-access", "mysql-grant-select"]) {
     ok(benign.includes(id), `the clean corpus holds the routine counterpart '${id}', so the narrowed gate is held from both sides`);
   }
->>>>>>> 30fe7e7 (fix(detection): four rules that required prose no telemetry emits)
 }
 
 console.log("\n═══════════════════════════════════════════════════");
