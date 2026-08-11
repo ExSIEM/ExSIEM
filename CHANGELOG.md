@@ -3,6 +3,24 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.987.0] - 2026-08-11
+
+Probed ten Linux and cloud-native techniques with the records auditd and the Kubernetes audit log actually emit. Seven were covered. Three were not — and one of those was worse than a miss.
+
+### Fixed — a sudoers write was reported as an `/etc/passwd` change
+
+- **A sudoers write raised two *critical* alerts titled for `/etc/passwd`.** Both passwd rules list `/etc/sudoers` in their own gate, so writing `/etc/sudoers.d/99-attacker` fired "Linux /etc/passwd Modification" and "/etc/passwd or /etc/shadow Modified". A **mislabelled true positive is its own defect**: a responder following the title inspects `/etc/passwd`, finds nothing changed, and the actual privilege escalation goes unexamined. Sudoers is removed from both gates.
+- **The rule that should own that event could not fire on it.** Every alternative in `Sudo Rule Modified for Privilege Escalation` needed the English word "modified", or "new" *and* "file". auditd reports the real thing as `type=SYSCALL … syscall=257 … name="/etc/sudoers.d/99-attacker"` and never says "modified". It now keys on the sudoers path plus a write indicator — so removing sudoers from the passwd rules **corrected** the coverage rather than dropping it.
+- **systemd persistence had no working rule.** Both candidates needed a verdict word — "new", "suspicious", "malicious", "backdoor", "malware", or the literal "persistence" — so neither fired on a unit file being written. Now keyed on a unit path under `/etc|/run|/usr/lib|/lib/systemd/system` plus a write.
+- **`Path Traversal Attack` reported a local file read as a web request.** Its gate lists a bare `/etc/(passwd|shadow)` — a traversal indicator in a URL, and nothing at all in a host audit record — with no context guard, so `cat /etc/shadow` under auditd raised *"Directory traversal sequence detected in web request"*. Host audit records are now excluded; verified that a genuine encoded web traversal still fires it.
+
+### Corrected mid-investigation
+
+I first recorded GTFOBins `find -exec /bin/sh` as uncovered. **It is not.** My probe line carried only the `EXECVE` record, while auditd emits a `SYSCALL` companion for the same event, and `SUID Binary Privilege Escalation to Root (euid=0)` fires on that correctly. The rule is fine and is left alone — the probe was wrong, not the detection.
+
+Two attack lines added, and three routine counterparts added to the corpus: a **root** shadow read (the shape behind the traversal mislabel), a systemd unit merely *starting* rather than being written, and an ordinary `sudo` command. Efficacy floor **333 → 335**, ledger PROVEN 370, UNTESTED 1354, NOISY 0, DEAD 0, false-positive bench **0.00%**. Invariant 824 pins all of it, each assertion proven to fail on revert.
+
+Security gate **2946/0**, efficacy **335/335**, rule-verification **7/7**, parser detection-subject **61/0**, tsc clean.
 ## [2.986.0] - 2026-08-11
 
 ### Fixed — two more Go/Node parser-parity mis-claims
