@@ -16151,6 +16151,41 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 }
 
+// ── 825. The generic JSON fallback must not donate a vendor's taxonomy ──────
+// `obj.category` was passed through verbatim, so every unclaimed record gave its
+// vendor's vocabulary to ours: "Medical Devices" (Armis), "AuditEvent" (Azure
+// Key Vault), "Enrollment" (Intune), "Firewall Deny" (QRadar). `category` is a
+// filter and grouping dimension — a value outside the house vocabulary is
+// invisible to every category filter and to every rule that scopes by one, and
+// each vendor inventing its own bucket fragments the taxonomy permanently.
+// A PASS-LIST, deliberately: an unrecognised value falls back to the caller's
+// default rather than being written through.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const _HOUSE_CATEGORIES = new Set\(\[/.test(lp),
+    "logParsers: the house category vocabulary is defined");
+  ok(/return _HOUSE_CATEGORIES\.has\(k\) \? k : undefined;/.test(lp),
+    "logParsers: an unrecognised category is dropped, not written through");
+  ok(!/category: _str\(obj\.category\) \|\| _str\(obj\.type\)/.test(lp),
+    "logParsers: neither generic JSON fallback passes obj.category through verbatim any more");
+  ok(/3ao: a house category is still honoured/.test(read("tests/parser-universe.test.ts"))
+     && /3ao: "Account Management" normalises onto the existing bucket/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving a house category is still honoured and separators normalise");
+}
+
+// ── 826. A MAC address identifies hardware, not the product that found it ───
+// SentinelOne Ranger accepted a bare `macAddress` as its own marker. Every
+// asset-discovery product reports one, so an Armis MEDICAL INFUSION PUMP was
+// claimed by Ranger and reported under the wrong vendor with Ranger's own fields
+// empty. Same over-broad-gate shape as the Ivanti/Jamf MDM collisions.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(!/const hasRangerMarker = !!\(obj\.macAddress/.test(lp),
+    "logParsers s1-ranger: a bare macAddress is no longer a Ranger marker");
+  ok(/3ap: an Armis medical device is not reported as a SentinelOne Ranger record/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving a genuine Ranger record still parses");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

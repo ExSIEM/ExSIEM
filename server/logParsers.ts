@@ -50239,7 +50239,14 @@ function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
   const deviceType = obj.deviceType ?? obj.device?.type ?? "";
   const riskLevel = obj.riskLevel ?? obj.device?.riskLevel ?? "";
   const isIotDevice = /printer|camera|router|switch|iot|network|scanner|embedded/i.test(deviceType);
-  const hasRangerMarker = !!(obj.macAddress || obj.device?.macAddress || obj.openPorts || obj.sentinelone || obj.vendor === "sentinelone");
+  // …and `macAddress` was not a Ranger marker either. Every asset-discovery
+  // product on the market reports one, so an Armis MEDICAL INFUSION PUMP —
+  // macAddress + riskLevel, no deviceType — was claimed here and reported as a
+  // SentinelOne Ranger IoT device, under the wrong vendor, with Ranger's own
+  // fields empty (`type=`, `ports=`, `os=`). A MAC address identifies hardware,
+  // not the product that discovered it.
+  const hasRangerMarker = !!(obj.openPorts || obj.sentinelone || obj.networkStatus
+    || obj.device?.networkStatus || obj.vendor === "sentinelone" || obj.agentVersion);
   if (!isIotDevice && !hasRangerMarker) return null;
   if (!deviceType && !riskLevel) return null;
   const ip = obj.externalIp ?? obj.ip ?? obj.device?.ip ?? "";
@@ -50249,7 +50256,14 @@ function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
   // Critical and high both landed on `warn`, so the worst finding Ranger can
   // report shared a level with the second-worst — and an unmanaged critical-risk
   // device is exactly what this product exists to surface.
-  const lvl = /critical/i.test(riskLevel) ? "error" : /high/i.test(riskLevel) ? "warn" : "info";
+  // riskLevel arrives as a word ("critical") or as a 0-10 number depending on the
+  // export. Scoring a numeric 10 with a word test silently produced `info` — the
+  // highest risk the product can report, filed as the lowest severity.
+  const riskNum = typeof riskLevel === "number" ? riskLevel
+    : /^\d+(?:\.\d+)?$/.test(String(riskLevel)) ? Number(riskLevel) : NaN;
+  const lvl = Number.isFinite(riskNum)
+    ? (riskNum >= 9 ? "error" : riskNum >= 7 ? "warn" : "info")
+    : /critical/i.test(String(riskLevel)) ? "error" : /high/i.test(String(riskLevel)) ? "warn" : "info";
   const name = obj.deviceName ?? obj.device?.name ?? "";
   const managed = String(obj.networkStatus ?? obj.device?.networkStatus ?? "");
   const extras: Record<string, string> = {};
@@ -54411,21 +54425,40 @@ function parseArmisJson(obj: any): NormalizedLog | null {
   if (!obj?.category && !obj?.status) return null;
   const title = obj.title;
   const severity = obj.severity;
-  const deviceName = obj.device?.name ?? obj.device?.hostname;
-  const deviceType = obj.device?.type ?? obj.device?.deviceType;
+  // The GATE was widened to accept the `deviceIds` reference form, but the BODY
+  // still read only the nested `device` object — so the alert Armis actually
+  // emits parsed, and then rendered "device=? type=? category=?" with the device
+  // reference sitting unread in the record. A gate widened without reading the
+  // body it unlocks is not a fix; it just moves where the information is lost.
+  const deviceRefs = Array.isArray(obj.deviceIds) ? obj.deviceIds.filter((d: any) => d != null) : [];
+  const deviceName = obj.device?.name ?? obj.device?.hostname
+    ?? (deviceRefs.length ? `armis-device:${deviceRefs.slice(0, 3).join(",")}` : undefined);
+  const deviceType = obj.device?.type ?? obj.device?.deviceType ?? obj.type;
   const ipAddr = obj.device?.ipAddress ?? obj.device?.ip;
-  const category = obj.category;
+  const category = obj.category ?? obj.device?.category;
   const status = obj.status ?? obj.alertStatus;
   const level: "error" | "warn" | "info" = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  const extras: Record<string, string> = {};
+  if (deviceRefs.length) extras.armisDeviceIds = deviceRefs.slice(0, 20).join(",");
+  // WHICH policy the device broke is the actionable half of a policy violation,
+  // and it was dropped entirely.
+  if (obj.policyTitle) extras.armisPolicy = String(obj.policyTitle);
+  if (obj.alertId !== undefined) extras.armisAlertId = String(obj.alertId);
+  if (Array.isArray(obj.connectionIds) && obj.connectionIds.length) {
+    extras.armisConnectionIds = obj.connectionIds.slice(0, 20).join(",");
+  }
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : obj.time ? new Date(obj.time) : new Date(),
     source: "armis",
     level,
     category: "asset_management",
-    message: `Armis: ${title} [${severity}] device=${deviceName ?? "?"} type=${deviceType ?? "?"} category=${category ?? "?"} status=${status ?? "?"}`,
+    message: `Armis: ${title} [${severity}] device=${deviceName ?? "?"} type=${deviceType ?? "?"} category=${category ?? "?"} status=${status ?? "?"}`
+      + `${obj.policyTitle ? ` policy="${obj.policyTitle}"` : ""}`
+      + `${obj.description ? ` — ${String(obj.description).slice(0, 160)}` : ""}`,
     sourceIp: safeIp(ipAddr),
-    hostname: deviceName,
+    hostname: obj.device?.name ?? obj.device?.hostname,
     action: status,
+    fields: Object.keys(extras).length ? extras : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "armis-json",
   };
@@ -62128,13 +62161,42 @@ function _buildGenericJsonResult(obj: any, line: string): NormalizedLog {
     timestamp: _ts,
     source: _str(obj.source) || _str(obj.hostname) || _str(obj.host) || _str(obj.service) || "json",
     level: normalizeLevel(_str(obj.level) || _str(obj.severity) || _str(obj.log_level) || _str(obj.s) || "info"),
-    category: _str(obj.category) || _str(obj.type) || _str(obj.facility) || _str(obj.c) || "application",
+    category: _houseCategory(obj.category) || _houseCategory(obj.type) || _houseCategory(obj.facility) || _houseCategory(obj.c) || "application",
     message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
     sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.ip) || _str(obj.ipAddress)),
     hostname: _str(obj.hostname) || _str(obj.host),
     rawLine: line,
     parserUsed: "json",
   };
+}
+
+// The generic JSON fallbacks passed `obj.category` through verbatim, so a
+// vendor's own taxonomy silently became ours: "Medical Devices" (Armis),
+// "AuditEvent" (Azure Key Vault), "Enrollment" (Intune), "Firewall Deny"
+// (QRadar) all reached storage as ExSIEM categories. `category` is a filter and
+// grouping dimension — a value outside the house vocabulary is invisible to
+// every category filter in the UI and to every rule that scopes by it, and each
+// vendor inventing its own bucket fragments the taxonomy permanently, one
+// unclaimed record at a time.
+//
+// Deliberately a PASS-LIST, not a blocklist: an unrecognised value falls back to
+// the caller's default rather than being written through. Case and separators
+// are normalised first, so "Account Management" and "account-management" both
+// land on the same bucket instead of creating two more.
+const _HOUSE_CATEGORIES = new Set([
+  "security", "network", "authentication", "endpoint", "cloud", "vulnerability",
+  "system", "firewall", "application", "account_management", "threat", "database",
+  "siem", "monitoring", "identity", "compliance", "waf", "policy_change", "email",
+  "edr", "mdm", "itsm", "storage", "vpn", "soar", "process", "file_access",
+  "privilege", "persistence", "defense_evasion", "raw", "container", "dns",
+  "web", "proxy", "wireless", "virtualization", "asset_management", "ot_security",
+  "network_security", "application_security", "privilege_management", "audit",
+  "backup", "dlp", "iam",
+]);
+function _houseCategory(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const k = v.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return _HOUSE_CATEGORIES.has(k) ? k : undefined;
 }
 
 function parseJSON(line: string): NormalizedLog | null {
@@ -65663,7 +65725,7 @@ function parseJSON(line: string): NormalizedLog | null {
       timestamp: _ts,
       source: _str(obj.source) || _str(obj.hostname) || _str(obj.host) || _str(obj.service) || "json",
       level: normalizeLevel(_str(obj.level) || _str(obj.severity) || _str(obj.log_level) || _str(obj.s) || "info"),
-      category: _str(obj.category) || _str(obj.type) || _str(obj.facility) || _str(obj?.event?.category) || _str(obj.c) || "application",
+      category: _houseCategory(obj.category) || _houseCategory(obj.type) || _houseCategory(obj.facility) || _houseCategory(obj?.event?.category) || _houseCategory(obj.c) || "application",
       message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
       sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _nestedSrcIp),
       destinationIp: safeIp(_str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip) || _nestedDstIp),

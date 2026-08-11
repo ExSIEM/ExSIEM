@@ -3821,6 +3821,119 @@ const covered = new Set<string>();
 }
 
 
+// ── 3ao. A vendor's taxonomy must not become ours ─────────────────────────
+// The generic JSON fallbacks passed `obj.category` through verbatim, so every
+// unclaimed record donated its vendor's vocabulary to ExSIEM's: "Medical
+// Devices" (Armis), "AuditEvent" (Azure Key Vault), "Enrollment" (Intune),
+// "Firewall Deny" (QRadar). `category` is a filter and grouping dimension — a
+// value outside the house vocabulary is invisible to every category filter and
+// to every rule that scopes by one, and each vendor inventing its own bucket
+// fragments the taxonomy permanently, one unclaimed record at a time.
+{
+  const HOUSE = new Set(["security", "network", "authentication", "endpoint", "cloud",
+    "vulnerability", "system", "firewall", "application", "account_management", "threat",
+    "database", "siem", "monitoring", "identity", "compliance", "waf", "policy_change",
+    "email", "edr", "mdm", "itsm", "storage", "vpn", "soar", "process", "file_access",
+    "privilege", "persistence", "defense_evasion", "raw", "container", "dns", "web",
+    "proxy", "wireless", "virtualization", "asset_management", "ot_security",
+    "network_security", "application_security", "privilege_management", "audit",
+    "backup", "dlp", "iam"]);
+
+  // Records nothing claims, each carrying a vendor category that is not ours.
+  const leaks: Array<[string, string]> = [
+    ["Medical Devices", JSON.stringify({ id: 88211, name: "Infusion-Pump-3B",
+      ipAddress: "10.30.4.55", macAddress: "00:1B:44:11:3A:B7", category: "Medical Devices",
+      manufacturer: "Baxter", riskLevel: 10, site: { name: "Hospital-North" } })],
+    ["AuditEvent", JSON.stringify({ unclaimed_shape: true, category: "AuditEvent",
+      operation: "nothing-claims-this", who: "nobody" })],
+    ["Enrollment", JSON.stringify({ unclaimed_shape: true, category: "Enrollment",
+      widget: 3, note: "no parser wants this" })],
+  ];
+  for (const [vendorCat, line] of leaks) {
+    const r: any = parseLogLine(line);
+    ok(HOUSE.has(String(r?.category)),
+      `3ao: "${vendorCat}" does not become an ExSIEM category (got ${JSON.stringify(r?.category)})`);
+  }
+
+  // A pass-list, not a blocklist: a category we DO use still comes through, and
+  // separators/case normalise onto one bucket rather than minting two more.
+  const kept: any = parseLogLine(JSON.stringify({
+    unclaimed_shape: true, category: "authentication", who: "nobody" }));
+  ok(kept?.category === "authentication",
+    `3ao: a house category is still honoured (got ${kept?.category})`);
+  const spaced: any = parseLogLine(JSON.stringify({
+    unclaimed_shape: true, category: "Account Management", who: "nobody" }));
+  ok(spaced?.category === "account_management",
+    `3ao: "Account Management" normalises onto the existing bucket (got ${spaced?.category})`);
+}
+
+// ── 3ap. A MAC address identifies hardware, not the product that found it ──
+// SentinelOne Ranger accepted a bare `macAddress` as its own marker. Every
+// asset-discovery product on the market reports one, so an Armis MEDICAL
+// INFUSION PUMP — macAddress + riskLevel, no deviceType — was claimed by Ranger
+// and reported under the wrong vendor with Ranger's own fields empty
+// (`type=`, `ports=`, `os=`). Ranger's riskLevel also arrives as a 0-10 NUMBER
+// in some exports, and a word-only test scored a 10 as `info`: the highest risk
+// the product can report, filed as the lowest severity.
+{
+  const pump: any = parseLogLine(JSON.stringify({
+    id: 88211, name: "Infusion-Pump-3B", ipAddress: "10.30.4.55",
+    macAddress: "00:1B:44:11:3A:B7", category: "Medical Devices", type: "Infusion Pump",
+    manufacturer: "Baxter", model: "Sigma Spectrum", operatingSystem: "embedded",
+    riskLevel: 10, site: { name: "Hospital-North" }, tags: ["PHI", "unpatched"],
+  }));
+  ok(pump?.source !== "sentinelone-ranger",
+    `3ap: an Armis medical device is not reported as a SentinelOne Ranger record (got ${pump?.source})`);
+
+  // A genuine Ranger record — one carrying a marker only Ranger emits — still parses.
+  const ranger: any = parseLogLine(JSON.stringify({
+    deviceType: "camera", riskLevel: "critical", macAddress: "00:1A:2B:3C:4D:5E",
+    externalIp: "10.20.4.77", osType: "embedded linux", openPorts: [80, 554, 8000],
+    firstSeen: "2026-08-09T07:00:00Z", networkStatus: "unmanaged",
+    manufacturer: "Hikvision", deviceName: "CAM-LOBBY-02",
+  }));
+  ok(ranger?.source === "sentinelone-ranger",
+    `3ap: a real Ranger record still parses (got ${ranger?.source})`);
+
+  const numeric: any = parseLogLine(JSON.stringify({
+    deviceType: "printer", riskLevel: 10, openPorts: [9100], networkStatus: "managed",
+    osType: "embedded", firstSeen: "2026-08-09T07:00:00Z", deviceName: "PRN-3F",
+  }));
+  ok(numeric?.level === "error",
+    `3ap: a NUMERIC riskLevel of 10 is the highest severity, not the lowest (got ${numeric?.level})`);
+  const lowNumeric: any = parseLogLine(JSON.stringify({
+    deviceType: "printer", riskLevel: 2, openPorts: [9100], networkStatus: "managed",
+    osType: "embedded", firstSeen: "2026-08-09T07:00:00Z", deviceName: "PRN-4F",
+  }));
+  ok(lowNumeric?.level === "info",
+    `3ap: a numeric riskLevel of 2 stays info (got ${lowNumeric?.level})`);
+}
+
+// ── 3aq. A gate widened without reading the body it unlocks ───────────────
+// parseArmisJson's GATE was widened to accept the `deviceIds` reference form
+// Armis actually emits — and the BODY still read only the nested `device`
+// object. So the alert parsed, and then rendered "device=? type=? category=?"
+// with the device reference sitting unread in the record. Widening a gate moves
+// where the information is lost; it does not stop losing it.
+{
+  const alert: any = parseLogLine(JSON.stringify({
+    alertId: 4471, title: "Unencrypted PHI transfer detected", type: "Policy Violation",
+    severity: "High", status: "Unhandled", time: "2026-08-10T09:14:00Z",
+    deviceIds: [88211], description: "Device transmitted PHI over cleartext HTTP",
+    connectionIds: [771], activityUUIDs: ["a1b2"],
+    policyTitle: "PHI must be encrypted in transit",
+  }));
+  ok(alert?.source === "armis", `3aq: an Armis alert routes to Armis (got ${alert?.source})`);
+  ok(!/device=\?/.test(String(alert?.message)),
+    `3aq: the device reference is read, not rendered as "?" (got ${String(alert?.message).slice(0, 90)})`);
+  ok(alert?.fields?.armisDeviceIds === "88211",
+    `3aq: the device id survives so the alert can be joined to the asset (got ${alert?.fields?.armisDeviceIds})`);
+  ok(/PHI must be encrypted/.test(String(alert?.message)) || /PHI must be encrypted/.test(String(alert?.fields?.armisPolicy ?? "")),
+    "3aq: WHICH policy the device broke survives — that is the actionable half");
+  ok(alert?.level === "error", `3aq: a High-severity Armis alert is an error (got ${alert?.level})`);
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -3854,8 +3967,8 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  const OPEN_CEILING = 5;    // may only shrink
-  const FIXED_FLOOR = 42;    // may only grow
+  const OPEN_CEILING = 4;    // may only shrink
+  const FIXED_FLOOR = 45;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
