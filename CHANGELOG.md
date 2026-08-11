@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.974.0] - 2026-08-11
+## [2.975.0] - 2026-08-11
 
 Seventeenth parser sweep: ten email-security formats, probed with one coherent scenario — a spoofed invoice-phish with a trojan attachment — run through every gateway a mail path crosses. Proofpoint, Exim and Sendmail routed cleanly. The rest is the worst-routing family any sweep has found, including two thefts by parsers from entirely different product categories.
 
