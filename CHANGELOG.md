@@ -3,6 +3,38 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.976.0] - 2026-08-11
+
+The cloud-rule seeder was the only out-of-box seeder without an advisory lock. Duplicate detection rules are duplicate alerts.
+
+### Fixed
+
+- **`seedCloudDetectionRules` seeded without a lock** (`server/cloudDetectionRules.ts`).
+
+  Its three siblings each take a dedicated PostgreSQL advisory lock before seeding — `outOfBoxRules` (15204669), `outOfBoxAgentRules` (15204670), `outOfBoxPlaybooks` (15204671). This one took none, and it is the only unguarded member of the set.
+
+  The dedup is a read-then-insert: SELECT the `sigmaId`s this tenant already has, insert the difference. Two workers running it concurrently both read before either commits, both compute the same "missing" set, and both insert it. `onConflictDoNothing()` cannot save that — `correlation_rules` has exactly **one** unique index, the primary key on `id`, and every row is built with a fresh `randomUUID()`, so the conflict target can never collide. The clause was decorative.
+
+  `routes.ts` fans this out across every tenant at boot on **every worker**, so an N-worker cluster duplicated all 50 cloud rules per tenant. A duplicate correlation rule is a duplicate ALERT: one "S3 Bucket Made Public" event raising N identical offenses, during exactly the cloud-compromise scenario the rule exists to catch. A live database was found carrying 28 copies of single rules and 21,778 excess rows.
+
+  Now takes lock **15204672** on a pinned client, releases it in a `finally`, and skips rather than blocks when another worker holds it.
+
+- **The dedup query failed OPEN** (same file).
+  The existence SELECT ended in `.catch(() => [])`. That SELECT is the only thing preventing a re-insert, and an empty result *means* "this tenant has none of these rules yet" — so swallowing a failure did not degrade gracefully, it asserted the opposite of what was known and re-inserted all 50. A connection reset, a statement timeout, or a future `sigmaId` containing a comma or brace (which would malform the hand-built array literal) all reached it. It now throws, aborting the seed: the next boot retries and nothing was written.
+
+- **Installs that already ran unlocked now repair themselves.**
+  The lock stops new duplication and does nothing for the copies already in the field, which would have stayed noisy forever. Each seed now collapses duplicate rows per `sigmaId`, keeping the **oldest** (the id any existing offense or tuning already references). Only rows untouched since creation are withdrawn — the same 2-second rule this file's self-heal already uses — so a customer-tuned copy is never destroyed.
+
+### Verification
+
+`tests/cloud-rule-seed-concurrency.test.ts` — 25 assertions, all passing against a **live PostgreSQL**, not a structural claim about the source. Eight concurrent seeders against one tenant produce 49 rows and zero duplicate names.
+
+The negative control is the point: with the lock reverted, the same eight seeders produce **392 rows** — exactly 8x — and 49 duplicated names. The defect is reproduced, not argued.
+
+Also measured: a deliberately damaged install (two copies of everything) collapses back to one copy on the next seed; a duplicate whose `updated_at` is an hour past `created_at` **survives**, so the repair never deletes edited content; and seeding one tenant leaves a neighbour tenant's 50 rows untouched. That last one is a destructive statement against the table holding every customer's detection content, and "scoped by construction" deserved a measurement rather than a reading.
+
+`npm run test:gate` 2854 passed, 0 failed. `tsc --noEmit` reports 5 errors, all pre-existing on pristine `main` in `server/routes/productionSiem.ts` (a `string | null` tenantId that TypeScript cannot narrow through a compound guard) and none of them in this change — verified by stashing this work and re-running, which gives the identical 5. Fixed separately rather than folded in here.
+
 ## [2.975.0] - 2026-08-11
 
 Seventeenth parser sweep: ten email-security formats, probed with one coherent scenario — a spoofed invoice-phish with a trojan attachment — run through every gateway a mail path crosses. Proofpoint, Exim and Sendmail routed cleanly. The rest is the worst-routing family any sweep has found, including two thefts by parsers from entirely different product categories.
