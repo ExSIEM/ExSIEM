@@ -16099,6 +16099,58 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "tests/ai-model-recommendation pins the direction against the whole catalog, not one example");
 }
 
+// ── 824. An alert must name the file that was actually touched ───────────────
+{
+  const oob = read("server/outOfBoxRules.ts");
+  const ruleBody = (name: string) => {
+    const i = oob.indexOf(`name: "${name}"`);
+    return i < 0 ? "" : oob.slice(i, oob.indexOf("alertTitle", i));
+  };
+  const condVals = (body: string) =>
+    [...body.matchAll(/operator: "(?:not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)]
+      .map((m) => m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, ""));
+
+  // A sudoers write raised TWO critical alerts titled for /etc/passwd, because both
+  // passwd rules listed /etc/sudoers in their own gate. A mislabelled true positive
+  // is its own defect: a responder following the title inspects /etc/passwd, finds
+  // nothing changed, and the actual privilege escalation goes unexamined.
+  for (const name of ["Linux /etc/passwd Modification", "/etc/passwd or /etc/shadow Modified"]) {
+    const vals = condVals(ruleBody(name)).join("\n");
+    ok(vals.length > 0, `${name}: its conditions were located`);
+    ok(!/\/etc\/sudoers/.test(vals),
+      `${name} no longer fires on a sudoers write — the alert title has to name the file that changed`);
+    ok(/\/etc\/passwd/.test(vals) && /\/etc\/shadow/.test(vals),
+      `…while still covering the files it IS named for`);
+  }
+
+  // …and the rule that SHOULD own that event can now actually fire on it. Every
+  // alternative previously needed the word "modified", or "new" AND "file".
+  const sudo = condVals(ruleBody("Sudo Rule Modified for Privilege Escalation")).join("\n");
+  ok(/\/etc\/sudoers/.test(sudo) && /visudo/.test(sudo),
+    "'Sudo Rule Modified' keys on the sudoers path, so coverage was corrected rather than dropped");
+  ok(/syscall=/.test(sudo),
+    "…and on the syscall an auditd write record carries, not on the English word 'modified'");
+
+  // Systemd persistence: the unit FILE being written, not an adjective.
+  const sd = condVals(ruleBody("Systemd Service Persistence on Linux")).join("\n");
+  ok(/systemd\/system/.test(sd) && /\(\?:service\|timer\|socket\|path\)/.test(sd),
+    "systemd persistence keys on a unit file path, which is what auditd reports");
+  ok(/syscall=/.test(sd),
+    "…plus a write indicator, rather than requiring 'new', 'suspicious' or 'malicious'");
+
+  // A local file read is not a web request.
+  const trav = ruleBody("Path Traversal Attack");
+  ok(/operator: "not_regex", value: "\(\?i\)type=\(\?:SYSCALL\|EXECVE\|PATH\|AVC/.test(trav),
+    "'Path Traversal Attack' excludes host audit records — `cat /etc/shadow` under auditd was reported as a directory-traversal sequence in a web request");
+  ok(/%2e%2e/.test(condVals(trav).join("\n")),
+    "…while every genuine encoded web traversal still matches");
+
+  const benign = read("tests/fixtures/benign-corpus.ts");
+  for (const id of ["auditd-shadow-read-by-root", "systemd-unit-started", "sudo-routine-command"]) {
+    ok(benign.includes(id), `the corpus holds the routine counterpart '${id}', so these gates are held from both sides`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
