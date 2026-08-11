@@ -94,6 +94,63 @@ func TestVendorParsers(t *testing.T) {
 	}
 }
 
+// auditd user resolution must mirror Node parseAuditd exactly, or the two lanes
+// disagree on identity for every auditd record — a parity mis-claim. The old Go
+// code read a bare kv["uid"], so a SYSCALL record running as root (uid=0) lost
+// the login user (auid) and emitted "0". Node prefers auid, renders it as
+// "uid=<n>", and skips the 0xFFFFFFFF UNSET sentinel; Go now matches.
+func TestAuditdUserMirrorsNode(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+		user string
+	}{
+		{
+			name: "auid preferred over effective uid=0, uid= prefixed",
+			line: `type=SYSCALL msg=audit(1687905123.456:789): arch=c000003e syscall=59 success=yes auid=1001 uid=0 gid=0 euid=0 comm="bash" key="exec_monitor"`,
+			user: "uid=1001",
+		},
+		{
+			name: "account name wins when present",
+			line: `type=USER_AUTH msg=audit(1687905200.1:9): acct="jdoe" auid=1001 uid=0 res=success`,
+			user: "jdoe",
+		},
+		{
+			name: "UNSET auid (4294967295) is skipped, falls to uid",
+			line: `type=SYSCALL msg=audit(1687905300.2:10): auid=4294967295 uid=1002 comm="cron"`,
+			user: "uid=1002",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := Parse(tc.line)
+			if p.ParserUsed != "auditd" {
+				t.Fatalf("parserUsed = %q, want auditd", p.ParserUsed)
+			}
+			if p.User != tc.user {
+				t.Errorf("user = %q, want %q", p.User, tc.user)
+			}
+		})
+	}
+}
+
+// A non-address value in a vendor address field must not land in SourceIP/DestIP
+// — the Node full chain runs every address through safeIp(), so the firehose
+// lane must reject non-IPs too or the lanes disagree. FortiGate's srcip carrying
+// a placeholder is the case the parity corpus caught.
+func TestFortiGateRejectsNonIP(t *testing.T) {
+	p := Parse("2026-08-01T10:00:00 host1 devname=FG: srcip=notanip dstip=10.0.0.8 action=blocked policyid=3")
+	if p.ParserUsed != "fortigate" {
+		t.Fatalf("parserUsed = %q, want fortigate", p.ParserUsed)
+	}
+	if p.SourceIP != "" {
+		t.Errorf("sourceIP = %q, want empty (non-address rejected)", p.SourceIP)
+	}
+	if p.DestIP != "10.0.0.8" {
+		t.Errorf("destIP = %q, want 10.0.0.8 (a real address must pass through)", p.DestIP)
+	}
+}
+
 // A line no parser claims must still punt (ParserUsed=="raw") — the punt lane
 // depends on this signal; a vendor parser that claims garbage would silently
 // bypass the Node full chain.
