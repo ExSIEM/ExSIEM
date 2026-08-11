@@ -1,7 +1,7 @@
 /**
  * ExSIEM — identity, least privilege and provenance for the AI investigator.
  *
- * `agenticAI.investigate()` runs an LLM planner over a ~22-action catalogue.
+ * `agenticAI.investigate()` runs an LLM planner over a 20-action catalogue.
  * Four of those actions change the world: block_ip, isolate_host, create_ticket,
  * run_playbook. The whole authorization boundary for all four was one flag:
  *
