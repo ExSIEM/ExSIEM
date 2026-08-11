@@ -252,6 +252,19 @@ else
     fail "install: no self-heal for stale installer-managed apt repos — re-install dies on NO_PUBKEY"
 fi
 
+# ── 1.20  Preflight calls out stale third-party DKMS modules ──────────────
+#          Foreign 'dkms autoinstall ... fail!' noise (e.g. a leftover
+#          VirtualBox) lands mid-install and reads like an ExSIEM failure.
+#          Preflight must name the module, say it is not ExSIEM's, and never
+#          treat it as fatal (warning only).
+if grep -q '_warn_stale_dkms_modules()' "$INSTALL_SH" \
+   && grep -q 'NOT installed by or needed for ExSIEM' "$INSTALL_SH" \
+   && ! grep -A3 'DKMS kernel module(s) not built' "$INSTALL_SH" | grep -q 'exit 1'; then
+    pass "install: preflight flags stale DKMS modules as foreign, non-fatal"
+else
+    fail "install: no preflight callout for stale DKMS modules — foreign driver noise reads as install failure"
+fi
+
 step "Section 2 — uninstall.sh static analysis"
 
 # ── 2.1  rm -rf safety guard ──────────────────────────────────────────────

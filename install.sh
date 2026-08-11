@@ -329,6 +329,32 @@ check_ubuntu() {
 }
 
 # ── Pre-flight checks ──────────────────────────────────────────────────────────
+# Third-party DKMS kernel modules (classic case: a VirtualBox left over from
+# this machine's desktop days) try to rebuild on every kernel update. When one
+# can't build against the newest installed kernel, every apt operation this
+# installer runs prints alarming multi-line "dkms autoinstall ... fail!" blocks
+# — foreign noise that lands mid-install and reads like an ExSIEM failure. It
+# is NOT: ExSIEM installs no kernel modules and no DKMS packages. Surface the
+# situation once, up front, with the removal command — and never touch the
+# module ourselves, since on some hosts (a hypervisor, a GPU box with out-of-
+# tree drivers) it is load-bearing software only the operator may remove.
+_warn_stale_dkms_modules() {
+    command -v dkms &>/dev/null || return 0
+    local _dkms_out _newest_kernel _m _stale=""
+    _dkms_out=$(dkms status 2>/dev/null || true)
+    [[ -n "$_dkms_out" ]] || return 0
+    _newest_kernel=$(find /lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort -V | tail -1)
+    [[ -n "$_newest_kernel" ]] || return 0
+    for _m in $(cut -d'/' -f1 <<<"$_dkms_out" | cut -d',' -f1 | sort -u); do
+        grep -E "^${_m}[/,]" <<<"$_dkms_out" | grep -F "$_newest_kernel" | grep -q 'installed' \
+            || _stale+="${_m} "
+    done
+    [[ -n "$_stale" ]] || return 0
+    print_warning "DKMS kernel module(s) not built for kernel ${_newest_kernel}: ${_stale}— third-party host software, NOT installed by or needed for ExSIEM."
+    print_warning "  Expect 'dkms autoinstall ... fail!' blocks in the apt output below; they do NOT stop this install."
+    print_warning "  If unneeded, remove before/after installing (e.g. VirtualBox: apt purge 'virtualbox*' && rm -rf /var/lib/dkms/virtualbox)."
+}
+
 preflight_checks() {
     print_step "Pre-flight checks"
 
@@ -362,6 +388,8 @@ preflight_checks() {
     else
         print_success "RAM: ${ram_mb}MB"
     fi
+
+    _warn_stale_dkms_modules
 
     # Ensure required tools are present. In --offline (air-gap) mode we must make
     # ZERO outbound calls and change NOTHING on the host before offline_preflight
