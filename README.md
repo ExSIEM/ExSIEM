@@ -5935,6 +5935,10 @@ echo 'LEEF:2.0|Cisco|ASA|9.14|106023|src=10.1.2.3	dst=203.0.113.45	proto=TCP	spt
 
 **File upload:** Web UI → Log Sources → Upload File (CSV, JSON, NDJSON, CEF, LEEF, plain text).
 
+**No real log sources yet?** Use the bundled generator to stream realistic synthetic
+security logs for hours or days at a controlled rate — see
+[Soak Testing — `generate_seclogs`](#soak-testing--generate_seclogs).
+
 ### 4. Configure an AI model (optional but recommended)
 
 Go to **Settings → AI Models** and add one of:
@@ -5954,6 +5958,99 @@ Navigate to **AI Analyst** and type a natural language query:
 - *"Investigate the SSH brute force from 192.0.2.45"*
 - *"Show me all critical alerts from the last 24 hours"*
 - *"What accounts were targeted in the ransomware scenario?"*
+
+---
+
+## Soak Testing — `generate_seclogs`
+
+`./generate_seclogs` streams realistic, randomly generated security logs into a
+running install over syslog (UDP or TCP) at a controlled rate, for minutes or
+for days. It exists for **long-run soak tests**: proving ingestion, correlation,
+alerting, and retention hold up over a full day of continuous traffic without
+wiring up real log sources first.
+
+It also seeds the **IOC store** on request and then salts the generated logs
+with those exact indicators, so IOC matching fires and raises real offenses.
+
+```bash
+# 2-hour soak at 50 EPS with IOC-driven offenses
+./generate_seclogs --2hrs --eps 50 --iocs --email admin@corp.local --password '...'
+
+# 24-hour overnight soak, backgrounded, output kept for review
+nohup ./generate_seclogs --24hr --eps 100 --iocs \
+  --email admin@corp.local --password '...' > /var/log/exsiem-soak.log 2>&1 &
+
+# See exactly what it emits without sending anything
+./generate_seclogs --30s --eps 5 --dry-run
+```
+
+The installer copies it to the install directory, so on a deployed host it is
+`/opt/exsiem/generate_seclogs`. It needs Node.js 20+, which every install
+already has.
+
+### Options
+
+| Flag | Meaning |
+|------|---------|
+| `--2hrs` `--24hr` `--30m` `--45s` `--7d` | Duration shorthand — `--<number><unit>` |
+| `--duration 2h` | Explicit duration (`s`/`m`/`h`/`d`, or bare seconds) |
+| `--forever` | Run until interrupted |
+| `--eps <n>` | Events per second (default `20`, ceiling `100`) |
+| `--force-eps` | Allow a rate above the 100 EPS ceiling |
+| `--burst-rate <0..1>` | Per-second chance of starting an attack campaign (default `0.02`; `0` disables) |
+| `--host <ip>` / `--port <n>` | Syslog target (default `127.0.0.1:5514`) |
+| `--proto udp\|tcp` | Transport (default `udp`) |
+| `--dry-run` | Print to stdout instead of sending |
+| `--iocs` | Seed indicators via the API, then salt logs with them |
+| `--ioc-count <n>` | Indicators to seed (default `24`) |
+| `--ioc-rate <0..1>` | Fraction of events carrying an indicator (default `0.04`) |
+| `--api <url>` | API base URL (default `http://127.0.0.1:5000`) |
+| `--email` / `--password` | API login for IOC seeding (or `$EXSIEM_EMAIL` / `$EXSIEM_PASSWORD`) |
+| `--require-iocs` | Abort if IOC seeding fails (default: warn and keep streaming) |
+| `--seed <n>` | Deterministic generation |
+| `--stats-interval <s>` | Throughput line cadence (default `15`, `0` = off) |
+| `--quiet` | Suppress the periodic stats line |
+
+The **100 EPS ceiling is deliberate**: the generator runs beside the SIEM during
+a soak, and a runaway rate competes for CPU with the very thing being measured.
+`--force-eps` is the explicit opt-out.
+
+### What it generates
+
+Background traffic models a mid-size enterprise — firewall (UFW and JSON), Linux
+`sshd`/`sudo`/`cron`, Windows security events (4624, 4625, 4672, 4688, 4720,
+4768, 5140), web access logs, DNS, EDR detections, VPN, and CloudTrail.
+
+On top of that noise, six **multi-stage attack campaigns** fire as coherent
+bursts so correlation and threshold rules have real patterns to match:
+
+| Campaign | Shape |
+|----------|-------|
+| SSH brute force | Repeated failures from one source → occasional success → `sudo` escalation → new user → `/etc/shadow` read |
+| Password spray | One source, many accounts, single attempt each → occasional 4624 → 4672 → Domain Admins enumeration |
+| Port sweep | Sequential blocked connections across 12–20 ports from one source |
+| Web attack chain | Scanner UA → traversal → SQLi → shellshock → web-shell upload |
+| C2 beacon | Repeated DNS lookups of a bad domain + small periodic egress → EDR detection |
+| Data exfil | Share access → large sustained outbound transfers |
+
+All external addresses come from the RFC 5737 documentation ranges
+(`203.0.113.0/24`, `198.51.100.0/24`, `192.0.2.0/24`), so synthetic traffic can
+never be confused with — or attributed to — a real host.
+
+### Built for multi-day runs
+
+Constant memory (the campaign queue is hard-capped), carry-over pacing that
+stays accurate even at low EPS, a throughput line every 15 s, automatic TCP
+reconnect if the SIEM restarts mid-soak, and a clean summary on `SIGINT`/`SIGTERM`.
+
+```
+[soak] 00:00:40 elapsed | 1,592 sent | 39.8 EPS now | 39.8 EPS avg | campaigns 1 |
+       ioc-salted 61 | queued 0 | errors 0 | remaining 00:00:20
+```
+
+Expect the stored event count to be **lower than the sent count** — that is the
+log gate doing its job (dedup, noise filtering, per-source rate limits), not
+lost data.
 
 ---
 
