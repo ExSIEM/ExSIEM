@@ -718,4 +718,10 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<86>Aug  3 12:00:00 {host} bash: md5sum /var/cache/apt/archives/nginx_1.2{i}.deb` },
   { id: "postgres-single-row-query", bucket: "clean", why: "An ordinary parameterised SELECT. Bulk export is the dump tool, a file write, or a five-figure row count.",
     line: `<14>Aug  3 12:00:00 db02 postgres[4412]: statement: SELECT id, name FROM customers WHERE id = {i}` },
+  { id: "doh-browser-normal", bucket: "clean", why: "Firefox resolving names over DNS-over-HTTPS, which it does by default. The DNS-tunnel rule needs the tunnel or exfil wording beside DoH, not merely a CONNECT to a DoH resolver.",
+    line: `<14>Aug  3 12:00:00 proxy01 squid: 10.0.0.{i} TCP_TUNNEL/200 41200 CONNECT cloudflare-dns.com:443 - HIER_DIRECT/104.16.248.249 user-agent="Mozilla/5.0 Firefox/128.0"` },
+  { id: "firewall-epoch-and-bytes-out", bucket: "clean", why: "A firewall session-end carrying an epoch timestamp and a small byte count. The retired outbound-transfer twin ANDed 'bytes out' with a bare [0-9]{8,}, and an epoch timestamp is ten digits, so every one of these was a HIGH exfiltration alert.",
+    line: `<134>Aug  3 12:00:00 fw01 pan: SESSION_END time=1754913960 src=10.0.0.{i} dst=203.0.113.9 bytes out 8120 app=ssl action=allow` },
+  { id: "firewall-session-id-eight-digits", bucket: "clean", why: "An eight-digit session id on a 412-byte DNS lookup — the other half of the same defect.",
+    line: `<134>Aug  3 12:00:00 fw01 pan: SESSION_END sessionid=4129188{i} src=10.0.0.{i} dst=8.8.8.8 sent bytes 412 app=dns action=allow` },
 ];

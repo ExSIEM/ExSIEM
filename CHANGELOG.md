@@ -3,6 +3,94 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.995.0] - 2026-08-12
+
+### Fixed — the source described 38 rules that did not run
+
+The previous release folded the fourteen families the seeder had **split** into
+separately-named rules. This one deals with the other thirty-nine: the families
+it **merged**. A merge is silent and it happens at seed time —
+`resolveRuleLibrary` ORs the patterns together, takes the **highest** severity in
+the group, unions the technique ids, and keeps everything else, including the
+`alertTitle`, from whichever definition appeared **first in the file**. So the
+shipped rule was a machine-made regex nobody had read, wearing a title chosen by
+file order, and reading the source told you about a rule that does not exist.
+
+All 38 mergeable families are now written out as one definition each: the same
+union, the same highest-of severity, the same unioned technique ids. Verified
+behaviour-preserving — efficacy, false-positive rate and multiplicity are
+unchanged across the rewrite. The point is not a behaviour change; it is that
+the rules are now **reviewable**, and reviewing them immediately turned up what
+is recorded below.
+
+### Fixed — the last split family, hidden by a different rename
+
+`Large Outbound Data Transfer` shipped twice, but the seeder renamed the loser
+by **ruleType** rather than by number — `Large Outbound Data Transfer
+(threshold)` — so it hid from a sweep looking for `(variant N)`. That twin was
+`(bytes.*out|sent.*bytes|…)` ANDed with a bare `[0-9]{8,}`: **any eight-digit
+number in the line**. An epoch timestamp is ten digits and a session id is
+often eight, so every firewall session-end that said "bytes out" and carried a
+timestamp raised a **high** exfiltration alert.
+
+The replacement requires the count to be the byte count — and then the clean
+corpus caught the replacement too. The key-value parser **reorders and repeats
+fields**, so `bytes out 8120 app=ssl` comes back as
+`bytes out 8120 time=1754913960 …`, and a `[^\n]{0,12}` gap between the verb and
+the number let the **epoch timestamp of the next field** supply the nine digits.
+The count is now adjacent to the verb, and the probes that vet these patterns
+grade against the **parsed message** rather than the raw line, because the
+parsed message is what a rule actually reads.
+
+### Fixed — two rules ran in every install under names that exist nowhere in source
+
+Retiring a rule names it as the **source** spells it. But the row in a
+customer's database may carry a name the **seeder** invented. Retiring
+`DNS Tunneling Detected` therefore left `DNS Tunneling Detected (pattern match)`
+running in every existing install — along with
+`AWS Root Account Login Detected (variant 2)` — rules that appear in no source
+file, that no future seed can reach, and that nothing will ever fix. The
+retirement pass now sweeps the seeder's own suffix forms with the base name, so
+this cannot recur.
+
+Removing the DNS orphan would have cost one event its only single-event rule:
+the retirement mapped it to `DNS Tunneling Indicator`, which did not cover the
+**DNS-over-HTTPS** shape the orphan did. The survivor covers it now, and a
+browser using DoH normally stays quiet.
+
+### Fixed — a threshold rule that a browser fed
+
+`DoH (DNS over HTTPS) C2 Tunneling` matched any connection to a public DoH
+resolver. Firefox and Chrome both use DNS-over-HTTPS **by default**, and this is
+a **threshold** rule — so a browser accumulated toward a high C2 alert simply by
+browsing. That is the worst kind of false positive, because it arrives weeks
+after the change that caused it, and the rule verification ledger is the only
+thing that sees it coming. The rule now reads what a browser cannot supply: an
+automation user-agent on the resolver, the tunnel wording the proxy itself
+writes, or — for an IDS, which records SNI and byte counts but no user-agent —
+the **volume**. 800 KB down a DNS channel is a tunnel; 1.1 KB is a name being
+resolved, and the same signature fires on both.
+
+### Measured
+
+Detection efficacy **375/375** scenarios; false positives **0.00%** against a
+**263**-template benign corpus (three new decoys, two of which caught
+regressions introduced by this pass's own fixes); single-event alert
+multiplicity **1.51** mean over **333** detected techniques, down from 1.53,
+with no co-firing pair above the 80% threshold. Shipped rules 1,701 →
+**1,694**; **zero** seeder-renamed rules remain in a seeded database, where
+there were three. PROVEN **384** — down two, being exactly the withdrawn
+orphans, both of which were proven duplicates of rules that are still proven;
+UNTESTED 1,313 → **1,308**; DEAD **0**, NOISY **0**. Security-regression gate
+**2,954** invariants, 0 failed; integer-collision audit 0 defects;
+repo-integrity 11/11; `tsc` clean.
+
+Now visible, and next: writing the 38 unions out showed that **35 of them are
+`.*`-heavy** — 46 unbounded bridges in the VLAN-hopping rule alone, and most of
+the worst are critical. An unbounded `.*` crosses field boundaries, which is
+the same defect class as the epoch timestamp above. That is the next sweep.
+
+
 ## [2.994.0] - 2026-08-12
 
 ### Fixed — 117 rule definitions shipped under 53 names

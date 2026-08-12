@@ -662,7 +662,21 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Unusually large data transfer to external destination detected",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(data.{0,4}(exfil|leak)|bytes.{0,2}(sent|out|xfer).{0,3}[0-9]{9,}|sent.{0,2}bytes.{0,3}[0-9]{9,}|out.?bytes.{0,3}[0-9]{9,}|[0-9]{10,}\\s*bytes)" },
+      // Survivor of the last split family, and the one the seeder renamed by
+      // ruleType rather than by number -- 'Large Outbound Data Transfer
+      // (threshold)' -- which is why it hid from a sweep looking for
+      // '(variant N)'. That twin was `(bytes.*out|sent.*bytes|...)` ANDed with a
+      // bare `[0-9]{8,}`: ANY eight-digit number in the line. An epoch timestamp
+      // is ten digits and a session id is often eight, so every firewall record
+      // that said 'bytes out' and carried a timestamp raised a HIGH exfiltration
+      // alert. The count now has to BE the byte count -- 1 GB on the byte forms,
+      // or a GB/TB figure the vendor rendered itself. The count must be
+      // ADJACENT to the verb, not merely near it: the key-value parser reorders
+      // and repeats fields, so `bytes out 8120 app=ssl` comes back as
+      // `bytes out 8120 time=1754913960 ...` and a `[^\n]{0,12}` gap let the
+      // EPOCH TIMESTAMP of the next field supply the nine digits. Found by the
+      // clean corpus, which grades against the PARSED message, not the raw line.
+      { field: "message", operator: "regex", value: "(?i)((bytes|octets)[\\s_-]{0,3}(sent|out|xfer|transferred)\\s{0,3}[:=]?\\s{0,3}[1-9]\\d{8,}|(sent|out|egress|upload)[\\s_-]{0,3}(bytes|octets)\\s{0,3}[:=]?\\s{0,3}[1-9]\\d{8,}|\\b[1-9]\\d{9,}\\s{0,3}bytes\\b|\\b[1-9][\\d.]{0,6}\\s{0,2}(GB|TB|GiB|TiB)\\b[^\\n]{0,40}(out|sent|upload|egress|exfil)|(out|sent|upload|egress)[^\\n]{0,20}\\b[1-9][\\d.]{0,6}\\s{0,2}(GB|TB|GiB|TiB)\\b|data[^\\n]{0,4}(exfil|leak))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -677,7 +691,15 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Abnormal DNS patterns suggesting DNS tunneling for data exfiltration or C2",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dns.{0,2}(tunnel|exfil|covert)|iodine|dnscat|dns2tcp|\\bqtype[= ]*(TXT|NULL)\\b|query:\\s*[a-z0-9+/=_-]{30,}\\.|IN\\s+(TXT|NULL)\\s|[a-zA-Z0-9+/=-]{30,}\\.[a-z0-9.-]{2,30}\\t|long.*subdomain.*dns|named.*query.*base64)" },
+      // DoH added when the seeder-orphan sweep removed 'DNS Tunneling Detected
+      // (pattern match)' -- a rule retired in SOURCE that was still running in
+      // every existing install under a name the seeder invented. Retiring the
+      // base name mapped it here, but this survivor did not cover the
+      // DNS-over-HTTPS shape the orphan did, so the sweep would have cost one
+      // event its only single-event rule. A browser using DoH normally -- which
+      // Firefox and Chrome both do by default -- stays quiet: the tunnel or
+      // exfil wording has to be beside it.
+      { field: "message", operator: "regex", value: "(?i)(dns.{0,2}(tunnel|exfil|covert)|\\bDoH\\b[^\\n]{0,24}(tunnel|exfil|covert|c2|beacon)|(tunnel|exfil|covert|c2)[^\\n]{0,24}\\bDoH\\b|iodine|dnscat|dns2tcp|\\bqtype[= ]*(TXT|NULL)\\b|query:\\s*[a-z0-9+/=_-]{30,}\\.|IN\\s+(TXT|NULL)\\s|[a-zA-Z0-9+/=-]{30,}\\.[a-z0-9.-]{2,30}\\t|long.*subdomain.*dns|named.*query.*base64)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -723,7 +745,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Rapid connection attempts to multiple ports from single source",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(port\\s+scan|SYN\\s+scan|connection\\s+(refused|reset)|nmap|masscan)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(port\\s+scan|SYN\\s+scan|connection\\s+(refused|reset)|nmap|masscan))|(?:(PORTSCAN.*DETECTED|SNORT_PORTSCAN|snort.*portscan|PortScan.*from|nmap.*scan|masscan.*detect|IDS.*port.*scan.*alert))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "sourceIp" },
     timeWindowMinutes: 2,
@@ -812,31 +840,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Modification of registry run keys used for persistence",
     ruleType: "pattern_match",
     conditions: [
-            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
-      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and
-      // any AWS action whose name contains "Run" completes the chain — so routine
-      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
-      // "Registry Run Key Persistence" at HIGH. Measured, not theorised.
-      //
-      // Same `Address`-contains-`add` collision already fixed in "User Added to
-      // Admin Group"; this is the class recurring in a different rule. Now the
-      // registry path needs a WRITE verb in front of it, which also stops
-      // `reg query` of the Run key — reconnaissance, not persistence — firing a
-      // persistence rule.
-            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
-      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and any
-      // AWS action whose name contains "Run" completes the chain — so routine
-      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
-      // "Registry Run Key Persistence" at HIGH. Measured, not theorised. Same
-      // `Address`-contains-`add` collision already fixed in "User Added to Admin
-      // Group"; this is that class recurring in a different rule.
-      //
-      // The registry path now needs a WRITE verb in front of it, which also stops
-      // `reg query` of the Run key — reconnaissance, not persistence — firing a
-      // persistence rule. WINLOGON Shell/Userinit hijacking is carried here too:
-      // one of the three same-named copies covered it and nothing else did, so a
-      // first pass at this fix silently dropped it.
-      { field: "message", operator: "regex", value: "(?i)((?:registry value set|reg(?:\\.exe)?\\s+add|set-itemproperty|new-itemproperty|regsetvalue)[^\\n]{0,160}CurrentVersion[^\\n]{0,40}(Run|Winlogon)|HK(CU|LM)[^\\n]{0,80}CurrentVersion\\\\(Run\\\\|Winlogon\\\\(Shell|Userinit))|\\bregistry\\b[^\\n]{0,20}\\brun\\b[^\\n]{0,10}\\bkey\\b[^\\n]{0,30}(creat|add|set|writ))" },
+      // Materialised: 3 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:((?:registry value set|reg(?:\\.exe)?\\s+add|set-itemproperty|new-itemproperty|regsetvalue)[^\\n]{0,160}CurrentVersion[^\\n]{0,40}(Run|Winlogon)|HK(CU|LM)[^\\n]{0,80}CurrentVersion\\\\(Run\\\\|Winlogon\\\\(Shell|Userinit))|\\bregistry\\b[^\\n]{0,20}\\brun\\b[^\\n]{0,10}\\bkey\\b[^\\n]{0,30}(creat|add|set|writ)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1140,7 +1150,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Multiple failed RDP authentication attempts indicating a brute force attack",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rdp|remote.desktop|terminal.serv).{0,60}(fail|error|denied|invalid|rejected)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(rdp|remote.desktop|terminal.serv).{0,60}(fail|error|denied|invalid|rejected))|(?:(RDP.*brute.*force|DPT=3389.*brute|DPT=3389.*BLOCK.*brute|UFW.*BLOCK.*3389|rdp.*brute.*force.*attack|port.*3389.*brute.*force))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
@@ -1148,7 +1164,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     outputCategory: "Brute Force",
     alertTitle: "RDP Brute Force Attack",
     mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110.003"],
+    mitreTechniqueIds: ["T1110.003","T1110.001"],
   },
   {
     name: "RDP from Unusual Country",
@@ -1178,7 +1194,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Network communication to or from known Tor exit nodes",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(tor.exit|onion.relay|tor.proxy|torproject\\.org|hidden.service)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(tor.exit|onion.relay|tor.proxy|torproject\\.org|hidden.service))|(?:(tor[^\\n]{0,20}exit[^\\n]{0,20}node|torbrowser|torproject\\.org|\\btor2web\\b|(?:\\d[\\d.]{6,14}[:\\/]|:|->|\\b(?:d(?:e?st)?_?port|port|dpt)\\s*[=: ]\\s*)(?:9001|9050|9150)\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1325,21 +1347,21 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Service account used for interactive login (unusual behavior indicating compromise)",
     ruleType: "pattern_match",
     conditions: [
-      // "svc_ … logon" within 60 characters matched ANY line mentioning a service
-      // account and the word logon — including Windows 4672 (special privileges
-      // assigned), which is not an interactive logon at all. The detection is
-      // specifically about a service account being used at a CONSOLE/RDP, so it
-      // now requires an actual interactive logon type (2 console, 10/11 RDP and
-      // cached-interactive) or explicit interactive wording.
-      { field: "message", operator: "regex", value: "(?i)(svc_|service.account|svc\\.|_svc)[^\\n]{0,80}(logon\\s*type\\s*[:=]?\\s*(2|10|11)\\b|interactive\\s+logon|console\\s+logon|rdp\\s+logon)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(svc_|service.account|svc\\.|_svc)[^\\n]{0,80}(logon\\s*type\\s*[:=]?\\s*(2|10|11)\\b|interactive\\s+logon|console\\s+logon|rdp\\s+logon))|(?:(svc_|sa_|service.account)[^\\n]{0,80}(logon\\s*type\\s*[:=]?\\s*(2|10|11)\\b|interactive\\s+log(on|in)|console\\s+log(on|in)|rdp\\s+log(on|in)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Privilege Abuse",
     alertTitle: "Service Account Interactive Login",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078.003"],
+    mitreTactics: ["TA0001","TA0006"],
+    mitreTechniqueIds: ["T1078.003","T1078.002"],
   },
   {
     name: "Admin Account Created Outside Business Hours",
@@ -1590,45 +1612,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
 
   // ── Persistence Mechanisms ────────────────────────────────────────────────────
   {
-    name: "Registry Run Key Persistence",
-    description: "New autorun entry added to registry run keys for persistence",
-    ruleType: "pattern_match",
-    conditions: [
-            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
-      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and
-      // any AWS action whose name contains "Run" completes the chain — so routine
-      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
-      // "Registry Run Key Persistence" at HIGH. Measured, not theorised.
-      //
-      // Same `Address`-contains-`add` collision already fixed in "User Added to
-      // Admin Group"; this is the class recurring in a different rule. Now the
-      // registry path needs a WRITE verb in front of it, which also stops
-      // `reg query` of the Run key — reconnaissance, not persistence — firing a
-      // persistence rule.
-            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
-      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and any
-      // AWS action whose name contains "Run" completes the chain — so routine
-      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
-      // "Registry Run Key Persistence" at HIGH. Measured, not theorised. Same
-      // `Address`-contains-`add` collision already fixed in "User Added to Admin
-      // Group"; this is that class recurring in a different rule.
-      //
-      // The registry path now needs a WRITE verb in front of it, which also stops
-      // `reg query` of the Run key — reconnaissance, not persistence — firing a
-      // persistence rule. WINLOGON Shell/Userinit hijacking is carried here too:
-      // one of the three same-named copies covered it and nothing else did, so a
-      // first pass at this fix silently dropped it.
-      { field: "message", operator: "regex", value: "(?i)((?:registry value set|reg(?:\\.exe)?\\s+add|set-itemproperty|new-itemproperty|regsetvalue)[^\\n]{0,160}CurrentVersion[^\\n]{0,40}(Run|Winlogon)|HK(CU|LM)[^\\n]{0,80}CurrentVersion\\\\(Run\\\\|Winlogon\\\\(Shell|Userinit))|\\bregistry\\b[^\\n]{0,20}\\brun\\b[^\\n]{0,10}\\bkey\\b[^\\n]{0,30}(creat|add|set|writ))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Registry Run Key Modified for Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1547.001"],
-  },
-  {
     name: "Service Installed - Suspicious Binary",
     description: "New Windows service created pointing to temp directory or remote path",
     ruleType: "pattern_match",
@@ -1741,12 +1724,13 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "XXE payload detected in web request targeting internal resources",
     ruleType: "pattern_match",
     conditions: [
-      // The bare `file:///etc` and `file:///c:` branches matched a `file://` URI
-      // in ANY context, not an XXE payload. MCP resource reads use file:// URIs
-      // as their normal addressing scheme, so every agent reading a local file
-      // was reported as an XXE injection. Real XXE always carries the XML entity
-      // context, which the surviving branches require.
-      { field: "message", operator: "regex", value: "(?i)(<!DOCTYPE|<!ENTITY.*SYSTEM|<!ENTITY.*PUBLIC|SYSTEM.*file://|entity.*&xxe)" },
+      // Materialised: 3 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(<!DOCTYPE|<!ENTITY.*SYSTEM|<!ENTITY.*PUBLIC|SYSTEM.*file://|entity.*&xxe))|(?:(XXE.*inject.*detect|XML.*external.*entity.*attack|<!ENTITY.*SYSTEM.*file|DOCTYPE.*ENTITY.*SYSTEM|xml.*xxe.*vulnerability.*exploit|xml.*entity.*ssrf.*via.*XXE))|(?:(xxe.*inject|DOCTYPE.*SYSTEM.*file|xml.*external.*entity|ENTITY.*file:///|xml.*entity.*inject|xxe.*detect|DOCTYPE.*ENTITY.*attack|xml.*SYSTEM.*etc.*passwd|xxe.*payload))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1819,11 +1803,13 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "High-entropy or algorithmically generated domain names in DNS queries suggesting C2 communication",
     ruleType: "threshold",
     conditions: [
-      // Evidence, not conclusion: a DGA sprays generated names and most do not
-      // exist yet, so the resolver answers NXDOMAIN over and over. The previous
-      // pattern also required the literal phrase "high entropy"/"dga domain",
-      // which no resolver ever logs.
-      { field: "message", operator: "regex", value: "(?i)(nxdomain|non.existent domain|name error|rcode\\s*[=:]\\s*3\\b|status\\s*[=:]\\s*nxdomain)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(nxdomain|non.existent domain|name error|rcode\\s*[=:]\\s*3\\b|status\\s*[=:]\\s*nxdomain))|(?:(\\t[a-z0-9]{10,}\\.(ru|cc|top|xyz|pw|biz|tk|ml|ga|cf|gq)\\t|dga.*dns.*detect|dns.*high.*entropy.*domain|dns.*dga.*algorithm))" },
     ],
     ruleLogic: { threshold: 20, groupBy: "sourceIp" },
     timeWindowMinutes: 10,
@@ -2409,53 +2395,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
 
   // ── Network Anomaly & Exfiltration Rules ──────────────────────────────────
   {
-    name: "Tor Exit Node Communication",
-    description: "Detects network connections to known Tor exit nodes, which are commonly used to anonymize attacker traffic.",
-    ruleType: "pattern_match",
-    conditions: [
-      // The three ports were bare, so ANY log containing the integer alerted — a
-      // 9050-byte HTTP response, a process id of 9001, a 9150ms request all raised
-      // "Tor Network Communication" at CRITICAL (this name is seeded twice and the
-      // seeder merges the strategies, taking the higher severity). The ports are
-      // real signal, but only when they ARE ports, so they now require port
-      // syntax: `10.0.0.1:9050`, `10.0.0.1/9050` (ASA), `dport=9050`, `->9050`.
-      // The slash form is anchored to an IPv4-shaped run so haproxy's timer field
-      // `0/0/0/9150/9150` — five slash-separated durations — stays quiet. That run
-      // is written flat (`\\d[\\d.]{6,14}`) rather than as `\\d{1,3}(?:\\.\\d{1,3}){3}`.
-      // The readable form is rejected by the ReDoS shape guard, and not for the
-      // reason it looks like: the guard's "alternation group followed by a
-      // quantifier" check is TEXTUAL, scanning from `(` to the first `)`. The inner
-      // group's closing `){3}` is that first `)`, so the whole outer alternation
-      // reads as quantified. Rejection is silent — no error, no warning, the
-      // condition compiles to nothing and the rule ships enabled and dead.
-      // tests/shipped-rules-compile.test.ts now fails the build on that.
-      { field: "message", operator: "regex", value: "(?i)(tor[^\\n]{0,20}exit[^\\n]{0,20}node|torbrowser|torproject\\.org|\\btor2web\\b|(?:\\d[\\d.]{6,14}[:\\/]|:|->|\\b(?:d(?:e?st)?_?port|port|dpt)\\s*[=: ]\\s*)(?:9001|9050|9150)\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "Tor Network Communication Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1090.003"],
-  },
-  {
-    name: "Large Outbound Data Transfer",
-    description: "Detects unusually large outbound data transfers that may indicate data exfiltration.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bytes.*out|sent.*bytes|outbound.*transfer|egress.*bytes)" },
-      { field: "message", operator: "regex", value: "[0-9]{8,}" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "source_ip" },
-    timeWindowMinutes: 60,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Large Outbound Data Transfer Detected",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
-  },
-  {
     name: "ICMP Tunneling Activity",
     description: "Detects unusually large or frequent ICMP packets that may be used to tunnel data out of the network.",
     ruleType: "threshold",
@@ -2567,34 +2506,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1053.005"],
   },
-  {
-    name: "Registry Run Key Persistence",
-    description: "Detects modification of standard Windows Run/RunOnce registry keys for persistence establishment.",
-    ruleType: "pattern_match",
-    conditions: [
-            // `reg.*add.*Run` matched an AWS CloudTrail record. Not by accident and not
-      // rarely: every record carries `awsRe(g)ion` and `sourceIPA(dd)ress`, and any
-      // AWS action whose name contains "Run" completes the chain — so routine
-      // patching via `AWS-RunPatchBaseline`, and every `RunInstances`, raised
-      // "Registry Run Key Persistence" at HIGH. Measured, not theorised. Same
-      // `Address`-contains-`add` collision already fixed in "User Added to Admin
-      // Group"; this is that class recurring in a different rule.
-      //
-      // The registry path now needs a WRITE verb in front of it, which also stops
-      // `reg query` of the Run key — reconnaissance, not persistence — firing a
-      // persistence rule. WINLOGON Shell/Userinit hijacking is carried here too:
-      // one of the three same-named copies covered it and nothing else did, so a
-      // first pass at this fix silently dropped it.
-      { field: "message", operator: "regex", value: "(?i)((?:registry value set|reg(?:\\.exe)?\\s+add|set-itemproperty|new-itemproperty|regsetvalue)[^\\n]{0,160}CurrentVersion[^\\n]{0,40}(Run|Winlogon)|HK(CU|LM)[^\\n]{0,80}CurrentVersion\\\\(Run\\\\|Winlogon\\\\(Shell|Userinit))|\\bregistry\\b[^\\n]{0,20}\\brun\\b[^\\n]{0,10}\\bkey\\b[^\\n]{0,30}(creat|add|set|writ))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Registry Run Key Modified for Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1547.001"],
-  },
 
   // ── Active Directory Advanced Threats ────────────────────────────────────
   {
@@ -2670,7 +2581,13 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects creation of files with typical ransomware ransom note names across multiple directories.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HOW.TO.DECRYPT|README.*DECRYPT|RESTORE.*FILES|RECOVER.*FILES|YOUR.FILES.*ENCRYPTED|RANSOM.*NOTE|DECRYPT.*INSTRUCTIONS)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(HOW.TO.DECRYPT|README.*DECRYPT|RESTORE.*FILES|RECOVER.*FILES|YOUR.FILES.*ENCRYPTED|RANSOM.*NOTE|DECRYPT.*INSTRUCTIONS))|(?:(README.*decrypt|DECRYPT.*INSTRUCTION|HOW.*RECOVER.*FILE|ransom.*note.*creat|YOUR.*FILES.*ENCRYPTED\\.txt|RESTORE.*FILES.*txt|READ_ME.*RANSOM|_HELP_DECRYPT_|recover.*files.*bitcoin|pay.*ransom.*bitcoin))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "host" },
     timeWindowMinutes: 10,
@@ -2687,7 +2604,13 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects exploitation of Spring Framework RCE (CVE-2022-22965) via class.module.classLoader manipulation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(class\\.module\\.classLoader|spring\\.context\\.support|ClassPathXmlApplicationContext.*http|CVE-2022-22965|spring4shell)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(class\\.module\\.classLoader|spring\\.context\\.support|ClassPathXmlApplicationContext.*http|CVE-2022-22965|spring4shell))|(?:(Spring4Shell.*detect|CVE-2022-22965|spring.*framework.*RCE|class\\.module\\.classLoader.*exploit|spring.*classLoader.*inject|spring.*data.*binding.*RCE))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -3117,28 +3040,6 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     mitreTechniqueIds: ["T1606.002"],
   },
   {
-    name: "Service Account Interactive Login",
-    description: "Detects interactive console or RDP logins using service accounts, which should only be used for automated processes.",
-    ruleType: "pattern_match",
-    conditions: [
-      // A BARE `svc_` as the first alternation branch matched every line that so
-      // much as mentions a service account — the loosest possible pattern for a
-      // HIGH-severity rule. (This is the second definition of this rule name; the
-      // duplicate-name resolver unions same-shape copies, so one sloppy branch
-      // re-noises the merged rule even after the other copy is tightened — which
-      // is exactly how this survived the first fix.) Now every branch requires an
-      // actual interactive/console/RDP logon, matching the rule's name.
-      { field: "message", operator: "regex", value: "(?i)(svc_|sa_|service.account)[^\\n]{0,80}(logon\\s*type\\s*[:=]?\\s*(2|10|11)\\b|interactive\\s+log(on|in)|console\\s+log(on|in)|rdp\\s+log(on|in))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Service Account Interactive Login Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1078.002"],
-  },
-  {
     name: "Certificate-Based Authentication Anomaly",
     description: "Detects anomalous use of client certificates including expired certificates, unexpected issuers, or certificates used from new locations.",
     ruleType: "pattern_match",
@@ -3261,15 +3162,21 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects suspicious BGP route announcements that may indicate BGP hijacking, which can redirect internet traffic through adversary infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BGP.*hijack|route.*leak|unexpected.*ASN.*announcement|prefix.*hijack|BGP.*anomal|MOAS.*conflict|route.*origin.*unauthorized)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(BGP.*hijack|route.*leak|unexpected.*ASN.*announcement|prefix.*hijack|BGP.*anomal|MOAS.*conflict|route.*origin.*unauthorized))|(?:(BGP.*prefix.*hijack|route.*announcement.*unexpected.*ASN|BGP.*route.*leak.*detected|unexpected.*BGP.*origin.*AS|BGP.*hijack.*alert))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Intrusion",
     alertTitle: "BGP Route Hijacking Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1557"],
+    mitreTactics: ["TA0006","TA0040"],
+    mitreTechniqueIds: ["T1557","T1498"],
   },
   {
     name: "DNS Cache Poisoning Attack",
@@ -3337,7 +3244,13 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects VLAN hopping attacks using switch spoofing or double tagging techniques to access restricted network segments.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vlan.*hopping|double.*tag.*802\\.1q|switch.*spoof.*dtp|trunk.*negotiation.*unexpected|native.*vlan.*attack|802\\.1q.*double.*encapsulat)" },
+      // Materialised: 3 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(vlan.*hopping|double.*tag.*802\\.1q|switch.*spoof.*dtp|trunk.*negotiation.*unexpected|native.*vlan.*attack|802\\.1q.*double.*encapsulat))|(?:(VLAN.*hop.*attack|switch.*spoof.*VLAN|double.*tag.*VLAN.*attack|802\\.1Q.*double.*tag.*VLAN|DTP.*exploit.*VLAN.*hop|native.*VLAN.*attack|trunk.*negotiation.*VLAN.*hop))|(?:(VLAN.*hop.*detect|802\\.1Q.*double.*tag.*attack|switch.*spoof.*DTP|VLAN.*segment.*bypass|trunk.*port.*attack.*detect|VLAN.*access.*control.*bypass|DTP.*negotiation.*attack))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -3650,20 +3563,20 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects use of LD_PRELOAD to inject a malicious shared library into a running process, a common privilege escalation and persistence technique on Linux.",
     ruleType: "pattern_match",
     conditions: [
-      // `/etc/ld\.so\.preload.*modified` needed the word "modified" in the log.
-      // auditd writes `nametype=CREATE`, and a shell writes
-      // `echo … > /etc/ld.so.preload` — neither says "modified", so the
-      // system-wide-preload variant of this technique raised NOTHING. The path
-      // itself is the detection: /etc/ld.so.preload has no legitimate use in a
-      // normal estate, so touching it at all is the signal.
-      { field: "message", operator: "regex", value: "(?i)(LD_PRELOAD\\s*=|export\\s+LD_PRELOAD|LD_LIBRARY_PATH=[^\\n]{0,40}/tmp|/etc/ld\\.so\\.preload)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(LD_PRELOAD\\s*=|export\\s+LD_PRELOAD|LD_LIBRARY_PATH=[^\\n]{0,40}/tmp|/etc/ld\\.so\\.preload))|(?:(LD_PRELOAD.*malicious.*lib|LD_PRELOAD.*suspicious.*path|ld.*preload.*inject.*process|shared.*library.*inject.*LD_PRELOAD|/etc/ld\\.so\\.preload.*modified))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "high",
     outputCategory: "Privilege Escalation",
     alertTitle: "Linux LD_PRELOAD Injection Detected",
-    mitreTactics: ["TA0004"],
+    mitreTactics: ["TA0004","TA0005"],
     mitreTechniqueIds: ["T1574.006"],
   },
   {
@@ -3882,11 +3795,17 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects disabling of Windows Defender real-time protection via PowerShell, registry, or Group Policy.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Set-MpPreference.*DisableRealtimeMonitoring.*true|DisableAntiSpyware.*1|DisableAntiVirus.*1|Windows.*Defender.*disabled|MpCmdRun.*removed)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(Set-MpPreference.*DisableRealtimeMonitoring.*true|DisableAntiSpyware.*1|DisableAntiVirus.*1|Windows.*Defender.*disabled|MpCmdRun.*removed))|(?:(Set-MpPreference.*DisableRealtimeMonitoring.*true|Defender.*realtime.*protection.*disabled|HKLM.*DisableAntiSpyware.*1|tamper.*protection.*disabled.*defender|Windows.*Defender.*disabled.*registry))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "high",
+    outputSeverity: "critical",
     outputCategory: "Defense Evasion",
     alertTitle: "Windows Defender Disabled",
     mitreTactics: ["TA0005"],
@@ -3927,7 +3846,13 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects modification of AppInit_DLLs registry key to inject malicious DLLs into all user-mode processes.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AppInit_DLLs.*modified|HKLM.*AppInit_DLLs|LoadAppInit_DLLs.*1|AppInit.*persistence)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(AppInit_DLLs.*modified|HKLM.*AppInit_DLLs|LoadAppInit_DLLs.*1|AppInit.*persistence))|(?:(AppInit_DLLs.*malicious.*add|HKLM.*AppInit_DLLs.*new.*entry|AppInit.*DLL.*persist.*registry|LoadAppInit_DLLs.*enable|AppInit_DLLs.*backdoor))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -3944,7 +3869,13 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects PowerShell download cradles using IEX, Invoke-Expression, Net.WebClient, or BitsTransfer to fetch and execute remote payloads.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IEX.*Net\\.WebClient|Invoke-Expression.*DownloadString|iwr.*UseBasicParsing.*iex|Invoke-WebRequest.*exec|BitsTransfer.*http|WebClient.*DownloadFile.*exe)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(IEX.*Net\\.WebClient|Invoke-Expression.*DownloadString|iwr.*UseBasicParsing.*iex|Invoke-WebRequest.*exec|BitsTransfer.*http|WebClient.*DownloadFile.*exe))|(?:(IEX.*New-Object.*Net.*WebClient|Invoke-Expression.*downloadstring|powershell.*webclient.*downloadstring|iex.*\\(new-object.*net\\.webclient\\)|ps.*download.*cradle.*exec))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -5100,14 +5031,20 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects Server-Side Template Injection attempts targeting Jinja2, Twig, Freemarker, and other template engines.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\{\\{.*7\\*7\\}\\}|\\$\\{7\\*7\\}|\\{#.*7\\*7.*#\\}|<%.*=.*7\\*7.*%>|#\\{7\\*7\\}|ssti.*payload|template.*injection)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(\\{\\{.*7\\*7\\}\\}|\\$\\{7\\*7\\}|\\{#.*7\\*7.*#\\}|<%.*=.*7\\*7.*%>|#\\{7\\*7\\}|ssti.*payload|template.*injection))|(?:(server.*side.*template.*inject|SSTI.*detect|\\{\\{7\\*7\\}\\}.*template|\\$\\{7\\*7\\}.*template.*inject|Jinja2.*SSTI.*exploit|Twig.*template.*inject|Thymeleaf.*SSTI))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Intrusion",
     alertTitle: "Server-Side Template Injection Attempt",
-    mitreTactics: ["TA0001"],
+    mitreTactics: ["TA0001","TA0002"],
     mitreTechniqueIds: ["T1190"],
   },
   {
@@ -5418,7 +5355,13 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects attempts to bypass Kubernetes admission controllers (OPA, Kyverno, Pod Security Policies) to deploy non-compliant workloads.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admission.*controller.*bypass|OPA.*bypass|kyverno.*bypass|pod.*security.*policy.*bypass|validating.*webhook.*disabled|mutating.*webhook.*tampered)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(admission.*controller.*bypass|OPA.*bypass|kyverno.*bypass|pod.*security.*policy.*bypass|validating.*webhook.*disabled|mutating.*webhook.*tampered))|(?:(admission.*controller.*bypass|OPA.*gatekeeper.*bypass|kyverno.*policy.*bypass|webhook.*admission.*bypass|k8s.*policy.*admission.*circumvent|ValidatingWebhookConfiguration.*bypass))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -5426,7 +5369,7 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     outputCategory: "Defense Evasion",
     alertTitle: "Kubernetes Admission Controller Bypassed",
     mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1610"],
+    mitreTechniqueIds: ["T1610","T1562"],
   },
 
   // ── Serverless / Function-as-a-Service ────────────────────────────────────
@@ -5606,7 +5549,13 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects network signatures and process artifacts associated with the Sliver C2 framework used by red teams and threat actors.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sliver.*implant|sliver.*c2|sliver.*mtls|sliver.*wg.*beacon|sliverd|sliver.*stager|grpc.*sliver)" },
+      // Materialised: 3 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(sliver.*implant|sliver.*c2|sliver.*mtls|sliver.*wg.*beacon|sliverd|sliver.*stager|grpc.*sliver))|(?:(Sliver.*C2.*beacon|sliver.*implant.*connect|sliver.*mtls.*C2|sliver.*wireguard.*tunnel|BishopFox.*sliver.*detect))|(?:(sliver.*implant.*C2|sliver.*framework.*beacon|sliver.*mtls.*C2|sliver.*wg.*C2|sliver.*stager.*detect|sliver.*C2.*server|sliver.*session.*active))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -5621,7 +5570,13 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects Brute Ratel C4 (BRC4) framework activity which is sold to legitimate red teams but has been widely adopted by threat actors.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(brute.*ratel|brc4.*badger|BruteRatel.*stager|badger.*implant.*brc4|brute.*ratel.*c4)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(brute.*ratel|brc4.*badger|BruteRatel.*stager|badger.*implant.*brc4|brute.*ratel.*c4))|(?:(brute.*ratel|BRC4|badger.*implant|brute.*ratel.*c4|brc4.*payload|badger.*c2|bruteratel.*beacon|brc4.*stager|brute.ratel.*artifact))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -5863,7 +5818,13 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects anomalous network behavior from connected medical devices such as imaging systems, infusion pumps, or patient monitors.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(medical.*device.*anomaly|DICOM.*unauthorized|infusion.*pump.*network.*unexpected|pacemaker.*network.*anomaly|HL7.*unexpected.*source)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(medical.*device.*anomaly|DICOM.*unauthorized|infusion.*pump.*network.*unexpected|pacemaker.*network.*anomaly|HL7.*unexpected.*source))|(?:(medical.*device.*anomaly.*network|infusion.*pump.*network.*unusual|connected.*medical.*device.*scan|MRI.*scanner.*network.*anomaly|medical.*IoT.*unexpected.*traffic))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -6392,7 +6353,13 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects automated clipboard monitoring and harvesting used to steal copied passwords, keys, or sensitive data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OpenClipboard.*automated|GetClipboardData.*loop|clipboard.*monitor.*process|clipboard.*stealer|clipboard.*hijack.*crypto)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(OpenClipboard.*automated|GetClipboardData.*loop|clipboard.*monitor.*process|clipboard.*stealer|clipboard.*hijack.*crypto))|(?:(clipboard.*harvest.*detect|GetClipboardData.*malicious|clipboard.*password.*capture|ClipboardLogger.*exec|clipboard.*data.*steal))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -6624,14 +6591,20 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects when a single user performs actions that should be separated across multiple roles (e.g., creating and approving the same financial transaction).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SoD.*violation|segregation.*duties.*breach|same.*user.*create.*approve|conflict.*of.*interest.*action|dual.*control.*violation)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(SoD.*violation|segregation.*duties.*breach|same.*user.*create.*approve|conflict.*of.*interest.*action|dual.*control.*violation))|(?:(SoD.*violation.*detect|segregation.*duties.*conflict|IGA.*SoD.*conflict.*critical|create.*approve.*same.*user.*SoD|financial.*SoD.*policy.*violation))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 30,
     outputSeverity: "high",
     outputCategory: "Policy Violation",
     alertTitle: "Segregation of Duties Violation",
-    mitreTactics: ["TA0009"],
+    mitreTactics: ["TA0009","TA0004"],
     mitreTechniqueIds: ["T1078"],
   },
   {
@@ -8095,7 +8068,13 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects installation of private package names from public registries, indicating a dependency confusion attack.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dependency.*confusion|private.*package.*public.*registry|internal.*package.*npmjs|internal.*module.*pypi.*install|namespace.*confusion.*attack)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(dependency.*confusion|private.*package.*public.*registry|internal.*package.*npmjs|internal.*module.*pypi.*install|namespace.*confusion.*attack))|(?:(dependency.*confusion|private.*package.*public.*registry|internal.*namespace.*hijack.*npm|package.*scope.*confusion.*detect|npm.*internal.*package.*public.*shadow))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -8765,7 +8744,13 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects RBAC binding changes that grant cluster-admin or overly broad permissions.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(clusterrolebinding.*cluster-admin|rolebinding.*cluster-admin|RBAC.*wildcard.*resource|apiGroups.*\\*.*verbs.*\\*|bind.*escalate.*verb.*added)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(clusterrolebinding.*cluster-admin|rolebinding.*cluster-admin|RBAC.*wildcard.*resource|apiGroups.*\\*.*verbs.*\\*|bind.*escalate.*verb.*added))|(?:(ClusterRole.*bind.*escalat|RBAC.*privilege.*escalat.*k8s|kubectl.*create.*clusterrolebinding.*admin|serviceaccount.*token.*escalat|impersonate.*admin.*k8s|can.*i.*cluster-admin.*k8s|rolebinding.*wildcard.*escalat))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -8773,7 +8758,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     outputCategory: "Intrusion",
     alertTitle: "Kubernetes RBAC Privilege Escalation Detected",
     mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078.004"],
+    mitreTechniqueIds: ["T1078.004","T1078.001"],
   },
   {
     name: "Container Escape via Host Mount",
@@ -9173,21 +9158,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     mitreTechniqueIds: ["T1557"],
   },
   {
-    name: "BGP Route Hijacking Detected",
-    description: "Detects anomalous BGP route advertisements that could indicate route hijacking.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BGP.*prefix.*hijack|route.*announcement.*unexpected.*ASN|BGP.*route.*leak.*detected|unexpected.*BGP.*origin.*AS|BGP.*hijack.*alert)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "BGP Route Hijacking Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1498"],
-  },
-  {
     name: "SMB Relay Attack Detected",
     description: "Detects NTLM over SMB relay attacks where authentication is intercepted and relayed.",
     ruleType: "pattern_match",
@@ -9254,7 +9224,13 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects registration of COM objects in HKCU to hijack legitimate COM calls for persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HKCU.*CLSID.*InprocServer32.*DLL|COM.*hijack.*registry.*HKCU|CLSID.*user.*hive.*new.*entry|COM.*object.*redirect.*malicious)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(HKCU.*CLSID.*InprocServer32.*DLL|COM.*hijack.*registry.*HKCU|CLSID.*user.*hive.*new.*entry|COM.*object.*redirect.*malicious))|(?:(COM.*object.*hijack|HKCU.*CLSID.*InprocServer|COM.*hijack.*persist|CLSID.*user.*registry.*hijack|COM.*server.*user.*level.*register|InProcServer32.*HKCU.*hijack))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -9563,21 +9539,6 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (li
     alertTitle: "Security Event Log Size Reduced - Log Overwrite Risk",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.002"],
-  },
-  {
-    name: "Windows Defender Real-Time Protection Disabled",
-    description: "Detects disabling of Windows Defender real-time protection via PowerShell or registry.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Set-MpPreference.*DisableRealtimeMonitoring.*true|Defender.*realtime.*protection.*disabled|HKLM.*DisableAntiSpyware.*1|tamper.*protection.*disabled.*defender|Windows.*Defender.*disabled.*registry)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Windows Defender Real-Time Protection Disabled",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
   },
 
   // ── Supply Chain & Third-Party Risk ──────────────────────────────────────
@@ -10530,21 +10491,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTechniqueIds: ["T1547.006"],
   },
   {
-    name: "Linux LD_PRELOAD Injection",
-    description: "Detects use of LD_PRELOAD to inject malicious shared libraries into running processes.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LD_PRELOAD.*malicious.*lib|LD_PRELOAD.*suspicious.*path|ld.*preload.*inject.*process|shared.*library.*inject.*LD_PRELOAD|/etc/ld\\.so\\.preload.*modified)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Linux LD_PRELOAD Library Injection",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1574.006"],
-  },
-  {
     name: "Linux Cron Job Persistence Added",
     description: "Detects addition of malicious cron jobs for persistent execution.",
     ruleType: "pattern_match",
@@ -10641,7 +10587,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects process hollowing where a legitimate process is unmapped and replaced with malicious code.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(process.*hollow.*detect|NtUnmapViewOfSection.*WriteProcessMemory|svchost.*hollowing|CreateProcess.*SUSPENDED.*hollow|process.*hollow.*inject)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(process.*hollow.*detect|NtUnmapViewOfSection.*WriteProcessMemory|svchost.*hollowing|CreateProcess.*SUSPENDED.*hollow|process.*hollow.*inject))|(?:(process.*hollow.*detect|NtUnmapViewOfSection.*suspicious|ZwUnmapViewOfSection.*inject|process.*memory.*unmap.*inject|VirtualAllocEx.*WriteProcessMemory.*SetThreadContext|hollow.*process.*svchost|process.*replace.*memory.*inject))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -10671,7 +10623,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects reflective DLL injection that loads DLLs without touching disk.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reflective.*DLL.*inject|ReflectiveDllInjection|LoadRemoteLibraryR.*inject|reflective.*PE.*load.*memory|in-memory.*DLL.*inject.*disk)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(reflective.*DLL.*inject|ReflectiveDllInjection|LoadRemoteLibraryR.*inject|reflective.*PE.*load.*memory|in-memory.*DLL.*inject.*disk))|(?:(reflective.*DLL.*inject|ReflectiveDllInjection.*detect|pe.*load.*memory.*reflect|dll.*inject.*no.*disk|in.*memory.*dll.*inject|reflective.*load.*pe.*detect|meterpreter.*reflective.*inject))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -10686,11 +10644,17 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects AtomBombing technique that uses Windows atom tables for code injection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(atom.*bomb.*inject|GlobalAddAtom.*malicious|NtQueueApcThread.*atom.*inject|AtomBombing.*technique|atom.*table.*code.*inject)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(atom.*bomb.*inject|GlobalAddAtom.*malicious|NtQueueApcThread.*atom.*inject|AtomBombing.*technique|atom.*table.*code.*inject))|(?:(atom.*bomb.*inject|GlobalAddAtom.*QueueUserAPC|atom.*table.*inject.*detect|NtQueueApcThread.*atom.*inject|atom.*bomb.*technique|GlobalAddAtomW.*inject))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "high",
+    outputSeverity: "critical",
     outputCategory: "Defense Evasion",
     alertTitle: "AtomBombing Code Injection Technique Detected",
     mitreTactics: ["TA0005"],
@@ -10733,7 +10697,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects use of Azure VM Run Command feature to execute code inside VMs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Azure.*RunCommand.*VM.*exec|az.*vm.*run-command.*invoke|Azure.*Virtual.*Machine.*run.*command|Microsoft\\.Compute.*runCommand.*unauth|VM.*run.*command.*lateral)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(Azure.*RunCommand.*VM.*exec|az.*vm.*run-command.*invoke|Azure.*Virtual.*Machine.*run.*command|Microsoft\\.Compute.*runCommand.*unauth|VM.*run.*command.*lateral))|(?:(RunCommand.*Azure.*VM|Invoke-AzVMRunCommand|microsoft\\.compute.*runCommand|azure.*vm.*execute.*script|AzureRunCommandExtension|CustomScriptExtension.*malicious|azure.*vm.*command.*suspicious))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -10894,13 +10864,21 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects C2 communication tunneled through DNS-over-HTTPS to bypass traditional DNS monitoring.",
     ruleType: "pattern_match",
     conditions: [
-            // Same audit, same shape: "DoH.*C2.*tunnel" needs the log to have already
-      // concluded it is C2. What is observable is the DESTINATION — the public
-      // DoH resolvers by name, the /dns-query endpoint, and the
-      // application/dns-message content type. Measured SILENT on a real Suricata
-      // "ET POLICY DNS over HTTPS Request" alert. Ordinary DNS to the internal
-      // resolver and ordinary HTTPS to a CDN stay quiet.
-      { field: "message", operator: "regex", value: "(?i)(DoH[^\\n]{0,30}(C2|tunnel|beacon)|dns[^\\n]{0,10}over[^\\n]{0,10}https|DNS-over-HTTPS|\\b(cloudflare-dns\\.com|dns\\.google|dns\\.quad9\\.net|doh\\.opendns\\.com|mozilla\\.cloudflare-dns\\.com|dns\\.nextdns\\.io)\\b|/dns-query\\b|application/dns-message)" },
+      // Reaching a public DoH resolver is what Firefox and Chrome do BY DEFAULT,
+      // and this is a THRESHOLD rule -- so a browser accumulated toward a high C2
+      // alert just by browsing. The ledger calls that a slow false positive
+      // waiting for volume, and it is the worst kind, because it arrives weeks
+      // after the change that caused it. The finding is a DoH resolver reached by
+      // something that is NOT a browser, or the tunnel wording the proxy itself
+      // supplies. Same shape as the GitHub dead-drop rule: the resolver is not
+      // the signal, the client is. Plus one more shape the client cannot supply:
+      // an IDS records the SNI and the byte counts but no user-agent, so the
+      // fourth alternative reads the VOLUME. 800 KB down a DNS channel is a
+      // tunnel; 1.1 KB is a name being resolved, and the same signature fires on
+      // both. The count is bound to the `bytes_to*` key rather than merely near
+      // it, because a loose gap is how an epoch timestamp satisfied a byte-count
+      // pattern in the outbound-transfer rule this same pass.
+      { field: "message", operator: "regex", value: "(?i)((DoH|dns.{0,3}over.{0,3}https)[^\\n]{0,30}(C2|tunnel|beacon|exfil)|(cloudflare-dns|dns\\.google|dns\\.quad9|doh\\.opendns|nextdns\\.io|/dns-query|dns-message)[^\\n]{0,160}(python-requests|curl/|Go-http|powershell|WinHttp|urllib|libcurl)|(python-requests|curl/|Go-http|powershell|WinHttp)[^\\n]{0,160}(cloudflare-dns|dns\\.google|/dns-query|dns-message)|(cloudflare-dns|dns\\.google|dns\\.quad9|/dns-query)[^\\n]{0,140}bytes_to(server|client)\\s{0,3}[:=]\\s{0,3}[1-9]\\d{4,})" },
     ],
     ruleLogic: { threshold: 5, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -11042,7 +11020,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized direct access to Kubernetes etcd datastore bypassing API server.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(etcd.*direct.*access.*unauth|etcdctl.*unauthorized|etcd.*port.*2379.*external|kubernetes.*etcd.*bypass.*API|etcd.*secret.*direct.*read)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(etcd.*direct.*access.*unauth|etcdctl.*unauthorized|etcd.*port.*2379.*external|kubernetes.*etcd.*bypass.*API|etcd.*secret.*direct.*read))|(?:(etcd.*unauthorized.*access|kubernetes.*etcd.*direct.*access|etcd.*port.*2379.*unauthorized|etcd.*credential.*expose|etcd.*backup.*unauthorized.*download|k8s.*etcd.*exposed))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -11050,7 +11034,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     outputCategory: "Credential Access",
     alertTitle: "Kubernetes etcd Unauthorized Direct Access",
     mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.007"],
+    mitreTechniqueIds: ["T1552.007","T1552"],
   },
   {
     name: "Container Registry Image Poisoning",
@@ -11254,7 +11238,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects containers with the Docker socket mounted, allowing full Docker daemon control.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(docker.*socket.*mount.*container|/var/run/docker\\.sock.*volume|docker.*socket.*privileged.*container|docker-in-docker.*socket.*mount|container.*docker.*socket.*escape)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(docker.*socket.*mount.*container|/var/run/docker\\.sock.*volume|docker.*socket.*privileged.*container|docker-in-docker.*socket.*mount|container.*docker.*socket.*escape))|(?:(docker.*socket.*mount.*container|/var/run/docker\\.sock.*mount|container.*docker.*socket.*expose|docker.*socket.*privilege.*container|k8s.*pod.*docker.*socket.*mount))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -11446,21 +11436,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTechniqueIds: ["T1087.002"],
   },
   {
-    name: "Sliver C2 Framework Detected",
-    description: "Detects Sliver C2 framework communication and implant activity.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Sliver.*C2.*beacon|sliver.*implant.*connect|sliver.*mtls.*C2|sliver.*wireguard.*tunnel|BishopFox.*sliver.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Sliver C2 Framework Implant Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
-  {
     name: "Brute Ratel C4 Red Team Activity",
     description: "Detects Brute Ratel C4 badger implants and C2 communication.",
     ruleType: "pattern_match",
@@ -11512,7 +11487,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects jailbroken iOS devices bypassing corporate MDM jailbreak checks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(iOS.*jailbreak.*detect.*bypass|Cydia.*bypass.*MDM|jailbroken.*iOS.*corp.*app|shadowsocks.*jailbreak.*bypass|iOS.*jailbreak.*MDM.*enrolled)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(iOS.*jailbreak.*detect.*bypass|Cydia.*bypass.*MDM|jailbroken.*iOS.*corp.*app|shadowsocks.*jailbreak.*bypass|iOS.*jailbreak.*MDM.*enrolled))|(?:(jailbreak.*detection.*bypass|cydia.*substrate.*hook.*detect|iOS.*jailbreak.*bypass.*app|frida.*iOS.*jailbreak.*bypass|liberty.*lite.*bypass|shadow.*jailbreak.*detect.*bypass))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -11520,7 +11501,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     outputCategory: "Defense Evasion",
     alertTitle: "Jailbroken iOS Device Bypassing Corporate Security",
     mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1553"],
+    mitreTechniqueIds: ["T1553","T1629.001"],
   },
   {
     name: "Mobile Device SIM Swap Attack",
@@ -11920,11 +11901,17 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects creation of WMI event subscriptions used for fileless persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WMI.*event.*subscription.*create|__EventFilter.*__EventConsumer.*bind|CommandLineEventConsumer.*WMI.*new|WMI.*fileless.*persistence|WMIC.*subscription.*suspicious)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(WMI.*event.*subscription.*create|__EventFilter.*__EventConsumer.*bind|CommandLineEventConsumer.*WMI.*new|WMI.*fileless.*persistence|WMIC.*subscription.*suspicious))|(?:(WMI.*EventFilter.*created|__EventFilter.*Name|WMI.*event.*subscription.*persist|persistence.*WMI.*subscription|WMI.*EventConsumer|WMI.*EventFilter.*BotPersist))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "high",
+    outputSeverity: "critical",
     outputCategory: "Persistence",
     alertTitle: "WMI Event Subscription Persistence Mechanism",
     mitreTactics: ["TA0003"],
@@ -11950,15 +11937,21 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects port knocking sequences used to covertly activate backdoor services.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(port.*knock.*sequence|sequential.*closed.*port.*hit|port.*scan.*sequential.*specific|knock.*daemon.*activate|covert.*channel.*port.*knock)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(port.*knock.*sequence|sequential.*closed.*port.*hit|port.*scan.*sequential.*specific|knock.*daemon.*activate|covert.*channel.*port.*knock))|(?:(port.*knock.*sequence|sequential.*port.*probe.*pattern|port.*knock.*open.*rule|firewall.*opened.*knock.*sequence|knockd.*rule.*triggered|single.*packet.*auth.*port))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "medium",
+    outputSeverity: "high",
     outputCategory: "Command and Control",
     alertTitle: "Port Knocking Covert Channel Sequence Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1205"],
+    mitreTactics: ["TA0011","TA0005"],
+    mitreTechniqueIds: ["T1205","T1205.001"],
   },
 
   // ── Cloud Security Posture ─────────────────────────────────────────────────
@@ -12377,21 +12370,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1113"],
   },
-  {
-    name: "Clipboard Data Harvesting",
-    description: "Detects tools or scripts accessing clipboard data to harvest sensitive information.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(clipboard.*harvest.*detect|GetClipboardData.*malicious|clipboard.*password.*capture|ClipboardLogger.*exec|clipboard.*data.*steal)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Collection",
-    alertTitle: "Clipboard Data Harvesting Tool Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1115"],
-  },
 
   // ── Threat Intelligence - APT Campaigns ──────────────────────────────────
   {
@@ -12526,21 +12504,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1078"],
   },
-  {
-    name: "Segregation of Duties Violation",
-    description: "Detects users with conflicting role combinations violating SoD policies.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SoD.*violation.*detect|segregation.*duties.*conflict|IGA.*SoD.*conflict.*critical|create.*approve.*same.*user.*SoD|financial.*SoD.*policy.*violation)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Segregation of Duties Violation Detected",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078"],
-  },
 
   // ── Hybrid Cloud Attacks ───────────────────────────────────────────────────
   {
@@ -12589,21 +12552,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "EHR Unauthorized PHI Access - Possible HIPAA Violation",
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1213"],
-  },
-  {
-    name: "Medical Device Network Anomaly",
-    description: "Detects anomalous network traffic from connected medical devices (pumps, monitors).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(medical.*device.*anomaly.*network|infusion.*pump.*network.*unusual|connected.*medical.*device.*scan|MRI.*scanner.*network.*anomaly|medical.*IoT.*unexpected.*traffic)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Medical Device Anomalous Network Activity",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1498"],
   },
 
   // ── Financial Services Specific ───────────────────────────────────────────
@@ -12786,21 +12734,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "Highly Obfuscated PowerShell Command Execution",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1027.010"],
-  },
-  {
-    name: "PowerShell Download Cradle Execution",
-    description: "Detects PowerShell download cradles used to execute code directly from internet.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IEX.*New-Object.*Net.*WebClient|Invoke-Expression.*downloadstring|powershell.*webclient.*downloadstring|iex.*\\(new-object.*net\\.webclient\\)|ps.*download.*cradle.*exec)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "PowerShell Download Cradle In-Memory Execution",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059.001"],
   },
   {
     name: "Suspicious Child Process of Document Application",
@@ -13713,7 +13646,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects use of PsExec for remote command execution on network hosts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(psexec.*remote.*exec|PsExec.*service.*install|PSEXESVC.*service.*create|PsExec.*lateral.*move|psexec\\.exe.*\\\\\\\\.*remote)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(psexec.*remote.*exec|PsExec.*service.*install|PSEXESVC.*service.*create|PsExec.*lateral.*move|psexec\\.exe.*\\\\\\\\.*remote))|(?:(psexec.*remote.*exec|PSEXESVC.*service.*install|psexec.*\\\\\\\\.*cmd|PsExec.*lateral.*move|psexec.*service.*create.*remote|psexecsvc.*network.*exec|PsExec.*named.*pipe))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -13721,7 +13660,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     outputCategory: "Lateral Movement",
     alertTitle: "PsExec Remote Execution Tool Detected",
     mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1569.002"],
+    mitreTechniqueIds: ["T1569.002","T1021.002"],
   },
   {
     name: "PowerShell Remoting Used for Lateral Movement",
@@ -13807,7 +13746,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized access to Laboratory Information Systems containing patient test results.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LIS.*unauthorized.*access|lab.*information.*system.*unauth|laboratory.*test.*results.*unauth|LIS.*patient.*data.*unusual|clinical.*lab.*system.*access.*alert)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(LIS.*unauthorized.*access|lab.*information.*system.*unauth|laboratory.*test.*results.*unauth|LIS.*patient.*data.*unusual|clinical.*lab.*system.*access.*alert))|(?:(LIMS.*unauthorized.*access|lab.*information.*system.*breach|laboratory.*data.*exfil|research.*database.*unauthorized|biorepository.*system.*access.*anomaly|sample.*tracking.*system.*tamper))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -16134,21 +16079,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTechniqueIds: ["T1546.002"],
   },
   {
-    name: "AppInit DLLs Persistence",
-    description: "Detects use of AppInit_DLLs registry key for malicious DLL loading on startup.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AppInit_DLLs.*malicious.*add|HKLM.*AppInit_DLLs.*new.*entry|AppInit.*DLL.*persist.*registry|LoadAppInit_DLLs.*enable|AppInit_DLLs.*backdoor)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "AppInit_DLLs Registry Persistence Mechanism",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.010"],
-  },
-  {
     name: "Image File Execution Options Injection",
     description: "Detects IFEO debugger key abuse for persistence or privilege escalation.",
     ruleType: "pattern_match",
@@ -17732,21 +17662,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1565.001"],
   },
-  {
-    name: "Lab Information System Unauthorized Access",
-    description: "Detects unauthorized access to Laboratory Information Management Systems (LIMS) containing research data.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LIMS.*unauthorized.*access|lab.*information.*system.*breach|laboratory.*data.*exfil|research.*database.*unauthorized|biorepository.*system.*access.*anomaly|sample.*tracking.*system.*tamper)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Unauthorized Access",
-    alertTitle: "LIMS Unauthorized Access Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
 
   // ── Agriculture & Food Safety ─────────────────────────────────────────────────
   {
@@ -18606,21 +18521,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── MITRE T1205 Traffic Signaling Variants ───────────────────────────────────
   {
-    name: "Port Knocking Sequence Detected",
-    description: "Detects port knocking sequences used to covertly open firewall rules for backdoor access.",
-    ruleType: "sequence",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(port.*knock.*sequence|sequential.*port.*probe.*pattern|port.*knock.*open.*rule|firewall.*opened.*knock.*sequence|knockd.*rule.*triggered|single.*packet.*auth.*port)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 2,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Port Knocking Backdoor Sequence Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1205.001"],
-  },
-  {
     name: "Traffic Signaling via Wake-on-LAN Packets",
     description: "Detects abuse of Wake-on-LAN magic packets as a covert signaling channel to trigger malware execution.",
     ruleType: "pattern_match",
@@ -19355,21 +19255,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1562.002"],
   },
   {
-    name: "COM Object Hijacking for Persistence",
-    description: "Detects COM object hijacking by registering malicious COM servers in HKCU to redirect COM object creation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(COM.*object.*hijack|HKCU.*CLSID.*InprocServer|COM.*hijack.*persist|CLSID.*user.*registry.*hijack|COM.*server.*user.*level.*register|InProcServer32.*HKCU.*hijack)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "COM Object Hijacking for Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.015"],
-  },
-  {
     name: "Windows Installer MSI Abuse",
     description: "Detects abuse of Windows Installer (msiexec) for payload execution or privilege escalation.",
     ruleType: "pattern_match",
@@ -19383,21 +19268,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Windows Installer (MSI) Abuse for Execution",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1218.007"],
-  },
-  {
-    name: "PsExec Remote Execution Detected",
-    description: "Detects use of PsExec for remote command execution across the network, often used in lateral movement.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(psexec.*remote.*exec|PSEXESVC.*service.*install|psexec.*\\\\\\\\.*cmd|PsExec.*lateral.*move|psexec.*service.*create.*remote|psexecsvc.*network.*exec|PsExec.*named.*pipe)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "PsExec Remote Code Execution Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.002"],
   },
   {
     name: "Windows RDP Shadow Session Hijacking",
@@ -19436,7 +19306,13 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects use of LD_PRELOAD environment variable to inject malicious shared libraries into processes.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LD_PRELOAD.*malicious|LD_PRELOAD.*inject|LD_PRELOAD.*hijack|LD_PRELOAD.*\.so.*suspicious|export.*LD_PRELOAD.*malware|ld_preload.*rootkit)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(LD_PRELOAD.*malicious|LD_PRELOAD.*inject|LD_PRELOAD.*hijack|LD_PRELOAD.*\.so.*suspicious|export.*LD_PRELOAD.*malware|ld_preload.*rootkit))|(?:(LD_PRELOAD.*suspicious|LD_PRELOAD.*malicious.*lib|ld.*preload.*inject.*detect|ld.*preload.*rootkit|LD_PRELOAD.*system.*lib.*override|ld.*preload.*hook.*detect|ld_preload.*hijack))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -19522,21 +19398,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "MDM Policy Bypass Attempt Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1629"],
-  },
-  {
-    name: "iOS Jailbreak Detection Bypass",
-    description: "Detects attempts to bypass iOS jailbreak detection mechanisms in corporate applications.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(jailbreak.*detection.*bypass|cydia.*substrate.*hook.*detect|iOS.*jailbreak.*bypass.*app|frida.*iOS.*jailbreak.*bypass|liberty.*lite.*bypass|shadow.*jailbreak.*detect.*bypass)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "iOS Jailbreak Detection Bypass Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1629.001"],
   },
   {
     name: "Mobile App Dynamic Code Loading",
@@ -19661,36 +19522,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Kubernetes API Server Anonymous Authentication",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
-  },
-  {
-    name: "Kubernetes etcd Unauthorized Access",
-    description: "Detects unauthorized access to Kubernetes etcd datastore which contains all cluster configuration and secrets.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(etcd.*unauthorized.*access|kubernetes.*etcd.*direct.*access|etcd.*port.*2379.*unauthorized|etcd.*credential.*expose|etcd.*backup.*unauthorized.*download|k8s.*etcd.*exposed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Unauthorized Access",
-    alertTitle: "Kubernetes etcd Unauthorized Access",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552"],
-  },
-  {
-    name: "Docker Socket Mounted in Container",
-    description: "Detects containers with the Docker socket mounted, enabling container escape and host takeover.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(docker.*socket.*mount.*container|/var/run/docker\\.sock.*mount|container.*docker.*socket.*expose|docker.*socket.*privilege.*container|k8s.*pod.*docker.*socket.*mount)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Misconfiguration",
-    alertTitle: "Docker Socket Mounted in Container - Escape Risk",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
   },
   {
     name: "Helm Chart Deploy from Untrusted Registry",
@@ -20495,36 +20326,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1190"],
   },
   {
-    name: "Server-Side Template Injection (SSTI)",
-    description: "Detects server-side template injection attempts against Jinja2, Twig, Thymeleaf, or other template engines.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(server.*side.*template.*inject|SSTI.*detect|\\{\\{7\\*7\\}\\}.*template|\\$\\{7\\*7\\}.*template.*inject|Jinja2.*SSTI.*exploit|Twig.*template.*inject|Thymeleaf.*SSTI)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Exploitation",
-    alertTitle: "Server-Side Template Injection (SSTI) Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
-    name: "XML External Entity (XXE) Injection",
-    description: "Detects XXE injection attacks against XML parsers that can enable SSRF, file read, and RCE.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(XXE.*inject.*detect|XML.*external.*entity.*attack|<!ENTITY.*SYSTEM.*file|DOCTYPE.*ENTITY.*SYSTEM|xml.*xxe.*vulnerability.*exploit|xml.*entity.*ssrf.*via.*XXE)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exploitation",
-    alertTitle: "XML External Entity (XXE) Injection Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Prototype Pollution Attack in JavaScript",
     description: "Detects prototype pollution attacks against Node.js or client-side JavaScript applications.",
     ruleType: "pattern_match",
@@ -20823,21 +20624,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Metasploit Meterpreter Session Active",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1059"],
-  },
-  {
-    name: "Sliver C2 Framework Detected",
-    description: "Detects Sliver open-source C2 framework activity used by both red teamers and threat actors.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sliver.*implant.*C2|sliver.*framework.*beacon|sliver.*mtls.*C2|sliver.*wg.*C2|sliver.*stager.*detect|sliver.*C2.*server|sliver.*session.*active)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Sliver C2 Framework Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
   },
   {
     name: "Brute Ratel C4 Post-Exploitation Activity",
@@ -21819,7 +21605,13 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects ATM jackpotting attacks using Ploutus, Tyupkin, or other ATM malware for physical cash dispensing.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ATM.*jackpot.*attack|Ploutus.*ATM.*malware|Tyupkin.*ATM.*detect|ATM.*dispense.*unauthorized|ATM.*malware.*cash.*out|jackpotting.*ATM.*XFS|ATM.*unauthorized.*dispense)" },
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(ATM.*jackpot.*attack|Ploutus.*ATM.*malware|Tyupkin.*ATM.*detect|ATM.*dispense.*unauthorized|ATM.*malware.*cash.*out|jackpotting.*ATM.*XFS|ATM.*unauthorized.*dispense))|(?:(atm.*jackpot|atm.*malware|ploutus.*atm|tyupkin.*atm|ATM.*dispense.*unauthorized|atm.*black.*box.*attack|atm.*cash.*dispens.*attack|XFS.*ATM.*inject|NCR.*ATM.*malware|Diebold.*ATM.*attack))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -21827,7 +21619,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     outputCategory: "Financial Crime",
     alertTitle: "ATM Jackpotting Attack Detected",
     mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1657"],
+    mitreTechniqueIds: ["T1657","T1486"],
   },
   {
     name: "Trading System Algorithm Manipulation",
@@ -22492,21 +22284,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   // above, so it is removed rather than left as a dead duplicate for the name
   // resolver to rename and ship.
   {
-    name: "VLAN Hopping Attack",
-    description: "Detects VLAN hopping attacks using switch spoofing or double tagging to bypass network segmentation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VLAN.*hop.*attack|switch.*spoof.*VLAN|double.*tag.*VLAN.*attack|802\\.1Q.*double.*tag.*VLAN|DTP.*exploit.*VLAN.*hop|native.*VLAN.*attack|trunk.*negotiation.*VLAN.*hop)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Network Attack",
-    alertTitle: "VLAN Hopping Attack Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1599"],
-  },
-  {
     name: "OSPF Route Injection Attack",
     description: "Detects unauthorized OSPF route injections that could redirect enterprise traffic.",
     ruleType: "pattern_match",
@@ -23151,21 +22928,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTactics: ["TA0007"],
     mitreTechniqueIds: ["T1552"],
   },
-  {
-    name: "Kubernetes Admission Controller Bypass",
-    description: "Detects attempts to bypass Kubernetes admission controllers (OPA, Kyverno, Gatekeeper) for policy violations.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admission.*controller.*bypass|OPA.*gatekeeper.*bypass|kyverno.*policy.*bypass|webhook.*admission.*bypass|k8s.*policy.*admission.*circumvent|ValidatingWebhookConfiguration.*bypass)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Kubernetes Admission Controller Policy Bypass",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562"],
-  },
 
   // ── Identity Governance & Administration ──────────────────────────────────────
   {
@@ -23718,21 +23480,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1195.001"],
   },
   {
-    name: "Dependency Confusion Attack",
-    description: "Detects dependency confusion attacks where internal package names are registered publicly.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dependency.*confusion|private.*package.*public.*registry|internal.*namespace.*hijack.*npm|package.*scope.*confusion.*detect|npm.*internal.*package.*public.*shadow)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Supply Chain",
-    alertTitle: "Dependency Confusion Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1195.001"],
-  },
-  {
     name: "Software Build Pipeline Tampering",
     description: "Detects modifications to CI/CD build pipelines that could indicate supply chain compromise.",
     ruleType: "pattern_match",
@@ -23811,21 +23558,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   },
 
   // ── Batch 63: Kubernetes Advanced ────────────────────────────────────────
-  {
-    name: "Kubernetes RBAC Privilege Escalation",
-    description: "Detects RBAC misconfigurations or exploitation for privilege escalation in Kubernetes.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ClusterRole.*bind.*escalat|RBAC.*privilege.*escalat.*k8s|kubectl.*create.*clusterrolebinding.*admin|serviceaccount.*token.*escalat|impersonate.*admin.*k8s|can.*i.*cluster-admin.*k8s|rolebinding.*wildcard.*escalat)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Kubernetes RBAC Privilege Escalation Detected",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078.001"],
-  },
   {
     name: "Kubernetes etcd Direct Access",
     description: "Detects direct access to Kubernetes etcd datastore which could expose all cluster secrets.",
@@ -24047,21 +23779,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1557"],
   },
   {
-    name: "VLAN Hopping Attack",
-    description: "Detects VLAN hopping attacks using 802.1Q double tagging or switch spoofing.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VLAN.*hop.*detect|802\\.1Q.*double.*tag.*attack|switch.*spoof.*DTP|VLAN.*segment.*bypass|trunk.*port.*attack.*detect|VLAN.*access.*control.*bypass|DTP.*negotiation.*attack)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "VLAN Hopping Attack Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1599"],
-  },
-  {
     name: "DHCP Starvation or Rogue DHCP Server",
     description: "Detects DHCP starvation attacks or rogue DHCP server activity.",
     ruleType: "pattern_match",
@@ -24078,36 +23795,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   },
 
   // ── Batch 67: Endpoint Detection Advanced ────────────────────────────────
-  {
-    name: "Process Hollowing Detected",
-    description: "Detects process hollowing where legitimate process memory is replaced with malicious code.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(process.*hollow.*detect|NtUnmapViewOfSection.*suspicious|ZwUnmapViewOfSection.*inject|process.*memory.*unmap.*inject|VirtualAllocEx.*WriteProcessMemory.*SetThreadContext|hollow.*process.*svchost|process.*replace.*memory.*inject)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Process Hollowing Injection Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1055.012"],
-  },
-  {
-    name: "Atom Bombing Code Injection",
-    description: "Detects Atom Bombing technique using GlobalAddAtom and QueueUserAPC for code injection.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(atom.*bomb.*inject|GlobalAddAtom.*QueueUserAPC|atom.*table.*inject.*detect|NtQueueApcThread.*atom.*inject|atom.*bomb.*technique|GlobalAddAtomW.*inject)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Atom Bombing Code Injection Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1055"],
-  },
   {
     name: "Heaven's Gate 32-to-64 Bit Transition",
     description: "Detects Heaven's Gate technique used to bypass 32-bit security monitoring from 64-bit code.",
@@ -24202,21 +23889,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   },
 
   // ── Batch 69: Zero-Day / Exploit Patterns ────────────────────────────────
-  {
-    name: "Spring4Shell Exploitation Attempt",
-    description: "Detects Spring4Shell (CVE-2022-22965) exploitation attempts in Spring Framework.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Spring4Shell.*detect|CVE-2022-22965|spring.*framework.*RCE|class\\.module\\.classLoader.*exploit|spring.*classLoader.*inject|spring.*data.*binding.*RCE)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Exploitation",
-    alertTitle: "Spring4Shell (CVE-2022-22965) Exploitation Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
   {
     name: "ProxyLogon/ProxyShell Exchange Exploitation",
     description: "Detects exploitation of Microsoft Exchange ProxyLogon/ProxyShell vulnerabilities.",
@@ -24736,21 +24408,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1611"],
   },
   {
-    name: "Linux LD_PRELOAD Hijacking",
-    description: "Detects LD_PRELOAD environment variable abuse for library injection and rootkit behavior.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LD_PRELOAD.*suspicious|LD_PRELOAD.*malicious.*lib|ld.*preload.*inject.*detect|ld.*preload.*rootkit|LD_PRELOAD.*system.*lib.*override|ld.*preload.*hook.*detect|ld_preload.*hijack)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "LD_PRELOAD Library Hijacking Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1574.006"],
-  },
-  {
     name: "Linux Kernel Module Rootkit",
     description: "Detects suspicious kernel module loading that may indicate rootkit installation.",
     ruleType: "pattern_match",
@@ -24843,21 +24500,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "ETW Event Tracing Tampering Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.006"],
-  },
-  {
-    name: "Reflective DLL Injection",
-    description: "Detects reflective DLL injection technique that loads DLL from memory without disk.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reflective.*DLL.*inject|ReflectiveDllInjection.*detect|pe.*load.*memory.*reflect|dll.*inject.*no.*disk|in.*memory.*dll.*inject|reflective.*load.*pe.*detect|meterpreter.*reflective.*inject)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Reflective DLL Injection Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1055.001"],
   },
 
   // ── Batch 80: Detection Engineering Quality ───────────────────────────────
@@ -25014,21 +24656,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1566"],
   },
   {
-    name: "Azure VM Run Command Abuse",
-    description: "Detects Azure VM Run Command used for lateral movement or code execution",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(RunCommand.*Azure.*VM|Invoke-AzVMRunCommand|microsoft\\.compute.*runCommand|azure.*vm.*execute.*script|AzureRunCommandExtension|CustomScriptExtension.*malicious|azure.*vm.*command.*suspicious)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "Azure VM Run Command Executed",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1651"],
-  },
-  {
     name: "Microsoft 365 MFA Bypass Detected",
     description: "Detects legacy auth protocols used to bypass MFA in Microsoft 365",
     ruleType: "pattern_match",
@@ -25089,21 +24716,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     outputSeverity: "critical",
     outputCategory: "Impact",
     alertTitle: "Ransomware File Encryption Activity Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
-  },
-  {
-    name: "Ransomware Ransom Note Created",
-    description: "Detects creation of ransom note files",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(README.*decrypt|DECRYPT.*INSTRUCTION|HOW.*RECOVER.*FILE|ransom.*note.*creat|YOUR.*FILES.*ENCRYPTED\\.txt|RESTORE.*FILES.*txt|READ_ME.*RANSOM|_HELP_DECRYPT_|recover.*files.*bitcoin|pay.*ransom.*bitcoin)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Ransomware Note File Created",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1486"],
   },
@@ -25223,21 +24835,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Batch 89: Web Application Advanced Attacks ────────────────────────────────
   {
-    name: "XML External Entity (XXE) Injection",
-    description: "Detects XXE injection attacks in web applications",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(xxe.*inject|DOCTYPE.*SYSTEM.*file|xml.*external.*entity|ENTITY.*file:///|xml.*entity.*inject|xxe.*detect|DOCTYPE.*ENTITY.*attack|xml.*SYSTEM.*etc.*passwd|xxe.*payload)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "XML External Entity (XXE) Injection Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "GraphQL Introspection/DoS Attack",
     description: "Detects GraphQL introspection queries and DoS attempts",
     ruleType: "pattern_match",
@@ -25298,21 +24895,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Empire/PowerSploit Post-Exploitation Activity",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1059.001"],
-  },
-  {
-    name: "Brute Ratel C4 Activity",
-    description: "Detects Brute Ratel C4 red team framework signatures",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(brute.*ratel|BRC4|badger.*implant|brute.*ratel.*c4|brc4.*payload|badger.*c2|bruteratel.*beacon|brc4.*stager|brute.ratel.*artifact)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Brute Ratel C4 Framework Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
   },
   {
     name: "Sliver C2 Framework Activity",
@@ -25551,21 +25133,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   },
 
   // ── Batch 96: Financial Sector Threats ────────────────────────────────────────
-  {
-    name: "ATM Jackpotting Attack",
-    description: "Detects ATM jackpotting malware and physical attacks",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(atm.*jackpot|atm.*malware|ploutus.*atm|tyupkin.*atm|ATM.*dispense.*unauthorized|atm.*black.*box.*attack|atm.*cash.*dispens.*attack|XFS.*ATM.*inject|NCR.*ATM.*malware|Diebold.*ATM.*attack)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "ATM Jackpotting Attack Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
-  },
   {
     name: "SWIFT Financial Fraud",
     description: "Detects unauthorized SWIFT transactions or message tampering",
@@ -26023,37 +25590,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1189"],
   },
-  {
-    name: "Port Scan Detected",
-    description: "Detects port scan alerts from IDS systems including Snort PORTSCAN events.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PORTSCAN.*DETECTED|SNORT_PORTSCAN|snort.*portscan|PortScan.*from|nmap.*scan|masscan.*detect|IDS.*port.*scan.*alert)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Reconnaissance",
-    alertTitle: "IDS Port Scan Alert",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1595.001"],
-  },
 
-  {
-    name: "DNS Domain Generation Algorithm (DGA)",
-    description: "Detects high-entropy algorithmically generated domain names in Zeek/Corelight DNS logs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\t[a-z0-9]{10,}\\.(ru|cc|top|xyz|pw|biz|tk|ml|ga|cf|gq)\\t|dga.*dns.*detect|dns.*high.*entropy.*domain|dns.*dga.*algorithm)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "DGA Domain in DNS Query (Zeek)",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1568.002"],
-  },
 
   // ── Batch 105 – Cloud Platforms ───────────────────────────────────────────
   {
@@ -27255,21 +26792,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Batch 126 – Network/Firewall & CEF LOLBins ───────────────────────────
   {
-    name: "RDP Brute Force Attack",
-    description: "Detects repeated RDP connection attempts from external IPs (port 3389).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(RDP.*brute.*force|DPT=3389.*brute|DPT=3389.*BLOCK.*brute|UFW.*BLOCK.*3389|rdp.*brute.*force.*attack|port.*3389.*brute.*force)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Authentication",
-    alertTitle: "RDP Brute Force Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110.001"],
-  },
-  {
     name: "SMB Lateral Movement Detected",
     description: "Detects SMB (port 445) traffic patterns indicating lateral movement via admin shares.",
     ruleType: "pattern_match",
@@ -27328,21 +26850,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "LSASS Memory Read (Credential Dumping)",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1003.001"],
-  },
-  {
-    name: "WMI Event Subscription for Persistence",
-    description: "Detects WMI EventFilter or EventConsumer creation used for fileless persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WMI.*EventFilter.*created|__EventFilter.*Name|WMI.*event.*subscription.*persist|persistence.*WMI.*subscription|WMI.*EventConsumer|WMI.*EventFilter.*BotPersist)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "WMI Persistence Subscription Created",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.003"],
   },
 
   // ── Batch 127 – Web App Attacks & Database ────────────────────────────────
@@ -28309,6 +27816,12 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // Surfaced by the new scenarios: with nothing exercising kubectl exec, the
   // multiplicity bench could not see that two rules owned it.
   "Kubernetes Pod Exec Suspicious": "Kubernetes Pod Exec into Running Container",
+  // Declared so the suffix sweep above reaches the rows the SEEDER named. Both
+  // of these ran in every existing install under a name that appears nowhere in
+  // source, so no future seed could ever have corrected them.
+  "Large Outbound Data Transfer (threshold)": "Large Outbound Data Transfer",
+  "AWS Root Account Login Detected (variant 2)": "AWS Root Account Usage Detected",
+  "DNS Tunneling Detected (pattern match)": "DNS Tunneling Indicator",
 };
 
 /**
@@ -28510,6 +28023,21 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
                         AND n.name = ${newName})`);
               withdrawn += d?.rowCount ?? 0;
             }
+            // A retirement names the rule as the SOURCE spells it — but the row in
+            // the database may carry a name the SEEDER invented. resolveRuleLibrary
+            // renames a colliding definition to "<name> (variant 2)" or, when the
+            // ruleTypes differ, "<name> (pattern match)" / "<name> (threshold)". So
+            // retiring "DNS Tunneling Detected" left "DNS Tunneling Detected
+            // (pattern match)" running in every existing install: a rule that no
+            // longer exists in source, that no future seed can reach, and that
+            // nothing will ever fix. Two of them were found this way. The suffixed
+            // forms are swept with the base name.
+            const suffixed = sql`o.name ~ ${'^' + oldName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") +
+              ' \\((variant [0-9]+|pattern match|threshold|sequence|anomaly|correlation)( [0-9]+)?\\)$'}`;
+            const sfx: any = await db.execute(sql`
+              DELETE FROM correlation_rules o WHERE ${suffixed} AND ${guard}`);
+            withdrawn += sfx?.rowCount ?? 0;
+
             // Anything left under the old name is customer-tuned; report it.
             const left: any = await db.execute(sql`
               SELECT COUNT(*)::int AS n FROM correlation_rules WHERE name = ${oldName}`);
