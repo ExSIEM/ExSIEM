@@ -798,7 +798,19 @@ export class AIModelProvider {
           if (tasks && tasks.length > 0 && !tasks.includes(taskType)) return false;
           return true;
         })
-        .sort((a, b) => tierIndex(a.tier ?? "remote_managed") - tierIndex(b.tier ?? "remote_managed"));
+        // Smallest tier first is the routing policy — try the cheapest model that
+        // can do the job, and let aiSmallFirstRouter escalate. But WITHIN a tier the
+        // sort was a no-op: Array#sort is stable, so equal tiers kept whatever order
+        // getAiModels returned, and that query had no ORDER BY. Two gpu_medium models
+        // at priority 17 and 23 came back in heap order, so the worse one could be
+        // offered first. Priority is the ranking (ascending, 1 = best) and `name`
+        // makes the result reproducible rather than merely usually-stable.
+        .sort((a, b) => {
+          const t = tierIndex(a.tier ?? "remote_managed") - tierIndex(b.tier ?? "remote_managed");
+          if (t !== 0) return t;
+          const p = (a.priority ?? 999) - (b.priority ?? 999);
+          return p !== 0 ? p : a.name.localeCompare(b.name);
+        });
     } catch (err) {
       aiLog.error(`getModelsForTask failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
       return [];

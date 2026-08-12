@@ -16202,6 +16202,54 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block proving a genuine Ranger record still parses");
 }
 
+// ── 827. A LIMIT without an ORDER BY truncates an arbitrary set ──────────────
+{
+  const st = read("server/storage.ts");
+  const provider = read("server/aiModelProvider.ts");
+
+  // getAiModels had no ordering and a bare LIMIT 200, so both the ORDER and the
+  // MEMBERSHIP of the result were unspecified — while three callers read position
+  // as a ranking (getFallbackClient takes [0], getModelsForTask sorts by tier with
+  // a STABLE sort, the recommendation route builds `installed` from the rows).
+  // Measured: seeded with 220 models for one tenant, the BEST (priority 2) was
+  // absent from the 200 returned and getModelsForTask could not reach it.
+  // Bounded to the FUNCTION — the next `async ` member after it. An end anchor of
+  // `async getAiModel(` ran past it into createAiModel, whose `.limit(1)` on a
+  // single-row lookup is correct and counted as an unordered cap. Same brittle-
+  // window shape invariant 807 records for fixed-line slices.
+  const gamStart = st.indexOf("async getAiModels(tenantId?: string)");
+  const gamBody = st.slice(gamStart, st.indexOf("\n  async ", gamStart + 10));
+  ok(gamBody.length > 100, "the DB getAiModels implementation was located");
+  const limits = (gamBody.match(/\.limit\(/g) ?? []).length;
+  const orders = (gamBody.match(/\.orderBy\(asc\(aiModels\.priority\), asc\(aiModels\.name\)\)/g) ?? []).length;
+  ok(limits > 0 && orders === limits,
+    `every capped getAiModels query orders by priority then name first (${orders} ordered / ${limits} capped) — an unordered LIMIT drops an arbitrary slice, not the worst models`);
+  // Counted against the capped queries, not merely present: getAiModels has TWO
+  // return paths (tenant-scoped and platform-wide) and checking for the bare
+  // identifier passed while one of them had lost its call.
+  const warns = (gamBody.match(/warnIfAiModelsTruncated\(/g) ?? []).length;
+  ok(warns === limits && /export const AI_MODEL_FETCH_CAP/.test(st),
+    `…and EVERY capped path reports hitting the cap (${warns} warnings / ${limits} capped queries), because a tenant over it has models routing can no longer reach`);
+  ok(/byAiModelPriority/.test(st) && (st.match(/byAiModelPriority/g) ?? []).length >= 3,
+    "…with the in-memory storage backend applying the same ordering, so a behaviour that holds in tests does not differ in production");
+
+  // Within a tier the sort was a no-op: Array#sort is stable, so equal tiers kept
+  // whatever order arrived. Two gpu_medium models at priority 11 and 99 came back
+  // in heap order and the worse one was offered first.
+  const sortBlock = provider.slice(provider.indexOf("Smallest tier first is the routing policy") - 200,
+    provider.indexOf("Smallest tier first is the routing policy") + 900);
+  ok(/const p = \(a\.priority \?\? 999\) - \(b\.priority \?\? 999\);/.test(sortBlock),
+    "getModelsForTask breaks a tier tie by priority, so the better same-tier model is offered first");
+  ok(/return p !== 0 \? p : a\.name\.localeCompare\(b\.name\)/.test(sortBlock),
+    "…and by name after that, so the order is reproducible between calls rather than heap-dependent");
+  ok(/const t = tierIndex\(a\.tier/.test(sortBlock),
+    "…while TIER still dominates, because small-first routing is the policy the tie-break refines rather than replaces");
+
+  const ordTest = read("tests/ai-model-ordering.test.ts");
+  ok(/AI_MODEL_FETCH_CAP \+ 20/.test(ordTest) && /survives the cap/.test(ordTest),
+    "tests/ai-model-ordering reproduces both failures against a real database rather than asserting about them");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
