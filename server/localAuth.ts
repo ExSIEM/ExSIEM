@@ -579,10 +579,19 @@ export function setupLocalAuth(app: Express) {
       // (nativeUserId) and passport (OIDC/SAML) session shapes.
       try {
         const currentSid = req.sessionID;
+        // passport.serializeUser stores the WHOLE user object, so the passport
+        // shape is sess->'passport'->'user'->>'id' — the old
+        // sess->'passport'->>'user' compared the serialized object against a
+        // bare id and matched nothing, making the OIDC/SAML arm of this
+        // revocation silently inert. Keep both id-bearing shapes.
         await db.execute(sql`
           DELETE FROM sessions
           WHERE sid <> ${currentSid}
-            AND (sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId})
+            AND (
+              sess->>'nativeUserId' = ${userId}
+              OR sess->'passport'->>'user' = ${userId}
+              OR sess->'passport'->'user'->>'id' = ${userId}
+            )
         `);
       } catch (revokeErr: any) {
         authLog.warn(`Could not revoke other sessions on password change: ${revokeErr?.message ?? String(revokeErr)}`);

@@ -14273,6 +14273,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         resolution.tenantId,
         toSamlStrategyOptions(cfg),
         samlClaim(cfg, "email"),
+        // The full config row: carries the admin-saved provisioning policy
+        // (tenant, allowedEmailDomains, jitProvisioning, roles) that the verify
+        // callback enforces — without it JIT users landed in
+        // SAML_DEFAULT_TENANT_ID and the domain allowlist was ignored.
+        cfg,
       );
       return { name, tenantId: resolution.tenantId };
     } catch (e: any) {
