@@ -1,0 +1,117 @@
+[
+  {
+    "label": "cups",
+    "line": "Aug 11 14:22:31 print-01 cupsd[812]: REQUEST localhost - amcguire \"POST /admin/ HTTP/1.1\" 401 - CUPS-Add-Modify-Printer successful-ok",
+    "wantFields": {
+      "parserUsed": "cups",
+      "category": "*",
+      "action": "*",
+      "level": "warn",
+      "user": "amcguire",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "snmp-trap",
+    "line": "Aug 11 14:22:31 nms-01 snmptrapd[1201]: 2026-08-11 14:22:31 UDP: [10.44.9.71]:161->[10.44.0.10]:162 [UDP: [10.44.9.71]:161]: DISMAN-EVENT-MIB::sysUpTimeInstance = Timeticks: (4821312) 13:23:33.12  SNMPv2-MIB::snmpTrapOID.0 = OID: IF-MIB::linkDown  IF-MIB::ifIndex = INTEGER: 3  IF-MIB::ifAdminStatus = INTEGER: down(2)",
+    "wantSourceIp": "10.44.9.71",
+    "wantFields": {
+      "parserUsed": "snmp-trap",
+      "category": "*",
+      "level": "warn",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "modbus-ids",
+    "line": "{\"timestamp\":\"2026-08-11T14:22:31.847Z\",\"sensor\":\"ot-sensor-plant4\",\"protocol\":\"modbus\",\"src_ip\":\"10.80.4.19\",\"dst_ip\":\"10.80.4.51\",\"function_code\":6,\"function_name\":\"Write Single Register\",\"register\":40001,\"value\":9999,\"alert\":\"Unauthorized write to PLC holding register\",\"severity\":\"high\",\"asset\":\"PLC-LINE4-07\"}",
+    "wantSourceIp": "10.80.4.19",
+    "wantFields": {
+      "parserUsed": "ot-ids-json",
+      "category": "ot_security",
+      "action": "*",
+      "level": "warn",
+      "destinationIp": "*",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "badge-access",
+    "line": "Aug 11 14:22:31 acs-01 accesscontrol: event_type=ACCESS_DENIED door=\"Server Room A\" reader=\"SRV-A-IN\" card_id=48213812 holder=\"A. McGuire\" reason=\"outside authorized schedule\" partition=\"Data Center\" facility_code=201",
+    "wantFields": {
+      "parserUsed": "access-control",
+      "category": "physical_security",
+      "action": "*",
+      "level": "warn",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "onvif-camera",
+    "line": "{\"timestamp\":\"2026-08-11T14:22:31Z\",\"device\":\"cam-lobby-03\",\"device_ip\":\"10.44.20.53\",\"event\":\"tns1:Device/Trigger/tamper\",\"source\":\"VideoSource\",\"state\":true,\"description\":\"Camera tamper detected - lens obstruction\",\"manufacturer\":\"Axis\",\"model\":\"P3245-LVE\"}",
+    "wantSourceIp": "10.44.20.53",
+    "wantFields": {
+      "parserUsed": "onvif-camera-json",
+      "category": "physical_security",
+      "action": "*",
+      "level": "warn",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "bacnet",
+    "line": "Aug 11 14:22:31 bms-gw-01 bacnet: [COV] device=201 object=analog-value,7 property=present-value old_value=68.0 new_value=95.0 source=10.44.30.201 description=\"Chiller setpoint changed - datacenter cooling\"",
+    "wantSourceIp": "10.44.30.201",
+    "wantFields": {
+      "parserUsed": "bacnet",
+      "category": "ot_security",
+      "action": "*",
+      "level": "warn",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "genetec",
+    "line": "{\"EventType\":\"AccessGranted\",\"Timestamp\":\"2026-08-11T14:22:31.847Z\",\"Cardholder\":\"amcguire\",\"CredentialId\":\"48213812\",\"Door\":\"Data Center Mantrap\",\"AccessPoint\":\"DC-MANTRAP-IN\",\"UnitName\":\"Synergis-DC-01\",\"CustomFields\":{\"Department\":\"Finance\"},\"Partition\":\"Corporate\"}",
+    "wantFields": {
+      "parserUsed": "genetec-json",
+      "category": "physical_security",
+      "action": "*",
+      "user": "amcguire",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "ups-nut",
+    "line": "Aug 11 14:22:31 ups-mon-01 upsmon[812]: UPS ups-datacenter-01@localhost on battery power, runtime 480 seconds remaining",
+    "wantFields": {
+      "parserUsed": "nut-ups",
+      "category": "*",
+      "level": "warn",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "printer-syslog",
+    "line": "<134>Aug 11 14:22:31 mfp-fl4-02 HP: mfp-fl4-02: DEVICE ERROR: 49.4c02 SERVICE ERROR - firmware update from 10.44.2.117 failed integrity check",
+    "wantSourceIp": "10.44.2.117",
+    "wantFields": {
+      "parserUsed": "printer",
+      "category": "*",
+      "action": "*",
+      "level": "error",
+      "hostname": "*"
+    }
+  },
+  {
+    "label": "mqtt-broker",
+    "line": "1786198951: 1786198951: New client connected from 10.80.4.19:51820 as plc-controller-04 (p2, c1, k60, u'scada_svc'). Subscribed to topic factory/line4/plc/# with QoS 1",
+    "wantSourceIp": "10.80.4.19",
+    "wantFields": {
+      "parserUsed": "mqtt",
+      "category": "*",
+      "action": "*",
+      "user": "scada_svc"
+    }
+  }
+]

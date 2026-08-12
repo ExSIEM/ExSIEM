@@ -3,6 +3,30 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.996.0] - 2026-08-11
+
+Twentieth parser sweep: ten IoT / OT / physical-security formats — the sensor, badge and controller layer a SIEM usually can't read at all. The scenario: someone at the datacenter door after hours, a PLC register overwritten on the plant floor, a camera blinded, a printer's firmware swapped. Every one of the ten fell to a generic parser or the wrong one.
+
+### Fixed — two cross-category thefts
+
+- **Modbus/OT-IDS alerts were claimed by the AWS Lambda parser.** An industrial monitor's `function_name: "Write Single Register"` satisfied Lambda's `function_name` marker, so an **unauthorized PLC holding-register write** rendered as "AWS Lambda: function=Write Single Register". Lambda now declines records carrying `function_code`/`register`/an industrial `protocol`; a dedicated `ot-ids-json` parser reads the PLC write, source, asset and severity.
+- **Every UPS battery event was filed as privileged access.** CyberArk's gate matched the bare acronym `PSM` — which lives inside **"up`sm`on"** — so `upsmon[812]: UPS ... on battery power` was categorized `privileged_access`. The short acronyms (PSM/CPM/PVWA/Vault) are now word-anchored; a `nut-ups` parser reads the real thing (on-battery → warn, low-battery/comms-lost → error).
+
+### Added — eight parsers for a layer with almost no coverage
+
+- **CUPS** (`cups`): a `401` on `/admin/` (printer-config auth failure) → warn/deny.
+- **SNMP traps** (`snmp-trap`): `linkDown`/`authenticationFailure` traps read the OID and agent instead of flattening to "syslog".
+- **Physical access control** (`access-control`): `ACCESS_DENIED`/`DURESS`/`FORCED` at the door, with cardholder, reader and reason — DURESS/FORCED → error.
+- **BACnet** (`bacnet`): a `present-value` write to a chiller setpoint — the BMS equivalent of a Modbus write — → warn.
+- **Mosquitto MQTT** (`mqtt`): a PLC controller connecting as `scada_svc`, client id, topic and auth failures.
+- **ONVIF/IP cameras** (`onvif-camera-json`): `tns1:Device/Trigger/tamper` — a blinded camera — → warn, out of generic JSON.
+- **Genetec/Synergis** (`genetec-json`): access-control events with cardholder and door (the existing parser of that name gates on a fixture-invented marker and never matched real records).
+- **Network printers/MFPs** (`printer`): an HP **firmware-integrity failure** — a device-implant vector — filed at info via the generic syslog normalizer; now error/fail with the pushing IP.
+
+### Added — 10 realistic IoT/OT/physical records
+
+`coverage_realistic_22.json`. Corpus 3,140 → **3,150**; ratchets **2,593 → 2,603** any / **1,291 → 1,301** realistic (universe 3,875; eleven new identities). Universe **369/0**, ReDoS clean, security gate green, severity-fidelity **22/0**, smoke green, tsc clean.
+
 ## [2.995.0] - 2026-08-11
 
 Four telemetry endpoints answered a failed query with confident zeros. One of them said ingest had stopped.
