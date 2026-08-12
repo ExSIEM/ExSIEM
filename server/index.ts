@@ -1,7 +1,19 @@
+// FIRST import, deliberately: pins process.env.TZ = "UTC" before any module
+// reads a clock. See server/bootTimezone.ts — a local process timezone makes
+// JS Date parameters and bulk-ingest timestamps disagree by the UTC offset in
+// the same column, which silently empties every ExQL query that carries an
+// upper time bound.
+import { REQUESTED_TZ, TZ_WAS_OVERRIDDEN } from "./bootTimezone";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
 import { createChildLogger } from "./logger";
 const startLog = createChildLogger("start");
+if (TZ_WAS_OVERRIDDEN) {
+  startLog.info(
+    `Process timezone pinned to UTC (TZ=${REQUESTED_TZ} was set). Timestamps are stored and ` +
+    `compared in UTC so range queries stay correct; the UI renders in the viewer's zone.`,
+  );
+}
 import { startCluster, workerId, reportWorkerStats, startRateSync } from "./cluster";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";

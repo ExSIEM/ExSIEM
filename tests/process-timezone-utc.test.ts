@@ -1,0 +1,75 @@
+/**
+ * The process must run in UTC, or ExQL silently returns nothing.
+ *
+ * security_logs.timestamp is `timestamp without time zone`, written by two
+ * paths that resolve a timezone differently:
+ *
+ *   · bulk ingest — storage.ts inserts through `unnest($n::timestamptz[])`, so
+ *     the value converts via the DB SESSION timezone (pinned to UTC in db.ts);
+ *   · JS Date parameters — node-postgres serializes these using the NODE
+ *     PROCESS timezone.
+ *
+ * exqlEngine gives every `last Nh` query an upper bound (`end = new Date()`,
+ * "exclude future-dated records"). Send that bound from a process on a local
+ * timezone while rows were stored in UTC and the bound sits behind every row,
+ * so the query matches nothing — no error, no empty-state hint, just no
+ * results for anything. Reported from the field as "Query Explorer isn't
+ * working at all".
+ *
+ * Reproduced against PostgreSQL 16 with the real pg driver, same instant, one
+ * temp table, DB session on UTC:
+ *
+ *   process TZ America/New_York   ingest stored 02:40:36, bound read as 22:40:36  -> 0 rows
+ *   process TZ UTC                ingest stored 02:40:36, bound read as 02:40:36  -> 1 row
+ *
+ * Usage: npx tsx tests/process-timezone-utc.test.ts
+ */
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const BOOT  = readFileSync(join(__dirname, "../server/bootTimezone.ts"), "utf8");
+const INDEX = readFileSync(join(__dirname, "../server/index.ts"), "utf8");
+const EXQL  = readFileSync(join(__dirname, "../server/exqlEngine.ts"), "utf8");
+const DB    = readFileSync(join(__dirname, "../server/db.ts"), "utf8");
+
+let passed = 0, failed = 0;
+function ok(cond: boolean, msg: string) {
+  if (cond) { passed++; console.log(`  ✓ ${msg}`); }
+  else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
+}
+
+console.log("\nProcess timezone\n");
+
+ok(/^process\.env\.TZ = "UTC";$/m.test(BOOT),
+   "bootTimezone pins process.env.TZ to UTC");
+
+// Order is the whole point: ESM runs imports in order, so this must precede any
+// module that reads a clock. Set it after and something has already captured local time.
+const bootAt  = INDEX.indexOf('from "./bootTimezone"');
+const firstIm = INDEX.indexOf("import express");
+ok(bootAt !== -1, "server/index.ts imports bootTimezone");
+ok(bootAt !== -1 && firstIm !== -1 && bootAt < firstIm,
+   "it is the FIRST import, before any clock-reading module");
+
+// An operator-set TZ must not win: a local TZ here does not change presentation,
+// it corrupts range queries.
+ok(/Deliberately NOT honouring an operator-set TZ/.test(BOOT),
+   "an operator-set TZ is deliberately overridden, and the reason is recorded");
+ok(/TZ_WAS_OVERRIDDEN/.test(INDEX) && /timezone pinned to UTC/i.test(INDEX),
+   "the override is surfaced once at startup rather than happening invisibly");
+
+// The coupling this protects: if ExQL ever drops the upper bound, the hazard
+// changes shape, and whoever removes it should see this test.
+ok(/end = new Date\(\);\s*\/\/ implicit upper bound/.test(EXQL),
+   "exqlEngine still applies an upper time bound (the read side of the coupling)");
+ok(/lte\(securityLogs\.timestamp, parsed\.timeRange\.end\)/.test(EXQL),
+   "that bound is compared against securityLogs.timestamp");
+
+// Belt and braces: the DB session is pinned too, so manual psql agrees.
+ok(/const UTC_POOL_OPTION = '-c timezone=UTC';/.test(DB),
+   "the DB session is pinned to UTC as well (both halves of the coupling)");
+
+console.log(`\n  ${passed} passed, ${failed} failed\n`);
+process.exit(failed === 0 ? 0 : 1);
