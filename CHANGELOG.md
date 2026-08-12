@@ -3,6 +3,36 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.995.0] - 2026-08-11
+
+Four telemetry endpoints answered a failed query with confident zeros. One of them said ingest had stopped.
+
+### Fixed
+
+- **`GET /metrics/eps` returned `{ current: 0, eps: 0 }` at HTTP 200 when its read threw** (`server/routes/missingRoutes.ts`).
+
+  This is the most dangerous zero in the product. `eps: 0` does not read as "unknown" — it reads as **ingest has stopped**, which is exactly what an attacker who has just disabled logging produces. Emitting it because a query failed either starts a false incident, or, far worse, teaches an operator that a zero here is usually a glitch — training away the one reading that must never be ignored. Null says "not measured"; only a real 0 says "nothing arrived".
+
+- **`GET /storage/stats` returned `{ logsStored: 0, used: 0, total: 0 }`** on the same path — "you have no logs stored", when the truth was "the query failed".
+
+- **`GET /storage/tiers` returned `{ hot: {}, warm: {}, cold: {}, frozen: {} }`** — every tier empty, i.e. "your archive is empty", stated with the confidence of a real reading.
+
+- **`GET /system/performance` returned `cpu: {}, memory: {}`** — which renders as 0% CPU and zero memory, a health claim nobody made.
+
+  All four now answer **503 with `null`** for every unmeasured value, plus an `error` naming what is unavailable. `uptime` survives on the performance route because it comes from this process and cannot fail.
+
+### Why these are defects and not merely terse
+
+The SUCCESS paths are meticulous about exactly this. `/storage/stats` returns `total: null, capacityKnown: false` under the comment *"Never an estimate presented as a measurement"*, because the API host commonly cannot see the database volume. The catch block then threw that reasoning away and fabricated the very number the success path refuses to guess. The compliance route's per-framework fallback likewise reports `status: "unknown", score: null` rather than inventing a score. The error paths were the outlier, not the standard.
+
+### Verification
+
+`tests/telemetry-error-honesty.test.ts` — 17 assertions, all passing. It drives the **real handlers** off the router with a **real forced failure** and reads the real response, because a source-text assertion would pass on a handler with the right literals in the wrong branch. Negative control: 9 failures naming each endpoint and each fabricated field.
+
+The first version of this test was wrong in an instructive way: it stubbed only `db`, which reaches `/storage/*` but not `/metrics/eps` or `/system/performance` — those read `batchLogWriter.getStats()`. Both stayed on their SUCCESS path and legitimately returned `eps: 0` (nothing was ingesting in the test process), so the assertions graded the wrong branch entirely. The injector now breaks every dependency the four handlers touch, and a handler that grows a new one will fail the 503 assertion loudly rather than silently pass.
+
+`npm run test:gate` 2954 passed, 0 failed; `tsc --noEmit` clean.
+
 ## [2.994.0] - 2026-08-12
 
 ### Fixed — 117 rule definitions shipped under 53 names
