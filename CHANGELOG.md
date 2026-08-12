@@ -3,6 +3,78 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1000.0] - 2026-08-12
+
+### Fixed — four parsers wrote a per-event identifier into `category`
+
+`category` is a filter and grouping dimension. A sweep collected every value
+the corpus produces that is not in the house pass-list: **177 distinct values
+across ~700 parser identities.**
+
+**Most of those are not defects, and that is the finding.** The house pass-list
+governs the two generic JSON fallbacks — it exists so an unclaimed record
+cannot donate its vendor's taxonomy to ours — while dedicated parsers
+deliberately emit richer buckets, and the shipped rule library is written
+against those exact values:
+
+- 31 rules in `server/aiSecurityRules.ts` gate on
+  `category regex (?i)^ai-platform$` — a hyphenated value the sweep flags.
+- Two rules in `server/outOfBoxRules.ts` gate on `category contains
+  "AuditLogs"`, the raw Azure value, carrying a comment that records a previous
+  attempt to tidy this having made both rules inert.
+
+A central "normalise every category" pass — which the raw sweep number argues
+for — would have silently disabled thirty-three shipped detections. That option
+is declined, and `tests/category-fidelity.test.ts` now pins the decision so a
+future sweep does not re-derive it and act on it.
+
+What **is** indefensible is a category that changes per event:
+
+- **CEF** field 5 is the Device Event Class ID — the *signature* identifier,
+  which the spec explicitly allows to be "a string or an integer". Real corpus
+  records produced the categories `1000552`, `34060`, `1:41978:5`, `agent:031`,
+  `00013`, `400`, `301`, `200`, `1`, `GNRL_EV_SUSPICIOUS_OBJECT_FOUND`,
+  `EGRESS-USB`, `Web Application Worm`.
+- **LEEF**'s EventID, the same trap one format over: `Accept`, `Drop`, `41`,
+  `99`, `5`, `Malware`. LEEF's own spec has a `cat` attribute that *is* the
+  event category and the parser never consulted it, so `cat=Firewall` sat
+  unread while the per-event identifier took the column.
+- **Splunk HEC** wrote the sourcetype — it names the data shape an event
+  arrived in, and every index in an estate mints its own.
+- **Snort 3** wrote its own classification taxonomy ("Potentially Bad
+  Traffic"), making it the one IDS parser of fifteen whose category is not
+  `ids` — so a category filter for intrusion detection matched every other IDS
+  feed and missed this one alone.
+
+A value that changes per event can never be written into a rule, because there
+is nothing stable to write. Each identifier moves to `fields`, where it stays
+queryable under its own name, and `category` takes a stable bucket — through
+the pass-list, so a class id that *does* name a real bucket (`THREAT` → threat)
+still keys one. **177 → 145, and every one of the 32 removed was a per-event
+value.**
+
+Two more from the same class surfaced alongside:
+
+- a purely **numeric LEEF EventID was promoted to `action`** when the record
+  carried no explicit one, giving the verdict column the same unbounded
+  cardinality one field over. A *named* EventID still promotes — Check Point's
+  `Drop` is the only outcome such a record states.
+- **Snort 3** dropped the SID its fast-log sibling promotes to `application`,
+  so the same detection was queryable in one output format and not the other;
+  and it fell back to `src_port` when `dst_port` was absent, which puts the
+  *source* port in the destination column — worse than leaving it empty,
+  because a port-keyed rule then matches the wrong end of the conversation.
+
+`malware` and `ids` were added to the pass-list: ten and fifteen dedicated
+parsers respectively already emit them, and without them a CEF class id of
+`Malware` split that feed away from its ten siblings.
+
+Sixteen mutations applied, all sixteen caught. New
+`tests/category-fidelity.test.ts` (25 assertions) pins each fix, the
+declined-normalisation decision, and a corpus-wide ratchet that forbids the
+*shapes* a per-event identifier takes rather than everything outside the
+pass-list.
+
 ## [2.999.0] - 2026-08-12
 
 - **`normalizeLevel` coerces instead of trusting its type annotation.** A numeric `severity` threw, and because the whole JSON dispatch is one try/catch, the throw discarded the entire record to `raw` and skipped every later parser. A type-fuzz traced 118 discard sites across 105 parsers to this one function. Numbers are stringified rather than dropped — the regexes already understand the CEF/syslog numeric scale.

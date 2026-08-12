@@ -237,6 +237,8 @@ jobs:
         run: npx tsx tests/principal-fidelity.test.ts
       - name: 'Verdict fidelity (a block is spelled the way the rules spell it; corpus-wide sweep for unmatched outcomes)'
         run: npx tsx tests/verdict-fidelity.test.ts
+      - name: 'Category fidelity (a per-event identifier is not a grouping dimension; the values shipped rules key on are left alone)'
+        run: npx tsx tests/category-fidelity.test.ts
       - name: Parser affinity (per-source sticky parser cache — hit/miss/verify contract)
         run: npx tsx tests/parser-affinity.test.ts
       - name: Universal normalization (ECS tree on every ingest path + OCSF bridge)
