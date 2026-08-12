@@ -106,8 +106,23 @@ export async function isFirstInstall(): Promise<boolean> {
     // same exclusion (both sites must match or the tx re-closes).
     const [result] = await db.select({ total: count() }).from(users).where(ne(users.id, 'system'));
     return Number(result?.total || 0) === 0;
-  } catch {
-    return false;
+  } catch (err: any) {
+    // Do NOT answer `false` here. `false` means "an admin already exists", and
+    // the login page shows the registration form ONLY when this is true — so a
+    // swallowed error presented a fresh install with a sign-in form it could
+    // never satisfy, and no message anywhere saying why. Reported from the
+    // field as "I have yet to even be able to get to the page to enter my
+    // first login" on a clean install.
+    //
+    // A failure to READ the users table (missing table, migrations not applied,
+    // database unreachable) is not evidence about how many users exist. Say so,
+    // loudly, and let the caller surface it.
+    authLog.error(
+      `isFirstInstall() could not read the users table: ${err?.message ?? String(err)}. ` +
+      `Registration state is UNKNOWN — check that migrations ran and the database is reachable.`,
+      { stack: err?.stack },
+    );
+    throw err;
   }
 }
 
@@ -125,8 +140,13 @@ export function setupLocalAuth(app: Express) {
       const firstInstall = await isFirstInstall();
       res.json({ firstInstall });
     } catch (error: any) {
-      authLog.error(`GET /api/auth/setup-status failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: 'Failed to check setup status' });
+      authLog.error(
+        `GET /api/auth/setup-status failed: ${error?.message ?? String(error)}. ` +
+        `The sign-in page cannot offer first-admin registration until this succeeds — ` +
+        `verify the database is reachable and migrations have been applied.`,
+        { stack: error?.stack },
+      );
+      res.status(500).json({ message: 'Failed to check setup status', setupStateUnknown: true });
     }
   });
 
