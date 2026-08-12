@@ -15563,6 +15563,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "featureRoutes custom-parsers PATCH: each field regex is compile-checked");
 }
 
+// ── 827. The server rule validators gate regex against ReDoS, like the agents ─
+// agent/exsiem-predetect.js and exsiem-threatscan.js .test() server-pushed
+// regexes on the endpoint's single event loop with no preemption, so a
+// `(a+)+$` freezes the agent — and both agents ALREADY reject catastrophic
+// patterns. Their server-side TS twins (predetect.ts / threatScan.ts), which
+// author the rules BEFORE they are pushed, only did a `new RegExp` syntax check,
+// so a catastrophic pattern could be stored and shipped fleet-wide. The twins
+// must carry the SAME catastrophic-backtracking guard the agents do (lockstep).
+{
+  const pd = stripComments(read("server/predetect.ts"));
+  ok(/function isCatastrophicRegex\(pattern: string\): boolean/.test(pd),
+    "predetect: mirrors the agent's isCatastrophicRegex guard");
+  ok(/if \(isCatastrophicRegex\(c\.regex\)\) \{[\s\S]{0,140}risks catastrophic backtracking/.test(pd),
+    "predetect validateDetectionRule: a condition regex is ReDoS-checked before compiling");
+  // The guard must precede compilation, not follow it (a hang happens at compile-adjacent .test time).
+  ok(pd.indexOf("isCatastrophicRegex(c.regex)") < pd.indexOf("new RegExp(c.regex"),
+    "predetect: the ReDoS guard runs BEFORE new RegExp(c.regex)");
+
+  const ts = stripComments(read("server/threatScan.ts"));
+  ok(/\\\[dwsSDW\]\)\[\+\*\]\\1\[\+\*\]/.test(ts),
+    "threatScan validateYaraRule: rejects adjacent overlapping quantifiers (\\d+\\d+ etc.)");
+  ok(/\.length >= 3\) \{[\s\S]{0,120}polynomial greedy degree/.test(ts),
+    "threatScan validateYaraRule: rejects polynomial greedy degree >=3 (.*a.*b.*c)");
+  ok(ts.indexOf("risks catastrophic backtracking (nested quantifier)") < ts.indexOf("new RegExp(s.regex"),
+    "threatScan: the ReDoS guards run BEFORE new RegExp(s.regex)");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their

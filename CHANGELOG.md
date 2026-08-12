@@ -3,6 +3,17 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.998.0] - 2026-08-11
+
+The endpoint agents already reject catastrophic-backtracking regexes; their server-side validators — which author the rules before they are pushed — had lost that guard. Restoring the lockstep.
+
+### Security — agent rule validators now reject ReDoS regexes, matching the agents
+
+- **`validateDetectionRule` (predetect.ts) and `validateYaraRule` (threatScan.ts) accepted catastrophic-backtracking regexes.** Both are faithful server-side mirrors of the zero-dependency agent validators (`agent/exsiem-predetect.js`, `agent/exsiem-threatscan.js`) — and the AGENTS already reject nested/adjacent/alternation/polynomial-greedy patterns, because a YARA/detection regex is `.test()`'d on the endpoint's single event loop with no preemption, so a `(a+)+$` freezes the agent. The server twins, however, did only a `new RegExp(...)` syntax check, so a privileged content-dev could **store** a catastrophic pattern that ships fleet-wide and hangs every agent that pulls it. The twins now carry the SAME guard the agents do — `predetect` mirrors the agent's `isCatastrophicRegex`; `threatScan` mirrors the agent's three checks (nested-quantifier, adjacent-overlapping same-set, polynomial degree ≥3) — kept in lockstep as their headers require. Both stay **db-free** (no `customParserEngine`/`db` import; verified importable without `DATABASE_URL`).
+
+Verified by direct validator unit tests (db-free): `(a+)+$`, `(a|a)+`, `(.*)*x`, `\d+\d+`, `[a-z]+[a-z]+`, `.*a.*b.*c` are all rejected while legitimate patterns (`powershell.*-enc`, `mimikatz`, `\d+\.\d+\.\d+`, `\x90{4,}`) are accepted; no shipped rule is falsely rejected (outofbox-agent-rules 21/0, threat-rules-api 32/0, agent-predetect green). Regression invariant 827 pins both guards (source-scan, proven to fail on revert). Security gate **2960/0**, tsc clean.
+
+
 ## [2.997.0] - 2026-08-11
 
 `getAiModels` had no ordering and a bare `LIMIT 200`, so both the **order** and the **membership** of its result were unspecified by SQL — while three callers read position as a ranking.

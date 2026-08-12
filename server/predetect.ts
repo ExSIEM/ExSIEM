@@ -58,6 +58,19 @@ export const VALID_SEVERITIES = new Set(Object.keys(SEVERITY_TO_LEVEL));
 
 export interface ValidationResult { ok: boolean; reason?: string; }
 
+// True when a regex risks catastrophic backtracking. MUST stay in lockstep with
+// agent/exsiem-predetect.js's isCatastrophicRegex — the agent .test()'s these
+// server-pushed patterns synchronously with no preemption, so a `(a+)+$` freezes
+// the endpoint's event loop. The agent already rejected them; this server-side
+// validator (which authors rules before they are ever pushed) did not, so a
+// catastrophic pattern could be STORED and shipped. Restores the missing half.
+function isCatastrophicRegex(pattern: string): boolean {
+  const p = String(pattern);
+  return /(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(p)
+      || /[+*]\s*[+*]/.test(p)
+      || /\([^)]*\|[^)]*\)\s*[+*{]/.test(p);
+}
+
 // ── Detection-rule validation ─────────────────────────────────────────────────
 export function validateDetectionRule(rule: any): ValidationResult {
   if (!rule || typeof rule !== "object" || Array.isArray(rule)) return { ok: false, reason: "rule must be an object" };
@@ -97,6 +110,12 @@ export function validateDetectionRule(rule: any): ValidationResult {
     if (typeof c[kind] !== "string" || c[kind].length === 0) return { ok: false, reason: `condition ${kind} must be a non-empty string` };
     if (c[kind].length > MAX_PATTERN_LEN) return { ok: false, reason: `condition ${kind} pattern too long` };
     if (kind === "regex") {
+      // Reject catastrophic-backtracking patterns BEFORE compiling — same guard
+      // the agent applies (see isCatastrophicRegex). A nested/adjacent/alternation
+      // quantifier like `(a+)+$` is O(2^n) and hangs the agent's scan loop.
+      if (isCatastrophicRegex(c.regex)) {
+        return { ok: false, reason: `condition regex risks catastrophic backtracking (nested quantifier)` };
+      }
       try { new RegExp(c.regex, c.nocase ? "i" : ""); }
       catch (e: any) { return { ok: false, reason: `invalid regex — ${e.message}` }; }
     }
