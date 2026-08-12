@@ -14273,6 +14273,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         resolution.tenantId,
         toSamlStrategyOptions(cfg),
         samlClaim(cfg, "email"),
+        // The full config row: carries the admin-saved provisioning policy
+        // (tenant, allowedEmailDomains, jitProvisioning, roles) that the verify
+        // callback enforces — without it JIT users landed in
+        // SAML_DEFAULT_TENANT_ID and the domain allowlist was ignored.
+        cfg,
       );
       return { name, tenantId: resolution.tenantId };
     } catch (e: any) {
@@ -20468,7 +20473,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
       if (!geo) try {
-        const gr = await fetch(`https://ip-api.com/json/${ip}?fields=status,country,countryCode,region,city,isp,org,as,proxy,hosting`, { signal: AbortSignal.timeout(3000) });
+        // http, not https: ip-api.com's free tier serves /json over plain HTTP
+        // only — the https form 403s and this fallback never worked (see
+        // ipReputationEngine / alertEnrichmentPipeline, same deliberate choice).
+        const gr = await fetch(`http://ip-api.com/json/${ip}?fields=status,country,countryCode,region,city,isp,org,as,proxy,hosting`, { signal: AbortSignal.timeout(3000) });
         if (gr.ok) { const d = await gr.json() as any; if (d.status === "success") geo = { country: d.country, countryCode: d.countryCode, region: d.region, city: d.city, isp: d.isp, org: d.org, asn: d.as, isProxy: d.proxy, isHosting: d.hosting }; }
       } catch { /* geo unavailable */ }
       const isPrivate = /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(ip) || ip === "127.0.0.1";

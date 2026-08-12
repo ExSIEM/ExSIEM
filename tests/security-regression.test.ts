@@ -3167,9 +3167,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // body. Accept the aliases (same drift class as target / subject/template).
   ok(/const sevSource = config\.severity \?\? config\.priority/.test(se) &&
      /config\.description \|\| config\.body \|\|/.test(se) &&
-     /config\.durationSeconds \|\| config\.seconds \|\| 30/.test(se) &&
      /config\.channelType \|\| config\.channel \|\| "webhook"/.test(se),
-    "soarEngine.ts: create_ticket must honor priority/body (and wait `seconds`, send_notification `channel`) authoring aliases, or seeded P1 tickets persist at 'high' with a generic description");
+    "soarEngine.ts: create_ticket must honor priority/body (and send_notification `channel`) authoring aliases, or seeded P1 tickets persist at 'high' with a generic description");
+  // The wait alias is checked by PROPERTY, not by the old inline
+  // `config.durationSeconds || config.seconds || 30`. That literal was refactored
+  // into an explicit NaN-guarding path — an unresolved template used to clamp to
+  // ~1ms and report success — and the old regex then failed against code that
+  // honours the invariant better than before. What matters is that both aliases
+  // are read and that an absent value still falls back to 30 seconds.
+  ok(/config\.durationSeconds \?\? config\.seconds/.test(se),
+    "soarEngine.ts: the wait step reads BOTH the durationSeconds and seconds authoring aliases");
+  ok(/rawSeconds != null\) \? parsedSeconds : 30/.test(se),
+    "…and an absent duration still falls back to 30 seconds rather than to zero");
 }
 
 // ── 228. Ori GPU cost cap must be live, and only running instances billed ─
@@ -15563,6 +15572,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "featureRoutes custom-parsers PATCH: each field regex is compile-checked");
 }
 
+// ── 827. The server rule validators gate regex against ReDoS, like the agents ─
+// agent/exsiem-predetect.js and exsiem-threatscan.js .test() server-pushed
+// regexes on the endpoint's single event loop with no preemption, so a
+// `(a+)+$` freezes the agent — and both agents ALREADY reject catastrophic
+// patterns. Their server-side TS twins (predetect.ts / threatScan.ts), which
+// author the rules BEFORE they are pushed, only did a `new RegExp` syntax check,
+// so a catastrophic pattern could be stored and shipped fleet-wide. The twins
+// must carry the SAME catastrophic-backtracking guard the agents do (lockstep).
+{
+  const pd = stripComments(read("server/predetect.ts"));
+  ok(/function isCatastrophicRegex\(pattern: string\): boolean/.test(pd),
+    "predetect: mirrors the agent's isCatastrophicRegex guard");
+  ok(/if \(isCatastrophicRegex\(c\.regex\)\) \{[\s\S]{0,140}risks catastrophic backtracking/.test(pd),
+    "predetect validateDetectionRule: a condition regex is ReDoS-checked before compiling");
+  // The guard must precede compilation, not follow it (a hang happens at compile-adjacent .test time).
+  ok(pd.indexOf("isCatastrophicRegex(c.regex)") < pd.indexOf("new RegExp(c.regex"),
+    "predetect: the ReDoS guard runs BEFORE new RegExp(c.regex)");
+
+  const ts = stripComments(read("server/threatScan.ts"));
+  ok(/\\\[dwsSDW\]\)\[\+\*\]\\1\[\+\*\]/.test(ts),
+    "threatScan validateYaraRule: rejects adjacent overlapping quantifiers (\\d+\\d+ etc.)");
+  ok(/\.length >= 3\) \{[\s\S]{0,120}polynomial greedy degree/.test(ts),
+    "threatScan validateYaraRule: rejects polynomial greedy degree >=3 (.*a.*b.*c)");
+  ok(ts.indexOf("risks catastrophic backtracking (nested quantifier)") < ts.indexOf("new RegExp(s.regex"),
+    "threatScan: the ReDoS guards run BEFORE new RegExp(s.regex)");
+}
+
 // ── 793. No invariant may sit past the summary and go uncounted ─────────────
 // Four blocks (789-792) were appended AFTER the summary print and the
 // `process.exit(1)` guard. They still executed, so they looked fine — but their
@@ -16200,6 +16236,90 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers s1-ranger: a bare macAddress is no longer a Ranger marker");
   ok(/3ap: an Armis medical device is not reported as a SentinelOne Ranger record/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block proving a genuine Ranger record still parses");
+}
+
+// ── 827. A LIMIT without an ORDER BY truncates an arbitrary set ──────────────
+{
+  const st = read("server/storage.ts");
+  const provider = read("server/aiModelProvider.ts");
+
+  // getAiModels had no ordering and a bare LIMIT 200, so both the ORDER and the
+  // MEMBERSHIP of the result were unspecified — while three callers read position
+  // as a ranking (getFallbackClient takes [0], getModelsForTask sorts by tier with
+  // a STABLE sort, the recommendation route builds `installed` from the rows).
+  // Measured: seeded with 220 models for one tenant, the BEST (priority 2) was
+  // absent from the 200 returned and getModelsForTask could not reach it.
+  // Bounded to the FUNCTION — the next `async ` member after it. An end anchor of
+  // `async getAiModel(` ran past it into createAiModel, whose `.limit(1)` on a
+  // single-row lookup is correct and counted as an unordered cap. Same brittle-
+  // window shape invariant 807 records for fixed-line slices.
+  const gamStart = st.indexOf("async getAiModels(tenantId?: string)");
+  const gamBody = st.slice(gamStart, st.indexOf("\n  async ", gamStart + 10));
+  ok(gamBody.length > 100, "the DB getAiModels implementation was located");
+  const limits = (gamBody.match(/\.limit\(/g) ?? []).length;
+  const orders = (gamBody.match(/\.orderBy\(asc\(aiModels\.priority\), asc\(aiModels\.name\)\)/g) ?? []).length;
+  ok(limits > 0 && orders === limits,
+    `every capped getAiModels query orders by priority then name first (${orders} ordered / ${limits} capped) — an unordered LIMIT drops an arbitrary slice, not the worst models`);
+  // Counted against the capped queries, not merely present: getAiModels has TWO
+  // return paths (tenant-scoped and platform-wide) and checking for the bare
+  // identifier passed while one of them had lost its call.
+  const warns = (gamBody.match(/warnIfAiModelsTruncated\(/g) ?? []).length;
+  ok(warns === limits && /export const AI_MODEL_FETCH_CAP/.test(st),
+    `…and EVERY capped path reports hitting the cap (${warns} warnings / ${limits} capped queries), because a tenant over it has models routing can no longer reach`);
+  ok(/byAiModelPriority/.test(st) && (st.match(/byAiModelPriority/g) ?? []).length >= 3,
+    "…with the in-memory storage backend applying the same ordering, so a behaviour that holds in tests does not differ in production");
+
+  // Within a tier the sort was a no-op: Array#sort is stable, so equal tiers kept
+  // whatever order arrived. Two gpu_medium models at priority 11 and 99 came back
+  // in heap order and the worse one was offered first.
+  const sortBlock = provider.slice(provider.indexOf("Smallest tier first is the routing policy") - 200,
+    provider.indexOf("Smallest tier first is the routing policy") + 900);
+  ok(/const p = \(a\.priority \?\? 999\) - \(b\.priority \?\? 999\);/.test(sortBlock),
+    "getModelsForTask breaks a tier tie by priority, so the better same-tier model is offered first");
+  ok(/return p !== 0 \? p : a\.name\.localeCompare\(b\.name\)/.test(sortBlock),
+    "…and by name after that, so the order is reproducible between calls rather than heap-dependent");
+  ok(/const t = tierIndex\(a\.tier/.test(sortBlock),
+    "…while TIER still dominates, because small-first routing is the policy the tie-break refines rather than replaces");
+
+  const ordTest = read("tests/ai-model-ordering.test.ts");
+  ok(/AI_MODEL_FETCH_CAP \+ 20/.test(ordTest) && /survives the cap/.test(ordTest),
+    "tests/ai-model-ordering reproduces both failures against a real database rather than asserting about them");
+}
+
+// ── 828. normalizeLevel must coerce, exactly as normalizeAction does ─────────
+// Its parameter was typed `string` while callers pass `obj.severity` straight
+// through — and severity is a NUMBER in a large share of vendor exports, so
+// `(3).toLowerCase()` threw. That throw did not lose a field: the entire
+// ~3,000-parser JSON chain lives in ONE try, so one numeric severity discarded
+// the whole record to `raw` (source=unknown, level=info, category=raw) and
+// skipped every parser after the one that threw. A type-fuzz over the JSON
+// corpus traced 118 discard sites across 105 parsers back to this one function.
+// normalizeAction was hardened for exactly this earlier; this one was missed.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/function normalizeLevel\(level: unknown\)/.test(lp),
+    "logParsers: normalizeLevel accepts unknown and coerces, rather than trusting a `string` annotation");
+  ok(!/const l = \(level \|\| ""\)\.toLowerCase\(\);/.test(lp),
+    "logParsers: the un-coerced .toLowerCase() on the raw parameter is gone");
+  ok(/typeof level === "number" \|\| typeof level === "boolean" \? String\(level\)/.test(lp),
+    "logParsers: a numeric severity is stringified rather than dropped — the numeric CEF scale is meaningful input");
+  ok(/3ar: no type surprise in a single field discards the whole record/.test(read("tests/parser-universe.test.ts")),
+    "…with a live type-fuzz over the JSON corpus proving no single-field type change discards a record");
+}
+
+// ── 829. A throwing parser must not take the generic fallback down with it ───
+// The catch at the bottom of parseJSON returned null, so a throw skipped not only
+// every remaining parser but the generic JSON reader in the same function — the
+// record left parseJSON empty-handed and landed on the raw fallback. Salvaging
+// through _buildGenericJsonResult keeps the source, level, message, addresses and
+// user. It cannot mask a regression: invariant 827's fuzz asserts nothing reaches
+// this path at all.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/try \{ return _buildGenericJsonResult\(obj, line\); \} catch/.test(lp),
+    "logParsers parseJSON: a throwing parser falls back to the generic reader instead of discarding the record");
+  ok(/let obj: any = null;\n  try \{\n    obj = JSON\.parse\(candidate\);/.test(lp),
+    "…with obj hoisted so the catch can still see the parsed record");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

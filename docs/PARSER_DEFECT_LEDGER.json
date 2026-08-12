@@ -322,6 +322,20 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "The gate was widened to accept the deviceIds reference form; the body still read only the nested device object, so the alert rendered device=? type=? category=? with the reference unread. policyTitle was dropped entirely."
+    },
+    {
+      "id": "normalizeLevel-type-coercion",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Choke point. Parameter typed string while callers pass obj.severity through; a numeric severity threw and, because the whole ~3,000-parser JSON chain is in one try, discarded the entire record to raw and skipped every later parser. A type-fuzz over the JSON corpus (40,325 probes) found 118 discard sites across 105 parsers, all tracing here. Now 0."
+    },
+    {
+      "id": "parseJSON-catch-discards-record",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The catch at the bottom of parseJSON returned null, so a throwing parser also skipped the generic JSON reader in the same function. Now salvages through _buildGenericJsonResult."
     }
   ]
 }

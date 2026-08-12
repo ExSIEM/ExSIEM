@@ -632,7 +632,16 @@ router.get("/storage/tiers", isAuthenticated, enforceTenantIsolation, async (req
     });
   } catch (err: any) {
     missingLog.error(`GET /storage/tiers failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    res.json({ hot: {}, warm: {}, cold: {}, frozen: {} });
+    // `{}` per tier renders as zero logs everywhere — "your archive is empty",
+    // stated with the same confidence as a real reading. Nulls plus a non-200 say
+    // the tiers could not be read, which is the true and far less alarming claim.
+    res.status(503).json({
+      error: "Storage tier breakdown unavailable", detail: err?.message ?? String(err),
+      hot:    { label: "Hot (resident)",    logs: null, sizeGB: null, retentionDays: 1   },
+      warm:   { label: "Warm (resident)",   logs: null, sizeGB: null, retentionDays: 7   },
+      cold:   { label: "Cold (archived)",   logs: null, sizeGB: null, retentionDays: 180 },
+      frozen: { label: "Frozen (archived)", logs: null, sizeGB: null, retentionDays: 365 },
+    });
   }
 });
 
@@ -687,7 +696,18 @@ router.get("/storage/stats", isAuthenticated, enforceTenantIsolation, async (req
     });
   } catch (err: any) {
     missingLog.error(`GET /storage/stats failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    res.json({ logsStored: 0, used: 0, total: 0 });
+    // 503 with NULLS, not 200 with zeros. The success path above is careful not
+    // to fabricate — it reports `total: null, capacityKnown: false` rather than
+    // guess a filesystem size, with the comment "Never an estimate presented as a
+    // measurement". The catch then threw all of that away and returned confident
+    // zeros at HTTP 200, which is not a degraded answer but a WRONG one: it says
+    // "you have no logs stored" when the truth is "the query failed".
+    res.status(503).json({
+      error: "Storage statistics unavailable", detail: err?.message ?? String(err),
+      logsStored: null, totalWritten: null, totalDropped: null,
+      used: null, total: null, capacityKnown: false,
+      eps: null, peakEps: null,
+    });
   }
 });
 
@@ -771,7 +791,17 @@ router.get("/metrics/eps", isAuthenticated, requireAdmin, async (_req: Request, 
     });
   } catch (err: any) {
     missingLog.error(`GET /metrics/eps failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    res.json({ current: 0, eps: 0 });
+    // The most dangerous zero in the product. `eps: 0` does not read as "unknown"
+    // — it reads as INGEST HAS STOPPED, which is exactly what an attacker who has
+    // just disabled logging produces. Returning it because a query failed either
+    // starts a false incident or, far worse, teaches an operator that a zero here
+    // is usually a glitch — training away the one reading that must never be
+    // ignored. Null says "not measured"; only a real 0 says "nothing arrived".
+    res.status(503).json({
+      error: "Ingest metrics unavailable", detail: err?.message ?? String(err),
+      current: null, eps: null, peak: null,
+      totalEnqueued: null, totalWritten: null, totalDropped: null, pipeline: null,
+    });
   }
 });
 
@@ -971,7 +1001,13 @@ router.get("/system/performance", isAuthenticated, async (_req: Request, res: Re
     });
   } catch (err: any) {
     missingLog.error(`GET /system/performance failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    res.json({ uptime: process.uptime(), cpu: {}, memory: {} });
+    // `uptime` is real (it comes from this process and cannot fail), so it stays.
+    // Everything else was measured by the code that just threw; empty objects
+    // render as 0% CPU and 0 bytes of memory, which is a health claim nobody made.
+    res.status(503).json({
+      error: "System performance unavailable", detail: err?.message ?? String(err),
+      uptime: process.uptime(), cpu: null, memory: null, ingestion: null, pipeline: null,
+    });
   }
 });
 

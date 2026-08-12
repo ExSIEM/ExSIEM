@@ -161,7 +161,11 @@ console.log("\n=== source invariants: stddev floor, remote-access baseline, beac
   const __d = dirname(fileURLToPath(import.meta.url));
   const src = readFileSync(join(__d, "..", "server/uebaEngine.ts"), "utf8");
   // stddev floor: zScore takes minStddev and floors the divisor; count detectors pass 1.0.
-  ok(/function zScore\(value: number, baseline: Baseline, minStddev = 0\)/.test(src), "zScore accepts a minStddev floor");
+  ok(/function zScore\(value: number, baseline: Baseline, minStddev = 0[,)]/.test(src), "zScore accepts a minStddev floor");
+  // cross-sectional callers may lower the sample-count floor (peer-group cohorts
+  // are gated by PEER_MIN_COHORT, not the longitudinal 10-bucket minimum).
+  ok(/minCount = 10\)/.test(src), "zScore accepts a minCount floor (default 10)");
+  ok(/zScore\(v, cohort, 1\.0, PEER_MIN_COHORT\)/.test(src), "peer-group scoring passes its own cohort floor — 5-9-user tenants were silently dead before");
   ok(/const stddev = Math\.max\(baseline\.stddev, minStddev\)/.test(src), "zScore floors the divisor at minStddev");
   ok((src.match(/zScore\([^)]*, 1\.0\)/g) || []).length >= 5, "the count-based z-detectors pass the 1.0 floor");
   ok(/zScore\(cycleRate, baseline\)/.test(src), "the brute-force fail-RATE zScore is left unfloored (a 1.0 floor would zero it)");

@@ -9,6 +9,7 @@ import { eq } from "drizzle-orm";
 import { randomUUID, createHash } from "crypto";
 import { createChildLogger } from "./logger";
 import { claimOnce } from "./authReplayGuard";
+import { isEmailDomainAllowed, resolveProvisionedRole, samlClaim, type SsoConfig } from "./ssoConfig";
 
 const log = createChildLogger("saml");
 
@@ -81,9 +82,21 @@ export function registerSamlStrategy(opts?: {
   config?: Record<string, unknown>;
   /** Assertion attribute holding the email; defaults to SAML_EMAIL_CLAIM. */
   emailClaim?: string;
+  /**
+   * The tenant's SSO config row, when this is a DB-backed per-tenant strategy.
+   * Carries the provisioning POLICY the admin configured: tenant id, the
+   * email-domain allowlist, jitProvisioning, defaultRole/groupToRoleMap. The
+   * env strategy passes nothing and keeps its historical behavior. Without
+   * this, per-tenant SAML JIT-provisioned every user into
+   * SAML_DEFAULT_TENANT_ID (or tenantId NULL) regardless of WHICH tenant's IdP
+   * authenticated them, and the allowedEmailDomains control validateSsoConfig
+   * requires was silently ignored at login time.
+   */
+  provisioning?: SsoConfig;
 }) {
   const strategyName = opts?.name ?? "saml";
   const emailClaim = opts?.emailClaim || SAML_EMAIL_CLAIM;
+  const provisioning = opts?.provisioning;
   // The env guard applies ONLY to the env strategy. A tenant strategy is
   // validated by ssoConfig before it reaches here, and gating it on SAML_ENABLED
   // would make per-tenant SSO silently require the global env switch as well.
@@ -119,6 +132,16 @@ export function registerSamlStrategy(opts?: {
         const email = profile[emailClaim] || profile.email || profile.nameID;
         if (!email) return done(new Error("No email in SAML assertion"));
 
+        // Per-tenant policy gate (DB-backed strategies only; the env strategy
+        // keeps its historical behavior). Applied to EVERY login, not just JIT:
+        // an admin shrinking the allowlist expects it to take effect for
+        // existing SSO users too. isEmailDomainAllowed fails closed for a
+        // JIT-enabled config with an empty list.
+        if (provisioning && !isEmailDomainAllowed(provisioning, email)) {
+          log.warn("SAML login refused: email domain not in the tenant's allowlist", { email, tenantId: provisioning.tenantId });
+          return done(new Error("Email domain is not permitted for this organization's SSO"));
+        }
+
         // Upsert user
         const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
         let userId: string;
@@ -134,6 +157,15 @@ export function registerSamlStrategy(opts?: {
             log.warn("SAML login refused: email matches an existing password-based local account", { email });
             return done(new Error("This email belongs to a password-based account; SSO auto-link is not permitted"));
           }
+          // Tenant isolation: a per-tenant strategy must not log a user into an
+          // account owned by a DIFFERENT tenant just because the email matches.
+          // Tenant B's IdP asserting an email that exists under tenant A would
+          // otherwise mint a session on tenant A's account.
+          if (provisioning?.tenantId && (existing[0] as any).tenantId
+              && (existing[0] as any).tenantId !== provisioning.tenantId) {
+            log.warn("SAML login refused: account belongs to a different tenant", { email, accountTenant: (existing[0] as any).tenantId, idpTenant: provisioning.tenantId });
+            return done(new Error("This account is not part of this organization"));
+          }
           userId = existing[0].id;
         } else {
           // The IdP-asserted role claim is never trusted to grant a role above
@@ -145,17 +177,34 @@ export function registerSamlStrategy(opts?: {
           // attribute the OIDC path explicitly refuses to trust for elevation.
           // Only the analyst baseline is provisioned; promote further (content_
           // developer/admin) via the in-app admin UI after first login.
-          const samlRole = profile[SAML_ROLE_CLAIM] || "analyst";
-          const SAFE_ROLES = new Set(["analyst"]);
-          const role = SAFE_ROLES.has(samlRole) ? samlRole : "analyst";
+          // Per-tenant (DB-backed) strategies provision under the ADMIN-SAVED
+          // policy: jitProvisioning gate, the resolved tenant, and
+          // resolveProvisionedRole (an explicit group→role mapping the ExSIEM
+          // admin configured may reach admin; the raw claim/default is clamped
+          // to the low-privilege JIT set — superadmin is unreachable either
+          // way). The env strategy keeps the hardened analyst-only baseline.
+          let role: string;
+          let tenantId: string | undefined;
+          if (provisioning) {
+            if (!provisioning.jitProvisioning) {
+              log.warn("SAML login refused: unknown user and JIT provisioning is disabled for this tenant", { email, tenantId: provisioning.tenantId });
+              return done(new Error("No account exists for this email and self-provisioning is disabled"));
+            }
+            role = resolveProvisionedRole(provisioning, profile[samlClaim(provisioning, "groups")]);
+            tenantId = provisioning.tenantId ?? undefined;
+          } else {
+            const samlRole = profile[SAML_ROLE_CLAIM] || "analyst";
+            const SAFE_ROLES = new Set(["analyst"]);
+            role = SAFE_ROLES.has(samlRole) ? samlRole : "analyst";
+            tenantId = SAML_DEFAULT_TENANT_ID || undefined;
+          }
           const id = randomUUID();
-          const tenantId = SAML_DEFAULT_TENANT_ID || undefined;
           await db.insert(users).values({
             id,
             email,
             firstName: profile[SAML_FIRSTNAME_CLAIM] || email.split("@")[0],
             lastName: profile[SAML_LASTNAME_CLAIM] || "",
-            role: role as "analyst" | "content_developer",
+            role: role as any,
             ...(tenantId ? { tenantId } : {}),
           } as any);
           userId = id;
@@ -201,6 +250,13 @@ export function registerSamlStrategy(opts?: {
         }
         const email = profile[emailClaim] || profile.email || profile.nameID;
         if (!email) return done(new Error("No email in SAML assertion"));
+        // Same per-tenant policy gates as the SP-initiated path: the domain
+        // allowlist and the cross-tenant refusal apply to IdP-initiated logins
+        // too, or this callback is a bypass of both.
+        if (provisioning && !isEmailDomainAllowed(provisioning, email)) {
+          log.warn("IdP-initiated SAML login refused: email domain not in the tenant's allowlist", { email, tenantId: provisioning.tenantId });
+          return done(new Error("Email domain is not permitted for this organization's SSO"));
+        }
         const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
         if (existing.length > 0) {
           // Same guard as the SP-initiated path: never bind an IdP-initiated
@@ -208,6 +264,11 @@ export function registerSamlStrategy(opts?: {
           if (existing[0].passwordHash) {
             log.warn("IdP-initiated SAML login refused: email matches a password-based local account", { email });
             return done(new Error("This email belongs to a password-based account; SSO auto-link is not permitted"));
+          }
+          if (provisioning?.tenantId && (existing[0] as any).tenantId
+              && (existing[0] as any).tenantId !== provisioning.tenantId) {
+            log.warn("IdP-initiated SAML login refused: account belongs to a different tenant", { email, accountTenant: (existing[0] as any).tenantId, idpTenant: provisioning.tenantId });
+            return done(new Error("This account is not part of this organization"));
           }
           if ((existing[0] as any).isActive === false) {
             log.warn("IdP-initiated SAML login refused: account is deactivated", { email });
@@ -262,11 +323,26 @@ export function ensureTenantSamlStrategy(
   tenantId: string,
   config: Record<string, unknown>,
   emailClaim?: string,
+  provisioning?: SsoConfig,
 ): string {
   const name = tenantSamlStrategyName(tenantId);
-  const fp = samlConfigFingerprint({ ...config, __emailClaim: emailClaim ?? "" });
+  // The provisioning POLICY is part of the fingerprint: an admin editing the
+  // domain allowlist / default role / jit toggle must rebuild the strategy, or
+  // the old policy would keep applying until the process restarts.
+  const fp = samlConfigFingerprint({
+    ...config,
+    __emailClaim: emailClaim ?? "",
+    __policy: provisioning ? [
+      provisioning.tenantId ?? "",
+      provisioning.jitProvisioning,
+      (provisioning.allowedEmailDomains ?? []).slice().sort(),
+      provisioning.defaultRole ?? "",
+      provisioning.groupToRoleMap ?? {},
+      provisioning.attributeMapping ?? {},
+    ] : null,
+  });
   if (_tenantSamlFingerprints.get(name) === fp) return name;
-  registerSamlStrategy({ name, config, emailClaim });
+  registerSamlStrategy({ name, config, emailClaim, provisioning });
   _tenantSamlFingerprints.set(name, fp);
   return name;
 }

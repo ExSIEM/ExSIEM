@@ -163,6 +163,25 @@ export function validateYaraRule(rule: any): ValidationResult {
       const h = parseHexPattern(s.hex);
       if (!h.ok) return { ok: false, reason: `string ${s.id}: ${h.reason}` };
     } else if (kind === "regex") {
+      // Reject catastrophic-backtracking patterns BEFORE compiling. MUST stay in
+      // lockstep with agent/exsiem-threatscan.js — a YARA regex is .test()'d
+      // against file content on the agent's single event loop with no preemption,
+      // so a nested-quantifier rule freezes the EDR agent. The agent already
+      // rejected these; this server-side validator (which authors the rules that
+      // get pushed) did not, so a catastrophic pattern could be STORED and shipped.
+      if (/(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(s.regex) || /[+*]\s*[+*]/.test(s.regex)
+          || /\([^)]*\|[^)]*\)\s*[+*{]/.test(s.regex)) {   // alternation-group quantifier, e.g. (a|a)+
+        return { ok: false, reason: `string ${s.id}: regex risks catastrophic backtracking (nested quantifier)` };
+      }
+      // Adjacent SAME-set unbounded quantifiers with no separating literal.
+      if (/(\\[dwsSDW])[+*]\1[+*]/.test(s.regex) || /\.[*+]\.[*+]/.test(s.regex)
+          || /(\[[^\]]*\])[+*]\1[+*]/.test(s.regex)) {   // identical adjacent class, e.g. [a-z]+[a-z]+
+        return { ok: false, reason: `string ${s.id}: regex risks catastrophic backtracking (adjacent overlapping quantifiers)` };
+      }
+      // Polynomial degree >=3: three or more broad greedy runs give O(n^k).
+      if ((s.regex.match(/(\.\s*[*+]|\\[SDW]\s*[*+]|\[\^[^\]]*\]\s*[*+])/g) || []).length >= 3) {
+        return { ok: false, reason: `string ${s.id}: regex risks catastrophic backtracking (polynomial greedy degree)` };
+      }
       try { new RegExp(s.regex, s.nocase ? "i" : ""); }
       catch (e: any) { return { ok: false, reason: `string ${s.id}: invalid regex — ${e.message}` }; }
     }

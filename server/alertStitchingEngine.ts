@@ -345,10 +345,27 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
               AND status NOT IN ('closed', 'resolved', 'false_positive')
           `);
           if ((res?.rowCount ?? 0) === 0) return false;
-          await tx.update(alerts).set({
+          // Only link if the alert is STILL unlinked. The batch was snapshotted
+          // at cycle start and this loop runs many awaited round-trips, while
+          // realtimePipeline.createOffenseFromAlert (every worker; stitching is
+          // leader-only) links alerts concurrently. An unconditional write here
+          // silently migrated an already-linked alert to a different offense,
+          // orphaning the first one's evidence. Mirrors the guard the
+          // create-new branch below already has for this exact interleaving.
+          // Throwing (not returning) rolls the severity roll-up above back too —
+          // the offense must not absorb a severity from an alert it never got.
+          const linkRes = await tx.update(alerts).set({
             offenseId: matchedOffenseId,
-          }).where(eq(alerts.id, alert.id));
+          }).where(and(eq(alerts.id, alert.id), sql`${alerts.offenseId} IS NULL`))
+            .returning({ id: alerts.id });
+          if (linkRes.length === 0) throw new Error("__alert_already_linked__");
           return true;
+        }).catch((e: any) => {
+          if (e?.message === "__alert_already_linked__") {
+            log.debug(`stitch: alert ${alert.id} was linked by another worker mid-cycle — leaving it`);
+            return false;
+          }
+          throw e;
         });
 
         // Map this alert's source logs to the offense, counting only unique newly-mapped

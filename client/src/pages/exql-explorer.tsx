@@ -160,10 +160,17 @@ export default function ExQLExplorer() {
   const [history, setHistory] = useState<string[]>([]);
   const [showHelp, setShowHelp] = useState(false);
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
+  // The results table shows the first COLUMN_PREVIEW columns and summarised the
+  // rest as "+N more". That read as a control but was an inert <th>: clicking it
+  // did nothing, and the remaining fields were only reachable by expanding a row
+  // to its raw JSON. Make it the toggle it looks like.
+  const [showAllColumns, setShowAllColumns] = useState(false);
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
   const [copiedQuery, setCopiedQuery] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
   const PAGE_SIZE = 200;
+  /** Columns shown before the "+N more" toggle. */
+  const COLUMN_PREVIEW = 14;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { toast } = useToast();
 
@@ -565,13 +572,28 @@ export default function ExQLExplorer() {
                     <thead>
                       <tr className="bg-[#080d1c] border-b border-slate-700/50">
                         <th className="text-left px-2 py-2 font-medium text-slate-500 dark:text-slate-400 w-8">#</th>
-                        {result.columns.slice(0, 14).map(col => (
+                        {(showAllColumns ? result.columns : result.columns.slice(0, COLUMN_PREVIEW)).map(col => (
                           <th key={col} className="text-left px-2 py-2 font-medium text-slate-400 whitespace-nowrap">
                             {col}
                           </th>
                         ))}
-                        {result.columns.length > 14 && (
-                          <th className="text-slate-600 px-2 py-2">+{result.columns.length - 14} more</th>
+                        {result.columns.length > COLUMN_PREVIEW && (
+                          <th className="px-2 py-2 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setShowAllColumns(v => !v)}
+                              aria-expanded={showAllColumns}
+                              title={showAllColumns
+                                ? "Show only the first columns"
+                                : `Show the remaining ${result.columns.length - COLUMN_PREVIEW} columns`}
+                              className="text-slate-400 hover:text-cyan-400 underline decoration-dotted underline-offset-2 font-medium transition-colors"
+                              data-testid="button-toggle-columns"
+                            >
+                              {showAllColumns
+                                ? "show fewer columns"
+                                : `+${result.columns.length - COLUMN_PREVIEW} more`}
+                            </button>
+                          </th>
                         )}
                       </tr>
                     </thead>
@@ -592,7 +614,7 @@ export default function ExQLExplorer() {
                                 : <ChevronRight className="h-3 w-3" />
                               }
                             </td>
-                            {result.columns.slice(0, 14).map(col => {
+                            {(showAllColumns ? result.columns : result.columns.slice(0, COLUMN_PREVIEW)).map(col => {
                               const { display, isBadge, badgeClass } = formatCellValue(col, (row as any)[col]);
                               return (
                                 <td key={col} className="px-2 py-1.5 font-mono whitespace-nowrap max-w-[220px] truncate">
@@ -607,7 +629,11 @@ export default function ExQLExplorer() {
                           </tr>
                           {expandedRow === i && (
                             <tr key={`${i}-expand`} className="bg-[#080d1c] border-b border-cyan-500/20">
-                              <td colSpan={result.columns.slice(0, 14).length + 2} className="px-4 py-3">
+                              <td
+                                colSpan={(showAllColumns ? result.columns.length : Math.min(result.columns.length, COLUMN_PREVIEW))
+                                  + (result.columns.length > COLUMN_PREVIEW ? 1 : 0) + 1}
+                                className="px-4 py-3"
+                              >
                                 <div className="flex items-start justify-between mb-2">
                                   <span className="text-xs text-cyan-400 font-medium">Row {i + 1} — Full Record</span>
                                   <button

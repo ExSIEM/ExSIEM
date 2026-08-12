@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.995.0] - 2026-08-12
+## [2.1001.0] - 2026-08-12
 
 ### Fixed — the source described 38 rules that did not run
 
@@ -71,18 +71,40 @@ writes, or — for an IDS, which records SNI and byte counts but no user-agent �
 the **volume**. 800 KB down a DNS channel is a tunnel; 1.1 KB is a name being
 resolved, and the same signature fires on both.
 
+### Fixed — a POST to any `.aspx` page counted as uploading an aspx file
+
+The multiplicity bench's worst case was the MOVEit exploitation scenario at
+**four** alerts. Three of the four were reasonable; the fourth,
+`Malicious File Extension Uploaded`, read `POST` within 80 characters of
+`.aspx` — which is how **every ASP.NET form on earth submits**, and `.jsp` and
+`.php` are the same story. The duplication was the symptom; the cost was much
+wider. Any company running an intranet on ASP.NET got a **high** malware alert
+on every form submission, and the clean corpus simply had no ASP.NET form in it
+to catch it. The extension now has to be on a **filename**: a multipart
+`filename=`, a path the server says it stored, or a WebDAV `PUT`.
+
+The scenario itself was also wrong in a way worth recording. It put
+`CVE-2023-34362 MOVEit SQL injection` in the **referer** field, which no real
+nginx log carries — so it was partly proving that the rules could read a label
+we had written ourselves. Replaced with the shape a MOVEit server actually
+emits, and the two rules that legitimately lost their proof when the fixture
+became honest (`SQL Injection Attempt`, `Malicious File Extension Uploaded`)
+have real scenarios of their own now: a `UNION SELECT` against
+`information_schema` in a query string, and a multipart webshell upload.
+
+Worst case on the bench is now **3**, down from 4.
+
 ### Measured
 
-Detection efficacy **375/375** scenarios; false positives **0.00%** against a
-**263**-template benign corpus (three new decoys, two of which caught
-regressions introduced by this pass's own fixes); single-event alert
-multiplicity **1.51** mean over **333** detected techniques, down from 1.53,
-with no co-firing pair above the 80% threshold. Shipped rules 1,701 →
+Detection efficacy **378/378** scenarios (floor raised 375 → 378); false
+positives **0.00%** against a **266**-template benign corpus (six new decoys,
+four of which caught regressions introduced by this pass's own fixes);
+single-event alert multiplicity **1.51** mean over **336** detected
+techniques, worst case **3** alerts on one event, down from 4, with no
+co-firing pair above the 80% threshold. Shipped rules 1,701 →
 **1,694**; **zero** seeder-renamed rules remain in a seeded database, where
-there were three. PROVEN **384** — down two, being exactly the withdrawn
-orphans, both of which were proven duplicates of rules that are still proven;
-UNTESTED 1,313 → **1,308**; DEAD **0**, NOISY **0**. Security-regression gate
-**2,954** invariants, 0 failed; integer-collision audit 0 defects;
+there were three. PROVEN **385**; UNTESTED 1,313 → **1,307**; DEAD **0**, NOISY **0**.
+Security-regression gate **2,976** invariants, 0 failed; integer-collision audit 0 defects;
 repo-integrity 11/11; `tsc` clean.
 
 Now visible, and next: writing the 38 unions out showed that **35 of them are
@@ -90,6 +112,169 @@ Now visible, and next: writing the 38 unions out showed that **35 of them are
 the worst are critical. An unbounded `.*` crosses field boundaries, which is
 the same defect class as the epoch timestamp above. That is the next sweep.
 
+## [2.1000.0] - 2026-08-12
+
+### Fixed — four parsers wrote a per-event identifier into `category`
+
+`category` is a filter and grouping dimension. A sweep collected every value
+the corpus produces that is not in the house pass-list: **177 distinct values
+across ~700 parser identities.**
+
+**Most of those are not defects, and that is the finding.** The house pass-list
+governs the two generic JSON fallbacks — it exists so an unclaimed record
+cannot donate its vendor's taxonomy to ours — while dedicated parsers
+deliberately emit richer buckets, and the shipped rule library is written
+against those exact values:
+
+- 31 rules in `server/aiSecurityRules.ts` gate on
+  `category regex (?i)^ai-platform$` — a hyphenated value the sweep flags.
+- Two rules in `server/outOfBoxRules.ts` gate on `category contains
+  "AuditLogs"`, the raw Azure value, carrying a comment that records a previous
+  attempt to tidy this having made both rules inert.
+
+A central "normalise every category" pass — which the raw sweep number argues
+for — would have silently disabled thirty-three shipped detections. That option
+is declined, and `tests/category-fidelity.test.ts` now pins the decision so a
+future sweep does not re-derive it and act on it.
+
+What **is** indefensible is a category that changes per event:
+
+- **CEF** field 5 is the Device Event Class ID — the *signature* identifier,
+  which the spec explicitly allows to be "a string or an integer". Real corpus
+  records produced the categories `1000552`, `34060`, `1:41978:5`, `agent:031`,
+  `00013`, `400`, `301`, `200`, `1`, `GNRL_EV_SUSPICIOUS_OBJECT_FOUND`,
+  `EGRESS-USB`, `Web Application Worm`.
+- **LEEF**'s EventID, the same trap one format over: `Accept`, `Drop`, `41`,
+  `99`, `5`, `Malware`. LEEF's own spec has a `cat` attribute that *is* the
+  event category and the parser never consulted it, so `cat=Firewall` sat
+  unread while the per-event identifier took the column.
+- **Splunk HEC** wrote the sourcetype — it names the data shape an event
+  arrived in, and every index in an estate mints its own.
+- **Snort 3** wrote its own classification taxonomy ("Potentially Bad
+  Traffic"), making it the one IDS parser of fifteen whose category is not
+  `ids` — so a category filter for intrusion detection matched every other IDS
+  feed and missed this one alone.
+
+A value that changes per event can never be written into a rule, because there
+is nothing stable to write. Each identifier moves to `fields`, where it stays
+queryable under its own name, and `category` takes a stable bucket — through
+the pass-list, so a class id that *does* name a real bucket (`THREAT` → threat)
+still keys one. **177 → 145, and every one of the 32 removed was a per-event
+value.**
+
+Two more from the same class surfaced alongside:
+
+- a purely **numeric LEEF EventID was promoted to `action`** when the record
+  carried no explicit one, giving the verdict column the same unbounded
+  cardinality one field over. A *named* EventID still promotes — Check Point's
+  `Drop` is the only outcome such a record states.
+- **Snort 3** dropped the SID its fast-log sibling promotes to `application`,
+  so the same detection was queryable in one output format and not the other;
+  and it fell back to `src_port` when `dst_port` was absent, which puts the
+  *source* port in the destination column — worse than leaving it empty,
+  because a port-keyed rule then matches the wrong end of the conversation.
+
+`malware` and `ids` were added to the pass-list: ten and fifteen dedicated
+parsers respectively already emit them, and without them a CEF class id of
+`Malware` split that feed away from its ten siblings.
+
+Sixteen mutations applied, all sixteen caught. New
+`tests/category-fidelity.test.ts` (25 assertions) pins each fix, the
+declined-normalisation decision, and a corpus-wide ratchet that forbids the
+*shapes* a per-event identifier takes rather than everything outside the
+pass-list.
+
+## [2.999.0] - 2026-08-12
+
+- **`normalizeLevel` coerces instead of trusting its type annotation.** A numeric `severity` threw, and because the whole JSON dispatch is one try/catch, the throw discarded the entire record to `raw` and skipped every later parser. A type-fuzz traced 118 discard sites across 105 parsers to this one function. Numbers are stringified rather than dropped — the regexes already understand the CEF/syslog numeric scale.
+- **A throwing parser no longer takes the generic fallback down with it.** `parseJSON`'s catch salvages through `_buildGenericJsonResult`, so even an unforeseen throw keeps the source, level, message, addresses and user.
+- **New live gate (parser-universe 3ar): a type-fuzz over the JSON corpus.** 40,325 mutations in ~22s, asserting both that no single-field type change discards a record and that it actually probed, so it cannot pass vacuously.
+- **Gate repair:** the SOAR wait-alias invariant was grepping an inline `|| 30` that a legitimate refactor replaced with an explicit NaN-guarding path (an unresolved template used to clamp to ~1ms and report success). Re-anchored on the property and verified to fire in both directions.
+
+## [2.998.0] - 2026-08-11
+
+The endpoint agents already reject catastrophic-backtracking regexes; their server-side validators — which author the rules before they are pushed — had lost that guard. Restoring the lockstep.
+
+### Security — agent rule validators now reject ReDoS regexes, matching the agents
+
+- **`validateDetectionRule` (predetect.ts) and `validateYaraRule` (threatScan.ts) accepted catastrophic-backtracking regexes.** Both are faithful server-side mirrors of the zero-dependency agent validators (`agent/exsiem-predetect.js`, `agent/exsiem-threatscan.js`) — and the AGENTS already reject nested/adjacent/alternation/polynomial-greedy patterns, because a YARA/detection regex is `.test()`'d on the endpoint's single event loop with no preemption, so a `(a+)+$` freezes the agent. The server twins, however, did only a `new RegExp(...)` syntax check, so a privileged content-dev could **store** a catastrophic pattern that ships fleet-wide and hangs every agent that pulls it. The twins now carry the SAME guard the agents do — `predetect` mirrors the agent's `isCatastrophicRegex`; `threatScan` mirrors the agent's three checks (nested-quantifier, adjacent-overlapping same-set, polynomial degree ≥3) — kept in lockstep as their headers require. Both stay **db-free** (no `customParserEngine`/`db` import; verified importable without `DATABASE_URL`).
+
+Verified by direct validator unit tests (db-free): `(a+)+$`, `(a|a)+`, `(.*)*x`, `\d+\d+`, `[a-z]+[a-z]+`, `.*a.*b.*c` are all rejected while legitimate patterns (`powershell.*-enc`, `mimikatz`, `\d+\.\d+\.\d+`, `\x90{4,}`) are accepted; no shipped rule is falsely rejected (outofbox-agent-rules 21/0, threat-rules-api 32/0, agent-predetect green). Regression invariant 827 pins both guards (source-scan, proven to fail on revert). Security gate **2960/0**, tsc clean.
+
+
+## [2.997.0] - 2026-08-11
+
+`getAiModels` had no ordering and a bare `LIMIT 200`, so both the **order** and the **membership** of its result were unspecified by SQL — while three callers read position as a ranking.
+
+### Fixed — a tenant's best model was unreachable, and the worse of two was offered first
+
+`getFallbackClient` takes `enabledModels[0]`, `getModelsForTask` sorts by tier with a **stable** sort (which preserves whatever order arrived), and the recommendation route builds its `installed` set from the rows. Two failures, both measured against a real database before the fix:
+
+- **Seeded with 220 models for one tenant, the best one (priority 2) was absent from the 200 returned.** `getModelsForTask` could not reach it at all, and the console showed it as missing. The cap was truncating an *unordered* set, so what fell off the end was an arbitrary slice rather than the worst-ranked models — and a late `ollama pull`, which lands last, is exactly what gets dropped.
+- **Within a tier the sort was a no-op.** `Array#sort` is stable, so models at the same tier kept heap order: two `gpu_medium` rows at priority 11 and 99 came back with the **99 first**, and that is the one offered first.
+
+Both storage backends now order on `priority ASC, name ASC`, so the cap degrades sanely — what falls off the end is the worst-ranked — and `getModelsForTask` breaks a tier tie by priority then name. **Tier still dominates**: small-first routing is the policy, and the tie-break refines it rather than replacing it, which the new test pins explicitly. Hitting the cap is now **reported** rather than silent, because a tenant over it has models the router genuinely cannot reach. The in-memory backend applies the same comparator, so a behaviour that holds in tests cannot differ in production.
+
+### Two corrections from the investigation
+
+Recorded because the reasoning mattered more than the result. I predicted the row order would change once an `UPDATE` rewrote a tuple; **it did not**, and the claim was dropped rather than shipped — the defect is that the order is *unspecified*, not that it was observed to move. And the first version of invariant 827 bounded its slice of `storage.ts` on `async getAiModel(`, which ran past `getAiModels` into `createAiModel` and counted that function's correct `.limit(1)` single-row lookup as an unordered cap. Bounded to the function — the same brittle-window shape invariant 807 already records.
+
+Invariant 827 pins all of it, each assertion proven to fail on revert — including one first written loosely enough to pass while one of two capped paths had lost its truncation warning.
+
+Security gate **2962/0**, ai-model-ordering **8/0**, ai-model-fit **66/0**, ai-model-recommendation **201/0**, ai-model-install-allowlist **29/0**, ollama-discovery-tenant-scope **9/0**, efficacy **375/375**, tsc clean.
+## [2.996.0] - 2026-08-11
+
+Twentieth parser sweep: ten IoT / OT / physical-security formats — the sensor, badge and controller layer a SIEM usually can't read at all. The scenario: someone at the datacenter door after hours, a PLC register overwritten on the plant floor, a camera blinded, a printer's firmware swapped. Every one of the ten fell to a generic parser or the wrong one.
+
+### Fixed — two cross-category thefts
+
+- **Modbus/OT-IDS alerts were claimed by the AWS Lambda parser.** An industrial monitor's `function_name: "Write Single Register"` satisfied Lambda's `function_name` marker, so an **unauthorized PLC holding-register write** rendered as "AWS Lambda: function=Write Single Register". Lambda now declines records carrying `function_code`/`register`/an industrial `protocol`; a dedicated `ot-ids-json` parser reads the PLC write, source, asset and severity.
+- **Every UPS battery event was filed as privileged access.** CyberArk's gate matched the bare acronym `PSM` — which lives inside **"up`sm`on"** — so `upsmon[812]: UPS ... on battery power` was categorized `privileged_access`. The short acronyms (PSM/CPM/PVWA/Vault) are now word-anchored; a `nut-ups` parser reads the real thing (on-battery → warn, low-battery/comms-lost → error).
+
+### Added — eight parsers for a layer with almost no coverage
+
+- **CUPS** (`cups`): a `401` on `/admin/` (printer-config auth failure) → warn/deny.
+- **SNMP traps** (`snmp-trap`): `linkDown`/`authenticationFailure` traps read the OID and agent instead of flattening to "syslog".
+- **Physical access control** (`access-control`): `ACCESS_DENIED`/`DURESS`/`FORCED` at the door, with cardholder, reader and reason — DURESS/FORCED → error.
+- **BACnet** (`bacnet`): a `present-value` write to a chiller setpoint — the BMS equivalent of a Modbus write — → warn.
+- **Mosquitto MQTT** (`mqtt`): a PLC controller connecting as `scada_svc`, client id, topic and auth failures.
+- **ONVIF/IP cameras** (`onvif-camera-json`): `tns1:Device/Trigger/tamper` — a blinded camera — → warn, out of generic JSON.
+- **Genetec/Synergis** (`genetec-json`): access-control events with cardholder and door (the existing parser of that name gates on a fixture-invented marker and never matched real records).
+- **Network printers/MFPs** (`printer`): an HP **firmware-integrity failure** — a device-implant vector — filed at info via the generic syslog normalizer; now error/fail with the pushing IP.
+
+### Added — 10 realistic IoT/OT/physical records
+
+`coverage_realistic_22.json`. Corpus 3,140 → **3,150**; ratchets **2,593 → 2,603** any / **1,291 → 1,301** realistic (universe 3,875; eleven new identities). Universe **369/0**, ReDoS clean, security gate green, severity-fidelity **22/0**, smoke green, tsc clean.
+
+## [2.995.0] - 2026-08-11
+
+Four telemetry endpoints answered a failed query with confident zeros. One of them said ingest had stopped.
+
+### Fixed
+
+- **`GET /metrics/eps` returned `{ current: 0, eps: 0 }` at HTTP 200 when its read threw** (`server/routes/missingRoutes.ts`).
+
+  This is the most dangerous zero in the product. `eps: 0` does not read as "unknown" — it reads as **ingest has stopped**, which is exactly what an attacker who has just disabled logging produces. Emitting it because a query failed either starts a false incident, or, far worse, teaches an operator that a zero here is usually a glitch — training away the one reading that must never be ignored. Null says "not measured"; only a real 0 says "nothing arrived".
+
+- **`GET /storage/stats` returned `{ logsStored: 0, used: 0, total: 0 }`** on the same path — "you have no logs stored", when the truth was "the query failed".
+
+- **`GET /storage/tiers` returned `{ hot: {}, warm: {}, cold: {}, frozen: {} }`** — every tier empty, i.e. "your archive is empty", stated with the confidence of a real reading.
+
+- **`GET /system/performance` returned `cpu: {}, memory: {}`** — which renders as 0% CPU and zero memory, a health claim nobody made.
+
+  All four now answer **503 with `null`** for every unmeasured value, plus an `error` naming what is unavailable. `uptime` survives on the performance route because it comes from this process and cannot fail.
+
+### Why these are defects and not merely terse
+
+The SUCCESS paths are meticulous about exactly this. `/storage/stats` returns `total: null, capacityKnown: false` under the comment *"Never an estimate presented as a measurement"*, because the API host commonly cannot see the database volume. The catch block then threw that reasoning away and fabricated the very number the success path refuses to guess. The compliance route's per-framework fallback likewise reports `status: "unknown", score: null` rather than inventing a score. The error paths were the outlier, not the standard.
+
+### Verification
+
+`tests/telemetry-error-honesty.test.ts` — 17 assertions, all passing. It drives the **real handlers** off the router with a **real forced failure** and reads the real response, because a source-text assertion would pass on a handler with the right literals in the wrong branch. Negative control: 9 failures naming each endpoint and each fabricated field.
+
+The first version of this test was wrong in an instructive way: it stubbed only `db`, which reaches `/storage/*` but not `/metrics/eps` or `/system/performance` — those read `batchLogWriter.getStats()`. Both stayed on their SUCCESS path and legitimately returned `eps: 0` (nothing was ingesting in the test process), so the assertions graded the wrong branch entirely. The injector now breaks every dependency the four handlers touch, and a handler that grows a new one will fail the 503 assertion loudly rather than silently pass.
+
+`npm run test:gate` 2954 passed, 0 failed; `tsc --noEmit` clean.
 
 ## [2.994.0] - 2026-08-12
 

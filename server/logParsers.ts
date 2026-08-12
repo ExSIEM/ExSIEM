@@ -250,8 +250,27 @@ function _str(v: unknown): string | undefined {
   return undefined;
 }
 
-function normalizeLevel(level: string): "error" | "warn" | "info" | "debug" {
-  const l = (level || "").toLowerCase();
+function normalizeLevel(level: unknown): "error" | "warn" | "info" | "debug" {
+  // Coerce first, exactly as normalizeAction does. The parameter was typed
+  // `string` and callers pass `obj.severity` straight through — but severity is
+  // a NUMBER in a large share of vendor exports, and `(3).toLowerCase()` throws.
+  // That throw did not lose a field: the whole ~3,000-parser JSON chain lives in
+  // one try, so one numeric severity discarded the entire record to `raw`
+  // (source=unknown, level=info, category=raw) AND skipped every parser after
+  // the one that threw. A type-fuzz over the JSON corpus — 40,325 probes, one
+  // leaf field at a time — traced 118 discard sites across 105 parsers back
+  // here. A Sophos Central ransomware CLEANUP whose `severity` arrived as 3
+  // rather than "3" lost its vendor, its level, its host and every field.
+  //
+  // Numbers are stringified rather than dropped, because the regexes below
+  // already understand the CEF/syslog numeric scale ("10"|"9"|"8" → error) —
+  // a numeric severity is meaningful input, not junk.
+  const raw = level == null ? ""
+    : typeof level === "string" ? level
+    : typeof level === "number" || typeof level === "boolean" ? String(level)
+    : Array.isArray(level) ? String(level.find(v => typeof v === "string" || typeof v === "number") ?? "")
+    : "";
+  const l = raw.toLowerCase();
   // Include the full-word forms (emergency/notification) alongside the abbrevs —
   // the anchored regex otherwise let a vendor's HIGHEST-severity "emergency" fall
   // through to the default "info", below the routine "warn" floor.
@@ -1584,7 +1603,22 @@ function parseCEF(line: string): NormalizedLog | null {
                extensions.end ? new Date(extensions.end) : new Date(),
     source: `${m[2]}/${m[3]}`,
     level: normalizeLevel(m[7]),
-    category: m[5] || "cef",
+    // CEF field 5 is the Device Event Class ID — the SIGNATURE identifier, which
+    // the spec explicitly allows to be "a string or an integer". It was written
+    // straight into `category`, so the taxonomy filled with per-event values:
+    // `1000552`, `34060`, `1:41978:5`, `agent:031`, `00013`, `400`, `301`,
+    // `GNRL_EV_SUSPICIOUS_OBJECT_FOUND`, `EGRESS-USB` — all observed from real
+    // CEF records in the corpus. `category` is a FILTER and GROUPING dimension:
+    // a value that changes per event gives it unbounded cardinality and can
+    // never be written into a rule, because there is nothing stable to write.
+    //
+    // The class id is genuinely worth keeping — it is CEF's analogue of a Snort
+    // SID — so it moves to `fields.signatureId`, and `category` takes the class
+    // id only when it happens to name a house bucket ("THREAT" → threat).
+    // Otherwise `security`, which is what a CEF record is.
+    // Stump Industries, LLC
+    category: _houseCategory(m[5]) ?? "security",
+    fields: m[5] ? { signatureId: m[5] } : undefined,
     // v13 QA #2: CEF Name (m[6]) is a SHORT label like "Traffic" or "Threat".
     // The actual evidence — "C2 beaconing detected to 1.2.3.4" — lives in
     // the msg= extension. Scoring ran against m[6] alone, so high-severity
@@ -1707,7 +1741,21 @@ function parseLEEF(line: string): NormalizedLog | null {
     // carrying `severity=Critical` was graded `info` and sat below every alert.
     // Stump Industries, LLC
     level: normalizeLevel(extensions.sev || extensions.severity || "info"),
-    category: eventId || "leef",
+    // The LEEF EventID is the same trap as CEF's Device Event Class ID: it is a
+    // per-event identifier, and `Accept`, `Drop`, `41`, `99`, `5` and `Malware`
+    // all reached storage as ExSIEM categories from real LEEF records. Its
+    // VERDICT meaning already survives — `action` reads it below, and
+    // Accept/Drop normalise to allow/block — so nothing is lost by keeping the
+    // identifier in `fields` and giving `category` a stable bucket.
+    // LEEF's spec has a `cat` attribute that IS the event category, and it was
+    // never consulted: `cat=Firewall` sat unread while the EventID took the
+    // column. Prefer it, fold both through the house pass-list, and keep the
+    // identifier where it belongs.
+    category: _houseCategory(extensions.cat) ?? _houseCategory(eventId) ?? "security",
+    fields: {
+      ...(eventId ? { eventId } : {}),
+      ...(extensions.cat ? { vendorCategory: extensions.cat } : {}),
+    },
     // Surface msg= alongside the EventID label so the scorer sees the
     // threat description (mirrors the CEF Bug #2 fix).
     message: extensions.msg
@@ -1722,9 +1770,14 @@ function parseLEEF(line: string): NormalizedLog | null {
     destinationIp: safeIp(extensions.dst || extensions.dstip || extensions.destinationAddress),
     port: safePort(extensions.dstPort || extensions.dstport),
     protocol: safeProto(extensions.proto),
-    // LEEF EventID is often the canonical action descriptor; promote to
-    // action when extensions don't carry a more specific one.
-    action: extensions.action ?? (eventId && eventId.length <= 64 ? eventId : undefined),
+    // LEEF EventID is often the canonical action descriptor ("Accept", "Drop"),
+    // so it is promoted when the extensions carry nothing more specific — but a
+    // PURELY NUMERIC EventID is an identifier, not a verdict. `action="41"`
+    // matches no rule and, being per-event, gives the outcome column unbounded
+    // cardinality: the same defect as the category above, one field over. The
+    // number is still in fields.eventId. Stump Industries, LLC
+    action: extensions.action
+      ?? (eventId && eventId.length <= 64 && !/^\d+$/.test(eventId) ? eventId : undefined),
     // `usrName` is the LEEF-standard user-name attribute. `identSrc` used to sit
     // in this chain, but it is an IPv4/IPv6 address (see sourceIp above): a LEEF
     // identity event that carried identSrc without usrName wrote the IP into the
@@ -6321,6 +6374,215 @@ function parseSysmon(line: string): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// 51a-P0. Network printer / MFP device syslog (HP/Xerox/Lexmark/Ricoh/Canon)
+//   "<134>... mfp-fl4-02 HP: mfp-fl4-02: DEVICE ERROR: 49.4c02 SERVICE ERROR -
+//    firmware update from 10.44.2.117 failed integrity check"
+// ══════════════════════════════════════════════════════════════════════════════
+function parsePrinterDevice(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const stripped = line.replace(/^<\d{1,3}>/, "");
+  if (!/\b(?:HP|Xerox|Lexmark|Ricoh|Canon|Brother|Kyocera|Konica|MFP|LaserJet)\b/.test(stripped)) return null;
+  if (!/DEVICE ERROR|SERVICE ERROR|firmware|toner|jam|maintenance|supplies|SNMP|cartridge/i.test(stripped)) return null;
+  // Firmware-integrity failure on a network device is a supply-chain / tamper
+  // signal, not routine info — an MFP is a foothold, and its firmware channel
+  // is exactly where a persistent implant lands.
+  const firmware = /firmware.*(?:fail|integrity|reject|mismatch|unsigned)/i.test(stripped);
+  const err = /DEVICE ERROR|SERVICE ERROR|error/i.test(stripped);
+  const src = stripped.match(/from\s+(\d{1,3}(?:\.\d{1,3}){3})/)?.[1];
+  const bsdTs = stripped.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  // The BSD-syslog envelope handler may strip the header and re-dispatch just
+  // the payload ("HP: mfp-fl4-02: DEVICE ERROR ..."), so read the device name
+  // from the BSD prefix when present, else from the "<vendor>: <host>:" tag.
+  const host = stripped.match(/^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+(\S+)/)?.[1]
+    ?? stripped.match(/^(?:HP|Xerox|Lexmark|Ricoh|Canon|Brother|Kyocera|Konica):\s+([\w.-]+):/)?.[1];
+  const body = stripped.replace(/^(?:\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+/, "");
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "printer",
+    level: firmware ? "error" : err ? "warn" : "info",
+    category: "device",
+    message: body.substring(0, 400),
+    sourceIp: safeIp(src),
+    hostname: host,
+    action: firmware ? "fail" : undefined,
+    rawLine: line,
+    parserUsed: "printer",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-P1. CUPS printing service (cupsd access/error log via syslog)
+//   "cupsd[812]: REQUEST localhost - amcguire "POST /admin/ HTTP/1.1" 401 - CUPS-Add-Modify-Printer"
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCups(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/\bcupsd?\[\d+\]:/.test(line) && !/\bcups(?:d)?:/.test(line)) return null;
+  const httpCode = line.match(/"\s*(\d{3})\s+-/)?.[1] ?? line.match(/HTTP\/1\.[01]"\s+(\d{3})/)?.[1];
+  const user = line.match(/\bREQUEST\s+\S+\s+\S+\s+([^\s"]+)/)?.[1];
+  const op = line.match(/\b(CUPS-[\w-]+|Print-Job|Create-Job|Cancel-Job|Set-Printer-Attributes)\b/)?.[1];
+  const denied = httpCode === "401" || httpCode === "403";
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "cups",
+    level: denied ? "warn" : /\bE\b\]|error/i.test(line) ? "warn" : "info",
+    category: "printing",
+    message: `CUPS ${op ?? "request"}${httpCode ? ` (${httpCode})` : ""}${user && user !== "-" ? ` by ${user}` : ""}`.substring(0, 400),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    user: user && user !== "-" ? safeUser(user) : undefined,
+    action: denied ? "deny" : op ? "modify" : undefined,
+    rawLine: line,
+    parserUsed: "cups",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-P2. SNMP trap receiver (snmptrapd)
+//   "snmptrapd[1201]: ... UDP: [10.44.9.71]:161->[10.44.0.10]:162 ...
+//    snmpTrapOID.0 = OID: IF-MIB::linkDown ..."
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSnmpTrap(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/snmptrapd\[\d+\]:/.test(line) && !/snmpTrapOID/.test(line)) return null;
+  const trapOid = line.match(/snmpTrapOID\.0\s*=\s*OID:\s*(\S+)/)?.[1]
+    ?? line.match(/=\s*OID:\s*([\w:-]+::(?:linkDown|linkUp|coldStart|warmStart|authenticationFailure|\w+))/)?.[1];
+  const agent = line.match(/UDP:\s*\[([0-9a-fA-F.:]+)\]/)?.[1];
+  const trapName = trapOid?.split("::").pop();
+  const bad = /linkDown|authenticationFailure|coldStart|risingAlarm|nsNotifyShutdown/i.test(trapOid ?? "");
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "snmp-trap",
+    level: bad ? "warn" : "info",
+    category: "network",
+    message: `SNMP trap ${trapName ?? trapOid ?? "notification"}${agent ? ` from ${agent}` : ""}`.substring(0, 400),
+    sourceIp: safeIp(agent),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    action: bad ? "alert" : undefined,
+    rawLine: line,
+    parserUsed: "snmp-trap",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-P3. Physical access control (generic badge-reader syslog kv)
+//   "accesscontrol: event_type=ACCESS_DENIED door="..." card_id=... holder="..." reason="..."
+// ══════════════════════════════════════════════════════════════════════════════
+function parseBadgeAccess(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/\b(?:accesscontrol|access_control|door_controller|badge)\b/i.test(line)) return null;
+  if (!/\bevent_type=|\bdoor=|\bcard_id=/i.test(line)) return null;
+  const evt = line.match(/\bevent_type="?([^"\s]+)"?/i)?.[1];
+  const door = line.match(/\bdoor="([^"]+)"/i)?.[1] ?? line.match(/\bdoor=([^\s,]+)/i)?.[1];
+  const holder = line.match(/\bholder="([^"]+)"/i)?.[1] ?? line.match(/\bcardholder="?([^",]+)"?/i)?.[1];
+  const cardId = line.match(/\bcard_id=(\w+)/i)?.[1];
+  const reason = line.match(/\breason="([^"]+)"/i)?.[1];
+  const denied = /DENIED|REJECT|FORCED|HELD|TAILGATE|DURESS/i.test(evt ?? "");
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "access-control",
+    level: /DURESS|FORCED|TAILGATE/i.test(evt ?? "") ? "error" : denied ? "warn" : "info",
+    category: "physical_security",
+    message: `${evt ?? "access event"}${door ? ` door="${door}"` : ""}${holder ? ` holder="${holder}"` : ""}${reason ? ` reason="${reason}"` : ""}${cardId ? ` card=${cardId}` : ""}`.substring(0, 400),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    user: safeUser(holder),
+    action: denied ? "deny" : /GRANTED|ADMIT/i.test(evt ?? "") ? "allow" : undefined,
+    rawLine: line,
+    parserUsed: "access-control",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-P4. BACnet building-automation (BMS gateway syslog)
+//   "bacnet: [COV] device=201 object=analog-value,7 property=present-value
+//    old_value=68.0 new_value=95.0 source=10.44.30.201 ..."
+// ══════════════════════════════════════════════════════════════════════════════
+function parseBacnet(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/\bbacnet\b/i.test(line)) return null;
+  const obj = line.match(/\bobject=([\w-]+,\d+)/i)?.[1];
+  const prop = line.match(/\bproperty=([\w-]+)/i)?.[1];
+  const oldV = line.match(/\bold_value=([\d.-]+)/i)?.[1];
+  const newV = line.match(/\bnew_value=([\d.-]+)/i)?.[1];
+  const src = line.match(/\bsource=([0-9a-fA-F.:]+)/i)?.[1];
+  const desc = line.match(/\bdescription="([^"]+)"/i)?.[1];
+  // A present-value write to a setpoint (a change of value) is an OT-relevant
+  // control action — the BMS equivalent of a Modbus register write.
+  const isWrite = /present-value|priority-array|out-of-service|relinquish/i.test(prop ?? "") && newV !== undefined;
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "bacnet",
+    level: isWrite ? "warn" : "info",
+    category: "ot_security",
+    message: `BACnet ${prop ?? "event"} ${obj ?? ""}${oldV !== undefined ? ` ${oldV}->${newV}` : ""}${desc ? ` (${desc})` : ""}`.substring(0, 400),
+    sourceIp: safeIp(src),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    action: isWrite ? "modify" : undefined,
+    rawLine: line,
+    parserUsed: "bacnet",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-P5. NUT / upsmon (UPS monitoring)
+//   "upsmon[812]: UPS ups-datacenter-01@localhost on battery power, runtime 480 ..."
+// ══════════════════════════════════════════════════════════════════════════════
+function parseNutUps(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/\bups(?:mon|d|sched)\[\d+\]:/.test(line) && !/\bNUT\b/.test(line)) return null;
+  const ups = line.match(/\bUPS\s+(\S+@\S+)/)?.[1];
+  const onBattery = /on battery/i.test(line);
+  const lowBattery = /low battery|battery.*critical|shutting down/i.test(line);
+  const commLost = /communications? lost|not responding|data stale/i.test(line);
+  const runtime = line.match(/runtime\s+(\d+)/i)?.[1];
+  const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+  return {
+    timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+    source: "nut-ups",
+    level: lowBattery || commLost ? "error" : onBattery ? "warn" : "info",
+    category: "infrastructure",
+    message: `UPS ${ups ?? ""}: ${onBattery ? "on battery" : lowBattery ? "LOW BATTERY" : commLost ? "comms lost" : "status"}${runtime ? ` runtime=${runtime}s` : ""}`.substring(0, 400),
+    hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+    application: ups,
+    action: onBattery || lowBattery ? "alert" : undefined,
+    rawLine: line,
+    parserUsed: "nut-ups",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 51a-P6. Mosquitto MQTT broker
+//   "New client connected from 10.80.4.19:51820 as plc-controller-04 (p2, c1, k60, u'scada_svc')."
+// ══════════════════════════════════════════════════════════════════════════════
+function parseMqttBroker(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/\bmosquitto\b/i.test(line)
+      && !/\bNew client connected from\b/.test(line)
+      && !/\bclient .+ (?:disconnected|already connected)\b/.test(line)
+      && !/Subscribed to topic\b/.test(line)) return null;
+  const src = line.match(/from\s+([0-9a-fA-F.:]+):\d+/)?.[1];
+  const clientId = line.match(/\bas\s+([\w.-]+)\s+\(/)?.[1] ?? line.match(/client\s+([\w.-]+)/)?.[1];
+  const mqttUser = line.match(/u'([^']+)'/)?.[1];
+  const topic = line.match(/topic\s+(\S+)/)?.[1];
+  const denied = /not authorised|not authorized|connection refused|bad username/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "mqtt",
+    level: denied ? "warn" : "info",
+    category: "iot",
+    message: `MQTT ${denied ? "DENIED " : ""}client=${clientId ?? "?"}${mqttUser ? ` user=${mqttUser}` : ""}${topic ? ` topic=${topic}` : ""}${src ? ` from ${src}` : ""}`.substring(0, 400),
+    sourceIp: safeIp(src),
+    user: safeUser(mqttUser),
+    application: clientId,
+    action: denied ? "deny" : /connected/i.test(line) ? "connect" : undefined,
+    rawLine: line,
+    parserUsed: "mqtt",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // 51a-0a. libvirt / QEMU daemon log
 //   "2026-08-11 14:22:31.847+0000: 48213: warning : qemuDomainObjTaint:6821 :
 //    Domain id=12 name='fin-sql-01' ... is tainted: custom-monitor"
@@ -7708,7 +7970,10 @@ function parseSophosCentral(obj: any): NormalizedLog | null {
 
 function parseCyberArk(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/CyberArk|Vault|PrivateArk|PVWA|PSM|CPM/i.test(line)) return null;
+  // The bare acronyms PSM/CPM/PVWA matched inside unrelated words — "up**sm**on"
+  // hit PSM and every NUT battery event was filed as privileged access. Anchor
+  // the short acronyms on word boundaries; keep the full product names loose.
+  if (!/CyberArk|PrivateArk|\bVault\b|\bPVWA\b|\bPSM\b|\bCPM\b/i.test(line)) return null;
   return {
     timestamp: new Date(), source: "cyberark",
     level: /fail|error|denied|suspicious|violation/i.test(line) ? "warn" : "info",
@@ -35243,6 +35508,11 @@ function parseAWSLambdaJson(obj: any): NormalizedLog | null {
     return null;
   }
   if (!obj?.function && !obj?.functionName && !obj?.function_name) return null;
+  // An industrial-protocol record carries function_name too ("Write Single
+  // Register") alongside function_code/protocol/register — decline it so the
+  // OT parser can claim the PLC write.
+  if (obj?.function_code !== undefined || obj?.register !== undefined
+      || /^(?:modbus|dnp3|s7|bacnet|iec-?104|ethernet\/ip|profinet)$/i.test(String(obj?.protocol ?? ""))) return null;
   const fn = obj.function ?? obj.functionName ?? obj.function_name;
   const status = obj.status ?? obj.statusCode;
   const duration = obj.duration_ms ?? obj.duration;
@@ -36808,6 +37078,79 @@ function parseArgoCDJson(obj: any): NormalizedLog | null {
     action: isMutation ? "modify" : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "argocd-json",
+  };
+}
+
+// Industrial-protocol / OT IDS alert JSON (Modbus/DNP3/S7 deep-packet monitors)
+//   { "protocol": "modbus", "src_ip": "...", "function_code": 6, "register": 40001,
+//     "value": 9999, "alert": "Unauthorized write to PLC holding register", "asset": "..." }
+function parseOtIdsJson(obj: any): NormalizedLog | null {
+  const proto = String(obj?.protocol ?? "");
+  if (!/^(?:modbus|dnp3|s7|s7comm|bacnet|iec-?104|ethernet\/ip|enip|profinet|opcua)$/i.test(proto)) return null;
+  if (obj?.function_code === undefined && obj?.function_name === undefined && obj?.alert === undefined) return null;
+  const write = obj.function_code !== undefined
+    && /write|force|program|stop|start/i.test(String(obj.function_name ?? "")) || obj.register !== undefined && obj.value !== undefined;
+  const sev = String(obj.severity ?? "");
+  const hasAlert = typeof obj.alert === "string" && obj.alert.length > 0;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "ot-ids",
+    level: /critical/i.test(sev) ? "error" : /high|medium/i.test(sev) || hasAlert || write ? "warn" : "info",
+    category: "ot_security",
+    message: `${proto.toUpperCase()} ${obj.function_name ?? `fc=${obj.function_code ?? "?"}`}${obj.register !== undefined ? ` reg=${obj.register}=${obj.value}` : ""}${obj.asset ? ` asset=${obj.asset}` : ""}${hasAlert ? `: ${obj.alert}` : ""}`.substring(0, 400),
+    sourceIp: safeIp(obj.src_ip),
+    destinationIp: safeIp(obj.dst_ip),
+    hostname: typeof obj.asset === "string" ? obj.asset : undefined,
+    protocol: safeProto(proto),
+    action: write ? "modify" : hasAlert ? "alert" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "ot-ids-json",
+  };
+}
+
+// ONVIF / IP-camera event JSON (VMS / NVR forwards)
+//   { "device": "cam-lobby-03", "device_ip": "...", "event": "tns1:Device/Trigger/tamper",
+//     "state": true, "description": "...", "manufacturer": "Axis" }
+function parseOnvifCameraJson(obj: any): NormalizedLog | null {
+  const evt = typeof obj?.event === "string" ? obj.event : "";
+  if (!/^tns1:|^tnsaxis:|onvif/i.test(evt) && !(obj?.device_ip && /camera|nvr|onvif/i.test(String(obj?.model ?? obj?.description ?? "")))) return null;
+  if (obj?.device === undefined && obj?.device_ip === undefined) return null;
+  const tamper = /tamper|obstruct|motion|linelost|videoloss|videosignalloss|field.?detector/i.test(evt) || /tamper|obstruction/i.test(String(obj.description ?? ""));
+  const security = /tamper|obstruct|videoloss|videosignalloss|linelost/i.test(evt + String(obj.description ?? ""));
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "onvif-camera",
+    level: security ? "warn" : "info",
+    category: "physical_security",
+    message: `Camera ${obj.device ?? ""} ${evt.split("/").pop() ?? evt}${obj.state !== undefined ? `=${obj.state}` : ""}${obj.description ? `: ${obj.description}` : ""}`.substring(0, 400),
+    sourceIp: safeIp(obj.device_ip),
+    hostname: typeof obj.device === "string" ? obj.device : undefined,
+    action: security ? "alert" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "onvif-camera-json",
+  };
+}
+
+// Genetec Security Center / Synergis access-control JSON
+//   { "EventType": "AccessGranted", "Cardholder": "...", "CredentialId": "...",
+//     "Door": "...", "AccessPoint": "...", "UnitName": "Synergis-..." }
+function parseGenetecAccessJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.EventType !== "string") return null;
+  if (obj?.Cardholder === undefined && obj?.Door === undefined && obj?.AccessPoint === undefined) return null;
+  if (typeof obj.UnitName !== "string" && obj.CredentialId === undefined && obj.AccessPoint === undefined) return null;
+  const denied = /Denied|Refused|Forced|HeldOpen|AntiPassback|Duress/i.test(obj.EventType);
+  const forced = /Forced|Duress|HeldOpen/i.test(obj.EventType);
+  return {
+    timestamp: obj.Timestamp ? new Date(obj.Timestamp) : new Date(),
+    source: "genetec",
+    level: forced ? "error" : denied ? "warn" : "info",
+    category: "physical_security",
+    message: `Genetec ${obj.EventType}${obj.Door ? ` door="${obj.Door}"` : ""}${obj.Cardholder ? ` cardholder=${obj.Cardholder}` : ""}${obj.CredentialId ? ` cred=${obj.CredentialId}` : ""}`.substring(0, 400),
+    hostname: typeof obj.UnitName === "string" ? obj.UnitName : undefined,
+    user: safeUser(typeof obj.Cardholder === "string" ? obj.Cardholder : undefined),
+    action: denied ? "deny" : /Granted|Admit/i.test(obj.EventType) ? "allow" : undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "genetec-json",
   };
 }
 
@@ -61365,8 +61708,15 @@ function parseSplunkHEC(obj: any): NormalizedLog | null {
     timestamp: obj.time ? new Date(parseFloat(obj.time) * 1000) : new Date(),
     source: obj.source || "splunk",
     level: normalizeLevel(ev.level || ev.severity || "info"),
-    category: obj.sourcetype?.replace(/^(?:splunk:|sourcetype:)?/, "").replace(/:/g, "_") || "application",
+    // A Splunk sourcetype names the DATA SHAPE the event arrived in
+    // (`aws:cloudtrail`, `WinEventLog:Security`, `cisco:asa:v1`) and is
+    // unbounded — every index in an estate mints its own. Writing it into
+    // `category` gave the taxonomy one bucket per sourcetype, including the
+    // fragment `v1` observed in the corpus. It is still the most useful thing
+    // this envelope carries, so it stays — under its own name, in `fields`.
+    category: _houseCategory(obj.sourcetype) ?? "application",
     message: `[${obj.sourcetype}] ${msg}`,
+    fields: { sourcetype: String(obj.sourcetype) },
     hostname: obj.host,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "splunk-hec",
@@ -62300,13 +62650,30 @@ function parseSnort3Alert(obj: any): NormalizedLog | null {
     timestamp: typeof obj.seconds === "number" ? new Date(obj.seconds * 1000) : new Date(),
     source: "snort",
     level: priority <= 1 ? "error" : priority <= 2 ? "warn" : "info",
-    category: obj.class || "ids",
+    // `class` is Snort's own classification taxonomy ("Potentially Bad
+    // Traffic"), not ours. Reading it into `category` made Snort 3 the ONE IDS
+    // parser of fifteen whose category is not `ids`, so a category filter for
+    // intrusion detection matched every other IDS feed and missed this one.
+    // The classification is still worth having — it just is not a category.
+    category: "ids",
     message: `[${obj.rule || `${obj.gid}:${obj.sid}`}] ${obj.msg} ${obj.src_ap || obj.src_addr || ""} → ${obj.dst_ap || obj.dst_addr || ""}`,
     sourceIp: safeIp(obj.src_addr || String(obj.src_ap || "").split(":")[0]),
     destinationIp: safeIp(obj.dst_addr || String(obj.dst_ap || "").split(":")[0]),
-    port: safePort(obj.dst_port ?? obj.src_port),
+    // dst_ap is "addr:port"; falling back to `src_port` put the SOURCE port in
+    // the destination-port column, which is worse than leaving it empty — a
+    // port-keyed rule would match the wrong end of the conversation.
+    port: safePort(obj.dst_port ?? String(obj.dst_ap ?? "").split(":")[1]),
     protocol: safeProto(obj.proto),
     action: obj.action,
+    // The same SID convention the Snort 2 fast-log parser already ships, so a
+    // rule pivoting on `application="sid-1:2100498:7"` sees the same detection
+    // whichever output format the sensor was configured to write.
+    application: obj.rule ? `sid-${obj.rule}` : `sid-${obj.gid}:${obj.sid}`,
+    fields: {
+      ...(obj.class ? { classification: String(obj.class) } : {}),
+      ...(obj.service ? { service: String(obj.service) } : {}),
+      ...(obj.src_port != null ? { sourcePort: String(obj.src_port) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "snort3",
   };
@@ -62455,6 +62822,11 @@ const _HOUSE_CATEGORIES = new Set([
   "web", "proxy", "wireless", "virtualization", "asset_management", "ot_security",
   "network_security", "application_security", "privilege_management", "audit",
   "backup", "dlp", "iam",
+  // Two buckets that dedicated parsers already emit — ten malware parsers and
+  // fifteen IDS parsers — and that the pass-list did not carry, so a CEF class
+  // id of "Malware" or a generic record naming either fell through to the
+  // caller's default and split those feeds across two buckets.
+  "malware", "ids",
 ]);
 function _houseCategory(v: unknown): string | undefined {
   if (typeof v !== "string") return undefined;
@@ -62477,8 +62849,12 @@ function parseJSON(line: string): NormalizedLog | null {
     if (firstBrace >= 0) candidate = line.slice(firstBrace);
     else return null;
   }
+  // `obj` is hoisted so the catch below can still salvage the record — see the
+  // comment there. Everything after the parse runs inside one try, and that is
+  // the whole point of the change.
+  let obj: any = null;
   try {
-    let obj = JSON.parse(candidate);
+    obj = JSON.parse(candidate);
     // Azure Monitor diagnostic settings ship every log inside {"records":[…]}, and
   // nothing unwrapped it, so NSG flow logs / Key Vault audit / App Gateway WAF and
   // the rest all fell through to the generic handler with their content intact but
@@ -63739,6 +64115,9 @@ function parseJSON(line: string): NormalizedLog | null {
     const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
     const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
     const typesenseJ = parseTypesenseJson(obj); if (typesenseJ) return typesenseJ;
+    const otIdsJ = parseOtIdsJson(obj); if (otIdsJ) return otIdsJ;
+    const onvifJ = parseOnvifCameraJson(obj); if (onvifJ) return onvifJ;
+    const genetecAccJ = parseGenetecAccessJson(obj); if (genetecAccJ) return genetecAccJ;
     const nutanixJ = parseNutanixAuditJson(obj); if (nutanixJ) return nutanixJ;
     const rubrikEvJ = parseRubrikEventJson(obj); if (rubrikEvJ) return rubrikEvJ;
     const cohesityAlJ = parseCohesityAlertJson(obj); if (cohesityAlJ) return cohesityAlJ;
@@ -66002,6 +66381,27 @@ function parseJSON(line: string): NormalizedLog | null {
       parserUsed: "json",
     };
   } catch {
+    // A vendor parser threw. The ENTIRE ~3,000-parser chain — every parser after
+    // the one that threw, and the generic fallback directly above — lives inside
+    // this single try, so one bad field used to discard the whole record: it left
+    // parseJSON as null and landed on the raw fallback as
+    // `source=unknown level=info category=raw`, with the JSON blob as the message.
+    //
+    // Measured, not theoretical: a type-fuzz over the JSON corpus (40,325 probes,
+    // one leaf field at a time) found 118 such sites across 105 parsers. A Sophos
+    // Central ransomware CLEANUP whose `severity` arrived as the number 3 instead
+    // of the string "3" lost its vendor, its level, its host and every field — a
+    // difference between exporters, not an exotic input. The blast radius is not
+    // even the throwing parser: a throw early in the chain discards records that
+    // a LATER parser would have handled correctly.
+    //
+    // Salvage what the generic reader can still see. A record with its source,
+    // level, message, addresses and user is enormously better than `raw`, and
+    // this cannot mask a regression: the fuzz gate asserts no corpus line reaches
+    // this path at all.
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      try { return _buildGenericJsonResult(obj, line); } catch { /* fall through */ }
+    }
     return null;
   }
 }
@@ -108657,6 +109057,41 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7562083)||NG.has(7369327)||NG.has(6711662))) { /*lit:scc_finding,product,findingclass*/ const parsed = parseGcpSccFindingsJson(trimmed); if (parsed) return _memoHit(parseGcpSccFindingsJson, parsed); }
   if ((NG.has(7563620)||NG.has(6709612))) { /*lit:sidekick,falcosidekick*/ const parsed = parseFalcoSidekickVizSyslog(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizSyslog, parsed); }
   if ((NG.has(6709612)||NG.has(7369327))) { /*lit:falco_sidekick_viz,product,falcosidekick*/ const parsed = parseFalcoSidekickVizJson(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizJson, parsed); }
+
+  // 269a-0dev. Network printer / MFP device events — a firmware-integrity
+  // failure must not file at info via the generic syslog normalizer.
+  if (/\b(?:HP|Xerox|Lexmark|Ricoh|Canon|Brother|Kyocera|Konica|MFP|LaserJet)\b/.test(trimmed.replace(/^<\d{1,3}>/, ""))
+      && /DEVICE ERROR|SERVICE ERROR|firmware|toner|jam|cartridge/i.test(trimmed)) {
+    const parsed = parsePrinterDevice(trimmed);
+    if (parsed) return _memoHit(parsePrinterDevice, parsed);
+  }
+
+  // 269a-0iot. IoT / OT / physical-security syslog shapes — badge readers,
+  // BMS, UPS, printers, MQTT, SNMP traps — that the generic BSD catch flattened.
+  if (/\bcupsd?[\[:]/.test(trimmed)) {
+    const parsed = parseCups(trimmed);
+    if (parsed) return _memoHit(parseCups, parsed);
+  }
+  if (trimmed.includes("snmptrapd[") || trimmed.includes("snmpTrapOID")) {
+    const parsed = parseSnmpTrap(trimmed);
+    if (parsed) return _memoHit(parseSnmpTrap, parsed);
+  }
+  if (/\baccesscontrol\b|\baccess_control\b|\bdoor_controller\b/i.test(trimmed)) {
+    const parsed = parseBadgeAccess(trimmed);
+    if (parsed) return _memoHit(parseBadgeAccess, parsed);
+  }
+  if (/\bbacnet\b/i.test(trimmed)) {
+    const parsed = parseBacnet(trimmed);
+    if (parsed) return _memoHit(parseBacnet, parsed);
+  }
+  if (/\bups(?:mon|d|sched)\[/.test(trimmed)) {
+    const parsed = parseNutUps(trimmed);
+    if (parsed) return _memoHit(parseNutUps, parsed);
+  }
+  if (/\bmosquitto\b/i.test(trimmed) || /\bNew client connected from\b/.test(trimmed)) {
+    const parsed = parseMqttBroker(trimmed);
+    if (parsed) return _memoHit(parseMqttBroker, parsed);
+  }
 
   // 269a-0pre. Hypervisor daemons the generics mangled: libvirt's own stamp
   // format, xapi audit frames, oVirt's engine log.

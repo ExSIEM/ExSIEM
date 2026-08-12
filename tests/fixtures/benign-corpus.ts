@@ -724,4 +724,10 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug  3 12:00:00 fw01 pan: SESSION_END time=1754913960 src=10.0.0.{i} dst=203.0.113.9 bytes out 8120 app=ssl action=allow` },
   { id: "firewall-session-id-eight-digits", bucket: "clean", why: "An eight-digit session id on a 412-byte DNS lookup — the other half of the same defect.",
     line: `<134>Aug  3 12:00:00 fw01 pan: SESSION_END sessionid=4129188{i} src=10.0.0.{i} dst=8.8.8.8 sent bytes 412 app=dns action=allow` },
+  { id: "aspnet-form-post", bucket: "clean", why: "An ordinary ASP.NET login form submitting. The malicious-extension rule read `POST` within 80 characters of `.aspx`, so every form submission on every intranet raised a HIGH malware alert.",
+    line: `<14>Aug  3 12:00:00 web01 iis: 10.0.0.{i} - - "POST /Account/Login.aspx HTTP/1.1" 302 0 "https://intranet.corp/Default.aspx" "Mozilla/5.0 (Windows NT 10.0) Chrome/126.0"` },
+  { id: "jsp-form-post", bucket: "clean", why: "The same defect on the Java side — a POST to a .jsp page is a form, not an upload.",
+    line: `<14>Aug  3 12:00:00 web01 tomcat: 10.0.0.{i} "POST /app/order.jsp HTTP/1.1" 200 41{i}0 "Mozilla/5.0 Firefox/128.0"` },
+  { id: "pdf-multipart-upload", bucket: "clean", why: "Somebody attaching an invoice. The rule keys on the executable and script extensions, not on uploading being possible.",
+    line: `<14>Aug  3 12:00:00 web01 nginx: 10.0.0.{i} "POST /upload HTTP/1.1" 201 12 content-type="multipart/form-data; boundary=x" filename="invoice-{i}.pdf" size=41209` },
 ];

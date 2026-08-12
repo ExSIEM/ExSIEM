@@ -45,10 +45,21 @@ export default function LoginPage() {
   const [showConfirm, setShowConfirm] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  const { data: setupStatus, isLoading: setupLoading } = useQuery<{ firstInstall: boolean }>({
-    queryKey: ["/api/auth/setup-status"],
-    retry: false,
-  });
+  // isError matters as much as the data. When this check fails the page used to
+  // fall through to the sign-in form on a brand-new install — an operator with
+  // no account, no way to make one, and nothing on screen explaining it.
+  const { data: setupStatus, isLoading: setupLoading, isError: setupCheckFailed } =
+    useQuery<{ firstInstall: boolean }>({
+      queryKey: ["/api/auth/setup-status"],
+      // Keep trying while the backend finishes starting. With retry:false a
+      // fresh install that was still seeding rules answered once with an error,
+      // the page settled on the sign-in form, and it stayed there until someone
+      // reloaded by hand — which is what "it finally showed up but took a
+      // while" looks like from the operator's side. Bounded backoff, so the
+      // registration form appears by itself once the server is ready.
+      retry: 6,
+      retryDelay: (attempt) => Math.min(1500 * 2 ** attempt, 10000),
+    });
 
   const { data: currentUser, isLoading: authLoading } = useQuery<{ id: string } | null>({
     queryKey: ["/api/auth/user"],
@@ -188,6 +199,25 @@ export default function LoginPage() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4 pt-4">
+                {/* The setup check decides whether this page offers first-admin
+                    registration. While the backend is still starting (rule
+                    seeding takes a while on a fresh install) that request fails
+                    and the page silently fell through to this sign-in form —
+                    so a new operator sat entering credentials for an account
+                    that did not exist yet, with nothing on screen to say the
+                    server was not ready. Say it. */}
+                {setupCheckFailed && (
+                  <Alert data-testid="alert-setup-unknown">
+                    <AlertDescription>
+                      Still starting up — the server has not finished
+                      initializing, so it cannot yet tell whether this is a new
+                      install. If this is a fresh install, wait a moment and
+                      reload: the first-admin registration form appears on its
+                      own. If it persists, check that the ExSIEM service is
+                      running and the database is reachable.
+                    </AlertDescription>
+                  </Alert>
+                )}
                 {errorMsg && (
                   <Alert variant="destructive">
                     <AlertDescription>{errorMsg}</AlertDescription>

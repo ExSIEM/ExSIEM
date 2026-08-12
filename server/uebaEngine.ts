@@ -385,9 +385,15 @@ function circularHourDistance(a: number, b: number): number {
 // count-scale floor (~1.0) makes a single-unit deviation score ~1σ, matching the
 // login-hour detector's existing `Math.max(stddev, 1.0)` guard. Default 0 preserves
 // behavior for callers that don't pass one.
-function zScore(value: number, baseline: Baseline, minStddev = 0): number {
+// minCount: the 10-sample floor suits LONGITUDINAL baselines (hourly buckets of
+// one entity's history) but silently killed the CROSS-SECTIONAL peer-group
+// detector, whose baseline count is the number of active users — its explicit
+// PEER_MIN_COHORT = 5 gate was unreachable as a firing condition for 5-9-user
+// tenants because this returned 0 for every one of them. Callers scoring a
+// cohort pass their own floor; default 10 preserves longitudinal behavior.
+function zScore(value: number, baseline: Baseline, minStddev = 0, minCount = 10): number {
   const stddev = Math.max(baseline.stddev, minStddev);
-  if (baseline.count < 10 || stddev <= 0 || !isFinite(stddev)) return 0;
+  if (baseline.count < minCount || stddev <= 0 || !isFinite(stddev)) return 0;
   const z = Math.abs(value - baseline.mean) / stddev;
   return isFinite(z) ? z : 0;
 }
@@ -2140,7 +2146,7 @@ function detectPeerGroupOutliers(tenantId: string, logs: any[]): DetectedAnomaly
     for (const u of users) {
       const v = u.values[metric.key];
       if (v < metric.floor || v <= cohort.mean) continue; // only meaningful, high-side outliers
-      const z = zScore(v, cohort, 1.0);
+      const z = zScore(v, cohort, 1.0, PEER_MIN_COHORT);
       if (z < CONFIG.ANOMALY_ZSCORE_THRESHOLD) continue;
       const prev = worst.get(u.user);
       if (!prev || z > prev.z) worst.set(u.user, { z, metric, value: v, cohortMean: cohort.mean, cohortStd: cohort.stddev });
@@ -2499,9 +2505,19 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
       // below is derived from this same array, so it inherits the normalization).
       for (const l of baselineLogs) { if (l.user) (l as any).user = canonicalUser(l.user); }
 
-      await buildUserProfiles(tenantId, baselineLogs);
-      await buildEndpointProfiles(tenantId, baselineLogs);
-      await buildNetworkProfiles(tenantId, baselineLogs);
+      // Historical ONLY for the numeric baselines — the analysis window is what
+      // we are about to judge. Feeding the window's own logs into the baselines
+      // they're scored against let an in-progress burst raise its own mean and
+      // stddev (understating z in the same cycle), and a sustained C2/exfil
+      // host kept adding elevated buckets until its steady state read as
+      // normal. The agent profiles already exclude the window (see
+      // buildAgentProfiles) — the numeric builders now get the same contract.
+      const analysisWindowStartMs = Date.now() - CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000;
+      const historicalLogs = baselineLogs.filter(l => new Date(l.timestamp).getTime() < analysisWindowStartMs);
+
+      await buildUserProfiles(tenantId, historicalLogs);
+      await buildEndpointProfiles(tenantId, historicalLogs);
+      await buildNetworkProfiles(tenantId, historicalLogs);
       // Categorical (set-membership) profiles for AI agent identities. Synchronous
       // and query-free: it reads the same baselineLogs array the three above use.
       buildAgentProfiles(tenantId, baselineLogs);

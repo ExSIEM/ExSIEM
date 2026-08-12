@@ -2241,7 +2241,7 @@ const covered = new Set<string>();
   // pass left behind. Universe 3832 → 3829; two of the three were headline-
   // covered, so 2557 → 2555 is exactly the deletion. The ratio rose either way
   // (66.73% → 66.73%), so nothing regressed.
-  const FLOOR = 2593;
+  const FLOOR = 2603;
   ok(exercised.length >= FLOOR,
     `coverage may only grow: ${exercised.length} exercised ≥ floor ${FLOOR} (raise the floor when you add corpus lines)`);
   if (exercised.length >= FLOOR) console.log(`  ✓ ratchet holds (floor ${FLOOR})`);
@@ -2883,7 +2883,7 @@ const covered = new Set<string>();
   // 2026-08-10: -2, the Wazuh parsers that had realistic fixtures (see FLOOR above).
   // 2026-08-10, second pass: -1, the one OSSEC parser of the remaining three that
   // had a realistic fixture. 1250 → 1249 is that deletion and nothing else.
-  const REAL_FLOOR = 1291;
+  const REAL_FLOOR = 1301;
   ok(realistic.size >= REAL_FLOOR,
     `3o: realistic coverage may only grow: ${realistic.size} >= floor ${REAL_FLOOR} (raise the floor when you add realistic records)`);
   if (realistic.size > REAL_FLOOR + 10) {
@@ -3934,6 +3934,105 @@ const covered = new Set<string>();
 }
 
 
+// ── 3ar. A type surprise in one field must not discard the whole record ────
+// The entire ~3,000-parser JSON chain lives inside ONE try/catch. A parser that
+// throws therefore does not lose a field — it aborts every parser after it AND
+// the generic fallback below, so the record leaves parseJSON as null and lands
+// on the raw fallback: source=unknown, level=info, category=raw, the JSON blob
+// as the message. The blast radius is not even the throwing parser; a throw
+// early in the chain discards records a LATER parser would have handled.
+//
+// This fuzz found the class. Mutating one leaf field at a time to a different
+// primitive type across the JSON corpus produced 118 discard sites in 105
+// parsers, and every one traced back to `normalizeLevel`, whose parameter was
+// typed `string` while callers pass `obj.severity` straight through — severity
+// is a NUMBER in a large share of vendor exports, and `(3).toLowerCase()` throws.
+// A Sophos Central ransomware CLEANUP whose severity arrived as 3 instead of "3"
+// lost its vendor, its level, its host and every field.
+//
+// Kept as a live fuzz rather than a fixed list of cases, because the next such
+// helper will be found the same way and nobody has to think of it in advance.
+{
+  const dir = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+  const jsonLines: string[] = [];
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith(".json")) continue;
+    let j: any; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+    const arr = Array.isArray(j) ? j : (j.cases || j.lines || []);
+    for (const c of arr) {
+      const l = typeof c === "string" ? c : c?.line;
+      if (typeof l === "string" && l.trim().startsWith("{")) jsonLines.push(l);
+    }
+  }
+  ok(jsonLines.length > 500,
+    `3ar: the fuzz has a JSON corpus to work on (${jsonLines.length} lines) — a fuzz over nothing passes vacuously`);
+
+  const MUT: Array<[string, (v: any) => any]> = [
+    ["number", () => 42], ["array", (v) => [v]], ["object", () => ({ nested: "x" })],
+    ["null", () => null], ["bool", () => true],
+  ];
+  const leafPaths = (obj: any, prefix: string, out: string[]): void => {
+    if (obj === null || typeof obj !== "object") return;
+    for (const k of Object.keys(obj)) {
+      const p = prefix ? `${prefix}.${k}` : k;
+      out.push(p);
+      if (obj[k] && typeof obj[k] === "object" && !Array.isArray(obj[k])) leafPaths(obj[k], p, out);
+    }
+  };
+  const setAt = (obj: any, p: string, val: any): void => {
+    const parts = p.split("."); let cur = obj;
+    for (let i = 0; i < parts.length - 1; i++) cur = cur?.[parts[i]];
+    if (cur) cur[parts[parts.length - 1]] = val;
+  };
+
+  const discards: string[] = [];
+  let probes = 0;
+  for (const line of jsonLines) {
+    let base: any; try { base = JSON.parse(line); } catch { continue; }
+    let baseRes: any; try { baseRes = parseLogLine(line); } catch { continue; }
+    const basePU = String(baseRes?.parserUsed ?? "");
+    // Only lines a VENDOR parser claims — those are the ones with something to lose.
+    if (!basePU || basePU === "raw" || basePU === "error" || basePU === "json") continue;
+
+    const keys: string[] = []; leafPaths(base, "", keys);
+    for (const kp of keys.slice(0, 40)) {
+      for (const [kind, fn] of MUT) {
+        const clone = JSON.parse(line);
+        let holder: any = clone; const parts = kp.split(".");
+        for (let i = 0; i < parts.length - 1; i++) holder = holder?.[parts[i]];
+        if (!holder || typeof holder !== "object") continue;
+        const prev = holder[parts[parts.length - 1]];
+        if (prev !== null && typeof prev === "object") continue;
+        setAt(clone, kp, fn(prev));
+        probes++;
+        let pu = "";
+        try { pu = String((parseLogLine(JSON.stringify(clone)) as any)?.parserUsed ?? ""); }
+        catch (e: any) { discards.push(`${basePU} ${kp}(${kind}) UNCAUGHT ${String(e?.message).slice(0, 50)}`); continue; }
+        // A JSON line nothing claims lands on the generic `json` parser. Landing
+        // on `raw`/`error` instead means the chain THREW and the record was
+        // discarded — which is the defect, not a gate legitimately declining.
+        if (pu === "raw" || pu === "error") discards.push(`${basePU} ${kp}(${kind}) -> ${pu}`);
+        if (discards.length > 40) break;
+      }
+      if (discards.length > 40) break;
+    }
+    if (discards.length > 40) break;
+  }
+  // Vacuity is only meaningful when the run went the distance — the loops break
+  // early once discards pile up, so asserting the probe count on a FAILING run
+  // would report "probed nothing" when it actually stopped because it found
+  // something. Check it only when the run is clean.
+  if (discards.length === 0) {
+    ok(probes > 20000,
+      `3ar: the fuzz actually probed (${probes} mutations) — a fuzz that probes nothing passes vacuously`);
+  }
+  ok(discards.length === 0,
+    `3ar: no type surprise in a single field discards the whole record ` +
+    `(${discards.length} site(s): ${discards.slice(0, 4).join(" | ")})`);
+  console.log(`\n  type-fuzz: ${probes} mutations, ${discards.length} records discarded`);
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -3968,7 +4067,7 @@ const covered = new Set<string>();
     "3t: every defect carries exactly one of the three statuses");
 
   const OPEN_CEILING = 4;    // may only shrink
-  const FIXED_FLOOR = 45;    // may only grow
+  const FIXED_FLOOR = 47;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

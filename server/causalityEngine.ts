@@ -41,7 +41,7 @@ import { db } from "./db";
 import {
   alerts, uebaAnomalies, securityLogs, offenses,
   attackPaths, attackPathNodes, attackPathEdges,
-  tenants,
+  tenants, uebaUserProfiles,
 } from "@shared/schema";
 import { eq, and, desc, sql, gte, or, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -375,6 +375,21 @@ async function collectEvents(tenantId: string): Promise<ChainEvent[]> {
     .orderBy(desc(uebaAnomalies.detectedAt))
     .limit(500);
 
+  // Resolve userProfileId → username in one batch, so user-centric BLADE
+  // detections carry a user entity. The "enriched from profile" step promised
+  // below never existed: user-only anomalies (impossible_travel, data_staging,
+  // mass_file_access, …) frequently have no sourceIp, so their entity set was
+  // EMPTY — union-find singletons that could never join or seed a chain. An
+  // insider tripping three user-keyed detections produced no attack path.
+  const profileIds = [...new Set(recentAnomalies.map((a: any) => a.userProfileId).filter(Boolean))] as string[];
+  const usernameByProfile = new Map<string, string>();
+  if (profileIds.length > 0) {
+    const profiles = await db.select({ id: uebaUserProfiles.id, username: uebaUserProfiles.username })
+      .from(uebaUserProfiles)
+      .where(inArray(uebaUserProfiles.id, profileIds));
+    for (const p of profiles) usernameByProfile.set(p.id, p.username);
+  }
+
   for (const anomaly of recentAnomalies) {
     const evidence = anomaly.evidenceData as any || {};
     events.push({
@@ -386,7 +401,7 @@ async function collectEvents(tenantId: string): Promise<ChainEvent[]> {
       severity: anomaly.severity || "medium",
       sourceIp: anomaly.sourceIp || null,
       destinationIp: null,
-      user: null, // Will be enriched from profile
+      user: (anomaly.userProfileId && usernameByProfile.get(anomaly.userProfileId)) || null,
       hostname: null,
       mitreTactic: toTactic(anomaly.anomalyCategory) || anomaly.anomalyCategory || "",
       mitreTechnique: evidence.mitreTechniqueId || undefined,

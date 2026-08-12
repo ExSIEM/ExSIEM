@@ -49,6 +49,21 @@ const CRITICAL_INDEXES = [
   // IOC entries
   // No bare (tenant_id) index: ioc_entries_tenant_type_value_unique leads with it.
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_value ON ioc_entries (value)`,
+  // The ingest hot path. realtimePipeline bumps a matched indicator with
+  //   WHERE tenant_id = $1 AND lower(value) = $2 AND is_active = true
+  // and `lower(value)` cannot use idx_ioc_entries_value (that index is on the
+  // raw column), so EVERY IOC match sequentially scanned the whole table. On a
+  // field install with 17k indicators that measured 5.105 ms per bump against
+  // 0.008 ms with this index — 638x — and at ingest rates it ran per matched
+  // event, saturating the database: COPY security_logs was taking 56 SECONDS
+  // and every page queued behind it. Expression + partial, matching the
+  // predicate exactly.
+  //
+  // Declared HERE ONLY, not in shared/schema.ts: Drizzle cannot express an
+  // expression+partial index natively, and this boot-time path already creates
+  // it on every install and upgrade. Keeping it out of the schema also avoids
+  // adding a construct to the migration path that could not be verified.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_tenant_lower_value_active ON ioc_entries (tenant_id, lower(value)) WHERE is_active`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_type ON ioc_entries (type)`,
 
   // Correlation rules — two complementary indexes:

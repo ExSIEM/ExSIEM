@@ -1,7 +1,19 @@
+// FIRST import, deliberately: pins process.env.TZ = "UTC" before any module
+// reads a clock. See server/bootTimezone.ts — a local process timezone makes
+// JS Date parameters and bulk-ingest timestamps disagree by the UTC offset in
+// the same column, which silently empties every ExQL query that carries an
+// upper time bound.
+import { REQUESTED_TZ, TZ_WAS_OVERRIDDEN } from "./bootTimezone";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
 import { createChildLogger } from "./logger";
 const startLog = createChildLogger("start");
+if (TZ_WAS_OVERRIDDEN) {
+  startLog.info(
+    `Process timezone pinned to UTC (TZ=${REQUESTED_TZ} was set). Timestamps are stored and ` +
+    `compared in UTC so range queries stay correct; the UI renders in the viewer's zone.`,
+  );
+}
 import { startCluster, workerId, reportWorkerStats, startRateSync } from "./cluster";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
@@ -65,6 +77,7 @@ import { sql } from "drizzle-orm";
 import { startSourceHealthMonitor, stopSourceHealthMonitor } from "./sourceHealthMonitor";
 import { startDetectionValidation, stopDetectionValidation } from "./detectionValidation";
 import { sweepAgentHealth } from "./agentHealth";
+import { alertOnExpiredActions } from "./expiredActionAlerts";
 import { startSavedSearchScheduler } from "./savedSearches";
 import { startAssetDiscovery } from "./assetDiscovery";
 import { scheduleAssetRiskScoring } from "./assetRiskEngine";
@@ -905,7 +918,17 @@ async function startServer(): Promise<void> {
       // command. Runs every minute; safety-critical, so it's cheap and steady.
       _stagger(() => {
         const sweep = () => {
-          storage.expireStaleAgentActions().catch(() => {});
+          // An expired action NEVER RAN. The operator (or the playbook) that
+          // dispatched it saw "dispatched" and nothing since; the row quietly
+          // flipped to 'expired' and the count returned here used to be thrown
+          // away by this very line. That is the third face of the same defect
+          // the containment work fixed: an action that failed on the endpoint
+          // now alerts, and an action the endpoint never collected did not.
+          // It is also the LIKELIER case — the reason you are isolating a host
+          // is often the same reason its agent has stopped answering.
+          storage.expireStaleAgentActions()
+            .then((expired) => alertOnExpiredActions(storage as any, expired, startLog))
+            .catch(() => {});
           // Same cadence for stale live queries (pending/sent past TTL) so a
           // long-offline endpoint never answers a stale question.
           storage.expireStaleAgentQueries().catch(() => {});

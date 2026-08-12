@@ -1234,20 +1234,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Suspicious file extensions uploaded to web servers or file shares",
     ruleType: "pattern_match",
     conditions: [
-      // The same class of bug, three times over: bare `post` matched inside
-      // "postex_ssh" (a Cobalt Strike pipe name), `put` inside "compute", and
-      // `write` inside a raw-disk write. Any of those within 80 characters of a
-      // ".exe" — which is most Windows telemetry — raised a file-upload alert.
-      // The verb has to be a verb. Dropped `.js` and `.com` from the extension
-      // list too: they match every JavaScript asset and every hostname.
-      //
-      // The first fix over-corrected: adding `file created|written` as a verb
-      // made the rule fire on EVERY Sysmon file-creation event naming a .exe or
-      // .dll — a user saving an installer to Downloads, Windows Update servicing
-      // System32, a printer driver landing under spool\drivers. The bench caught
-      // all three at 100/100. This rule is about UPLOADS, which is a network
-      // verb; local file creation belongs to the rules that own it.
-      { field: "message", operator: "regex", value: "(?i)(\\b(upload(ed|ing|s)?|POST|PUT|multipart/form-data)\\b[^\\n]{0,80}\\.(exe|bat|cmd|ps1|vbs|hta|msi|dll|scr|pif|lnk|wsf|jar|php|asp|aspx|jsp|jspx|war)(\\s|$|\"|\\?))" },
+      // `POST` within 80 characters of `.aspx` is not an upload -- it is how every
+      // ASP.NET form on earth submits, and `.jsp` and `.php` are the same story.
+      // Surfaced by the MOVEit cluster on the multiplicity bench (four alerts on
+      // one webshell drop), but the cost is much wider than duplication: any
+      // company running an intranet on ASP.NET got a HIGH malware alert on every
+      // form submission. The extension now has to be on a FILENAME -- a multipart
+      // filename=, a path the server says it stored, or a WebDAV PUT.
+      { field: "message", operator: "regex", value: "(?i)((filename\\s*=\\s*\"?[^\"\\n]{0,80}|stored[\\s_-]{0,3}as[\\s:]{0,3}|saved[\\s_-]{0,3}to[\\s:]{0,3}|upload\\w{0,3}[\\s:]{0,3})[^\\n\"]{0,80}\\.(exe|bat|cmd|ps1|vbs|hta|msi|dll|scr|pif|lnk|wsf|jar|php|asp|aspx|jsp|jspx|war)\\b|\\bPUT\\b[^\\n]{0,80}\\.(exe|bat|cmd|ps1|vbs|hta|msi|scr|php|asp|aspx|jsp|jspx|war)(\\s|$|\"|\\?)|multipart/form-data[^\\n]{0,200}filename[^\\n]{0,60}\\.(exe|bat|cmd|ps1|vbs|hta|msi|dll|scr|php|asp|aspx|jsp|war)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

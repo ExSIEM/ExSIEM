@@ -465,10 +465,38 @@ const DB_QUERIES = [
                  CASE WHEN n_live_tup > 0 THEN round(100.0*n_dead_tup/n_live_tup,1) ELSE NULL END AS dead_pct,
                  last_vacuum::text, last_autovacuum::text, last_analyze::text, last_autoanalyze::text
           FROM pg_stat_user_tables WHERE n_dead_tup > 1000 ORDER BY n_dead_tup DESC LIMIT 30` },
+  // idx_scan alone is NOT actionable: a zero on freshly reset statistics means
+  // "not measured", not "not needed", and dropping an index on that reading is
+  // how a read path loses its index. A field bundle showed 12 zero-scan indexes
+  // on security_logs — 1461MB of index against 1373MB of table, one of them
+  // 154MB — but ALSO a zero on ioc_entries_pkey, which a primary key does not
+  // earn honestly. That single ambiguity made the whole list unusable. Carry
+  // the age of the statistics with the counts so the reading can be trusted.
   { name: "index-usage", why: "unused indexes costing write throughput, and missing ones costing reads",
-    sql: `SELECT relname AS table, indexrelname AS index, idx_scan,
-                 pg_size_pretty(pg_relation_size(indexrelid)) AS size
-          FROM pg_stat_user_indexes ORDER BY idx_scan ASC, pg_relation_size(indexrelid) DESC LIMIT 30` },
+    sql: `SELECT s.relname AS table, s.indexrelname AS index, s.idx_scan,
+                 pg_size_pretty(pg_relation_size(s.indexrelid)) AS size,
+                 i.indisunique AS is_unique, i.indisprimary AS is_primary,
+                 d.stats_reset::text AS stats_reset,
+                 CASE WHEN d.stats_reset IS NULL THEN NULL
+                      ELSE round(EXTRACT(epoch FROM now() - d.stats_reset) / 86400)::int
+                 END AS stats_age_days
+          FROM pg_stat_user_indexes s
+          JOIN pg_index i ON i.indexrelid = s.indexrelid
+          CROSS JOIN (SELECT stats_reset FROM pg_stat_database WHERE datname = current_database()) d
+          ORDER BY s.idx_scan ASC, pg_relation_size(s.indexrelid) DESC LIMIT 30` },
+  // Index weight relative to the heap. On the highest-write table in a SIEM this
+  // is the number that explains ingest cost: every index is updated per row.
+  { name: "index-weight", why: "tables whose indexes outweigh their data — direct write-throughput cost",
+    sql: `SELECT relname AS table,
+                 pg_size_pretty(pg_relation_size(relid)) AS table_size,
+                 pg_size_pretty(pg_indexes_size(relid)) AS index_size,
+                 CASE WHEN pg_relation_size(relid) > 0
+                      THEN round((pg_indexes_size(relid)::numeric / pg_relation_size(relid)) * 100)::int
+                 END AS index_pct_of_table,
+                 (SELECT count(*) FROM pg_index WHERE indrelid = relid) AS index_count
+          FROM pg_stat_user_tables
+          WHERE pg_relation_size(relid) > 10485760
+          ORDER BY pg_indexes_size(relid) DESC LIMIT 15` },
   { name: "seq-scans", why: "large tables being scanned sequentially — the usual cause of sudden slowness",
     sql: `SELECT relname AS table, seq_scan, seq_tup_read, idx_scan, n_live_tup
           FROM pg_stat_user_tables WHERE seq_scan > 0 AND n_live_tup > 10000

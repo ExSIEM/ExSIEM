@@ -237,6 +237,8 @@ jobs:
         run: npx tsx tests/principal-fidelity.test.ts
       - name: 'Verdict fidelity (a block is spelled the way the rules spell it; corpus-wide sweep for unmatched outcomes)'
         run: npx tsx tests/verdict-fidelity.test.ts
+      - name: 'Category fidelity (a per-event identifier is not a grouping dimension; the values shipped rules key on are left alone)'
+        run: npx tsx tests/category-fidelity.test.ts
       - name: Parser affinity (per-source sticky parser cache — hit/miss/verify contract)
         run: npx tsx tests/parser-affinity.test.ts
       - name: Universal normalization (ECS tree on every ingest path + OCSF bridge)
@@ -407,6 +409,8 @@ jobs:
         run: npx tsx tests/tenant-predicate-fail-closed.test.ts
       - name: A containment that did not take is loud (agent grades its own outcome; a rule fires; success stays quiet)
         run: npx tsx tests/containment-failure-is-loud.test.ts
+      - name: An expired response action alerts (sweep returns rows, severity follows the verb, one alert per action)
+        run: npx tsx tests/expired-action-alerts.test.ts
       - name: Signed add-on (sidecar) distribution manifest (canonical/sha256/HMAC, download whitelist)
         run: npx tsx tests/agent-addons.test.ts
       - name: Agent installer generation (identity embed, Node auto-download server-first + checksum, shell bash -n, Windows escaping, injection resistance, .deb)
