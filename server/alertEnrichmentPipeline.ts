@@ -55,8 +55,13 @@ async function geoLookup(ip: string): Promise<any | null> {
     }
   }
   try {
+    // http, not https: ip-api.com's free tier does not serve /json over TLS
+    // (SSL is paid-plan-only), so the https form failed on every call, landed
+    // in the catch, and negative-cached each IP for an hour — geolocation and
+    // the highRiskCountries threat-score boost were silently dead whenever the
+    // MaxMind DB wasn't synced. Same deliberate choice as ipReputationEngine.
     const resp = await fetch(
-      `https://ip-api.com/json/${ip}?fields=status,country,countryCode,city,isp,org,lat,lon`,
+      `http://ip-api.com/json/${ip}?fields=status,country,countryCode,city,isp,org,lat,lon`,
       { signal: AbortSignal.timeout(3000) }
     );
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -168,7 +173,11 @@ export async function enrichAlert(alertId: string, tenantId: string): Promise<En
         description: iocEntries.description,
       }).from(iocEntries)
         .where(and(
-          eq(iocEntries.tenantId, tenantId),
+          // Include global (tenant-NULL) feed entries, matching the SOAR
+          // enrichment executor and realtimePipeline.refreshIocCache — this
+          // path alone dropped globally-synced indicators, so a known-bad IP
+          // from a global feed got no iocMatches entry and no threat bump.
+          sql`(${iocEntries.tenantId} = ${tenantId} OR ${iocEntries.tenantId} IS NULL)`,
           eq(iocEntries.isActive, true),
           sql`${iocEntries.value} IN (${sql.join(ips.map((ip: string) => sql`${ip}`), sql`, `)})`,
         ))

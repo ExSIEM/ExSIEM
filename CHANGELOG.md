@@ -3,6 +3,61 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.998.0] - 2026-08-11
+
+The endpoint agents already reject catastrophic-backtracking regexes; their server-side validators — which author the rules before they are pushed — had lost that guard. Restoring the lockstep.
+
+### Security — agent rule validators now reject ReDoS regexes, matching the agents
+
+- **`validateDetectionRule` (predetect.ts) and `validateYaraRule` (threatScan.ts) accepted catastrophic-backtracking regexes.** Both are faithful server-side mirrors of the zero-dependency agent validators (`agent/exsiem-predetect.js`, `agent/exsiem-threatscan.js`) — and the AGENTS already reject nested/adjacent/alternation/polynomial-greedy patterns, because a YARA/detection regex is `.test()`'d on the endpoint's single event loop with no preemption, so a `(a+)+$` freezes the agent. The server twins, however, did only a `new RegExp(...)` syntax check, so a privileged content-dev could **store** a catastrophic pattern that ships fleet-wide and hangs every agent that pulls it. The twins now carry the SAME guard the agents do — `predetect` mirrors the agent's `isCatastrophicRegex`; `threatScan` mirrors the agent's three checks (nested-quantifier, adjacent-overlapping same-set, polynomial degree ≥3) — kept in lockstep as their headers require. Both stay **db-free** (no `customParserEngine`/`db` import; verified importable without `DATABASE_URL`).
+
+Verified by direct validator unit tests (db-free): `(a+)+$`, `(a|a)+`, `(.*)*x`, `\d+\d+`, `[a-z]+[a-z]+`, `.*a.*b.*c` are all rejected while legitimate patterns (`powershell.*-enc`, `mimikatz`, `\d+\.\d+\.\d+`, `\x90{4,}`) are accepted; no shipped rule is falsely rejected (outofbox-agent-rules 21/0, threat-rules-api 32/0, agent-predetect green). Regression invariant 827 pins both guards (source-scan, proven to fail on revert). Security gate **2960/0**, tsc clean.
+
+
+## [2.997.0] - 2026-08-11
+
+`getAiModels` had no ordering and a bare `LIMIT 200`, so both the **order** and the **membership** of its result were unspecified by SQL — while three callers read position as a ranking.
+
+### Fixed — a tenant's best model was unreachable, and the worse of two was offered first
+
+`getFallbackClient` takes `enabledModels[0]`, `getModelsForTask` sorts by tier with a **stable** sort (which preserves whatever order arrived), and the recommendation route builds its `installed` set from the rows. Two failures, both measured against a real database before the fix:
+
+- **Seeded with 220 models for one tenant, the best one (priority 2) was absent from the 200 returned.** `getModelsForTask` could not reach it at all, and the console showed it as missing. The cap was truncating an *unordered* set, so what fell off the end was an arbitrary slice rather than the worst-ranked models — and a late `ollama pull`, which lands last, is exactly what gets dropped.
+- **Within a tier the sort was a no-op.** `Array#sort` is stable, so models at the same tier kept heap order: two `gpu_medium` rows at priority 11 and 99 came back with the **99 first**, and that is the one offered first.
+
+Both storage backends now order on `priority ASC, name ASC`, so the cap degrades sanely — what falls off the end is the worst-ranked — and `getModelsForTask` breaks a tier tie by priority then name. **Tier still dominates**: small-first routing is the policy, and the tie-break refines it rather than replacing it, which the new test pins explicitly. Hitting the cap is now **reported** rather than silent, because a tenant over it has models the router genuinely cannot reach. The in-memory backend applies the same comparator, so a behaviour that holds in tests cannot differ in production.
+
+### Two corrections from the investigation
+
+Recorded because the reasoning mattered more than the result. I predicted the row order would change once an `UPDATE` rewrote a tuple; **it did not**, and the claim was dropped rather than shipped — the defect is that the order is *unspecified*, not that it was observed to move. And the first version of invariant 827 bounded its slice of `storage.ts` on `async getAiModel(`, which ran past `getAiModels` into `createAiModel` and counted that function's correct `.limit(1)` single-row lookup as an unordered cap. Bounded to the function — the same brittle-window shape invariant 807 already records.
+
+Invariant 827 pins all of it, each assertion proven to fail on revert — including one first written loosely enough to pass while one of two capped paths had lost its truncation warning.
+
+Security gate **2962/0**, ai-model-ordering **8/0**, ai-model-fit **66/0**, ai-model-recommendation **201/0**, ai-model-install-allowlist **29/0**, ollama-discovery-tenant-scope **9/0**, efficacy **375/375**, tsc clean.
+## [2.996.0] - 2026-08-11
+
+Twentieth parser sweep: ten IoT / OT / physical-security formats — the sensor, badge and controller layer a SIEM usually can't read at all. The scenario: someone at the datacenter door after hours, a PLC register overwritten on the plant floor, a camera blinded, a printer's firmware swapped. Every one of the ten fell to a generic parser or the wrong one.
+
+### Fixed — two cross-category thefts
+
+- **Modbus/OT-IDS alerts were claimed by the AWS Lambda parser.** An industrial monitor's `function_name: "Write Single Register"` satisfied Lambda's `function_name` marker, so an **unauthorized PLC holding-register write** rendered as "AWS Lambda: function=Write Single Register". Lambda now declines records carrying `function_code`/`register`/an industrial `protocol`; a dedicated `ot-ids-json` parser reads the PLC write, source, asset and severity.
+- **Every UPS battery event was filed as privileged access.** CyberArk's gate matched the bare acronym `PSM` — which lives inside **"up`sm`on"** — so `upsmon[812]: UPS ... on battery power` was categorized `privileged_access`. The short acronyms (PSM/CPM/PVWA/Vault) are now word-anchored; a `nut-ups` parser reads the real thing (on-battery → warn, low-battery/comms-lost → error).
+
+### Added — eight parsers for a layer with almost no coverage
+
+- **CUPS** (`cups`): a `401` on `/admin/` (printer-config auth failure) → warn/deny.
+- **SNMP traps** (`snmp-trap`): `linkDown`/`authenticationFailure` traps read the OID and agent instead of flattening to "syslog".
+- **Physical access control** (`access-control`): `ACCESS_DENIED`/`DURESS`/`FORCED` at the door, with cardholder, reader and reason — DURESS/FORCED → error.
+- **BACnet** (`bacnet`): a `present-value` write to a chiller setpoint — the BMS equivalent of a Modbus write — → warn.
+- **Mosquitto MQTT** (`mqtt`): a PLC controller connecting as `scada_svc`, client id, topic and auth failures.
+- **ONVIF/IP cameras** (`onvif-camera-json`): `tns1:Device/Trigger/tamper` — a blinded camera — → warn, out of generic JSON.
+- **Genetec/Synergis** (`genetec-json`): access-control events with cardholder and door (the existing parser of that name gates on a fixture-invented marker and never matched real records).
+- **Network printers/MFPs** (`printer`): an HP **firmware-integrity failure** — a device-implant vector — filed at info via the generic syslog normalizer; now error/fail with the pushing IP.
+
+### Added — 10 realistic IoT/OT/physical records
+
+`coverage_realistic_22.json`. Corpus 3,140 → **3,150**; ratchets **2,593 → 2,603** any / **1,291 → 1,301** realistic (universe 3,875; eleven new identities). Universe **369/0**, ReDoS clean, security gate green, severity-fidelity **22/0**, smoke green, tsc clean.
+
 ## [2.995.0] - 2026-08-11
 
 Four telemetry endpoints answered a failed query with confident zeros. One of them said ingest had stopped.

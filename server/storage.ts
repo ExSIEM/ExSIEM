@@ -182,6 +182,32 @@ import { db, pool, copyPool, isConnectionError } from "./db";
 // engines can never resolve a tenant to different policy rows.
 import { POLICY_PRECEDENCE_SQL } from "./retentionPolicyResolution";
 import { eq, desc, asc, and, or, sql, gt, gte, lt, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
+
+/**
+ * How many AI models one getAiModels call will return.
+ *
+ * The cap exists so a runaway registration cannot pull an unbounded set into
+ * memory on every routing decision. Paired with ORDER BY priority it degrades
+ * sanely — the models that fall off the end are the worst-ranked — but a tenant
+ * that hits it has models the router can no longer reach, so it says so instead of
+ * truncating in silence.
+ */
+export const AI_MODEL_FETCH_CAP = 200;
+
+function warnIfAiModelsTruncated(returned: number, tenantId: string | undefined): void {
+  if (returned < AI_MODEL_FETCH_CAP) return;
+  console.warn(
+    `[storage] getAiModels hit the ${AI_MODEL_FETCH_CAP}-row cap${tenantId ? ` for tenant ${tenantId}` : ""} — `
+    + `models ranked below the top ${AI_MODEL_FETCH_CAP} by priority are not visible to model routing. `
+    + `Disable or delete unused models, or raise AI_MODEL_FETCH_CAP.`,
+  );
+}
+
+/** Ascending priority, then name. The single ordering both storage backends use. */
+function byAiModelPriority(a: { priority?: number | null; name: string }, b: { priority?: number | null; name: string }): number {
+  const d = (a.priority ?? 999) - (b.priority ?? 999);
+  return d !== 0 ? d : a.name.localeCompare(b.name);
+}
 import { randomUUID, createHash, randomBytes } from "crypto";
 import bcrypt from "bcrypt";
 import { ipAllowed } from "./apiKeyService";
@@ -3804,6 +3830,25 @@ export class DatabaseStorage implements IStorage {
     return updated.length;
   }
 
+  /**
+   * ORDER BY is load-bearing, not tidiness.
+   *
+   * This query had no ordering and a bare `LIMIT 200`, so BOTH the order and the
+   * membership of the result were unspecified. Two consequences, both measured:
+   *
+   *  - Callers treat position as meaning something. aiModelProvider takes
+   *    `enabledModels[0]` as the fallback client and getModelsForTask sorts by tier
+   *    with a STABLE sort, which preserves whatever order arrived — so within a
+   *    tier the model offered first was whichever the heap happened to yield. With
+   *    rows at priority 99 and 11, the 99 came first.
+   *  - Worse, the cap truncated an UNORDERED set. Seeded with 220 models for one
+   *    tenant, the best (priority 2) was simply absent from the 200 returned:
+   *    getModelsForTask could not reach it, and the console showed it as missing.
+   *
+   * Ordering by priority makes the cap a sane degradation — what falls off the end
+   * is the worst-ranked, not an arbitrary slice — and `name` breaks ties so the
+   * result is reproducible between calls rather than merely usually-stable.
+   */
   async getAiModels(tenantId?: string): Promise<AiModel[]> {
     if (tenantId) {
       // Return tenant-owned models PLUS platform-wide models (tenantId IS NULL).
@@ -3814,10 +3859,15 @@ export class DatabaseStorage implements IStorage {
       // would behave as if no model exists.
       const rows = await db.select().from(aiModels)
         .where(or(eq(aiModels.tenantId, tenantId), isNull(aiModels.tenantId)))
-        .limit(200);
+        .orderBy(asc(aiModels.priority), asc(aiModels.name))
+        .limit(AI_MODEL_FETCH_CAP);
+      warnIfAiModelsTruncated(rows.length, tenantId);
       return rows.map((r: AiModel) => decryptAiKey(r)!);
     }
-    const rows = await db.select().from(aiModels).limit(200);
+    const rows = await db.select().from(aiModels)
+      .orderBy(asc(aiModels.priority), asc(aiModels.name))
+      .limit(AI_MODEL_FETCH_CAP);
+    warnIfAiModelsTruncated(rows.length, undefined);
     return rows.map((r: AiModel) => decryptAiKey(r)!);
   }
 
@@ -6410,9 +6460,13 @@ export class MemStorage implements IStorage {
     if (tenantId) {
       // Tenant-owned OR platform-wide (tenantId === null) — see the DB
       // implementation in DatabaseStorage.getAiModels for the rationale.
-      return allModels.filter(model => model.tenantId === tenantId || model.tenantId == null);
+      return allModels
+        .filter(model => model.tenantId === tenantId || model.tenantId == null)
+        .sort(byAiModelPriority);
     }
-    return allModels;
+    // Same ordering as the DB implementation — the two must agree, or a behaviour
+    // that holds in tests silently differs in production.
+    return [...allModels].sort(byAiModelPriority);
   }
 
   async getAiModel(id: string): Promise<AiModel | undefined> {
