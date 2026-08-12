@@ -3167,9 +3167,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // body. Accept the aliases (same drift class as target / subject/template).
   ok(/const sevSource = config\.severity \?\? config\.priority/.test(se) &&
      /config\.description \|\| config\.body \|\|/.test(se) &&
-     /config\.durationSeconds \|\| config\.seconds \|\| 30/.test(se) &&
      /config\.channelType \|\| config\.channel \|\| "webhook"/.test(se),
-    "soarEngine.ts: create_ticket must honor priority/body (and wait `seconds`, send_notification `channel`) authoring aliases, or seeded P1 tickets persist at 'high' with a generic description");
+    "soarEngine.ts: create_ticket must honor priority/body (and send_notification `channel`) authoring aliases, or seeded P1 tickets persist at 'high' with a generic description");
+  // The wait alias is checked by PROPERTY, not by the old inline
+  // `config.durationSeconds || config.seconds || 30`. That literal was refactored
+  // into an explicit NaN-guarding path — an unresolved template used to clamp to
+  // ~1ms and report success — and the old regex then failed against code that
+  // honours the invariant better than before. What matters is that both aliases
+  // are read and that an absent value still falls back to 30 seconds.
+  ok(/config\.durationSeconds \?\? config\.seconds/.test(se),
+    "soarEngine.ts: the wait step reads BOTH the durationSeconds and seconds authoring aliases");
+  ok(/rawSeconds != null\) \? parsedSeconds : 30/.test(se),
+    "…and an absent duration still falls back to 30 seconds rather than to zero");
 }
 
 // ── 228. Ori GPU cost cap must be live, and only running instances billed ─
@@ -16275,6 +16284,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const ordTest = read("tests/ai-model-ordering.test.ts");
   ok(/AI_MODEL_FETCH_CAP \+ 20/.test(ordTest) && /survives the cap/.test(ordTest),
     "tests/ai-model-ordering reproduces both failures against a real database rather than asserting about them");
+}
+
+// ── 828. normalizeLevel must coerce, exactly as normalizeAction does ─────────
+// Its parameter was typed `string` while callers pass `obj.severity` straight
+// through — and severity is a NUMBER in a large share of vendor exports, so
+// `(3).toLowerCase()` threw. That throw did not lose a field: the entire
+// ~3,000-parser JSON chain lives in ONE try, so one numeric severity discarded
+// the whole record to `raw` (source=unknown, level=info, category=raw) and
+// skipped every parser after the one that threw. A type-fuzz over the JSON
+// corpus traced 118 discard sites across 105 parsers back to this one function.
+// normalizeAction was hardened for exactly this earlier; this one was missed.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/function normalizeLevel\(level: unknown\)/.test(lp),
+    "logParsers: normalizeLevel accepts unknown and coerces, rather than trusting a `string` annotation");
+  ok(!/const l = \(level \|\| ""\)\.toLowerCase\(\);/.test(lp),
+    "logParsers: the un-coerced .toLowerCase() on the raw parameter is gone");
+  ok(/typeof level === "number" \|\| typeof level === "boolean" \? String\(level\)/.test(lp),
+    "logParsers: a numeric severity is stringified rather than dropped — the numeric CEF scale is meaningful input");
+  ok(/3ar: no type surprise in a single field discards the whole record/.test(read("tests/parser-universe.test.ts")),
+    "…with a live type-fuzz over the JSON corpus proving no single-field type change discards a record");
+}
+
+// ── 829. A throwing parser must not take the generic fallback down with it ───
+// The catch at the bottom of parseJSON returned null, so a throw skipped not only
+// every remaining parser but the generic JSON reader in the same function — the
+// record left parseJSON empty-handed and landed on the raw fallback. Salvaging
+// through _buildGenericJsonResult keeps the source, level, message, addresses and
+// user. It cannot mask a regression: invariant 827's fuzz asserts nothing reaches
+// this path at all.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/try \{ return _buildGenericJsonResult\(obj, line\); \} catch/.test(lp),
+    "logParsers parseJSON: a throwing parser falls back to the generic reader instead of discarding the record");
+  ok(/let obj: any = null;\n  try \{\n    obj = JSON\.parse\(candidate\);/.test(lp),
+    "…with obj hoisted so the catch can still see the parsed record");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

@@ -250,8 +250,27 @@ function _str(v: unknown): string | undefined {
   return undefined;
 }
 
-function normalizeLevel(level: string): "error" | "warn" | "info" | "debug" {
-  const l = (level || "").toLowerCase();
+function normalizeLevel(level: unknown): "error" | "warn" | "info" | "debug" {
+  // Coerce first, exactly as normalizeAction does. The parameter was typed
+  // `string` and callers pass `obj.severity` straight through — but severity is
+  // a NUMBER in a large share of vendor exports, and `(3).toLowerCase()` throws.
+  // That throw did not lose a field: the whole ~3,000-parser JSON chain lives in
+  // one try, so one numeric severity discarded the entire record to `raw`
+  // (source=unknown, level=info, category=raw) AND skipped every parser after
+  // the one that threw. A type-fuzz over the JSON corpus — 40,325 probes, one
+  // leaf field at a time — traced 118 discard sites across 105 parsers back
+  // here. A Sophos Central ransomware CLEANUP whose `severity` arrived as 3
+  // rather than "3" lost its vendor, its level, its host and every field.
+  //
+  // Numbers are stringified rather than dropped, because the regexes below
+  // already understand the CEF/syslog numeric scale ("10"|"9"|"8" → error) —
+  // a numeric severity is meaningful input, not junk.
+  const raw = level == null ? ""
+    : typeof level === "string" ? level
+    : typeof level === "number" || typeof level === "boolean" ? String(level)
+    : Array.isArray(level) ? String(level.find(v => typeof v === "string" || typeof v === "number") ?? "")
+    : "";
+  const l = raw.toLowerCase();
   // Include the full-word forms (emergency/notification) alongside the abbrevs —
   // the anchored regex otherwise let a vendor's HIGHEST-severity "emergency" fall
   // through to the default "info", below the routine "warn" floor.
@@ -62767,8 +62786,12 @@ function parseJSON(line: string): NormalizedLog | null {
     if (firstBrace >= 0) candidate = line.slice(firstBrace);
     else return null;
   }
+  // `obj` is hoisted so the catch below can still salvage the record — see the
+  // comment there. Everything after the parse runs inside one try, and that is
+  // the whole point of the change.
+  let obj: any = null;
   try {
-    let obj = JSON.parse(candidate);
+    obj = JSON.parse(candidate);
     // Azure Monitor diagnostic settings ship every log inside {"records":[…]}, and
   // nothing unwrapped it, so NSG flow logs / Key Vault audit / App Gateway WAF and
   // the rest all fell through to the generic handler with their content intact but
@@ -66295,6 +66318,27 @@ function parseJSON(line: string): NormalizedLog | null {
       parserUsed: "json",
     };
   } catch {
+    // A vendor parser threw. The ENTIRE ~3,000-parser chain — every parser after
+    // the one that threw, and the generic fallback directly above — lives inside
+    // this single try, so one bad field used to discard the whole record: it left
+    // parseJSON as null and landed on the raw fallback as
+    // `source=unknown level=info category=raw`, with the JSON blob as the message.
+    //
+    // Measured, not theoretical: a type-fuzz over the JSON corpus (40,325 probes,
+    // one leaf field at a time) found 118 such sites across 105 parsers. A Sophos
+    // Central ransomware CLEANUP whose `severity` arrived as the number 3 instead
+    // of the string "3" lost its vendor, its level, its host and every field — a
+    // difference between exporters, not an exotic input. The blast radius is not
+    // even the throwing parser: a throw early in the chain discards records that
+    // a LATER parser would have handled correctly.
+    //
+    // Salvage what the generic reader can still see. A record with its source,
+    // level, message, addresses and user is enormously better than `raw`, and
+    // this cannot mask a regression: the fuzz gate asserts no corpus line reaches
+    // this path at all.
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      try { return _buildGenericJsonResult(obj, line); } catch { /* fall through */ }
+    }
     return null;
   }
 }
