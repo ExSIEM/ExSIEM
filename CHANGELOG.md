@@ -3,6 +3,13 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.999.0] - 2026-08-12
+
+- **`normalizeLevel` coerces instead of trusting its type annotation.** A numeric `severity` threw, and because the whole JSON dispatch is one try/catch, the throw discarded the entire record to `raw` and skipped every later parser. A type-fuzz traced 118 discard sites across 105 parsers to this one function. Numbers are stringified rather than dropped — the regexes already understand the CEF/syslog numeric scale.
+- **A throwing parser no longer takes the generic fallback down with it.** `parseJSON`'s catch salvages through `_buildGenericJsonResult`, so even an unforeseen throw keeps the source, level, message, addresses and user.
+- **New live gate (parser-universe 3ar): a type-fuzz over the JSON corpus.** 40,325 mutations in ~22s, asserting both that no single-field type change discards a record and that it actually probed, so it cannot pass vacuously.
+- **Gate repair:** the SOAR wait-alias invariant was grepping an inline `|| 30` that a legitimate refactor replaced with an explicit NaN-guarding path (an unresolved template used to clamp to ~1ms and report success). Re-anchored on the property and verified to fire in both directions.
+
 ## [2.998.0] - 2026-08-11
 
 The endpoint agents already reject catastrophic-backtracking regexes; their server-side validators — which author the rules before they are pushed — had lost that guard. Restoring the lockstep.
