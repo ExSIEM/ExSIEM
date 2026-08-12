@@ -30,7 +30,7 @@ import {
   iocEntries,
   aiInsights,
 } from "@shared/schema";
-import { eq, and, desc, or, gte, sql } from "drizzle-orm";
+import { eq, and, desc, or, gte, notInArray, sql } from "drizzle-orm";
 import { extractIOCs, matchMitrePatterns } from "./mitreAttackLibrary";
 import { aiModelProvider } from "./aiModelProvider";
 import { createChildLogger } from "./logger";
@@ -509,12 +509,23 @@ async function runInvestigation(
         .limit(500);
     }
 
-    // Supplement with keyword search if not enough logs
-    if (rawLogs.length < 20 && involvedUsers.length === 0) {
+    // Supplement with recent tenant-wide logs if not enough IP-matched ones.
+    // (The old second condition `involvedUsers.length === 0` was dead —
+    // involvedUsers is only populated further down, so it was always [].)
+    if (rawLogs.length < 20) {
+      const fetchedIds = rawLogs.map((l: any) => l.id).filter(Boolean);
       const keywordLogs = await db
         .select()
         .from(securityLogs)
-        .where(and(eq(securityLogs.tenantId, tenantId), gte(securityLogs.timestamp, since)))
+        .where(and(
+          eq(securityLogs.tenantId, tenantId),
+          gte(securityLogs.timestamp, since),
+          // Exclude rows already fetched: the IP-matched logs are among the
+          // newest in the window, so without this they came back again and were
+          // double-counted in rawLogCount, the timeline, and the logCount>=50
+          // confidence bump.
+          ...(fetchedIds.length > 0 ? [notInArray(securityLogs.id, fetchedIds)] : []),
+        ))
         .orderBy(desc(securityLogs.timestamp))
         .limit(500 - rawLogs.length);
       rawLogs = [...rawLogs, ...keywordLogs].slice(0, 500);
