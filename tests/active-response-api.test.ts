@@ -112,8 +112,16 @@ async function main() {
     signature: "x", createdAt: new Date(Date.now() - 120_000),
   } as any);
   assert((await storage.getPendingAgentActions("agent-2")).length === 0, "past-TTL action is excluded from pending");
-  const n = await storage.expireStaleAgentActions();
-  assert(n >= 1, "sweep marks at least one stale action expired");
+  // The sweep returns the ROWS it expired, not a count: a count cannot name the
+  // host whose containment never ran, and server/index.ts needs the agent and
+  // the verb to raise a useful alert (see server/expiredActionAlerts.ts).
+  const swept = await storage.expireStaleAgentActions();
+  assert(Array.isArray(swept), "the sweep returns the expired rows, not a bare count");
+  assert(swept.length >= 1, "sweep marks at least one stale action expired");
+  const sweptStale = swept.find((a: any) => a.agentId === "agent-2");
+  assert(!!sweptStale, "…and the returned row identifies WHICH agent lost its action");
+  assert(sweptStale?.actionType === "kill_process", "…and WHICH verb never ran");
+  assert(sweptStale?.tenantId === "t1", "…and which tenant to alert");
   assert((await storage.getAgentActionById(stale.id))!.status === "expired", "stale action status is 'expired'");
 
   // ── Audit list ─────────────────────────────────────────────────────────────
