@@ -3,6 +3,100 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.994.0] - 2026-08-12
+
+### Fixed — 117 rule definitions shipped under 53 names
+
+The library held **117** rule definitions under **53** names. The seeder
+resolves a name collision two ways, and both are silent: it **merges** the
+conditions when the unioned regex still passes the runtime shape gate, and
+otherwise renames the loser to `(variant 2)` and ships it as a **separate
+enabled rule**. Thirty-nine families merged; **fourteen split**, so 34
+near-identically-named rules were in the library and one AS-REP roast raised
+**four** alerts.
+
+None of it was visible. The alert-multiplicity bench only measures rules that
+fire on its corpus, and every one of these fourteen names was **UNTESTED** —
+no scenario existed, so no bench could see the duplication. It was found by
+counting definitions in the source and asking the seeded database how many
+rules came out the other side.
+
+Each family is now one rule whose pattern is the **reviewed union** of the
+family, proven positive-and-negative before the others were withdrawn:
+
+| family | shipped as | now |
+|---|---|---|
+| AS-REP Roasting Attack | 4 rules | 1 |
+| Kubernetes Service Account Token Theft | 4 rules | 1 |
+| HTTP Request Smuggling Attack | 3 rules | 1 |
+| SNMP Community String Brute Force | 3 rules | 1 |
+| Open Redirect Exploitation | 2 rules | 1 |
+| …and nine more pairs | 2 rules each | 1 each |
+
+Several carried defects worse than the duplication itself:
+
+- **Ransomware File Extension Mass Rename** matched `file.*rename` — *any*
+  file rename — and carried a bare `\.enc`, so a Python startup line reading
+  `loaded module charset.enc for locale en_GB` raised a **critical ransomware
+  alert**. The extension must now end a filename, and the generic ones
+  (`.locked`, `.encrypted`, `.enc`) need the rename verb or a file count
+  beside them.
+- **SNMP Community String Brute Force** shipped three copies under **three
+  different ATT&CK technique ids** (T1110.001, T1595.001, T1595), so one event
+  produced three alerts naming three different attacks.
+- **VPN Split Tunneling** read `AllowedIPs.*0\.0\.0\.0.*split` — backwards.
+  `AllowedIPs = 0.0.0.0/0` is a **full** tunnel, the compliant configuration.
+- **Privileged Session Recording Disabled** shipped one copy scoped by vendor
+  source and one with no scoping at all, so a **Zoom meeting recording being
+  stopped** was a Defense Evasion alert.
+- **AS-REP** rules bridged with unbounded `.*`, so `4768.*0x17` could pair a
+  normal ticket request with a `0x17` sitting in an unrelated field. The
+  survivor also reads the `userAccountControl` flag (`4194304` /
+  `DONT_REQ_PREAUTH`) — the account being *made* roastable, which is the event
+  you want **before** the roast, and which none of the four covered.
+
+### Fixed — three rules that fired on the absence of a condition
+
+- **AWS GuardDuty Finding Generated**'s entire rule was
+  `source equals "guardduty"`, at **high**. GuardDuty emits low-severity
+  findings continuously — an unprotected port being probed from the internet
+  is severity 2 and happens to every public address all day. The parsers map
+  severity onto level (`>=7` error, `4-6` warn, `<4` info), so the bands are
+  split cleanly: this rule owns the middle band at **medium** and the
+  high-severity rule owns `>=7`. No finding fires both.
+- **CyberArk Privileged Session Initiated** read `CyberArk.*session`, so it
+  fired on every CyberArk line containing the word — including the
+  recording-tamper event, whose own rule already covers it. One event, two
+  alerts, and the second one said a privileged session had *started* when what
+  happened was that its recording was switched off. Narrowing it to retrievals
+  exposed the deeper problem: one engineer checking out one password against a
+  ticket is what a PAM vault is **for**. It now reads the abnormal shapes — a
+  bulk retrieval, a break-glass account, a checkout with no ticket and no
+  reason.
+- **Kubernetes Pod Exec** shipped as two rules at two severities for the same
+  technique. One survivor, at medium, because exec into a container happens in
+  every cluster every day and the rule cannot see the namespace-and-identity
+  context that would make it high.
+
+### Measured
+
+Detection efficacy **375/375** scenarios (floor raised 360 → 375; fifteen new
+scenarios, one per folded family, so the duplication that was invisible is now
+measured); false positives **0.00%** against a **260**-template benign corpus
+(fifteen new decoys — three of them caught regressions this pass, including
+the GuardDuty severity band and the PAM checkout); single-event alert
+multiplicity **1.53** mean over **333** detected techniques, down from 1.55
+over 319, with **no co-firing pair** above the 80% threshold. Shipped rules
+1,723 → **1,701**. PROVEN **386**, UNTESTED 1,346 → **1,313**, DEAD **0**,
+NOISY **0**. Security-regression gate **2,954** invariants, 0 failed;
+integer-collision audit 0 defects; repo-integrity 11/11; `tsc` clean.
+
+Still open: the **39** families the seeder merged rather than split. They ship
+as one rule each, so they raise one alert — but the shipped pattern is a
+machine-made union that no one has read, and it is not what any of the source
+definitions say.
+
+
 ## [2.993.0] - 2026-08-12
 
 ### Fixed — nine rule pairs alerted twice on every event they saw

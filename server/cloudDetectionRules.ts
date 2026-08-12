@@ -150,13 +150,21 @@ const AWS_RULES: CloudRule[] = [
   // 7. AWS GuardDuty Finding Generated
   {
     name: "AWS GuardDuty Finding Generated",
-    description: "Detects when AWS GuardDuty generates a security finding",
+    description: "Detects a medium-severity AWS GuardDuty finding (severity 4-6); severity 7+ is owned by 'AWS GuardDuty Finding - High Severity'",
     outputCategory: "Threat Intelligence",
-    outputSeverity: "high",
+    outputSeverity: "medium",
     conditions: [
       // GuardDuty events are normalized with source="guardduty" (both parser
       // variants); the compact message carries neither "GuardDuty" nor "finding".
       { field: "source", operator: "equals", value: "guardduty" },
+      // …and that was the ENTIRE rule, at high. GuardDuty emits low-severity
+      // findings continuously — an unprotected port being probed from the
+      // internet is severity 2 and happens to every public address all day — so
+      // this raised a high alert on background noise. The parsers map severity
+      // onto level (>=7 error, 4-6 warn, <4 info), so the bands can be split
+      // cleanly: this rule owns the MIDDLE band and "AWS GuardDuty Finding -
+      // High Severity" owns >=7. No finding fires both.
+      { field: "level", operator: "equals", value: "warn" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-007", threshold: 1 },
     ruleType: "pattern_match",

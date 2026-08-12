@@ -2204,7 +2204,13 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects kubectl exec commands into running containers, which may indicate an attacker exploring the environment.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pods/exec|kubectl[^\\n]{0,40}\\bexec\\b|\\bexec\\b[^\\n]{0,40}container|create[^\\n]{0,40}pods[^\\n]{0,20}exec)" },
+      // Survivor of the exec pair — same technique (T1609), one medium and one
+      // high, so every kubectl exec raised two alerts at two severities.
+      // Absorbs the twin's audit-JSON spellings, which are the shape a real
+      // API-server audit event has. Stays MEDIUM on purpose: exec into a
+      // container happens in every cluster every day, and the rule cannot see
+      // the namespace-and-identity context that would make it high.
+      { field: "message", operator: "regex", value: "(?i)(pods/exec|\"?subresource\"?\\s*[:=]\\s*\"?exec|requestURI[^\\n]{0,120}/exec\\?|kubectl[^\\n]{0,60}\\bexec\\b|\"?resource\"?\\s*[:=]\\s*\"?pods\"?[^\\n]{0,120}\"?subresource\"?\\s*[:=]\\s*\"?exec|\\bexec\\b[^\\n]{0,40}(into|inside)[^\\n]{0,20}(container|pod))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -2266,7 +2272,9 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects large-scale SELECT queries or database export operations that may indicate data exfiltration.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SELECT .* FROM .* LIMIT [0-9]{5,}|mysqldump|pg_dump|SELECT INTO OUTFILE|BULK INSERT|bcp.*out|xp_cmdshell.*bcp)" },
+      // Survivor of the pair. Keys on the dump tool, the SQL that writes a file,
+      // or a five-figure row count — not on the word 'export'.
+      { field: "message", operator: "regex", value: "(?i)(mysqldump|pg_dump(all)?\\b|\\bbcp\\b[^\\n]{0,60}\\bout\\b|SELECT[^\\n]{0,200}INTO\\s+(OUT|DUMP)FILE|BULK\\s+INSERT|SELECT[^\\n]{0,120}FROM[^\\n]{0,120}LIMIT\\s+\\d{5,}|expdp[^\\n]{0,60}full\\s*=\\s*y|COPY[^\\n]{0,80}TO\\s+PROGRAM|sqlcmd[^\\n]{0,60}-o\\s|\\b\\d{5,}\\s+rows?\\s+(exported|written|selected))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 15,
@@ -2641,7 +2649,13 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects rapid mass file renaming with known ransomware extensions (.locked, .encrypted, .ransom, .crypt, etc.).",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(file.*rename|mv.*\\.locked|\\.encrypted|\\.ransom|\\.crypt|\\.crypted|\\.enc|\\.vault|\\.zepto|\\.cerber|\\.locky|\\.wncry|\\.wannacry)" },
+      // Survivor of the pair, and the pair was dangerous: `file.*rename` matched
+      // ANY file rename and a bare `\.enc` matched any line containing those
+      // three letters — `charset.enc` in a locale message raised a CRITICAL
+      // ransomware alert. The extension must now end a filename, and the
+      // generic ones (.locked, .encrypted, .enc) need the rename verb or a
+      // file count beside them. The family list is current through 2026.
+      { field: "message", operator: "regex", value: "(?i)(\\.(locky|wncry|wannacry|cerber|zepto|ryuk|lockbit|conti|blackcat|alphv|akira|basta|phobos|djvu|makop|medusa|royal|rhysida|8base|cactus)\\b|(rename|renamed|encrypt(ed|ing)?|mass[\\s_-]?rename)[^\\n]{0,80}\\.(locked|encrypted|crypted|crypt|enc|vault|ransom|onion|pay)\\b|\\.(locked|encrypted|crypted|ransom)\\b[^\\n]{0,80}(\\d{2,}\\s*(files?|objects?)|mass[\\s_-]?rename|extension[\\s_-]?change))" },
     ],
     ruleLogic: { threshold: 20, groupBy: "host" },
     timeWindowMinutes: 5,
@@ -3372,8 +3386,10 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects when privileged session recording is disabled in PAM systems, which could hide malicious administrative activity.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "regex", value: "(?i)(CyberArk|BeyondTrust|Thycotic|Delinea|HashiCorp.*Vault)" },
-      { field: "message", operator: "regex", value: "(?i)((session|audit).{0,20}record\\w*.{0,20}(disabl|stop|off|terminat|paus|bypass)|record\\w*.{0,20}(disabl|stop|terminat).{0,20}session|\\bPSM\\b.{0,30}(stop|disabl|off)|privileged.{0,20}session.{0,20}bypass)" },
+      // Survivor of the pair. One was scoped by vendor SOURCE and the other was
+      // not, so the unscoped one called a Zoom meeting recording being stopped
+      // a privileged-session tamper. The vendor is now in the message pattern.
+      { field: "message", operator: "regex", value: "(?i)((CyberArk|BeyondTrust|Thycotic|Delinea|\\bPAM\\b|\\bPSM\\b|privileged[\\s_-]?session)[^\\n]{0,80}(session[\\s_-]?record|record\\w*|monitor\\w*|audit)[^\\n]{0,40}(disabl|stopp?ed|turned off|bypass|terminat|paus|suppress)|(session[\\s_-]?record\\w*|keystroke[\\s_-]?logging)[^\\n]{0,40}(disabl|bypass|stopp?ed)[^\\n]{0,80}(CyberArk|BeyondTrust|Delinea|\\bPAM\\b|\\bPSM\\b|privileged))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -4051,12 +4067,15 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Forwards high and critical severity Amazon GuardDuty findings into the SIEM for unified incident management.",
     ruleType: "pattern_match",
     conditions: [
+      // Survivor of the pair. The twin keyed on a `severity` token in the
+      // message; invariant 256 records why that is wrong — all three GuardDuty
+      // parsers encode the numeric severity into the LEVEL field (sev>=7 ->
+      // error), and only one of them also spells `severity=` in the message. The
+      // level gate is the one that holds for every parser, so it is what the
+      // surviving rule reads. Paired with 'AWS GuardDuty Finding Generated',
+      // which now owns the warn band (sev 4-6) at medium, the two rules cover
+      // disjoint severity bands and no finding fires both.
       { field: "source", operator: "contains", value: "GuardDuty" },
-      // The message regex required the literal word "severity" (or "finding HIGH"), but
-      // all three GuardDuty parsers emit the numeric severity as `sev=8.0` and encode
-      // high/critical into the LEVEL field (sev>=7 → "error"), never the word "severity"
-      // — so the rule was permanently inert. Gate on level="error" instead: it captures
-      // exactly the high/critical (sev>=7) findings across all parser variants.
       { field: "level", operator: "equals", value: "error" },
     ],
     ruleLogic: { threshold: 1 },
@@ -4072,8 +4091,11 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Ingests high-severity Microsoft Defender for Cloud (CSPM) alerts for unified SIEM visibility.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "regex", value: "(?i)(Microsoft.*Defender.*Cloud|Azure.*Security.*Center)" },
-      { field: "message", operator: "regex", value: "(?i)(alert.*severity.*(high|critical)|security.*incident.*detected|suspicious.*activity.*azure)" },
+      // Survivor of the pair. Defender writes the severity as a field, in either
+      // order relative to the product name, and sometimes with no separator at
+      // all ('alert severity Critical'). A Low alert and a recommendation stay
+      // out.
+      { field: "message", operator: "regex", value: "(?i)((Microsoft )?Defender for Cloud|Azure Security Center|\\bASC\\b[^\\n]{0,20}alert)[^\\n]{0,300}(\"?(alert)?severity\"?\\s*[:=]?\\s*\"?(High|Critical)|\\b(High|Critical)\\b[^\\n]{0,20}severity)|(\"?(alert)?severity\"?\\s*[:=]?\\s*\"?(High|Critical))[^\\n]{0,300}((Microsoft )?Defender for Cloud|Azure Security Center)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -4301,7 +4323,14 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects AS-REP Roasting where accounts with Kerberos pre-authentication disabled are targeted to harvest crackable ticket hashes.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AS-REP.*roast|GetNPUsers|Rubeus.*asreproast|AS-REQ.*without.*preauth|4768.*0x17|PreAuthNotRequired)" },
+      // Survivor of FOUR definitions shipped under this one name, all high, all
+      // T1558.004 — so one roast raised four alerts the seeder had numbered
+      // (variant 2), (variant 3), (variant 4). Every `.*` is bounded now: an
+      // unbounded bridge let `4768.*0x17` pair a ticket request with a `0x17`
+      // sitting in an unrelated field. Adds the userAccountControl flag
+      // (4194304 / DONT_REQ_PREAUTH) — the account being MADE roastable, which
+      // is the event you want before the roast, and which none of the four had.
+      { field: "message", operator: "regex", value: "(?i)(AS[-_]?REP[^\\n]{0,20}roast|asreproast|GetNPUsers|Rubeus[^\\n]{0,40}asreproast|(?:^|[^\\d])4768\\b[^\\n]{0,200}(0x17|0x12)[^\\n]{0,120}(no[\\s_-]?pre|pre[\\s_-]?auth[^\\n]{0,20}(not|dis))|PreAuthNotRequired|DONT_REQ_PREAUTH|pre[\\s_-]?authentication[^\\n]{0,20}(not required|disabled)|userAccountControl[^\\n]{0,40}4194304)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -5146,7 +5175,9 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects HTTP request smuggling attempts exploiting discrepancies in how frontend and backend servers parse HTTP requests.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(request.*smuggling|Content-Length.*Transfer-Encoding.*conflict|chunked.*encoding.*exploit|HTTP.*desync|TE:.*chunked.*CL:)" },
+      // Survivor of three definitions. The observable is the two length headers
+      // disagreeing on one request; an ordinary chunked upload is not that.
+      { field: "message", operator: "regex", value: "(?i)((HTTP[\\s_-]?)?request[\\s_-]?smuggl|HTTP[\\s_-]?desync|\\bCL[.:_-]?TE\\b|\\bTE[.:_-]?CL\\b|Transfer-Encoding[^\\n]{0,120}Content-Length[^\\n]{0,60}(conflict|mismatch|both|duplicate)|Content-Length[^\\n]{0,120}Transfer-Encoding[^\\n]{0,60}(conflict|mismatch|both|duplicate)|duplicate[^\\n]{0,20}(Content-Length|Transfer-Encoding)[^\\n]{0,20}header|chunked[^\\n]{0,40}(content-length)[^\\n]{0,20}mismatch)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -5163,7 +5194,10 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects endpoints configured with VPN split tunneling that bypass security controls for non-corporate traffic.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(split.*tunnel.*detected|vpn.*bypass.*policy|vpn.*split.*violation|AllowedIPs.*0\\.0\\.0\\.0.*split|traffic.*bypass.*vpn)" },
+      // Survivor of the pair, which carried two different technique ids. The old
+      // `AllowedIPs.*0\.0\.0\.0.*split` was backwards: `AllowedIPs = 0.0.0.0/0`
+      // is a FULL tunnel, the compliant configuration.
+      { field: "message", operator: "regex", value: "(?i)(split[\\s_-]?tunnel(ing)?[^\\n]{0,60}(violat|detect|enabl|not permitted|denied|non[\\s_-]?complian)|(violat|detect|enabl|denied|non[\\s_-]?complian)[^\\n]{0,60}split[\\s_-]?tunnel|AllowedIPs\\s*=\\s*(?!0\\.0\\.0\\.0/0)[0-9]{1,3}\\.[0-9]{1,3}[^\\n]{0,60}split|tunnel[\\s_-]?all[^\\n]{0,20}(disabl|off)[^\\n]{0,60}(vpn|gateway)|vpn[^\\n]{0,40}(bypass|direct[\\s_-]?internet)[^\\n]{0,40}(policy|corporate))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -5351,7 +5385,10 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects exfiltration of Kubernetes service account tokens from /var/run/secrets/kubernetes.io.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/var/run/secrets/kubernetes\\.io/serviceaccount/token|serviceaccount.*token.*exfil|kubectl.*token.*steal|k8s.*sa.*token.*extract)" },
+      // Survivor of FOUR definitions, three critical and one high, under two
+      // different technique ids. The token PATH is the observable, plus the
+      // JWT header prefix every Kubernetes service-account token starts with.
+      { field: "message", operator: "regex", value: "(?i)(/var/run/secrets/kubernetes\\.io/serviceaccount(/token)?|/run/secrets/kubernetes\\.io/serviceaccount|(service ?account|\\bSA\\b|projected)[\\s_-]?token[^\\n]{0,40}(steal|exfil|extract|dump|read by|base64)|kubernetes[^\\n]{0,20}(JWT|token)[^\\n]{0,20}(exfil|steal|extract)|automountServiceAccountToken[^\\n]{0,20}true[^\\n]{0,60}(abuse|privileged)|eyJhbGciOiJSUzI1NiIsImtpZCI6)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -5743,7 +5780,11 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects brute-force attempts against SNMP community strings to gain network device configuration access.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SNMP.*auth.*fail|invalid.*community.*string|SNMP.*access.*denied)" },
+      // Survivor of three definitions that carried THREE DIFFERENT technique ids
+      // (T1110.001, T1595.001, T1595) for one event — an analyst got three
+      // alerts naming three different attacks. Keys on the authentication
+      // failure snmpd emits and on the scanner names, not on the word 'brute'.
+      { field: "message", operator: "regex", value: "(?i)(SNMP[^\\n]{0,40}(authentication[\\s_-]?failure|auth[\\s_-]?fail|bad[\\s_-]?community|invalid[\\s_-]?community|wrong[\\s_-]?community|access[\\s_-]?denied)|invalid[\\s_-]?community[\\s_-]?string|authenticationFailure[^\\n]{0,40}(snmp|1\\.3\\.6\\.1)|onesixtyone|snmpbulkwalk[^\\n]{0,80}(-c\\s|community)|snmp[^\\n]{0,20}community[^\\n]{0,20}(brute|guess))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "source_ip" },
     timeWindowMinutes: 5,
@@ -7146,7 +7187,10 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects exploitation of open redirect vulnerabilities to redirect users to phishing or malware sites.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(open.*redirect.*exploit|redirect.*external.*domain.*phish|url.*redirect.*malicious|302.*external.*malicious.*redirect|redirect_to.*external.*suspicious)" },
+      // Survivor of three definitions under three different tactics. The
+      // observable is a redirect parameter carrying an ABSOLUTE off-site URL —
+      // `?next=/dashboard` is the normal case and stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(open[\\s_-]?redirect|unvalidated[\\s_-]?redirect|[?&](redirect(_?uri|_?url|_?to)?|return(_?url|_?to)?|next|dest(ination)?|continue|url|u|goto|target)=(https?(%3A|:)|//)[^\\n\\s\"]{0,120}|redirect[\\s_-]?(uri|url)[^\\n]{0,40}(external|off[\\s_-]?site|attacker))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -7444,7 +7488,10 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects use of cryptographically weak algorithms (MD5, SHA1 for signatures, DES, 3DES, RC4) in security-sensitive contexts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MD5.*signature|SHA1.*certificate.*signing|DES.*encryption|3DES.*tls|RC4.*cipher.*negotiated|RSA.*512|weak.*crypto.*negotiated)" },
+      // Survivor of the pair. Keys on the negotiated cipher suite and the
+      // certificate's signature algorithm, both of which are named constants —
+      // so running `md5sum` on a package no longer reports weak crypto in use.
+      { field: "message", operator: "regex", value: "(?i)((TLS|SSL)_[A-Z0-9_]{0,40}(RC4|DES_CBC|NULL|EXPORT|MD5)[A-Z0-9_]{0,30}|signature[\\s_-]?algorithm[^\\n]{0,30}(md5|sha1)(WithRSA|withRSA|RSA)?|(cipher|negotiated)[^\\n]{0,40}(RC4|3?DES|EXPORT|NULL)\\b|\\b(SSLv2|SSLv3|TLSv?1\\.0|TLSv?1\\.1)\\b[^\\n]{0,60}(negotiat|accept|enabl|handshake)|RSA[^\\n]{0,12}(512|1024)[^\\n]{0,20}bit|weak[\\s_-]?(cipher|crypto|algorithm)[^\\n]{0,20}(negotiat|detect|in use))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -8828,21 +8875,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
   },
 
   // ── Database Attack Techniques ────────────────────────────────────────────
-  {
-    name: "Database Bulk Data Export",
-    description: "Detects large-scale data exports from databases indicating data theft.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SELECT.*FROM.*INTO OUTFILE|mysqldump.*all-databases|pg_dump.*all|database.*export.*rows|bulk.*export.*records)" },
-    ],
-    ruleLogic: { threshold: 2, groupBy: "user" },
-    timeWindowMinutes: 15,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Database Bulk Data Export Detected",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
-  },
 
   // ── Web Application Security ──────────────────────────────────────────────
   {
@@ -8876,26 +8908,14 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     mitreTechniqueIds: ["T1190"],
   },
   {
-    name: "HTTP Request Smuggling Attack",
-    description: "Detects HTTP request smuggling attempts that exploit discrepancies in HTTP/1.1 parsing.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Content-Length.*Transfer-Encoding.*conflict|TE.*CL.*desync|HTTP.*smuggling.*detected|chunked.*content-length.*mismatch|CL\\.TE.*desync)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "HTTP Request Smuggling Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "GraphQL Introspection Abuse",
     description: "Detects excessive GraphQL introspection queries used for API reconnaissance.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(graphql.*__schema.*types|graphql.*introspection.*query|__type.*fields.*introspect|graphql.*schema.*enumeration)" },
+      // Survivor of the pair. The introspection query is literally `__schema` or
+      // `IntrospectionQuery` in the request body; an ordinary GraphQL query is
+      // not.
+      { field: "message", operator: "regex", value: "(?i)(__schema\\s*[{(]|\"query\"\\s*:\\s*\"[^\"\\n]{0,60}__schema|IntrospectionQuery|__type\\s*\\(\\s*name|graphql[^\\n]{0,60}introspection|introspection[^\\n]{0,40}(query|enabled|bypass)[^\\n]{0,40}graphql)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "src_ip" },
     timeWindowMinutes: 5,
@@ -8984,21 +9004,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
   },
 
   // ── Ransomware & Wiper Malware ────────────────────────────────────────────
-  {
-    name: "Ransomware File Extension Mass Rename",
-    description: "Detects mass file renaming to ransomware-associated extensions indicating active encryption.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(file.*renamed.*\\.encrypted|\\.locked.*extension|file.*ext.*\\.ransom|\\.crypted.*files|\\.(ryuk|lockbit|conti|blackcat|alphv).*extension)" },
-    ],
-    ruleLogic: { threshold: 50, groupBy: "host", uniqueField: "file_path" },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Ransomware Active File Encryption Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
-  },
   {
     name: "Ransomware Note File Dropped",
     description: "Detects creation of ransomware note files across multiple directories.",
@@ -9686,21 +9691,6 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (li
     mitreTechniqueIds: ["T1553.004"],
   },
   {
-    name: "Weak Cryptographic Algorithm in Use",
-    description: "Detects use of deprecated or weak cryptographic algorithms (MD5, DES, RC4) in production.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(algorithm.*MD5.*production.*use|DES.*encryption.*detected|RC4.*cipher.*in.*use|SSL.*3\\.0.*negotiated|TLS.*1\\.0.*weak.*cipher|SHA1.*certificate.*production)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "host" },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "Weak Cryptographic Algorithm Detected in Production",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1600"],
-  },
-  {
     name: "Private Key Material Exposed in Logs",
     description: "Detects accidental logging of private keys, certificates, or secrets in log files.",
     ruleType: "pattern_match",
@@ -10274,21 +10264,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTechniqueIds: ["T1590.002"],
   },
   {
-    name: "SNMP Community String Brute Force",
-    description: "Detects brute forcing of SNMP community strings to gain network device information.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SNMP.*community.*brute|snmp.*version.*2c.*wrong.*community|SNMP.*auth.*fail.*rapid|onesixtyone.*SNMP.*scan|SNMP.*community.*guess)" },
-    ],
-    ruleLogic: { threshold: 10, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Reconnaissance",
-    alertTitle: "SNMP Community String Brute Force",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1595.001"],
-  },
-  {
     name: "Network Device Config Backup Exfiltration",
     description: "Detects unauthorized access to network device configurations (router, switch, firewall).",
     ruleType: "pattern_match",
@@ -10752,21 +10727,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "AWS EC2 Instance Profile Credentials Stolen via IMDS",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1552.005"],
-  },
-  {
-    name: "Kubernetes Service Account Token Theft",
-    description: "Detects theft or unusual use of Kubernetes service account tokens.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(k8s.*service.*account.*token.*steal|/var/run/secrets.*token.*external|kubernetes.*JWT.*token.*extract|serviceaccount.*token.*exfil|K8s.*SA.*token.*misuse)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Kubernetes Service Account Token Theft",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.007"],
   },
   {
     name: "Azure VM Run Command Abuse",
@@ -11236,21 +11196,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1078.002"],
   },
-  {
-    name: "Privileged Session Recording Disabled",
-    description: "Detects disabling of privileged session recording in PAM tools, creating blind spots.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(session.*recording.*disabled.*PAM|CyberArk.*recording.*off|privileged.*session.*monitor.*disabled|PSM.*recording.*bypass|PAM.*audit.*recording.*stop)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Privileged Session Recording Disabled",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
-  },
 
   // ── Secrets Management ────────────────────────────────────────────────────
   {
@@ -11717,21 +11662,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "Kerberoasting Attack - TGS Ticket Harvesting",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1558.003"],
-  },
-  {
-    name: "AS-REP Roasting Attack",
-    description: "Detects AS-REP roasting targeting accounts with Kerberos pre-authentication disabled.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AS-REP.*roast.*detect|GetNPUsers.*preauth.*disabled|ASREProasting.*attempt|\\b4768\\b.*preauth.*not.*required|AS-REP.*crackable.*hash)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "AS-REP Roasting Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1558.004"],
   },
 
   // ── Office 365 & Microsoft 365 Threats ───────────────────────────────────
@@ -12353,21 +12283,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1557"],
   },
-  {
-    name: "VPN Split Tunneling Policy Violation",
-    description: "Detects corporate VPN users bypassing full-tunnel policy through split tunneling.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VPN.*split.*tunnel.*violation|VPN.*bypass.*corporate.*policy|full.*tunnel.*VPN.*bypass|VPN.*direct.*internet.*split|corporate.*VPN.*split.*detect)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "user" },
-    timeWindowMinutes: 30,
-    outputSeverity: "medium",
-    outputCategory: "Policy Violation",
-    alertTitle: "VPN Split Tunneling Corporate Policy Violation",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1572"],
-  },
 
   // ── Application Security Advanced ────────────────────────────────────────
   {
@@ -12384,21 +12299,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "CSRF Attack Against Web Application",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1185"],
-  },
-  {
-    name: "Open Redirect Exploitation",
-    description: "Detects exploitation of open redirect vulnerabilities for phishing or token theft.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(open.*redirect.*exploit|URL.*redirect.*external.*phish|redirect.*parameter.*manipulation|open.*redirect.*token.*steal|/?url=https?://(?!.*company))" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Initial Access",
-    alertTitle: "Open Redirect Vulnerability Exploitation",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.002"],
   },
   {
     name: "DOM-Based XSS Attack",
@@ -15176,21 +15076,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "AWS GuardDuty - Cryptocurrency Mining Detected",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1496"],
-  },
-  {
-    name: "Azure Defender for Cloud Alert",
-    description: "Detects high-severity Azure Defender for Cloud security alerts.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Azure.*Defender.*high.*severity|Microsoft.*Defender.*Cloud.*alert|Azure.*Security.*Center.*critical|Defender.*for.*Cloud.*threat|ASC.*alert.*critical)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "Azure Defender for Cloud High-Severity Alert",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
   },
   {
     name: "GCP Security Command Center Critical Finding",
@@ -19392,7 +19277,10 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects prompt injection attacks against LLM-based applications that could bypass security controls or exfiltrate data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(prompt.*injection.*LLM|ignore.*previous.*instructions|system.*prompt.*override|jailbreak.*prompt.*detect|LLM.*prompt.*hijack|AI.*assistant.*prompt.*inject|ignore.*all.*above.*instructions)" },
+      // Survivor of the pair. A prompt that merely mentions the word
+      // 'instructions' — 'write installation instructions for the VPN client' —
+      // is not an injection; the override phrasing is.
+      { field: "message", operator: "regex", value: "(?i)(prompt[\\s_-]?injection|jailbreak[^\\n]{0,20}(prompt|llm|model)|(ignore|disregard|forget)[^\\n]{0,40}(previous|prior|above|all)[^\\n]{0,20}(instruction|prompt|context|rule)|(override|bypass)[^\\n]{0,30}(system[\\s_-]?prompt|safety[\\s_-]?guideline|guardrail|content[\\s_-]?polic)|system[\\s_-]?prompt[^\\n]{0,20}(leak|extract|reveal|override|hijack)|\\bDAN\\b[^\\n]{0,20}mode|do anything now)" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 10,
@@ -19540,21 +19428,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "ADCS ESC Certificate Services Abuse",
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1649"],
-  },
-  {
-    name: "AS-REP Roasting Attack",
-    description: "Detects AS-REP Roasting attacks targeting Kerberos accounts without pre-authentication enabled.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AS-REP.*roast|asreproast.*attack|kerberos.*pre-auth.*not.*required.*request|GetNPUsers.*impacket|AS_REP.*hash.*crack|kerberos.*pre-authentication.*disabled.*exploit|rubeus.*asreproast)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "AS-REP Roasting Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1558.004"],
   },
 
   // ── Linux/Unix Advanced Threats ───────────────────────────────────────────────
@@ -19898,21 +19771,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
   },
 
   // ── API Security Advanced ─────────────────────────────────────────────────────
-  {
-    name: "GraphQL Introspection Abuse",
-    description: "Detects excessive GraphQL introspection queries used to map an API's schema for attack planning.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(graphql.*introspection.*query|__schema.*graphql.*query|graphql.*__type.*enum|graphql.*schema.*discovery|introspection.*disabled.*bypass|graphql.*schema.*dump)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "src_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Reconnaissance",
-    alertTitle: "GraphQL Schema Introspection Abuse",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1595"],
-  },
   {
     name: "REST API Mass Assignment Vulnerability Exploitation",
     description: "Detects exploitation of mass assignment vulnerabilities in REST APIs to set unauthorized fields.",
@@ -20682,21 +20540,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1190"],
   },
   {
-    name: "HTTP Request Smuggling Attack",
-    description: "Detects HTTP request smuggling attacks targeting proxy/backend server parsing discrepancies.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HTTP.*request.*smuggling|Content-Length.*Transfer-Encoding.*conflict|TE.*CL.*smuggling|CL.*TE.*desync.*attack|HTTP.*desync.*attack|request.*smuggling.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exploitation",
-    alertTitle: "HTTP Request Smuggling Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Insecure Deserialization Attack",
     description: "Detects insecure deserialization exploitation attempts against Java, .NET, Python, PHP, or Ruby applications.",
     ruleType: "pattern_match",
@@ -20709,21 +20552,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     outputCategory: "Exploitation",
     alertTitle: "Insecure Deserialization Attack Detected",
     mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
-    name: "Open Redirect Exploitation",
-    description: "Detects exploitation of open redirect vulnerabilities for phishing, OAuth token theft, and SSRF.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(open.*redirect.*exploit|redirect.*external.*domain.*param|url.*redirect.*attack|open.*redirect.*phish|redirect.*OAuth.*token.*steal|open.*redirect.*SSRF|redirect_url.*external.*inject)" },
-    ],
-    ruleLogic: { threshold: 10, groupBy: "src_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Exploitation",
-    alertTitle: "Open Redirect Exploitation Detected",
-    mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },
 
@@ -22709,21 +22537,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1557.001"],
   },
   {
-    name: "SNMP Community String Brute Force",
-    description: "Detects brute-force attacks against SNMP community strings to enable network device enumeration.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SNMP.*community.*brute.*force|SNMP.*community.*string.*guess|SNMPv1.*v2.*community.*attack|SNMP.*enumeration.*brute|snmpwalk.*rapid.*attack|SNMP.*scan.*community.*guess)" },
-    ],
-    ruleLogic: { threshold: 50, groupBy: "src_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Reconnaissance",
-    alertTitle: "SNMP Community String Brute Force Attack",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1595"],
-  },
-  {
     name: "IEEE 802.1X Authentication Bypass",
     description: "Detects attempts to bypass IEEE 802.1X network access control authentication.",
     ruleType: "pattern_match",
@@ -23294,21 +23107,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Kubernetes/Container Advanced ─────────────────────────────────────────────
   {
-    name: "Kubernetes Service Account Token Theft",
-    description: "Detects theft or abuse of Kubernetes service account tokens for unauthorized API access.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(k8s.*service.*account.*token.*steal|kubernetes.*SA.*token.*exfil|kubectl.*serviceaccount.*token.*mount|k8s.*token.*unauthorized.*use|kubernetes.*API.*token.*lateral|pod.*service.*account.*token.*abuse)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Kubernetes Service Account Token Theft",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1528"],
-  },
-  {
     name: "Kubernetes ClusterRoleBinding Privilege Escalation",
     description: "Detects creation of ClusterRoleBindings granting cluster-admin or other high privileges.",
     ruleType: "pattern_match",
@@ -23858,21 +23656,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Batch 60: AI/LLM Security ─────────────────────────────────────────────
   {
-    name: "LLM Prompt Injection Attack",
-    description: "Detects attempts to inject malicious instructions into LLM prompts to hijack model behavior.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ignore.*previous.*instruction|disregard.*system.*prompt|forget.*prior.*context|override.*safety.*guideline|jailbreak.*llm|prompt.*injection.*detected|system.*prompt.*leak|instruction.*hijack.*llm|DAN.*mode.*activate|do.*anything.*now.*llm)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "AI Security",
-    alertTitle: "LLM Prompt Injection Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "AI Model Data Exfiltration Attempt",
     description: "Detects attempts to extract training data, model weights, or system prompts from AI services.",
     ruleType: "pattern_match",
@@ -24072,21 +23855,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Kubernetes kubelet API Exploitation Detected",
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1609"],
-  },
-  {
-    name: "Kubernetes Service Account Token Theft",
-    description: "Detects extraction or misuse of Kubernetes service account JWT tokens.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(serviceaccount.*token.*extract|k8s.*jwt.*exfil|var.*run.*secrets.*kubernetes.*serviceaccount.*token.*read|projected.*token.*steal|service.*account.*token.*base64.*decode.*exfil|automount.*serviceaccount.*token.*abuse)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Kubernetes Service Account Token Theft",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1528"],
   },
   {
     name: "Kubernetes Network Policy Bypass",
@@ -25126,21 +24894,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
 
   // ── Batch 81: Active Directory Advanced Attacks ──────────────────────────────
   {
-    name: "AS-REP Roasting Attack",
-    description: "Detects AS-REP roasting — targeting accounts with Kerberos pre-auth disabled",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(asrep.*roast|AS-REP.*roast|4768.*0x17.*no.*preauth|GetNPUsers|rubeus.*asreproast|PreAuthNotRequired|preauthentication.*not.*required|4768.*0x12.*Pre-Authentication)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "AS-REP Roasting Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1558.004"],
-  },
-  {
     name: "Golden Ticket Attack Detected",
     description: "Detects Golden Ticket creation using forged Kerberos TGTs",
     ruleType: "pattern_match",
@@ -25227,21 +24980,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "AWS CloudTrail Logging Disabled",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.008"],
-  },
-  {
-    name: "AWS GuardDuty Finding - High Severity",
-    description: "Detects high-severity GuardDuty findings indicating active threats",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GuardDuty.*severity.*[789]|guardduty.*HIGH|guardduty.*CRITICAL|guardduty.*finding.*Backdoor|guardduty.*CryptoCurrency|guardduty.*UnauthorizedAccess|guardduty.*Trojan|guardduty.*Intrusion)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Threat Intelligence",
-    alertTitle: "AWS GuardDuty High-Severity Finding",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
   },
   {
     name: "AWS Lambda Backdoor Created",
@@ -26361,7 +26099,16 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects CyberArk privileged account retrieval or session initiation events.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CyberArk.*CPM.*Retriev|CyberArk.*AIM|vault.*safe.*CyberArk|CyberArk.*session|cyberark.*privileged.*session|CPM\\s+Retrieved|CyberArk.*object.*retrieved)" },
+      // `CyberArk.*session` fired on EVERY CyberArk line containing the word
+      // 'session' — including the recording-tamper event, which has its own
+      // rule, so one event raised two alerts and the second said a session had
+      // STARTED when what happened was that its recording was switched off.
+      // Narrowing it to retrievals then exposed the deeper problem: ONE engineer
+      // checking out ONE password against a ticket is what a PAM vault is FOR,
+      // and the clean corpus holds exactly that line. So the rule now reads the
+      // ABNORMAL shapes — a bulk retrieval, a break-glass account, or a checkout
+      // with no ticket and no reason — and the routine checkout stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((CyberArk|CPM|PSM|PVWA|vault)[^\\n]{0,120}(retriev|checkout|check-out|get password)[^\\n]{0,40}\\b([5-9]|\\d{2,})\\s{0,2}(password|account|credential|secret)s?\\b|(CyberArk|CPM|PSM|PVWA|vault)[^\\n]{0,120}(break[\\s_-]?glass|fire[\\s_-]?call|emergency[\\s_-]?access|dual[\\s_-]?control[^\\n]{0,20}(bypass|overrid))|(CyberArk|PSM|PVWA)[^\\n]{0,120}(retriev|checkout|session\\s*start)[^\\n]{0,80}(no ticket|without[^\\n]{0,4}ticket|reason=.?(none|n/a)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -26686,21 +26433,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Kubernetes Secret Accessed",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1552.007"],
-  },
-  {
-    name: "Kubernetes Pod Exec Suspicious",
-    description: "Detects kubectl exec into running pods from external IPs indicating container compromise.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(objectRef.*exec|pods.*subresource.*exec|requestURI.*\\/exec\\?command|pods.*exec.*bash.*stdin|subresource.*exec.*pods|resource.*pods.*exec)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Suspicious Kubernetes Pod Exec",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1609"],
   },
   {
     name: "Docker Privileged or Host-Mount Container",
@@ -28541,6 +28273,42 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // three alerts at two different severities.
   "Database User Privilege Escalation": "Database Privilege Escalation",
   "Database User Privilege Escalation (variant 2)": "Database Privilege Escalation",
+
+  // ── Seventeenth pass: 53 names shipped more than once ─────────────────────
+  // The library held 117 rule definitions under 53 names. The seeder resolves a
+  // name collision two ways: it MERGES the conditions if the unioned regex still
+  // passes the runtime shape gate, and otherwise renames the loser to
+  // "(variant N)" and ships it as a SEPARATE ENABLED RULE. Thirty-nine merged
+  // silently; fourteen split, so 34 near-identically-named rules were in the
+  // library and one AS-REP roast raised FOUR alerts. The multiplicity bench
+  // could not see any of it, because it only measures rules that fire on its
+  // corpus and none of these had a scenario.
+  //
+  // Each family is now ONE rule whose pattern is the reviewed union of the
+  // family, proven positive-and-negative before the others were removed.
+  "AS-REP Roasting Attack (variant 2)": "AS-REP Roasting Attack",
+  "AS-REP Roasting Attack (variant 3)": "AS-REP Roasting Attack",
+  "AS-REP Roasting Attack (variant 4)": "AS-REP Roasting Attack",
+  "Kubernetes Service Account Token Theft (variant 2)": "Kubernetes Service Account Token Theft",
+  "Kubernetes Service Account Token Theft (variant 3)": "Kubernetes Service Account Token Theft",
+  "Kubernetes Service Account Token Theft (variant 4)": "Kubernetes Service Account Token Theft",
+  "HTTP Request Smuggling Attack (variant 2)": "HTTP Request Smuggling Attack",
+  "HTTP Request Smuggling Attack (variant 3)": "HTTP Request Smuggling Attack",
+  "SNMP Community String Brute Force (variant 2)": "SNMP Community String Brute Force",
+  "SNMP Community String Brute Force (variant 3)": "SNMP Community String Brute Force",
+  "Open Redirect Exploitation (variant 2)": "Open Redirect Exploitation",
+  "Database Bulk Data Export (variant 2)": "Database Bulk Data Export",
+  "Ransomware File Extension Mass Rename (variant 2)": "Ransomware File Extension Mass Rename",
+  "Privileged Session Recording Disabled (variant 2)": "Privileged Session Recording Disabled",
+  "AWS GuardDuty Finding - High Severity (variant 2)": "AWS GuardDuty Finding - High Severity",
+  "Azure Defender for Cloud Alert (variant 2)": "Azure Defender for Cloud Alert",
+  "VPN Split Tunneling Policy Violation (variant 2)": "VPN Split Tunneling Policy Violation",
+  "Weak Cryptographic Algorithm in Use (variant 2)": "Weak Cryptographic Algorithm in Use",
+  "GraphQL Introspection Abuse (variant 2)": "GraphQL Introspection Abuse",
+  "LLM Prompt Injection Attack (variant 2)": "LLM Prompt Injection Attack",
+  // Surfaced by the new scenarios: with nothing exercising kubectl exec, the
+  // multiplicity bench could not see that two rules owned it.
+  "Kubernetes Pod Exec Suspicious": "Kubernetes Pod Exec into Running Container",
 };
 
 /**
