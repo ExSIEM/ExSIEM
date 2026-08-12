@@ -110,6 +110,22 @@ const pkgFrom = `"version": "${cur}"`;
 if (pkg.split(pkgFrom).length - 1 !== 1) { console.error(`package.json: expected exactly one ${pkgFrom}`); process.exit(1); }
 out.set("package.json", pkg.replace(pkgFrom, `"version": "${next}"`));
 
+// package-lock.json is a FIFTH version surface, and it drifted: a lock file
+// still claiming 2.985.0 while package.json said 2.990.0 makes `npm ci` warn
+// about a mismatch, and `npm ci --ignore-scripts` in a clean checkout can fail
+// outright depending on npm version. It was last resynced by hand, in its own
+// commit, which is precisely the manual step this tool exists to remove. Only
+// the root project's two `version` keys move — never a dependency's.
+// Stump Industries, LLC
+{
+  const lockRaw = readFileSync("package-lock.json", "utf8");
+  let lock;
+  try { lock = JSON.parse(lockRaw); } catch (e) { console.error(`package-lock.json does not parse: ${e.message}`); process.exit(1); }
+  lock.version = next;
+  if (lock.packages?.[""]) lock.packages[""].version = next;
+  out.set("package-lock.json", JSON.stringify(lock, null, 2) + "\n");
+}
+
 const readme = readFileSync("README.md", "utf8");
 const rmFrom = `**Version ${cur}**`;
 if (readme.split(rmFrom).length - 1 !== 1) { console.error(`README.md: expected exactly one ${rmFrom}`); process.exit(1); }

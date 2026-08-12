@@ -1086,7 +1086,17 @@ export async function getWarmRetentionDays(tenantId: string): Promise<number> {
   if (cached && cached.expires > now) return cached.days;
   let days = DEFAULT_CONFIG.warmRetentionDays;
   try {
-    const cfg = await getTierConfig(tenantId);
+    // Resolve through the SAME default-policy row the tiering cycle uses.
+    // Without it, a tenant with no tenant-specific policy fell back to the
+    // hard-coded 7d here while runTieringCycle deleted warm PG rows at the
+    // default policy's warmRetentionDays — set that below 7 and queries into
+    // the gap were treated as PG-only and silently returned incomplete data,
+    // the exact hole this function exists to close.
+    const [defaultPolicy] = await db.select().from(retentionPolicies)
+      .where(eq(retentionPolicies.isDefault, true))
+      .orderBy(POLICY_PRECEDENCE_SQL)
+      .limit(1).catch(() => [undefined as any]);
+    const cfg = await getTierConfig(tenantId, defaultPolicy);
     days = cfg.warmRetentionDays;
   } catch { /* keep default on error */ }
   _warmRetentionCache.set(tenantId, { days, expires: now + WARM_RETENTION_CACHE_TTL_MS });

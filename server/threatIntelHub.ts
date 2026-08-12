@@ -152,23 +152,53 @@ function parseSTIXBundle(bundle: any, feedName: string): NormalizedIOC[] {
 
 // ── abuse.ch Feed Parsers ────────────────────────────────────────────────────
 
-function parseAbuseCHCSV(csv: string, feedName: string, iocType: NormalizedIOC["type"]): NormalizedIOC[] {
+// Split one CSV line respecting double-quoted fields. URLhaus quotes fields that
+// contain commas (URLs with query strings, the multi-value tags column) — the old
+// strip-all-quotes-then-split shifted every later column for such rows, so the
+// "URL" extracted was a fragment of the real one.
+function splitCsvLine(line: string): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; } // escaped quote
+      else inQuotes = !inQuotes;
+    } else if (ch === "," && !inQuotes) {
+      parts.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  parts.push(cur.trim());
+  return parts;
+}
+
+function parseAbuseCHCSV(csv: string, feedName: string, iocType: NormalizedIOC["type"], feedUrl?: string): NormalizedIOC[] {
   const iocs: NormalizedIOC[] = [];
   const lines = csv.split("\n").filter(l => l.trim() && !l.startsWith("#"));
 
+  // Column layout differs per feed. URLhaus csv_recent is multi-column
+  // (id,dateadded,url,url_status,last_online,threat,tags,urlhaus_link,reporter)
+  // — the IOC is the URL at index 2, not parts[0] (the numeric row id).
+  // Single-column feeds (e.g. Feodo ipblocklist) put the IOC in parts[0].
+  // Recognize URLhaus by the feed name OR its URL OR the file's own commented
+  // header — keying off the display name alone meant a URLhaus feed added under
+  // a custom name parsed parts[0] (the row id) and ingested 0 indicators.
+  const isUrlhaus = /urlhaus/i.test(feedName) || /urlhaus/i.test(feedUrl ?? "")
+    || /^#+\s*"?id"?\s*,\s*"?dateadded"?\s*,\s*"?url"?/m.test(csv);
+
   for (const line of lines) {
-    const parts = line.split(",").map(p => p.replace(/"/g, "").trim());
+    const parts = splitCsvLine(line);
     if (parts.length < 1) continue;
 
-    // Column layout differs per feed. URLhaus csv_recent is multi-column
-    // (id,dateadded,url,url_status,last_online,threat,tags,...) — the IOC is the
-    // URL at index 2, not parts[0] (the numeric row id). Single-column feeds
-    // (e.g. Feodo ipblocklist) put the IOC in parts[0]. Previously every URLhaus
-    // IOC was stored as the meaningless numeric id and never matched a log.
-    const isUrlhaus = /urlhaus/i.test(feedName);
     const value = isUrlhaus ? (parts[2] ?? "") : parts[0];
     if (!value) continue;
-    const malwareFamily = isUrlhaus ? (parts[5] || undefined) : (parts[2] || undefined);
+    // URLhaus column 5 is `threat` — the constant "malware_download", not a
+    // family. The family-ish signal is the tags column (6), e.g. "elf,mozi".
+    const malwareFamily = isUrlhaus ? (parts[6] || undefined) : (parts[2] || undefined);
     const type = detectIOCType(value) || iocType;
 
     if (type) {
@@ -318,7 +348,7 @@ export function parseFeedBody(feed: Pick<ThreatFeed, "type" | "url" | "name">, b
   if (!text.trim()) return [];
 
   if (feed.type === "abusech" || feed.type === "csv") {
-    return parseAbuseCHCSV(text, feed.name, abuseChTypeHint(feed.url)).filter(isPlausibleIndicator);
+    return parseAbuseCHCSV(text, feed.name, abuseChTypeHint(feed.url), feed.url).filter(isPlausibleIndicator);
   }
 
   let doc: any;
@@ -401,10 +431,21 @@ async function upsertIOCs(iocs: NormalizedIOC[], tenantId: string): Promise<numb
       .onConflictDoNothing({ target: [iocEntries.tenantId, iocEntries.type, iocEntries.value] })
       .returning({ id: iocEntries.id });
     inserted += got.length;
-    // Refresh last_seen for the ones that already existed.
-    await db.update(iocEntries)
-      .set({ lastSeen: new Date() })
-      .where(and(eq(iocEntries.tenantId, tenantId), inArray(iocEntries.value, chunk.map((c) => c.value))));
+    // Refresh last_seen for the ones that already existed — matched on the SAME
+    // (tenantId, type, value) key as the conflict target. Matching on value
+    // alone kept unrelated rows of another type (same value string under a
+    // different IOC class) artificially fresh against age-out.
+    const valuesByType = new Map<"IP" | "Domain" | "URL" | "Hash" | "Email", string[]>();
+    for (const c of chunk) {
+      const list = valuesByType.get(c.type) ?? [];
+      list.push(c.value);
+      valuesByType.set(c.type, list);
+    }
+    for (const [type, values] of valuesByType) {
+      await db.update(iocEntries)
+        .set({ lastSeen: new Date() })
+        .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.type, type), inArray(iocEntries.value, values)));
+    }
   }
   return inserted;
 }
@@ -530,18 +571,8 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
   // index serves, then ILIKEs only that window; capped further by LIMIT).
   if (domains.length > 0) {
     const esc = (d: string) => d.replace(/[\\%_]/g, (c) => `\\${c}`);
-    const rows = await db.select({
-      id: securityLogs.id, source: securityLogs.source, timestamp: securityLogs.timestamp, message: securityLogs.message,
-    }).from(securityLogs)
-      .where(and(
-        eq(securityLogs.tenantId, tenantId),
-        gte(securityLogs.timestamp, recentWindow),
-        or(...domains.map((d) => ilike(securityLogs.message, `%${esc(d)}%`))),
-      ))
-      .orderBy(desc(securityLogs.timestamp))
-      .limit(5000);
 
-    // Attribute each domain to its most-recent matching log. The SQL `ilike '%d%'` above is
+    // Attribute each domain to its most-recent matching log. The SQL `ilike '%d%'` below is
     // only a coarse prefilter; a raw substring test over-matches on label boundaries — IOC
     // `update.net` would spuriously match `windowsupdate.net` (and `evil.com` → `myevil.com`),
     // firing a high-severity "Threat Intel Match" alert on benign traffic. The live matcher
@@ -563,18 +594,39 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
         from = i + 1;
       }
     };
-    const domainToLog = new Map<string, { id: string; source: string; timestamp: Date | null; message: string }>();
-    const lowered = domains.map((d) => ({ raw: d, lc: d.toLowerCase() }));
-    for (const row of rows) {
-      const msg = (row.message || "").toLowerCase();
-      for (const { raw, lc } of lowered) {
-        if (!domainToLog.has(raw) && domainBoundaryMatch(msg, lc)) domainToLog.set(raw, row as any);
-      }
-    }
 
-    if (domainToLog.size > 0) {
+    // Chunked like the IP path above. This used to be ONE query with an ILIKE
+    // predicate (one bind parameter) per domain over the whole list — bounded
+    // only by FEED_MAX_IOCS (100k), so a domain-heavy feed blew past Postgres's
+    // 65,535 bind-parameter limit and errored on every poll (and well below
+    // that, a single statement carrying thousands of %...% scans ran for
+    // minutes). Each batch also bounds the alert-dedup inArray the same way.
+    const DOMAIN_BATCH = 100;
+    for (let dbi = 0; dbi < domains.length; dbi += DOMAIN_BATCH) {
+      const domainBatch = domains.slice(dbi, dbi + DOMAIN_BATCH);
+      const rows = await db.select({
+        id: securityLogs.id, source: securityLogs.source, timestamp: securityLogs.timestamp, message: securityLogs.message,
+      }).from(securityLogs)
+        .where(and(
+          eq(securityLogs.tenantId, tenantId),
+          gte(securityLogs.timestamp, recentWindow),
+          or(...domainBatch.map((d) => ilike(securityLogs.message, `%${esc(d)}%`))),
+        ))
+        .orderBy(desc(securityLogs.timestamp))
+        .limit(5000);
+
+      const domainToLog = new Map<string, { id: string; source: string; timestamp: Date | null; message: string }>();
+      const lowered = domainBatch.map((d) => ({ raw: d, lc: d.toLowerCase() }));
+      for (const row of rows) {
+        const msg = (row.message || "").toLowerCase();
+        for (const { raw, lc } of lowered) {
+          if (!domainToLog.has(raw) && domainBoundaryMatch(msg, lc)) domainToLog.set(raw, row as any);
+        }
+      }
+
+      if (domainToLog.size === 0) continue;
       matchCount += domainToLog.size;
-      const candidateTitles = domains.map((d) => `Threat Intel Match: ${d}`);
+      const candidateTitles = domainBatch.map((d) => `Threat Intel Match: ${d}`);
       const openExisting = await db.select({ title: alerts.title }).from(alerts)
         .where(and(
           eq(alerts.tenantId, tenantId),

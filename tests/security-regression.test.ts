@@ -15886,12 +15886,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const condVals = (body: string) =>
     [...body.matchAll(/operator: "(?:not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)]
       .map((m) => m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, ""));
-  const acc = ruleBody("Accessibility Features Binary Replacement");
+  // Repointed when the pair was folded: the twin named here was one of nine
+  // rules that alerted TWICE on every event they saw. The survivor absorbed its
+  // IFEO \\Debugger form and its trusted-installer exclusion, so the same two
+  // invariants hold — against the rule that still ships.
+  const acc = ruleBody("Accessibility Feature Hijacking (Sticky Keys)");
   const accV = condVals(acc).join("\n");
   ok(/filecreate\|createfile\|targetfilename/i.test(accV),
     "the accessibility-backdoor rule keys on the binary being WRITTEN (Sysmon FileCreate), not on the word 'replace' that nothing emits");
-  ok(/image file execution options/i.test(accV) && /not_regex/.test(acc),
-    "…covers the IFEO Debugger variant, and excludes the trusted-installer paths that legitimately rewrite those binaries");
+  // Pinned by BEHAVIOUR rather than by spelling. The survivor covers the IFEO
+  // variant as `<binary>.exe … \\Debugger` instead of by naming the registry key
+  // in full, which is the same coverage in 90 fewer characters — and characters
+  // are not free, because a condition over isSafeRegexShape's ceiling compiles
+  // to nothing. Asserting the literal would have failed a rule that works.
+  {
+    const IFEO = String.raw`<13>Aug  3 12:00:00 WS01 Sysmon: EventID=13 Registry value set: TargetObject: HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\utilman.exe\Debugger Details: C:\Windows\System32\cmd.exe`;
+    const SERVICING = String.raw`<13>Aug  3 12:00:00 WS01 Sysmon: EventID=11 FileCreate: TargetFilename: C:\Windows\System32\sethc.exe Image: C:\Windows\WinSxS\amd64_x\TrustedInstaller.exe`;
+    const pos = condVals(acc)[0], neg = condVals(acc)[1];
+    ok(!!pos && new RegExp(pos, "i").test(IFEO),
+      "…covers the IFEO Debugger variant — the real Sysmon registry line fires the surviving rule");
+    ok(!!neg && /not_regex/.test(acc) && new RegExp(neg, "i").test(SERVICING),
+      "…and excludes the trusted-installer paths that legitimately rewrite those binaries during servicing");
+  }
 
   const avV = condVals(ruleBody("Antivirus Process Tampering")).join("\n");
   ok(/csfalcon/i.test(avV) && /msmpeng/i.test(avV),
@@ -15911,7 +15927,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Every regex here must pass the runtime shape gate. A rejected regex compiles
   // to NOTHING, so an over-long pattern ships the rule enabled and inert — which
   // is what a 734-char first draft of the EDR rule would have done.
-  for (const label of ["Accessibility Features Binary Replacement", "Antivirus Process Tampering",
+  for (const label of ["Accessibility Feature Hijacking (Sticky Keys)", "Antivirus Process Tampering",
                        "Admission Webhook Modification", "Database Privilege Escalation"] as const) {
     const vals = condVals(ruleBody(label));
     ok(vals.length > 0, `${label}: the regex extractor found conditions — a zero parse would make the shape check vacuous`);
@@ -15923,7 +15939,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 
   const benign = read("tests/fixtures/benign-corpus.ts");
-  for (const id of ["accessibility-binary-read", "edr-agent-upgrade-restart", "k8s-webhook-list", "sysmon-lsass-granted-access", "mysql-grant-select"]) {
+  for (const id of ["accessibility-binary-read", "sethc-serviced-by-trustedinstaller", "edr-agent-upgrade-restart", "k8s-webhook-list", "sysmon-lsass-granted-access", "mysql-grant-select"]) {
     ok(benign.includes(id), `the clean corpus holds the routine counterpart '${id}', so the narrowed gate is held from both sides`);
   }
 }

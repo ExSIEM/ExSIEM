@@ -1,7 +1,19 @@
+// FIRST import, deliberately: pins process.env.TZ = "UTC" before any module
+// reads a clock. See server/bootTimezone.ts — a local process timezone makes
+// JS Date parameters and bulk-ingest timestamps disagree by the UTC offset in
+// the same column, which silently empties every ExQL query that carries an
+// upper time bound.
+import { REQUESTED_TZ, TZ_WAS_OVERRIDDEN } from "./bootTimezone";
 import express, { type Request, Response, NextFunction } from "express";
 import compression from "compression";
 import { createChildLogger } from "./logger";
 const startLog = createChildLogger("start");
+if (TZ_WAS_OVERRIDDEN) {
+  startLog.info(
+    `Process timezone pinned to UTC (TZ=${REQUESTED_TZ} was set). Timestamps are stored and ` +
+    `compared in UTC so range queries stay correct; the UI renders in the viewer's zone.`,
+  );
+}
 import { startCluster, workerId, reportWorkerStats, startRateSync } from "./cluster";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
@@ -18,7 +30,7 @@ import { startBeatsReceiver, stopBeatsReceiver } from "./beatsReceiver";
 import { startFileTailer, stopFileTailer } from "./fileTailer";
 import { startCloudTrailPollers, stopCloudTrailPollers } from "./cloudTrailPoller";
 import { startAzureCollectors, stopAzureCollectors } from "./azureEventHub";
-import { batchLogWriter, toClickHouseRow } from "./batchLogWriter";
+import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
 import { startRealtimePipeline, ensureRulesLoaded, getNotificationsSuppressed } from "./realtimePipeline";
 import { seedOutOfBoxRules } from "./outOfBoxRules";
@@ -651,34 +663,15 @@ async function startServer(): Promise<void> {
     // so a re-presented row can't duplicate). Non-blocking so startup isn't
     // delayed; no-op unless INGEST_SPOOL_ENABLED and a spool exists on disk.
     if (batchLogWriter.hasSpooledData()) {
+      // The canonical DUAL-write replay (see replayFromSpoolDualWrite): Postgres
+      // first with the idempotent ON CONFLICT id, then best-effort ClickHouse —
+      // counted on failure, since the cursor advances and those events are then
+      // permanently absent from the CH tier. Skips _pgOnly retries on the CH leg
+      // (their rows are already there; MergeTree would duplicate them). The
+      // capacity monitor's freed-capacity replay uses the SAME method, so both
+      // paths stay one shape by construction.
       batchLogWriter
-        .replayFromSpool(async (logs) => {
-          // DUAL-write, exactly like the normal flush path. Replaying only into
-          // Postgres left every spooled event permanently absent from
-          // ClickHouse — the raw store of record — so the events in flight
-          // during a crash or a backpressure episode were the ones silently
-          // lost, and the "Zero-drop" claim above was false for precisely them.
-          // Postgres first: it carries the idempotent ON CONFLICT id, so a
-          // partially-applied replay re-presents the same rows harmlessly.
-          await storage.createSecurityLogBatch(logs as any, { idempotent: true });
-          if (clickhouse.isEnabled && logs.length) {
-            // Best-effort and AFTER the durable PG write: a ClickHouse outage
-            // must not stall spool drain (the spool is finite and back-pressures
-            // ingest), and the spool cursor only advances on the writer
-            // resolving. Throwing here would replay the same batch forever.
-            await clickhouse.insertLogs(logs.map((l) => toClickHouseRow(l))).catch((e: any) => {
-              // COUNT it. This is the one ClickHouse failure in the product that
-              // is permanent — the flush path falls back to Postgres-primary and
-              // keeps rawPayload, but here the cursor advances and these events
-              // are absent from the raw store of record for good. It also calls
-              // insertLogs directly rather than through flush(), so it never
-              // reached the counter in the flush catch: the only unrecoverable
-              // path was the only unmetered one.
-              batchLogWriter.recordSpoolReplayClickHouseLoss(logs.length);
-              log(`Spool replay: ClickHouse write failed for ${logs.length} events — they are PERMANENTLY absent from the ClickHouse tier (Postgres has them): ${e?.message ?? String(e)}`);
-            });
-          }
-        })
+        .replayFromSpoolDualWrite()
         .then((r) => { if (r.replayed > 0) log(`Replayed ${r.replayed} durably-spooled events from a prior run`); })
         .catch((e: any) => log(`Spool replay failed (will retry next boot): ${e?.message ?? String(e)}`));
     }

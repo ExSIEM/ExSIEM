@@ -40,7 +40,7 @@
   { "label": "forcepoint-web-blocked", "line": "Jul 22 10:20:00 wcg1 forcepoint: user=jsmith url=malware.example.com/payload category=\"Malicious Web Sites\" action=blocked disposition=denied", "wantFields": { "category": "*", "action": "block", "user": "jsmith" } },
   { "label": "websense-permitted", "line": "Jul 22 10:20:30 wcg2 WEBSENSE: user=bwong url=intranet.corp.com/home category=\"Business and Economy\" action=permitted", "wantFields": { "category": "*", "action": "allow", "user": "bwong" } },
 
-  { "label": "fastly-waf-block", "line": "Jul 22 10:15:30 edge-fw1 fastly: waf action=block src=203.0.113.45 severity=high msg=\"SQL injection blocked by rule 1010070\"", "wantSourceIp": "203.0.113.45", "wantFields": { "category": "*" } },
+  { "label": "fastly-waf-block-syslog", "line": "Jul 22 10:15:30 edge-fw1 fastly: waf action=block src=203.0.113.45 severity=high msg=\"SQL injection blocked by rule 1010070\"", "wantSourceIp": "203.0.113.45", "wantFields": { "category": "*" } },
 
   { "label": "imperva-cdn-ddos", "line": "Jul 22 10:16:00 waf-node imperva: incapsula cdn ddos mitigation src=198.51.100.23 severity=medium msg=\"DDoS attack mitigated at edge\"", "wantSourceIp": "198.51.100.23", "wantFields": { "category": "*" } },
 

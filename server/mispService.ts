@@ -247,8 +247,14 @@ export class MispService {
         throw new Error(`MISP server responded with status: ${response.status}`);
       }
 
-      const data: MispResponse<MispEvent[]> = response.json();
-      return data.response || [];
+      // /events/restSearch wraps each element: {"response": [{"Event": {...}}, ...]}
+      // — unlike /attributes/restSearch ({response: {Attribute: [...]}}) and
+      // /events/view/:id ({Event: {...}}), both already handled. Returning the
+      // wrappers as MispEvent[] gave the UI undefined id/info/attribute_count for
+      // every event, so the Browse MISP Events panel rendered blank cards whose
+      // clicks fetched /events/undefined.
+      const data: MispResponse<Array<MispEvent | { Event: MispEvent }>> = response.json();
+      return (data.response || []).map((w) => (w as { Event: MispEvent }).Event ?? (w as MispEvent));
     } catch (error: any) {
       mispLog.error(`Error searching MISP events: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
       throw error;

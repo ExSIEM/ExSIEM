@@ -3,6 +3,451 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.995.0] - 2026-08-11
+
+Four telemetry endpoints answered a failed query with confident zeros. One of them said ingest had stopped.
+
+### Fixed
+
+- **`GET /metrics/eps` returned `{ current: 0, eps: 0 }` at HTTP 200 when its read threw** (`server/routes/missingRoutes.ts`).
+
+  This is the most dangerous zero in the product. `eps: 0` does not read as "unknown" — it reads as **ingest has stopped**, which is exactly what an attacker who has just disabled logging produces. Emitting it because a query failed either starts a false incident, or, far worse, teaches an operator that a zero here is usually a glitch — training away the one reading that must never be ignored. Null says "not measured"; only a real 0 says "nothing arrived".
+
+- **`GET /storage/stats` returned `{ logsStored: 0, used: 0, total: 0 }`** on the same path — "you have no logs stored", when the truth was "the query failed".
+
+- **`GET /storage/tiers` returned `{ hot: {}, warm: {}, cold: {}, frozen: {} }`** — every tier empty, i.e. "your archive is empty", stated with the confidence of a real reading.
+
+- **`GET /system/performance` returned `cpu: {}, memory: {}`** — which renders as 0% CPU and zero memory, a health claim nobody made.
+
+  All four now answer **503 with `null`** for every unmeasured value, plus an `error` naming what is unavailable. `uptime` survives on the performance route because it comes from this process and cannot fail.
+
+### Why these are defects and not merely terse
+
+The SUCCESS paths are meticulous about exactly this. `/storage/stats` returns `total: null, capacityKnown: false` under the comment *"Never an estimate presented as a measurement"*, because the API host commonly cannot see the database volume. The catch block then threw that reasoning away and fabricated the very number the success path refuses to guess. The compliance route's per-framework fallback likewise reports `status: "unknown", score: null` rather than inventing a score. The error paths were the outlier, not the standard.
+
+### Verification
+
+`tests/telemetry-error-honesty.test.ts` — 17 assertions, all passing. It drives the **real handlers** off the router with a **real forced failure** and reads the real response, because a source-text assertion would pass on a handler with the right literals in the wrong branch. Negative control: 9 failures naming each endpoint and each fabricated field.
+
+The first version of this test was wrong in an instructive way: it stubbed only `db`, which reaches `/storage/*` but not `/metrics/eps` or `/system/performance` — those read `batchLogWriter.getStats()`. Both stayed on their SUCCESS path and legitimately returned `eps: 0` (nothing was ingesting in the test process), so the assertions graded the wrong branch entirely. The injector now breaks every dependency the four handlers touch, and a handler that grows a new one will fail the 503 assertion loudly rather than silently pass.
+
+`npm run test:gate` 2954 passed, 0 failed; `tsc --noEmit` clean.
+
+## [2.994.0] - 2026-08-12
+
+### Fixed — 117 rule definitions shipped under 53 names
+
+The library held **117** rule definitions under **53** names. The seeder
+resolves a name collision two ways, and both are silent: it **merges** the
+conditions when the unioned regex still passes the runtime shape gate, and
+otherwise renames the loser to `(variant 2)` and ships it as a **separate
+enabled rule**. Thirty-nine families merged; **fourteen split**, so 34
+near-identically-named rules were in the library and one AS-REP roast raised
+**four** alerts.
+
+None of it was visible. The alert-multiplicity bench only measures rules that
+fire on its corpus, and every one of these fourteen names was **UNTESTED** —
+no scenario existed, so no bench could see the duplication. It was found by
+counting definitions in the source and asking the seeded database how many
+rules came out the other side.
+
+Each family is now one rule whose pattern is the **reviewed union** of the
+family, proven positive-and-negative before the others were withdrawn:
+
+| family | shipped as | now |
+|---|---|---|
+| AS-REP Roasting Attack | 4 rules | 1 |
+| Kubernetes Service Account Token Theft | 4 rules | 1 |
+| HTTP Request Smuggling Attack | 3 rules | 1 |
+| SNMP Community String Brute Force | 3 rules | 1 |
+| Open Redirect Exploitation | 2 rules | 1 |
+| …and nine more pairs | 2 rules each | 1 each |
+
+Several carried defects worse than the duplication itself:
+
+- **Ransomware File Extension Mass Rename** matched `file.*rename` — *any*
+  file rename — and carried a bare `\.enc`, so a Python startup line reading
+  `loaded module charset.enc for locale en_GB` raised a **critical ransomware
+  alert**. The extension must now end a filename, and the generic ones
+  (`.locked`, `.encrypted`, `.enc`) need the rename verb or a file count
+  beside them.
+- **SNMP Community String Brute Force** shipped three copies under **three
+  different ATT&CK technique ids** (T1110.001, T1595.001, T1595), so one event
+  produced three alerts naming three different attacks.
+- **VPN Split Tunneling** read `AllowedIPs.*0\.0\.0\.0.*split` — backwards.
+  `AllowedIPs = 0.0.0.0/0` is a **full** tunnel, the compliant configuration.
+- **Privileged Session Recording Disabled** shipped one copy scoped by vendor
+  source and one with no scoping at all, so a **Zoom meeting recording being
+  stopped** was a Defense Evasion alert.
+- **AS-REP** rules bridged with unbounded `.*`, so `4768.*0x17` could pair a
+  normal ticket request with a `0x17` sitting in an unrelated field. The
+  survivor also reads the `userAccountControl` flag (`4194304` /
+  `DONT_REQ_PREAUTH`) — the account being *made* roastable, which is the event
+  you want **before** the roast, and which none of the four covered.
+
+### Fixed — three rules that fired on the absence of a condition
+
+- **AWS GuardDuty Finding Generated**'s entire rule was
+  `source equals "guardduty"`, at **high**. GuardDuty emits low-severity
+  findings continuously — an unprotected port being probed from the internet
+  is severity 2 and happens to every public address all day. The parsers map
+  severity onto level (`>=7` error, `4-6` warn, `<4` info), so the bands are
+  split cleanly: this rule owns the middle band at **medium** and the
+  high-severity rule owns `>=7`. No finding fires both.
+- **CyberArk Privileged Session Initiated** read `CyberArk.*session`, so it
+  fired on every CyberArk line containing the word — including the
+  recording-tamper event, whose own rule already covers it. One event, two
+  alerts, and the second one said a privileged session had *started* when what
+  happened was that its recording was switched off. Narrowing it to retrievals
+  exposed the deeper problem: one engineer checking out one password against a
+  ticket is what a PAM vault is **for**. It now reads the abnormal shapes — a
+  bulk retrieval, a break-glass account, a checkout with no ticket and no
+  reason.
+- **Kubernetes Pod Exec** shipped as two rules at two severities for the same
+  technique. One survivor, at medium, because exec into a container happens in
+  every cluster every day and the rule cannot see the namespace-and-identity
+  context that would make it high.
+
+### Measured
+
+Detection efficacy **375/375** scenarios (floor raised 360 → 375; fifteen new
+scenarios, one per folded family, so the duplication that was invisible is now
+measured); false positives **0.00%** against a **260**-template benign corpus
+(fifteen new decoys — three of them caught regressions this pass, including
+the GuardDuty severity band and the PAM checkout); single-event alert
+multiplicity **1.53** mean over **333** detected techniques, down from 1.55
+over 319, with **no co-firing pair** above the 80% threshold. Shipped rules
+1,723 → **1,701**. PROVEN **386**, UNTESTED 1,346 → **1,313**, DEAD **0**,
+NOISY **0**. Security-regression gate **2,954** invariants, 0 failed;
+integer-collision audit 0 defects; repo-integrity 11/11; `tsc` clean.
+
+Still open: the **39** families the seeder merged rather than split. They ship
+as one rule each, so they raise one alert — but the shipped pattern is a
+machine-made union that no one has read, and it is not what any of the source
+definitions say.
+
+
+## [2.993.0] - 2026-08-12
+
+### Fixed — nine rule pairs alerted twice on every event they saw
+
+The alert-multiplicity bench measures how many rules fire on ONE real attack
+line. Nine pairs fired together on **100%** of their joint events — same
+technique, same evidence, usually the same severity, different name. That is
+not corroboration and it is not defence in depth; it is the same sentence said
+twice, and the second copy is paid for in triage time by whoever is on call at
+02:00. Every survivor's pattern was widened to the **union** of the pair and
+proven a superset case-by-case *before* the twin was withdrawn, so nothing the
+library previously matched stops matching:
+
+| withdrawn | survivor |
+|---|---|
+| Accessibility Features Binary Replacement | Accessibility Feature Hijacking (Sticky Keys) |
+| GCP Service Account Key Created | GCP IAM Service Account Key Created |
+| GCP Firewall Rule Allowing All Traffic | GCP Compute Firewall Rule Opened |
+| AWS EC2 Instance Launched in New Region | Cloud Resource Created in Unusual Region |
+| Linux Capabilities Abuse | Linux Capabilities Abuse for Privilege Escalation |
+| Database User Privilege Escalation (×2) | Database Privilege Escalation |
+
+Where the twins disagreed on **ownership**, the pack that owns the platform
+keeps the rule — the cloud pack owns GCP and AWS. Where they disagreed on
+**severity**, the disagreement was itself the defect: one GRANT ALL raised
+three alerts at two different severities, because two of the three database
+rules **shipped under the same name** and the seeder resolves that by renaming
+one to `(variant 2)`. And the region rule dropped from high to medium, which
+is what its withdrawn twin argued for in its own comment: a SIEM cannot know
+from one event which region is *yours*, so this is a heuristic a customer must
+tune, and a heuristic should not page anyone at high.
+
+The remaining two pairs were not duplicates at all — they were rules broad
+enough to look like one:
+
+- **Reflective DLL injection** read `ImageLoaded.*\Temp\.*\.dll`, so **every
+  DLL an installer loads out of a temp directory** was a CRITICAL injection
+  alert. It now requires the unsigned marker (in either field order) or an
+  explicit reflective / manual-map / `CreateRemoteThread`+`LoadLibrary`
+  indicator. A signed `chrome_installer\setup.dll` is pinned clean.
+- **MFA registration from a suspicious location** read `countryOrRegion.*RU`,
+  so an ordinary **successful sign-in** by a salesperson in Moscow raised
+  "MFA Method Registered from Suspicious Location" — an alert naming an event
+  that did not happen. The registration operation now has to be in the record.
+
+### Fixed — the SAM and NTDS rules both claimed the whole of each other
+
+One `ntdsutil … ifm` raised two criticals: the NTDS rule and the SAM rule,
+because the SAM rule's pattern carried `ntds.dit`, `secretsdump`,
+`ntdsutil.*ifm` and `vss.*ntds` as well. Split along the line the names
+already drew — the SAM rule keeps the registry-hive half (`reg save HKLM\SAM`,
+shadow copies of the hive), the NTDS rule keeps every NTDS spelling, and the
+NTDS rule absorbed the one shadow-copy phrasing only the SAM rule had.
+
+### Fixed — `cap_net_raw` is what tcpdump asks for
+
+Folding the capabilities pair surfaced this: the surviving rule listed
+`cap_net_raw` and `cap_chown` among the capabilities worth a **high**
+privilege-escalation alert, and `tcpdump`'s own `postinst` runs
+`setcap cap_net_raw,cap_net_admin+eip`. Installing a packet capture paged
+somebody. Caught by a new benign template, not by reading — the false-positive
+bench went 0.00% → 0.43% the moment the decoy existed.
+
+### Changed — two regression invariants now assert behaviour, not spelling
+
+The accessibility invariants pinned the literal string
+`image file execution options`. The surviving rule covers the same variant as
+`<binary>.exe … \Debugger` — identical coverage in 90 fewer characters, and
+characters are not free, because a condition over `isSafeRegexShape`'s 500-char
+ceiling compiles to **nothing** and ships the rule enabled and inert. The
+invariants now compile the rule's own conditions and run the real Sysmon IFEO
+line and a real TrustedInstaller servicing line through them.
+
+### Measured
+
+Detection efficacy **360/360** scenarios (floor raised 350 → 360); false
+positives **0.00%** against a **245**-template benign corpus; single-event
+alert multiplicity **1.55** mean over **319** detected techniques, down from
+1.62 over 309 — fewer alerts on *more* coverage — and **no co-firing pair
+remains** above the 80% threshold, where there were nine at 100%. Shipped
+rules 1,729 → **1,723**. PROVEN **375**, down from 381 by exactly the six
+withdrawn rules, each of which was a proven duplicate of a survivor that is
+still proven; DEAD **0**, NOISY **0**. Security-regression gate **2,954**
+invariants, 0 failed; integer-collision audit 0 defects; `tsc` clean.
+
+
+## [2.992.0] - 2026-08-11
+
+### Fixed — the Sysmon parser threw away the verb, so no rule could tell a read from a write
+
+Sysmon forwarded as **plain text** carries the operation in the phrase —
+`Registry value set:` versus `Registry value queried:` — while the XML and
+key-value forms carry it in an `EventType` field. The parser read *only* the
+field. For every text-forwarded Sysmon registry record the verb was therefore
+discarded, and both events reduced to the same normalized message
+(`svchost.exe target=…\CurrentVersion\Run`). Nothing downstream could tell
+**reading** the Run key from **writing** it — and the write is the persistence.
+This blinded an entire rule class rather than one rule: `compileRule` widens
+`message` positives to search the raw line too, but **negations**
+(`not_regex` / `not_contains`) read the parsed `message` field alone, so every
+rule that tried to exclude the read-only case was excluding against a string
+the verb had already been removed from. The parser now recovers the verb from
+the phrase when no `EventType` field is present, and a benign template
+(`registry-query-run-key`) pins the distinction so it cannot regress.
+
+### Fixed — sixteen rules waited for a word no device emits
+
+The vocabulary audit's remaining leads, each rewritten to key on the
+observable rather than on the analyst's conclusion:
+
+- **Active Setup persistence** — the registry path *is* the persistence.
+  Nothing logs "Active Setup registry backdoor"; Sysmon logs the `StubPath`
+  value being set under `Installed Components`.
+- **Group Policy abuse** — Windows logs `5136` against the GPO's own object
+  and the policy files land in SYSVOL (`Registry.pol`, `Machine\Scripts`).
+  Neither carries the word "malicious".
+- **DCOM lateral movement** — three COM objects and a tool
+  (`MMC20.Application`, `ShellWindows`, `dcomexec`), plus `mmc.exe` spawning a
+  shell. The old pattern required the word "remote" beside them.
+- **DLL hijacking** — a hijackable DLL name loaded from a user-writable
+  directory. Scoped so an application shipping its own copy under
+  `Program Files` is not accused.
+- **Linux capability abuse** — `setcap cap_setuid+ep` on an interpreter, and
+  the `getcap` output that reports the same finding after the fact.
+- **Dead-drop C2 over GitHub** — a raw gist or the gists API fetched by
+  something that is not a browser. A developer reading a gist in Chrome, and
+  `git clone` over HTTPS, are both pinned as clean.
+- **Dynamic DNS** — the provider list is the observable. The old pattern had a
+  good list and then required the letters `c2` beside `ddns.net`, which no
+  resolver writes, and omitted `duckdns.org` entirely.
+- **Fast flux** — a *count* and a *TTL*, both of which DNS analytics emit. The
+  old pattern wanted a literal zero TTL in one fixed word order. A CDN with a
+  60-second TTL and **one** address stays clean; the count is the signal.
+
+### Fixed — a second field-ORDER bug, in the Lambda rules
+
+`UpdateFunctionCode.*lambda` has the right two words in the wrong sequence:
+CloudTrail writes `"eventSource":"lambda.amazonaws.com"` **before**
+`"eventName":"UpdateFunctionCode"`, so the rule could never match a real
+record. Same defect class as the CloudTrail rules corrected last pass. Mailbox
+delegation had the mirror problem — it wanted prose where Exchange writes the
+cmdlet and the right (`Add-MailboxPermission` … `FullAccess`) — and a
+permission being **removed** is now pinned clean.
+
+### Fixed — seven cloud rules were scoped by a guard that never held
+
+`source contains "googleapis.com"` never matched, because the parsed source of
+a GCP audit record is `gcp`, not a hostname. Seven rules were gated on it and
+so could not fire at all; relaxed to a pattern that accepts the shapes the
+parser actually produces. Two more were the opposite problem and had no
+scoping at all: *EC2 Instance Launched in New Region* did not name a region,
+and *GCP Compute Firewall Rule Opened* did not require `0.0.0.0/0`.
+
+### Measured
+
+Detection efficacy **350/350** scenarios (floor raised 347 → 350); false
+positives **0.00%** against a **237**-template benign corpus; single-event
+alert multiplicity **1.62** mean over **309** detected techniques (down from
+1.63/306 — fewer duplicate alerts on *more* coverage); PROVEN rules **381**,
+DEAD **0**, NOISY **0**; security-regression gate **2,952** invariants, 0
+failed; integer-collision audit 0 defects; `tsc` clean.
+
+
+## [2.991.0] - 2026-08-11
+
+### Fixed — six feeds carried a verdict no rule could match
+
+`action` is the outcome column every shipped detection rule keys on, and the
+vocabulary is six words: `block`, `allow`, `detect`, `quarantine`, `fail`,
+`challenge`. A parser that leaves the vendor's own spelling in place does not
+lose the row — it is there, searchable, complete — but every rule written
+against the vocabulary steps straight over it.
+
+An invariant sweep took every real corpus record whose `action` was **not** one
+of the six and kept only those whose value plainly *means* one. An operation
+name is not in scope: `secret.read` and `protected_branch.policy_override` are
+perfectly good actions that simply are not verdicts. Machine-generated `gen-*`
+fixtures were excluded — they carry a synthetic `action=blocked` built from the
+gates they exercise, so they only confirm what the gates already assume.
+
+Six records, and not one bug repeated:
+
+- **FortiWeb** — `Alert_Deny` is the WAF's ordinary enforcement verdict (alert
+  *and* deny). A signature hit reached storage with the request refused and
+  nothing in the vocabulary saying so. `Deny_No_Log`, `Block-period` and
+  `Send_403_Forbidden` map with it.
+- **PAN-OS URL filtering** — a block is spelled `block-url`, which the anchored
+  `^(block|blocked|…)$` matcher steps over. `block-ip` maps with it.
+- **Cynet** — `alert` and `detected` were both mapped to `detect`; the past
+  tense `Alerted` simply was not.
+- **Snort / Suricata fast-log** — carried `alert src_port=45123`. The source
+  port was deliberately packed into the *verdict* column, which defeated
+  normalisation entirely, and because the port differs per flow it gave every
+  alert a unique action value: grouping by outcome produced one bucket per
+  alert. The port is genuinely useful for flow correlation (the destination
+  port already owns `port`), so it moves to `fields.sourcePort` rather than
+  being dropped.
+- **Microsoft Sentinel** — filed the alert's **name** as the action. An
+  unbounded free-text title in the outcome column means no canonical-verdict
+  rule ever matched a Sentinel alert. Sentinel detects; it does not enforce, so
+  the action is `detect` and the title moves to `application`, which is already
+  where a detection feed's signature identity lives (Snort's SID, Suricata's
+  signature).
+
+Two mappings were deliberately withheld. FortiWeb's `Alert_Erase` strips
+sensitive data from a response it still **delivered**, and PAN-OS
+`block-continue` shows the user a page they can click through — calling either
+a block would report traffic as stopped that in fact completed, which is the
+worst direction for that error. `block-continue` maps to `challenge`, the
+bucket that means exactly "the user was interrupted and could proceed".
+
+### Fixed — every Sentinel alert from the table this parser is named for arrived anonymous
+
+The verdict sweep pointed at `parseMSSentinelJson`, and the action was the
+smaller of two defects. `Entities` is where a Sentinel alert says **who** and
+**what** it is about — the account, the host, the address. The Log Analytics
+`SecurityAlert` table stores it as a JSON **string**; only the REST/incident
+shape hands back an array, and the parser tested `Array.isArray`.
+
+So every alert from the table this parser exists to read came out with **no
+user, no hostname and no source IP**, and announced `entities=0` in its own
+message while carrying three — the parser was reporting its own blindness and
+nothing read it.
+
+It now resolves both shapes and lands the account entity (UPN suffix included:
+Sentinel splits it across `Name` and `UPNSuffix` and neither was read), the
+host entity and the ip entity. Alongside that:
+
+- the **disposition** is carried in `fields` — a triaged-and-`Closed` alert
+  used to arrive byte-identical to a live one, so an analyst re-works a case
+  Sentinel already settled. It stays out of `action`: `New`/`InProgress`/
+  `Closed` is a case state, not a verdict on the traffic.
+- `Tactics` (the MITRE tactic), the classification and reason, the provider,
+  the alert id and `CompromisedEntity` were all message-only and are now keyed.
+- the timestamp leads on `StartTime` — when the activity began — rather than
+  the ingest-side `TimeGenerated`.
+
+All eleven behaviours mutation-tested; every mutation was caught. The new
+`tests/verdict-fidelity.test.ts` (22 assertions) pins each fix, keeps the two
+withheld mappings as negative controls, and keeps the corpus-wide sweep as a
+ratchet.
+
+## [2.990.0] - 2026-08-11
+
+### Fixed — four network feeds dropped the destination port
+
+A corpus-wide sweep asked one question of every parser: does a record that
+spells a destination port (`dstport` / `dstPort` / `destinationPort` /
+`dest_port`) come back with `NormalizedLog.port` set? Four said no. A network
+record without a port cannot answer "which service did this reach", which is
+the only reason the feed is shipped at all.
+
+- **AWS Transit Gateway flow logs** read neither port nor protocol. AWS spells
+  them `srcport`/`dstport` with no separator, so a cross-VPC flow could not be
+  joined to the service it reached.
+- **SentinelOne Deep Visibility** dropped `dstPort` on `IP Connect` events —
+  `powershell.exe` reaching `203.0.113.90` looked like every other outbound
+  connection by that process.
+- **Palo Alto Panorama** dropped the destination port and protocol on THREAT
+  records, so a vulnerability hit on an inbound web rule could not say which
+  listener it reached.
+- **SentinelOne `firewallControl`** rides the same parser as the threat
+  exports and lost its peer, port and protocol: "block outbound RDP" could be
+  neither joined to the connection it blocked nor counted per destination port.
+
+Each fix reads only the keys the vendor uses on its network event type, so a
+threat export — which has no peer — gains nothing. That is pinned as a negative
+control: a SentinelOne malware detection still comes back with no
+`destinationIp` and no `port`, because inventing one would put a null island on
+every EDR alert that a network-join rule would then match.
+
+### Added — a repo-integrity gate for the damage a hand-resolved merge leaves
+
+Three times in one session `main` was red for a reason no test could see:
+`package.json` shipped with literal `<<<<<<< HEAD` markers around the version
+key (invalid JSON — `npm install`, `npm run` and Node's own module resolution
+all fail with `ERR_INVALID_PACKAGE_CONFIG`), and twice `VERSION` and
+`package.json` disagreed after a release was cut by hand around
+`tools/release-notes.mjs`. Every one was found by the next person to merge. The
+existing version gate missed the markers because it reads `package.json` with a
+regex, and a broken file still satisfies a regex.
+
+`tests/repo-integrity.test.ts` checks the cheap, dumb things: the JSON parses,
+`"version"` is declared exactly once (a duplicate key is legal JSON and
+silently takes the last value — exactly what a half-resolved conflict leaves),
+`VERSION` agrees with it, no tracked file carries all three conflict markers,
+and no CHANGELOG version appears twice.
+
+The marker and parse checks **also** run as a pure-shell CI step ahead of
+`npm ci`, using `grep` and `python3` only. When `package.json` is unparseable
+Node refuses to start at all, so a guard written in the language the defect
+disables is no guard at all — verified by reproducing the incident.
+
+### Fixed — `package-lock.json` is the fifth version surface and nobody wrote it
+
+The lock file records the root project's version in two places, and both were
+five releases behind: `2.985.0` against a `VERSION` of `2.990.0`. It had last
+been resynced **by hand, in a commit of its own** — exactly the manual step
+`tools/release-notes.mjs` exists to remove — and drifted again immediately.
+npm warns on the mismatch, and some versions of `npm ci` refuse the install.
+
+The release tool now writes it alongside the other four, touching only the two
+root-project `version` keys (a JSON round-trip at npm's own 2-space indent is
+byte-identical otherwise, so the diff is two lines, never the dependency tree).
+Both the shell pre-flight and `repo-integrity` now check it.
+
+### Fixed — a corpus label now names exactly one fixture file
+
+Eleven labels were shared by two or three fixture files. The by-label helpers
+every corpus test uses take the first match in `readdirSync` order, which is
+the filesystem's order, not alphabetical — so an assertion written about one
+record could silently start grading a different one, and fail for a reason
+having nothing to do with the code under test. That had already happened twice,
+on `fastly-waf-block` and on `suricata-eve-alert`.
+
+The duplicates are renamed to say what makes each record different
+(`suricata-eve-alert-log4j-blocked`, `zeek-notice-ssh-guessing`,
+`github-audit-repo-destroy`, …), and `repo-integrity` now refuses a label used
+by more than one file. Several lines under one label *inside* one file remains
+legitimate, so the tests that pin a variant with `contains` keep doing so.
+
 ## [2.989.0] - 2026-08-11
 
 Nineteenth parser sweep: ten virtualization/hypervisor formats — the layer where one command destroys forty VMs. The scenario: a compromised admin logging into vCenter from outside, enabling SSH on a host, running esxcli from the ESXi shell, and deleting VMs across five different platforms.

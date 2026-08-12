@@ -249,7 +249,7 @@ function cpuCount(): number {
 export async function searchParquetFiles(
   filePaths: string[],
   q: ColdQuery,
-  opts: { concurrency?: number; useWorkerPool?: boolean; failures?: { count: number } } = {},
+  opts: { concurrency?: number; useWorkerPool?: boolean; failures?: { count: number; paths?: string[] } } = {},
 ): Promise<ColdRow[]> {
   const limit = q.limit ?? DEFAULT_LIMIT;
   const cores = cpuCount();
@@ -294,7 +294,7 @@ export async function searchParquetFiles(
       } catch (err: any) {
         rlog.warn(`worker failed on ${fp}: ${err?.message ?? String(err)}`);
         perFile[i] = []; // a failed file yields nothing, same as serial
-        if (opts.failures) opts.failures.count++; // surface it — not a silent empty read
+        if (opts.failures) { opts.failures.count++; opts.failures.paths?.push(fp); } // surface it — not a silent empty read
       }
       if (completedPrefixRows(perFile) >= limit) { stopped = true; return; }
     }
@@ -347,7 +347,7 @@ async function searchViaWorkerPool(
   q: ColdQuery,
   concurrency: number,
   limit: number,
-  failures?: { count: number },
+  failures?: { count: number; paths?: string[] },
 ): Promise<ColdRow[]> {
   const perFile: (ColdRow[] | undefined)[] = new Array(filePaths.length);
   let nextIdx = 0;
@@ -400,7 +400,7 @@ async function searchViaWorkerPool(
       // path so a limit-bounded result is deterministic (see searchParquetFiles).
       const r = await runOne(filePaths[i], limit);
       perFile[i] = r.rows;
-      if (r.failed && failures) failures.count++; // surface it — not a silent empty read
+      if (r.failed && failures) { failures.count++; failures.paths?.push(filePaths[i]); } // surface it — not a silent empty read
       if (completedPrefixRows(perFile) >= limit) { stopped = true; return; }
     }
   }

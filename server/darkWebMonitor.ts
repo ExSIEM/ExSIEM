@@ -213,6 +213,14 @@ async function checkHIBP(domain: string): Promise<BreachResult[]> {
     }
   } catch (err: any) {
     dwlog.error(`HIBP check failed for ${domain}: ${err?.message ?? String(err)}${(err as any)?.cause?.message ? ` | cause: ${(err as any).cause.message}` : ''}`, { stack: err?.stack });
+    // A rejected fetch — DNS failure, connection refused, TLS error, or the 15s
+    // AbortSignal timeout — is a provider failure just like a 429/5xx, and the
+    // most common outage mode. Not counting it here meant the shared breaker
+    // never opened for consecutive timeouts, so every worker's cycle kept
+    // hammering a dead endpoint at full 15s cost indefinitely.
+    if (await hibpRecordFailure()) {
+      dwlog.error(`HIBP circuit opened after ${HIBP_FAILURE_THRESHOLD} failures — pausing every worker for 30 min`);
+    }
   }
 
   return results;

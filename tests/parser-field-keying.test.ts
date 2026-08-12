@@ -76,9 +76,12 @@ async function main() {
     contains ? (allByLabel.get(label) ?? []).find((l) => l.includes(contains)) : byLabel.get(label);
 
   // ── Cases driven by the REAL corpus line, by label ───────────────────────
-  // Corpus labels are NOT unique across fixture files — "fastly-waf-block"
-  // names both a syslog line and a JSON one — so a case may pin the variant it
-  // means with `contains`. Note also that `action` is NORMALISED downstream
+  // A corpus label names one fixture FILE (enforced by
+  // tests/repo-integrity.test.ts — "fastly-waf-block" once named both a syslog
+  // line and a JSON one, and `readdirSync` order decided which you got), but a
+  // single file may still carry several lines under one label, so a case may
+  // pin the variant it means with `contains`. Note also that `action` is
+  // NORMALISED downstream
   // ("reject"/"blocked"/406 → "block", "PASSED" → "allow"); the expectations
   // below are the post-normalisation values, which is what a rule sees.
   const CORPUS_CASES: Array<{ label: string; contains?: string; parser: string; expect: Expect; why: string }> = [
@@ -210,6 +213,24 @@ async function main() {
     { label: "cortex-xdr", parser: "cortex-xdr",
       expect: { sourceIp: "10.44.2.117", hostname: "FIN-WS-2214" },
       why: "the Cortex alert export emits `host_ip` as a REPEATED field and carries no action_remote_ip, so a BLOCKED WildFire alert had no address at all — the same array trap as Chronicle, in a second parser" },
+    // ── Network events that named a destination PORT and dropped it ────────
+    // Found by sweeping the whole corpus for records that spell a destination
+    // port (`dstport` / `dstPort` / `destinationPort` / `dest_port`) and come
+    // back with `port` unset. Four parsers did; a port-less network record
+    // cannot answer "which service did this reach", which is the entire reason
+    // the feed is shipped. Stump Industries, LLC
+    { label: "parseAWSTransitGatewayLogsJson", parser: "parseAWSTransitGatewayLogsJson",
+      expect: { sourceIp: "10.20.3.17", destinationIp: "10.60.9.42", port: 443, protocol: "tcp" },
+      why: "a Transit Gateway flow record names both ports and the protocol and read neither — AWS spells them `srcport`/`dstport` with no separator, so a cross-VPC flow could not be joined to the service it reached" },
+    { label: "parseSentinelOneDeepVizJson", parser: "parseSentinelOneDeepVizJson",
+      expect: { sourceIp: "10.22.8.41", destinationIp: "203.0.113.90", port: 443 },
+      why: "an \"IP Connect\" Deep Visibility event IS a network event; `dstPort` sat in the record and was dropped, so powershell.exe reaching 203.0.113.90 looked like every other outbound connection by that process" },
+    { label: "parsePaloAltoPanoramaJson", parser: "parsePaloAltoPanoramaJson",
+      expect: { sourceIp: "203.0.113.145", destinationIp: "10.14.22.30", port: 443, protocol: "tcp" },
+      why: "Panorama's THREAT record names the destination port and protocol, so a vulnerability hit on an inbound web rule could not say which listener it reached" },
+    { label: "sentinelone-firewall-control", parser: "sentinelone",
+      expect: { sourceIp: "10.12.13.14", destinationIp: "45.83.64.9", port: 3389, protocol: "tcp" },
+      why: "a firewallControl event rides the same parser as the threat exports and its peer and port were dropped — \"block outbound RDP\" could be neither joined to the connection it blocked nor counted per destination port" },
   ];
   console.log("\n=== RICH parsers that were still dropping a field in the line ===");
   for (const c of PARTIAL_CASES) {
@@ -367,18 +388,20 @@ async function main() {
       "the same 4625 gets the same action whether or not the shipper normalised it — winlogbeat sends \"logon-failed\", NXLog sends nothing, and passing each through would have made a failure rule match only the shipper it was written against");
 
     // Suricata: an ALERT that also carries an http sub-object.
-    // Pinned with `contains`: main later added a SECOND fixture under this same
-    // label (a log4j alert with no http sub-object at all), and because labels
-    // are not unique across files the bare lookup silently switched to it —
-    // failing an assertion about a case that had not changed. The header note
-    // about label collisions applies here as much as to fastly-waf-block.
+    // This case is why `tests/repo-integrity.test.ts` now refuses duplicate
+    // corpus labels: main added a SECOND fixture named `suricata-eve-alert` (a
+    // log4j alert with no http sub-object at all), and the bare lookup silently
+    // switched to it — failing an assertion about a record that had not
+    // changed. The duplicates have since been given distinct names; `contains`
+    // is kept as a second line of defence, because the guard only enforces one
+    // label per FILE and several lines may still share a label within one.
     const sur: any = (parseLogLine as any)(pick("suricata-eve-alert", "www.example.com") ?? "{}");
     ok(sur?.parserUsed === "suricata" && String(JSON.stringify(sur?.fields ?? {})).includes("www.example.com"),
       "suricata: on an alert `application` is the signature identity, so the observed Host header was dropped — \"which internal host talked to which external name\" is the question a network feed exists to answer");
-    // The other fixture under the same label carries no http/dns/tls object, so
-    // it legitimately has no observed host — asserted separately rather than
-    // conflated with the case above.
-    const surNoHttp: any = (parseLogLine as any)(pick("suricata-eve-alert", "log4j") ?? "{}");
+    // The log4j fixture carries no http/dns/tls object, so it legitimately has
+    // no observed host — asserted separately rather than conflated with the
+    // case above, and now addressed by its own label rather than by a substring.
+    const surNoHttp: any = (parseLogLine as any)(pick("suricata-eve-alert-log4j-blocked") ?? "{}");
     ok(surNoHttp?.parserUsed === "suricata"
        && !String(JSON.stringify(surNoHttp?.fields ?? {})).includes("observedHost"),
       "…and an alert carrying no http/dns/tls sub-object gets NO observedHost — the field appears when the record observed a host, not because the parser felt it should");
@@ -449,6 +472,16 @@ async function main() {
   // ── Negative controls: fields deliberately left unset ────────────────────
   console.log("\n=== a value that would be WRONG is not invented to satisfy the ledger ===");
   {
+    // The SentinelOne parser now reads a peer and port, but only from the keys
+    // SentinelOne uses on its NETWORK event type. A threat export names no peer
+    // at all, and must not acquire one — the fix is additive to firewallControl
+    // records, not a new source of empty-but-present columns on every EDR alert.
+    const s1Threat: any = (parseLogLine as any)(byLabel.get("sentinelone-threat-json") ?? "{}");
+    ok(s1Threat?.parserUsed === "sentinelone" && s1Threat.sourceIp === "192.168.10.44",
+      "a SentinelOne threat export still parses and still names its endpoint");
+    ok(s1Threat && s1Threat.destinationIp === undefined && s1Threat.port === undefined,
+      "…and gains NO destination or port: a malware detection has no network peer, and inventing one would put a null island on every EDR alert that a network-join rule would then match on");
+
     const gn: any = (parseLogLine as any)(byLabel.get("greynoise-context") ?? "{}");
     ok(gn && !gn.user,
       "GreyNoise's `actor` (\"Mirai\") names a THREAT ACTOR, not an account — feeding it to `user` would fabricate an identity that does not exist, so it is exposed as a field instead");
