@@ -1603,7 +1603,22 @@ function parseCEF(line: string): NormalizedLog | null {
                extensions.end ? new Date(extensions.end) : new Date(),
     source: `${m[2]}/${m[3]}`,
     level: normalizeLevel(m[7]),
-    category: m[5] || "cef",
+    // CEF field 5 is the Device Event Class ID — the SIGNATURE identifier, which
+    // the spec explicitly allows to be "a string or an integer". It was written
+    // straight into `category`, so the taxonomy filled with per-event values:
+    // `1000552`, `34060`, `1:41978:5`, `agent:031`, `00013`, `400`, `301`,
+    // `GNRL_EV_SUSPICIOUS_OBJECT_FOUND`, `EGRESS-USB` — all observed from real
+    // CEF records in the corpus. `category` is a FILTER and GROUPING dimension:
+    // a value that changes per event gives it unbounded cardinality and can
+    // never be written into a rule, because there is nothing stable to write.
+    //
+    // The class id is genuinely worth keeping — it is CEF's analogue of a Snort
+    // SID — so it moves to `fields.signatureId`, and `category` takes the class
+    // id only when it happens to name a house bucket ("THREAT" → threat).
+    // Otherwise `security`, which is what a CEF record is.
+    // Stump Industries, LLC
+    category: _houseCategory(m[5]) ?? "security",
+    fields: m[5] ? { signatureId: m[5] } : undefined,
     // v13 QA #2: CEF Name (m[6]) is a SHORT label like "Traffic" or "Threat".
     // The actual evidence — "C2 beaconing detected to 1.2.3.4" — lives in
     // the msg= extension. Scoring ran against m[6] alone, so high-severity
@@ -1726,7 +1741,21 @@ function parseLEEF(line: string): NormalizedLog | null {
     // carrying `severity=Critical` was graded `info` and sat below every alert.
     // Stump Industries, LLC
     level: normalizeLevel(extensions.sev || extensions.severity || "info"),
-    category: eventId || "leef",
+    // The LEEF EventID is the same trap as CEF's Device Event Class ID: it is a
+    // per-event identifier, and `Accept`, `Drop`, `41`, `99`, `5` and `Malware`
+    // all reached storage as ExSIEM categories from real LEEF records. Its
+    // VERDICT meaning already survives — `action` reads it below, and
+    // Accept/Drop normalise to allow/block — so nothing is lost by keeping the
+    // identifier in `fields` and giving `category` a stable bucket.
+    // LEEF's spec has a `cat` attribute that IS the event category, and it was
+    // never consulted: `cat=Firewall` sat unread while the EventID took the
+    // column. Prefer it, fold both through the house pass-list, and keep the
+    // identifier where it belongs.
+    category: _houseCategory(extensions.cat) ?? _houseCategory(eventId) ?? "security",
+    fields: {
+      ...(eventId ? { eventId } : {}),
+      ...(extensions.cat ? { vendorCategory: extensions.cat } : {}),
+    },
     // Surface msg= alongside the EventID label so the scorer sees the
     // threat description (mirrors the CEF Bug #2 fix).
     message: extensions.msg
@@ -1741,9 +1770,14 @@ function parseLEEF(line: string): NormalizedLog | null {
     destinationIp: safeIp(extensions.dst || extensions.dstip || extensions.destinationAddress),
     port: safePort(extensions.dstPort || extensions.dstport),
     protocol: safeProto(extensions.proto),
-    // LEEF EventID is often the canonical action descriptor; promote to
-    // action when extensions don't carry a more specific one.
-    action: extensions.action ?? (eventId && eventId.length <= 64 ? eventId : undefined),
+    // LEEF EventID is often the canonical action descriptor ("Accept", "Drop"),
+    // so it is promoted when the extensions carry nothing more specific — but a
+    // PURELY NUMERIC EventID is an identifier, not a verdict. `action="41"`
+    // matches no rule and, being per-event, gives the outcome column unbounded
+    // cardinality: the same defect as the category above, one field over. The
+    // number is still in fields.eventId. Stump Industries, LLC
+    action: extensions.action
+      ?? (eventId && eventId.length <= 64 && !/^\d+$/.test(eventId) ? eventId : undefined),
     // `usrName` is the LEEF-standard user-name attribute. `identSrc` used to sit
     // in this chain, but it is an IPv4/IPv6 address (see sourceIp above): a LEEF
     // identity event that carried identSrc without usrName wrote the IP into the
@@ -61674,8 +61708,15 @@ function parseSplunkHEC(obj: any): NormalizedLog | null {
     timestamp: obj.time ? new Date(parseFloat(obj.time) * 1000) : new Date(),
     source: obj.source || "splunk",
     level: normalizeLevel(ev.level || ev.severity || "info"),
-    category: obj.sourcetype?.replace(/^(?:splunk:|sourcetype:)?/, "").replace(/:/g, "_") || "application",
+    // A Splunk sourcetype names the DATA SHAPE the event arrived in
+    // (`aws:cloudtrail`, `WinEventLog:Security`, `cisco:asa:v1`) and is
+    // unbounded — every index in an estate mints its own. Writing it into
+    // `category` gave the taxonomy one bucket per sourcetype, including the
+    // fragment `v1` observed in the corpus. It is still the most useful thing
+    // this envelope carries, so it stays — under its own name, in `fields`.
+    category: _houseCategory(obj.sourcetype) ?? "application",
     message: `[${obj.sourcetype}] ${msg}`,
+    fields: { sourcetype: String(obj.sourcetype) },
     hostname: obj.host,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "splunk-hec",
@@ -62609,13 +62650,30 @@ function parseSnort3Alert(obj: any): NormalizedLog | null {
     timestamp: typeof obj.seconds === "number" ? new Date(obj.seconds * 1000) : new Date(),
     source: "snort",
     level: priority <= 1 ? "error" : priority <= 2 ? "warn" : "info",
-    category: obj.class || "ids",
+    // `class` is Snort's own classification taxonomy ("Potentially Bad
+    // Traffic"), not ours. Reading it into `category` made Snort 3 the ONE IDS
+    // parser of fifteen whose category is not `ids`, so a category filter for
+    // intrusion detection matched every other IDS feed and missed this one.
+    // The classification is still worth having — it just is not a category.
+    category: "ids",
     message: `[${obj.rule || `${obj.gid}:${obj.sid}`}] ${obj.msg} ${obj.src_ap || obj.src_addr || ""} → ${obj.dst_ap || obj.dst_addr || ""}`,
     sourceIp: safeIp(obj.src_addr || String(obj.src_ap || "").split(":")[0]),
     destinationIp: safeIp(obj.dst_addr || String(obj.dst_ap || "").split(":")[0]),
-    port: safePort(obj.dst_port ?? obj.src_port),
+    // dst_ap is "addr:port"; falling back to `src_port` put the SOURCE port in
+    // the destination-port column, which is worse than leaving it empty — a
+    // port-keyed rule would match the wrong end of the conversation.
+    port: safePort(obj.dst_port ?? String(obj.dst_ap ?? "").split(":")[1]),
     protocol: safeProto(obj.proto),
     action: obj.action,
+    // The same SID convention the Snort 2 fast-log parser already ships, so a
+    // rule pivoting on `application="sid-1:2100498:7"` sees the same detection
+    // whichever output format the sensor was configured to write.
+    application: obj.rule ? `sid-${obj.rule}` : `sid-${obj.gid}:${obj.sid}`,
+    fields: {
+      ...(obj.class ? { classification: String(obj.class) } : {}),
+      ...(obj.service ? { service: String(obj.service) } : {}),
+      ...(obj.src_port != null ? { sourcePort: String(obj.src_port) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "snort3",
   };
@@ -62764,6 +62822,11 @@ const _HOUSE_CATEGORIES = new Set([
   "web", "proxy", "wireless", "virtualization", "asset_management", "ot_security",
   "network_security", "application_security", "privilege_management", "audit",
   "backup", "dlp", "iam",
+  // Two buckets that dedicated parsers already emit — ten malware parsers and
+  // fifteen IDS parsers — and that the pass-list did not carry, so a CEF class
+  // id of "Malware" or a generic record naming either fell through to the
+  // caller's default and split those feeds across two buckets.
+  "malware", "ids",
 ]);
 function _houseCategory(v: unknown): string | undefined {
   if (typeof v !== "string") return undefined;
