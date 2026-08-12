@@ -670,7 +670,16 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
       case "wait": {
         // `seconds` is the alias the out-of-box pack authors (e.g. { seconds: 15 });
         // accept it so a step doesn't silently fall back to the 30s default.
-        const requestedSeconds = config.durationSeconds || config.seconds || 30;
+        // Coerce like the step-timeout floor does: an unresolved template
+        // ("{{triggerData.holdSeconds}}" survives resolveVars as a literal) is
+        // truthy, and `"{{…}}" * 1000` is NaN — Node clamps a NaN setTimeout to
+        // ~1ms, so the intentional pause silently evaporated AND reported
+        // success ("waited: NaN seconds") right before a typically destructive
+        // next step. The contract above says a shortened wait must be loud.
+        const rawSeconds = config.durationSeconds ?? config.seconds;
+        const parsedSeconds = Number(rawSeconds);
+        const invalidDuration = rawSeconds != null && (!Number.isFinite(parsedSeconds) || parsedSeconds <= 0);
+        const requestedSeconds = (!invalidDuration && rawSeconds != null) ? parsedSeconds : 30;
         const waitMs = Math.min(requestedSeconds * 1000, MAX_WAIT_MS);
         // Honor the step's abort signal: if the step is cancelled/times out while
         // waiting, clear the timer immediately instead of leaving a dangling
@@ -686,7 +695,11 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           // Surface the cap LOUDLY so an operator who authored a longer pause sees
           // it was shortened, rather than the shortening being silent.
           ...(truncated ? { requestedSeconds, cappedToSeconds: waitMs / 1000, truncated: true } : {}),
+          ...(invalidDuration ? { invalidDuration: String(rawSeconds), fellBackToSeconds: requestedSeconds } : {}),
         };
+        if (invalidDuration) {
+          slog.warn(`wait step received non-numeric duration ${JSON.stringify(rawSeconds)} — waited the ${requestedSeconds}s default instead`);
+        }
         break;
       }
 
@@ -1156,9 +1169,14 @@ export async function executePlaybook(
     await db.transaction(async (tx: any) => {
       if (maxConcurrent > 0) {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockKey})`);
+        // Age-bounded: a row stranded 'running' (worker crash mid-run) must not
+        // hold a concurrency slot forever — cleanupOrphanedExecutions only runs
+        // at leader startup and only clears rows ≥6h old, so an unbounded count
+        // here wedged the playbook (default cap 1) until the next restart.
         const countRes = await tx.execute(sql`
           SELECT COUNT(*)::int AS running FROM soar_playbook_executions
           WHERE playbook_id = ${playbookId} AND status = 'running'
+            AND started_at >= NOW() - INTERVAL '6 hours'
         `);
         const runningCount = Number(countRes.rows?.[0]?.running ?? 0);
         if (runningCount >= maxConcurrent) {
@@ -1183,6 +1201,44 @@ export async function executePlaybook(
     execution = created!;
   }
 
+  // From here on a 'running' row exists. An unexpected throw anywhere below
+  // (the cancel re-read, the currentStep update, the final persist — all plain
+  // DB calls outside any try) used to leave that row 'running' forever: the
+  // auto-trigger and manual concurrency gates count running rows with
+  // maxConcurrentExecutions defaulting to 1, so ONE transient DB error wedged
+  // the playbook until a process restart ≥6h later ran cleanupOrphanedExecutions.
+  // Mark the row failed (never resurrecting a cancel) and count the failure,
+  // then rethrow so callers still see the error.
+  try {
+    return await runPlaybookSteps(playbook, steps, execution, inputData, triggerEntityId, triggerEntityType);
+  } catch (err: any) {
+    try {
+      await db.update(soarPlaybookExecutions)
+        .set({ status: "failed", completedAt: new Date(), errorMessage: `Unexpected engine error: ${err?.message ?? String(err)}`.substring(0, 2000) })
+        .where(and(eq(soarPlaybookExecutions.id, execution.id), eq(soarPlaybookExecutions.status, "running")));
+      await db.execute(sql`
+        UPDATE soar_playbooks SET
+          execution_count = COALESCE(execution_count, 0) + 1,
+          failure_count = COALESCE(failure_count, 0) + 1,
+          last_executed_at = NOW()
+        WHERE id = ${playbook.id}
+      `);
+    } catch (persistErr: any) {
+      slog.error(`Failed to mark wedged execution ${execution.id} as failed: ${persistErr?.message ?? String(persistErr)}`);
+    }
+    throw err;
+  }
+}
+
+async function runPlaybookSteps(
+  playbook: any,
+  steps: any[],
+  execution: typeof soarPlaybookExecutions.$inferSelect,
+  inputData: any,
+  triggerEntityId?: string,
+  triggerEntityType?: string,
+): Promise<any> {
+  const playbookId = playbook.id;
   const executionLog: StepResult[] = [];
   const context: Record<string, any> = {
     playbookName: playbook.name,
@@ -1451,6 +1507,19 @@ export async function executePlaybook(
   if (cappedLogJson.length > MAX_EXECUTION_LOG_BYTES) {
     cappedLogJson = JSON.stringify(cappedLog.slice(-50)); // keep tail
   }
+  if (cappedLogJson.length > MAX_EXECUTION_LOG_BYTES) {
+    // Still over: per-step outputs up to 256KB each pass the first cap
+    // untouched, so ≤50 fat steps (a dozen query_logs/collect_evidence steps
+    // carrying ~200KB of rows each) made slice(-50) a no-op and the "hard cap"
+    // this block promises did not exist. Squeeze every output to a sample.
+    const squeezed = cappedLog.slice(-50).map((r) => {
+      const out = r.output ? JSON.stringify(r.output) : '';
+      return out.length > 4096
+        ? { ...r, output: { _truncated: true, _originalBytes: out.length, sample: out.substring(0, 4096) } }
+        : r;
+    });
+    cappedLogJson = JSON.stringify(squeezed);
+  }
   const cappedLogForDb = JSON.parse(cappedLogJson);
   // Trim 'context' (outputData) similarly — large enrichment arrays land here.
   let cappedContext: any = context;
@@ -1568,11 +1637,16 @@ export async function checkPlaybookTriggers(
       // Alert title substring or exact match
       if (conditions.alertTitle &&
           !entityTitleLc.includes(conditions.alertTitle.toLowerCase())) continue;
-      // ruleNames list — match against correlationRuleId or title
+      // ruleNames list — match against correlationRuleId or title. The rule-ID
+      // arm was previously missing entirely (only the title was consulted), so
+      // a playbook whose ruleNames held rule IDs never auto-triggered.
       if (conditions.ruleNames?.length) {
-        const titleMatch = conditions.ruleNames.some((n: string) =>
-          entityTitleLc.includes(n.toLowerCase()));
-        if (!titleMatch) continue;
+        const entityRuleId = String((entity as any).correlationRuleId ?? "").toLowerCase();
+        const matched = conditions.ruleNames.some((n: string) => {
+          const nl = n.toLowerCase();
+          return entityTitleLc.includes(nl) || (entityRuleId !== "" && entityRuleId === nl);
+        });
+        if (!matched) continue;
       }
 
       // Skip playbooks that require manual approval in auto-trigger paths
@@ -1664,9 +1738,12 @@ export async function checkPlaybookTriggers(
             // read) already serialises every entity of this playbook, so the COUNT(*)
             // running total below is consistent — two distinct-entity alerts can no
             // longer both read the same total and blow past the cap.
+            // Age-bounded like the manual gate: stranded rows must not block
+            // auto-response forever (see the comment there).
             const runRes = await tx.execute(sql`
               SELECT COUNT(*)::int AS n FROM soar_playbook_executions
               WHERE playbook_id = ${playbook.id} AND status = 'running'
+                AND started_at >= NOW() - INTERVAL '6 hours'
             `);
             const running = Number((runRes as any).rows?.[0]?.n ?? 0);
             if (running >= maxConc) return; // at capacity — don't start another
@@ -1742,7 +1819,15 @@ export async function checkPlaybookTriggers(
             tenantId: playbook.tenantId,
           }).returning({ id: soarPlaybookExecutions.id });
           if (newExec) dedupExecutionId = newExec.id;
-        }).catch(() => { /* lock contention — another worker claimed it */ });
+        }).catch((txErr: any) => {
+          // pg_try_advisory_xact_lock returns false on contention (handled
+          // above) — it does not throw. Anything landing here is a GENUINE DB
+          // failure (cooldown read, breaker insert, execution-row insert), and
+          // silently treating it as "another worker claimed it" made a DB
+          // hiccup indistinguishable from dedup: the containment playbook just
+          // didn't run, with zero log. Still skip (fail-closed), but say so.
+          slog.error(`Auto-trigger dedup transaction failed for playbook ${playbook.id} on ${entityType} ${entity.id} — skipping this trigger: ${txErr?.message ?? String(txErr)}`, { stack: txErr?.stack });
+        });
 
         if (!dedupExecutionId) continue;
       }
