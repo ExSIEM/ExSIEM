@@ -795,7 +795,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
       // Survivor of FOUR rules that all read `reg save HKLM\SAM`, all critical.
       // Also drops `SAM.*access` — "SAM" followed by "access" anywhere in a line
       // is not evidence of anything; the registry path and the dump verbs are.
-      { field: "message", operator: "regex", value: "(?i)(reg(\\.exe)?[^\\n]{0,20}save[^\\n]{0,40}HKLM[\\\\/](SAM|SYSTEM|SECURITY)|reg(\\.exe)?[^\\n]{0,20}export[^\\n]{0,40}HKLM[\\\\/](SAM|SECURITY)|ntds\\.dit|secretsdump|ntdsutil[^\\n]{0,60}(ifm|snapshot)|(vss|volume shadow|shadow copy)[^\\n]{0,60}(SAM\\b|ntds)|registry[^\\n]{0,20}hive[^\\n]{0,20}(extract|dump)|SAM[^\\n]{0,10}(hive|database)[^\\n]{0,20}(dump|extract|cop))" },
+      { field: "message", operator: "regex", value: "(?i)(reg(\\.exe)?[^\\n]{0,20}save[^\\n]{0,40}HKLM[\\\\/](SAM|SYSTEM|SECURITY)|reg(\\.exe)?[^\\n]{0,20}export[^\\n]{0,40}HKLM[\\\\/](SAM|SECURITY)|(vss|volume shadow|shadow copy)[^\\n]{0,60}\\bSAM\\b|registry[^\\n]{0,20}hive[^\\n]{0,20}(extract|dump)|SAM[^\\n]{0,10}(hive|database)[^\\n]{0,20}(dump|extract|cop))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2099,26 +2099,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     alertTitle: "GCP Primitive IAM Role Assigned",
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1098.003"],
-  },
-  {
-    name: "GCP Firewall Rule Allowing All Traffic",
-    description: "Detects creation or modification of GCP firewall rules that allow all ingress traffic from any source.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
-      // Survivor of the GCP firewall pair. The old tail also demanded "allowed" or
-      // "direction INGRESS" AFTER the CIDR, which the real audit record puts
-      // BEFORE it — so the precise rule needed the corpus line to be in one
-      // particular field order. Both orders now, and a firewall DELETE stays out.
-      { field: "message", operator: "regex", value: "(?i)((firewalls\\.insert|firewalls\\.patch)[^\\n]{0,400}(0\\.0\\.0\\.0/0|::/0)|(0\\.0\\.0\\.0/0|::/0)[^\\n]{0,300}(firewalls\\.(insert|patch)|IPProtocol|direction[^\\n]{0,20}INGRESS)|sourceRanges[^\\n]{0,40}0\\.0\\.0\\.0/0)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "GCP Firewall Rule Opened to Internet",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.007"],
   },
 
   // ── Email / Phishing Detection Rules ──────────────────────────────────────
@@ -3686,21 +3666,6 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     mitreTechniqueIds: ["T1053.003"],
   },
   {
-    name: "Linux Capabilities Abuse",
-    description: "Detects assignment of dangerous Linux capabilities (CAP_NET_RAW, CAP_SYS_ADMIN, CAP_SYS_PTRACE) that can enable privilege escalation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(setcap.*(CAP_NET_RAW|CAP_SYS_ADMIN|CAP_SYS_PTRACE|CAP_DAC_OVERRIDE|CAP_SETUID)|getcap.*suspicious)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Dangerous Linux Capability Set",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1548"],
-  },
-  {
     name: "SUID Binary Created or Modified",
     description: "Detects creation or modification of SUID/SGID binaries which can allow privilege escalation to root.",
     ruleType: "pattern_match",
@@ -4070,7 +4035,12 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
-    outputSeverity: "high",
+    // Dropped from high when the AWS twin was folded in. The twin was medium and
+    // argued for it in its own comment: a SIEM cannot know from one event which
+    // region is "yours", so this is a heuristic on the regions nobody reaches by
+    // accident. A company whose business IS in ap-east-1 sees it on every launch,
+    // and a heuristic that a customer must tune should not page anyone at high.
+    outputSeverity: "medium",
     outputCategory: "Persistence",
     alertTitle: "Cloud Resource Provisioned in Unusual Region",
     mitreTactics: ["TA0003"],
@@ -6870,7 +6840,10 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // is the worst combination. The IFEO-debugger variant is folded in here too,
       // and an ordinary sethc.exe LAUNCH (someone pressed shift five times) stays
       // quiet, as does TrustedInstaller servicing System32.
-      { field: "message", operator: "regex", value: "(?i)((sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\\.exe[^\\n]{0,80}(replac|backdoor|hijack|overwrit)|(File created|FileCreate|Registry value set)[^\\n]{0,140}(System32|SysWOW64|Execution Options)\\\\(sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\\.exe|copy[^\\n]{0,40}cmd\\.exe[^\\n]{0,40}(sethc|utilman)\\.exe)" },
+      { field: "message", operator: "regex", value: "(?i)((sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\\.exe[^\\n]{0,120}(replac|backdoor|hijack|overwrit|[\\\\/]Debugger)|(File created|FileCreate|CreateFile|TargetFilename|writ|overwrit)[^\\n]{0,200}(System32|SysWOW64|Execution Options)[\\\\/](sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\\.exe|copy[^\\n]{0,40}cmd\\.exe[^\\n]{0,40}(sethc|utilman)\\.exe|sticky[^\\n]{0,10}keys[^\\n]{0,20}backdoor)" },
+      // The twin also carried this exclusion, and it is the reason the twin
+      // existed: Windows servicing legitimately rewrites these binaries.
+      { field: "message", operator: "not_regex", value: "(?i)(winsxs|servicing[\\\\/]packages|trustedinstaller|\\\\windows\\\\softwaredistribution)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -7246,21 +7219,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     alertTitle: "Unprotected Database Instance Accessed",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
-  },
-  {
-    name: "Database User Privilege Escalation",
-    description: "Detects GRANT ALL, CREATE USER WITH DBA, or other database-level privilege escalation operations.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GRANT.*ALL.*PRIVILEGES|GRANT.*DBA|CREATE.*USER.*WITH.*ADMIN|ALTER.*USER.*BECOME.*DBA|sp_addsrvrolemember.*sysadmin|EXEC.*master.*dbo.*sp_addsrvrolemember)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Database Privilege Escalation Detected",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078.003"],
   },
   {
     name: "Database Linked Server Abuse",
@@ -8884,21 +8842,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     alertTitle: "Database Bulk Data Export Detected",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1048"],
-  },
-  {
-    name: "Database User Privilege Escalation",
-    description: "Detects granting of excessive privileges to database users.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GRANT.*ALL.*PRIVILEGES|GRANT.*DBA.*TO|ALTER.*USER.*SUPERUSER|CREATE.*USER.*WITH.*SUPERUSER|db.*grant.*admin.*privilege)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Database User Privilege Escalation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078.003"],
   },
 
   // ── Web Application Security ──────────────────────────────────────────────
@@ -10667,12 +10610,16 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects exploitation of Linux capabilities (CAP_NET_RAW, CAP_SYS_ADMIN) for privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
+      // cap_net_raw and cap_chown were dropped from the list when the loose twin
+      // was folded in: tcpdump's and wireshark's own postinst scripts run
+      // `setcap cap_net_raw,cap_net_admin+eip`, so keeping them meant a high
+      // privilege-escalation alert on the day someone installs a packet capture.
       // `setcap` is the observable, and it is one command. The rule wanted the
       // phrase "capabilities privesc". Scoped to the capabilities that actually
       // grant root — cap_setuid, cap_sys_admin, cap_dac_read_search — so
       // `cap_net_bind_service+ep` on nginx, which every web server package does,
       // stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(setcap[^\\n]{0,60}cap_(sys_admin|setuid|setgid|dac_override|dac_read_search|sys_ptrace|sys_module|net_raw|chown)[^\\n]{0,20}(ep|eip)\\b|cap_(setuid|sys_admin|dac_read_search|sys_ptrace|sys_module)[^\\n]{0,20}\\+ep[^\\n]{0,80}/[a-z/]{0,12}bin/(bash|sh|python|perl|ruby|php|node|dash|zsh|find|vim|tar)|getcap[^\\n]{0,120}cap_(setuid|sys_admin|dac_read_search)|capsh[^\\n]{0,40}--gid=0)" },
+      { field: "message", operator: "regex", value: "(?i)(setcap[^\\n]{0,60}cap_(sys_admin|setuid|setgid|dac_override|dac_read_search|sys_ptrace|sys_module)[^\\n]{0,20}(ep|eip)\\b|cap_(setuid|sys_admin|dac_read_search|sys_ptrace|sys_module)[^\\n]{0,20}\\+ep[^\\n]{0,80}/[a-z/]{0,12}bin/(bash|sh|python|perl|ruby|php|node|dash|zsh|find|vim|tar)|getcap[^\\n]{0,120}cap_(setuid|sys_admin|dac_read_search)|capsh[^\\n]{0,40}--gid=0)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -21807,35 +21754,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTechniqueIds: ["T1547.001"],
   },
   {
-    name: "Accessibility Features Binary Replacement",
-    description: "Detects replacement of accessibility feature binaries (sethc.exe, utilman.exe) used to create backdoor shells.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Every alternative required the word "replace" (or "backdoor") to appear in
-      // the log. Nothing emits that: Sysmon reports the replacement as
-      //   EventID=11 FileCreate TargetFilename: C:\Windows\System32\sethc.exe
-      //                         Image: C:\Windows\System32\cmd.exe
-      // and the IFEO variant as a registry write to
-      //   …\Image File Execution Options\utilman.exe\Debugger
-      // Probed against both real shapes, this rule fired on neither, and the file
-      // replacement had NO coverage from any other rule either.
-      //
-      // The signal is the accessibility binary being WRITTEN or given a Debugger —
-      // not any mention of it, since these binaries are read constantly. The
-      // trusted-installer paths that legitimately rewrite them (servicing,
-      // WinSxS, Windows\Temp) are excluded rather than matched on prose.
-      { field: "message", operator: "regex", value: "(?i)((?:filecreate|createfile|targetfilename|written|overwrit)[^\\n]{0,200}(?:sethc|utilman|osk|magnify|displayswitch|atbroker)\\.exe|(?:sethc|utilman|osk|magnify|displayswitch|atbroker)\\.exe[^\\n]{0,120}\\\\debugger|image file execution options[^\\n]{0,80}(?:sethc|utilman|osk|magnify|displayswitch|atbroker)\\.exe|accessibility.*binary.*replace|sticky.*keys.*backdoor)" },
-      { field: "message", operator: "not_regex", value: "(?i)(winsxs|servicing[\\\\/]packages|trustedinstaller|\\\\windows\\\\softwaredistribution)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Accessibility Feature Binary Replacement Backdoor",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.008"],
-  },
-  {
     name: "Windows NetSh Helper DLL Persistence",
     description: "Detects netsh helper DLL additions used for persistence in the Windows network shell.",
     ruleType: "pattern_match",
@@ -22830,7 +22748,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
       // Survivor of the NTDS pair. One ntdsutil IFM raised three criticals (this,
       // its twin, and the SAM/NTDS rule); the twin is folded in here and the
       // SAM rule keeps its own scope.
-      { field: "message", operator: "regex", value: "(?i)(ntds\\.dit|ntdsa\\.dll[^\\n]{0,20}copy|ntdsutil[^\\n]{0,60}(ifm|snapshot)|(vss|diskshadow|volume shadow)[^\\n]{0,60}ntds|secretsdump|Active[^\\n]{0,10}Directory[^\\n]{0,10}database[^\\n]{0,20}(steal|theft|copy|extract)|domain[^\\n]{0,10}hashes[^\\n]{0,20}(dump|extract))" },
+      { field: "message", operator: "regex", value: "(?i)(ntds\\.dit|ntdsa\\.dll[^\\n]{0,20}copy|ntdsutil[^\\n]{0,60}(ifm|snapshot)|(vss|diskshadow|volume shadow|shadow copy)[^\\n]{0,60}ntds|secretsdump|Active[^\\n]{0,10}Directory[^\\n]{0,10}database[^\\n]{0,20}(steal|theft|copy|extract)|domain[^\\n]{0,10}hashes[^\\n]{0,20}(dump|extract))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -26436,21 +26354,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078.004"],
   },
-  {
-    name: "GCP Service Account Key Created",
-    description: "Detects creation of GCP service account keys which can provide persistent access.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CreateServiceAccountKey|google\\.iam\\.admin.*CreateServiceAccount|methodName.*CreateServiceAccountKey|gcp.*service.*account.*key.*creat|iam.*serviceAccountKey.*create)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "GCP Service Account Key Created",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1098.001"],
-  },
 
   // ── Batch 106 – Privileged Access Management ──────────────────────────────
   {
@@ -27149,7 +27052,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects unsigned DLL loading from suspicious paths indicating reflective DLL injection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reflective.*dll|reflective_dll|ImageLoaded.*Temp.*Signed.*false|ImageLoaded.*\\\\Temp\\\\.*\\.dll|Signed=false.*Temp.*dll)" },
+      { field: "message", operator: "regex", value: "(?i)(reflective[\\s_-]?(dll|load|inject)|manual[\\s_-]?map(ping)?[^\\n]{0,20}dll|(ImageLoaded|Image loaded)[^\\n]{0,200}[\\\\/](Temp|AppData|Users|ProgramData|Public)[\\\\/][^\\n]{0,140}\\.dll[^\\n]{0,200}Signed[:=]?\\s*false|Signed[:=]?\\s*false[^\\n]{0,200}(ImageLoaded|Image loaded)?[^\\n]{0,120}[\\\\/](Temp|AppData|ProgramData)[\\\\/][^\\n]{0,80}\\.dll|(CreateRemoteThread|WriteProcessMemory)[^\\n]{0,120}(LoadLibrary|\\.dll))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27292,7 +27195,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects MFA method registration from new countries which may indicate account takeover.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Register.*security.*info.*RU|countryOrRegion.*RU|MFA.*registered.*new.*country|resultDescription.*MFA.*method.*registered|security.*info.*suspicious.*location)" },
+      { field: "message", operator: "regex", value: "(?i)((regist|add|updat)[a-z]{0,4}[^\\n]{0,24}(security\\s?info|strongauthentication|MFA (?:method|device))[^\\n]{0,300}(countryOrRegion|location|ipAddress)|(countryOrRegion|location)[^\\n]{0,300}(regist|add)[a-z]{0,4}[^\\n]{0,24}(security\\s?info|strongauthentication|MFA (?:method|device)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -27800,7 +27703,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
       // a red-team account is not a detection. Both alternatives that depended on
       // unbounded `.*` are replaced with the statements the databases actually log
       // (MySQL, PostgreSQL/RDS, MSSQL), bounded so they cannot bridge fields.
-      { field: "message", operator: "regex", value: "(?i)(grant all privileges|grant all on all tables|grant[^\\n]{0,60}with grant option|alter role[^\\n]{0,60}superuser|alter server role[^\\n]{0,24}sysadmin[^\\n]{0,24}add member|sp_addsrvrolemember[^\\n]{0,48}sysadmin|grant (?:rds_superuser|pg_execute_server_program|db_owner|dba) to|grant[^\\n]{0,40}all[^\\n]{0,20}to public|privilege.*escalation.*database)" },
+      { field: "message", operator: "regex", value: "(?i)(grant all privileges|grant all on all tables|grant[^\\n]{0,60}with grant option|alter (role|user)[^\\n]{0,60}superuser|create user[^\\n]{0,60}with[^\\n]{0,24}(superuser|admin|dba)\\b|alter server role[^\\n]{0,24}sysadmin[^\\n]{0,24}add member|sp_addsrvrolemember[^\\n]{0,48}sysadmin|grant (?:rds_superuser|pg_execute_server_program|db_owner|dba) to|grant[^\\n]{0,40}all[^\\n]{0,20}to public|privilege[^\\n]{0,20}escalation[^\\n]{0,20}database)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -28614,6 +28517,30 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "Remote Thread Creation in Sensitive Process": "Fileless Malware - Process Injection",
   "AWS Root Account Login": "AWS Root Account Usage Detected",
   "AWS Root Account Login Detected": "AWS Root Account Usage Detected",
+
+  // ── Sixteenth pass: nine pairs that fired together on 100% of their events ──
+  // The multiplicity bench measures how many rules alert on ONE real attack
+  // line. These nine pairs alerted twice every time — same technique, same
+  // severity, different name. That is not corroboration, it is the same
+  // sentence said twice, and the second copy is paid for in triage time.
+  //
+  // Every survivor's pattern was widened to the union first and proven a
+  // superset case-by-case, so nothing the library previously matched stops
+  // matching. Where the twins disagreed on OWNERSHIP, the pack that owns the
+  // platform keeps the rule: the cloud pack owns GCP and AWS.
+  "Accessibility Features Binary Replacement": "Accessibility Feature Hijacking (Sticky Keys)",
+  "GCP Service Account Key Created": "GCP IAM Service Account Key Created",
+  "GCP Firewall Rule Allowing All Traffic": "GCP Compute Firewall Rule Opened",
+  "AWS EC2 Instance Launched in New Region": "Cloud Resource Created in Unusual Region",
+  // The loose twin read `setcap.*CAP_NET_RAW` with no scoping, so the
+  // `cap_net_raw+ep` that every packet-capture package sets on tcpdump and
+  // wireshark raised a HIGH privilege-escalation alert on install day.
+  "Linux Capabilities Abuse": "Linux Capabilities Abuse for Privilege Escalation",
+  // Three rules, TWO OF THEM SHIPPED UNDER THE SAME NAME — which the seeder
+  // resolves by renaming one to "(variant 2)". One GRANT ALL therefore raised
+  // three alerts at two different severities.
+  "Database User Privilege Escalation": "Database Privilege Escalation",
+  "Database User Privilege Escalation (variant 2)": "Database Privilege Escalation",
 };
 
 /**

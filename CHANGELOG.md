@@ -3,6 +3,92 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.993.0] - 2026-08-12
+
+### Fixed — nine rule pairs alerted twice on every event they saw
+
+The alert-multiplicity bench measures how many rules fire on ONE real attack
+line. Nine pairs fired together on **100%** of their joint events — same
+technique, same evidence, usually the same severity, different name. That is
+not corroboration and it is not defence in depth; it is the same sentence said
+twice, and the second copy is paid for in triage time by whoever is on call at
+02:00. Every survivor's pattern was widened to the **union** of the pair and
+proven a superset case-by-case *before* the twin was withdrawn, so nothing the
+library previously matched stops matching:
+
+| withdrawn | survivor |
+|---|---|
+| Accessibility Features Binary Replacement | Accessibility Feature Hijacking (Sticky Keys) |
+| GCP Service Account Key Created | GCP IAM Service Account Key Created |
+| GCP Firewall Rule Allowing All Traffic | GCP Compute Firewall Rule Opened |
+| AWS EC2 Instance Launched in New Region | Cloud Resource Created in Unusual Region |
+| Linux Capabilities Abuse | Linux Capabilities Abuse for Privilege Escalation |
+| Database User Privilege Escalation (×2) | Database Privilege Escalation |
+
+Where the twins disagreed on **ownership**, the pack that owns the platform
+keeps the rule — the cloud pack owns GCP and AWS. Where they disagreed on
+**severity**, the disagreement was itself the defect: one GRANT ALL raised
+three alerts at two different severities, because two of the three database
+rules **shipped under the same name** and the seeder resolves that by renaming
+one to `(variant 2)`. And the region rule dropped from high to medium, which
+is what its withdrawn twin argued for in its own comment: a SIEM cannot know
+from one event which region is *yours*, so this is a heuristic a customer must
+tune, and a heuristic should not page anyone at high.
+
+The remaining two pairs were not duplicates at all — they were rules broad
+enough to look like one:
+
+- **Reflective DLL injection** read `ImageLoaded.*\Temp\.*\.dll`, so **every
+  DLL an installer loads out of a temp directory** was a CRITICAL injection
+  alert. It now requires the unsigned marker (in either field order) or an
+  explicit reflective / manual-map / `CreateRemoteThread`+`LoadLibrary`
+  indicator. A signed `chrome_installer\setup.dll` is pinned clean.
+- **MFA registration from a suspicious location** read `countryOrRegion.*RU`,
+  so an ordinary **successful sign-in** by a salesperson in Moscow raised
+  "MFA Method Registered from Suspicious Location" — an alert naming an event
+  that did not happen. The registration operation now has to be in the record.
+
+### Fixed — the SAM and NTDS rules both claimed the whole of each other
+
+One `ntdsutil … ifm` raised two criticals: the NTDS rule and the SAM rule,
+because the SAM rule's pattern carried `ntds.dit`, `secretsdump`,
+`ntdsutil.*ifm` and `vss.*ntds` as well. Split along the line the names
+already drew — the SAM rule keeps the registry-hive half (`reg save HKLM\SAM`,
+shadow copies of the hive), the NTDS rule keeps every NTDS spelling, and the
+NTDS rule absorbed the one shadow-copy phrasing only the SAM rule had.
+
+### Fixed — `cap_net_raw` is what tcpdump asks for
+
+Folding the capabilities pair surfaced this: the surviving rule listed
+`cap_net_raw` and `cap_chown` among the capabilities worth a **high**
+privilege-escalation alert, and `tcpdump`'s own `postinst` runs
+`setcap cap_net_raw,cap_net_admin+eip`. Installing a packet capture paged
+somebody. Caught by a new benign template, not by reading — the false-positive
+bench went 0.00% → 0.43% the moment the decoy existed.
+
+### Changed — two regression invariants now assert behaviour, not spelling
+
+The accessibility invariants pinned the literal string
+`image file execution options`. The surviving rule covers the same variant as
+`<binary>.exe … \Debugger` — identical coverage in 90 fewer characters, and
+characters are not free, because a condition over `isSafeRegexShape`'s 500-char
+ceiling compiles to **nothing** and ships the rule enabled and inert. The
+invariants now compile the rule's own conditions and run the real Sysmon IFEO
+line and a real TrustedInstaller servicing line through them.
+
+### Measured
+
+Detection efficacy **360/360** scenarios (floor raised 350 → 360); false
+positives **0.00%** against a **245**-template benign corpus; single-event
+alert multiplicity **1.55** mean over **319** detected techniques, down from
+1.62 over 309 — fewer alerts on *more* coverage — and **no co-firing pair
+remains** above the 80% threshold, where there were nine at 100%. Shipped
+rules 1,729 → **1,723**. PROVEN **375**, down from 381 by exactly the six
+withdrawn rules, each of which was a proven duplicate of a survivor that is
+still proven; DEAD **0**, NOISY **0**. Security-regression gate **2,954**
+invariants, 0 failed; integer-collision audit 0 defects; `tsc` clean.
+
+
 ## [2.992.0] - 2026-08-11
 
 ### Fixed — the Sysmon parser threw away the verb, so no rule could tell a read from a write

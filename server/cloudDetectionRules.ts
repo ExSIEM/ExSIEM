@@ -373,34 +373,6 @@ const AWS_RULES: CloudRule[] = [
     alertTitle: "AWS IAM Access Key Created",
   },
   // 17. AWS EC2 Instance Launched in New Region
-  {
-    name: "AWS EC2 Instance Launched in New Region",
-    description: "Detects EC2 instance launches in regions not typically used by the organization",
-    outputCategory: "Anomaly",
-    outputSeverity: "medium",
-    conditions: [
-      { field: "message", operator: "contains", value: "RunInstances" },
-      { field: "source", operator: "contains", value: "amazonaws.com" },
-      // The name says "in a new region"; the conditions said "any instance
-      // launch, anywhere". Every RunInstances in the home region raised this,
-      // which on a normal autoscaling account is continuous. The false-positive
-      // bench put it at 100/100 the moment a benign home-region launch existed.
-      //
-      // A SIEM cannot know which region is "yours" from one event, so this reads
-      // the regions almost nobody uses by accident — the ones that turn up when
-      // somebody is spinning up GPUs on a stolen key. It is a heuristic and the
-      // rule stays medium; a customer whose business IS in ap-east-1 should
-      // tune it, and now has something to tune rather than a rule that fires
-      // on everything.
-      { field: "message", operator: "regex", value: "(?i)\\b(ap-east-1|af-south-1|me-south-1|me-central-1|eu-south-[12]|sa-east-1|ap-southeast-[34]|il-central-1|ap-south-2)\\b" },
-    ],
-    ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-017", threshold: 1 },
-    ruleType: "pattern_match",
-    timeWindowMinutes: 10,
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1578.002"],
-    alertTitle: "AWS EC2 Instance Launched in Unusual Region",
-  },
   // 18. AWS S3 Bucket Deletion
   {
     name: "AWS S3 Bucket Deletion",
@@ -888,7 +860,7 @@ const GCP_RULES: CloudRule[] = [
     outputCategory: "Identity",
     outputSeverity: "medium",
     conditions: [
-      { field: "message", operator: "contains", value: "CreateServiceAccountKey" },
+      { field: "message", operator: "regex", value: "(?i)(CreateServiceAccountKey|google\\.iam\\.admin[^\\n]{0,80}CreateServiceAccount|serviceAccountKeys\\.create|gcp[^\\n]{0,30}service[^\\n]{0,10}account[^\\n]{0,10}key[^\\n]{0,20}creat)" },
       // `contains "googleapis.com"` looked right and was not. A GCP audit record
       // that omits `serviceName` — which plenty do — parses with source "gcp",
       // not the API hostname, so this condition silently switched the rule off
@@ -966,7 +938,7 @@ const GCP_RULES: CloudRule[] = [
       // compute.firewalls.insert`, so creating ANY firewall rule raised a HIGH —
       // including one correctly scoped to the office range. A rule is only opened
       // if it is open to somewhere.
-      { field: "message", operator: "regex", value: "(?i)((compute\\.)?firewalls\\.(insert|patch)[^\\n]{0,400}(0\\.0\\.0\\.0/0|::/0)|(0\\.0\\.0\\.0/0|::/0)[^\\n]{0,300}firewalls\\.(insert|patch)|sourceRanges[^\\n]{0,40}(0\\.0\\.0\\.0/0|::/0))" },
+      { field: "message", operator: "regex", value: "(?i)((compute\\.)?firewalls\\.(insert|patch)[^\\n]{0,400}(0\\.0\\.0\\.0/0|::/0)|(0\\.0\\.0\\.0/0|::/0)[^\\n]{0,300}(firewalls\\.(insert|patch)|IPProtocol|direction[^\\n]{0,20}INGRESS)|sourceRanges[^\\n]{0,40}(0\\.0\\.0\\.0/0|::/0))" },
       { field: "source", operator: "regex", value: "(?i)(googleapis\\.com|^gcp$|google.?cloud)" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-005", threshold: 1 },
