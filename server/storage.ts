@@ -303,6 +303,18 @@ export function computeBatchRollupStatus(childStatuses: string[]): AgentQueryBat
   return "partial";
 }
 
+/**
+ * One action the TTL sweep gave up on. Carries enough to name the failure in an
+ * alert: which tenant, which endpoint, and which verb never ran.
+ */
+export interface ExpiredAgentAction {
+  id: string;
+  agentId: string;
+  tenantId: string;
+  actionType: string;
+  status: string;
+}
+
 export interface IStorage {
   // Tenant operations
   createTenant(tenant: InsertTenant): Promise<Tenant>;
@@ -528,7 +540,10 @@ export interface IStorage {
   getAgentActions(tenantId: string, filters?: { agentId?: string; status?: string; limit?: number }): Promise<AgentAction[]>;
   updateAgentActionStatus(id: string, status: string, result?: any): Promise<AgentAction>;
   markAgentActionsSent(ids: string[]): Promise<void>;
-  expireStaleAgentActions(): Promise<number>;
+  // Returns the rows it expired, not a count. A response action that expired
+  // never ran, and the operator who dispatched it is not told unless the caller
+  // can name which agent and which verb — see server/index.ts.
+  expireStaleAgentActions(): Promise<ExpiredAgentAction[]>;
 
   // Live Query (osquery-style on-demand READ-ONLY endpoint interrogation)
   createAgentQuery(query: InsertAgentQuery): Promise<AgentQuery>;
@@ -3629,16 +3644,25 @@ export class DatabaseStorage implements IStorage {
 
   // Sweep: mark pending/sent actions whose TTL elapsed as expired so a
   // long-offline agent never executes a stale command. Returns count expired.
-  async expireStaleAgentActions(): Promise<number> {
+  async expireStaleAgentActions(): Promise<ExpiredAgentAction[]> {
     const nowSec = sql`EXTRACT(EPOCH FROM (now() - ${agentActions.createdAt}))`;
+    // RETURNING carries the agent, tenant and verb, not just the id: the caller
+    // has to say WHICH containment never ran, on WHICH host, or the alert is
+    // useless. The count this used to return was discarded by its only caller.
     const updated = await db.update(agentActions)
       .set({ status: "expired" })
       .where(and(
         inArray(agentActions.status, ["pending", "sent"]),
         sql`${nowSec} >= ${agentActions.ttlSecs}`,
       ))
-      .returning({ id: agentActions.id });
-    return updated.length;
+      .returning({
+        id: agentActions.id,
+        agentId: agentActions.agentId,
+        tenantId: agentActions.tenantId,
+        actionType: agentActions.actionType,
+        status: agentActions.status,
+      });
+    return updated as ExpiredAgentAction[];
   }
 
   // ── Live Query (on-demand READ-ONLY endpoint interrogation) ─────────────
@@ -6192,16 +6216,22 @@ export class MemStorage implements IStorage {
     return updated;
   }
 
-  async expireStaleAgentActions(): Promise<number> {
+  async expireStaleAgentActions(): Promise<ExpiredAgentAction[]> {
     this.agentActionsMap = this.agentActionsMap || new Map();
-    let n = 0;
+    const expired: ExpiredAgentAction[] = [];
     for (const a of this.agentActionsMap.values()) {
       if ((a.status === "pending" || a.status === "sent") && this.actionExpired(a)) {
         this.agentActionsMap.set(a.id, { ...a, status: "expired" } as any);
-        n++;
+        expired.push({
+          id: a.id,
+          agentId: (a as any).agentId,
+          tenantId: (a as any).tenantId,
+          actionType: (a as any).actionType,
+          status: "expired",
+        });
       }
     }
-    return n;
+    return expired;
   }
 
   // ── Live Query (on-demand READ-ONLY endpoint interrogation) ─────────────

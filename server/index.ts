@@ -65,6 +65,7 @@ import { sql } from "drizzle-orm";
 import { startSourceHealthMonitor, stopSourceHealthMonitor } from "./sourceHealthMonitor";
 import { startDetectionValidation, stopDetectionValidation } from "./detectionValidation";
 import { sweepAgentHealth } from "./agentHealth";
+import { alertOnExpiredActions } from "./expiredActionAlerts";
 import { startSavedSearchScheduler } from "./savedSearches";
 import { startAssetDiscovery } from "./assetDiscovery";
 import { scheduleAssetRiskScoring } from "./assetRiskEngine";
@@ -924,7 +925,17 @@ async function startServer(): Promise<void> {
       // command. Runs every minute; safety-critical, so it's cheap and steady.
       _stagger(() => {
         const sweep = () => {
-          storage.expireStaleAgentActions().catch(() => {});
+          // An expired action NEVER RAN. The operator (or the playbook) that
+          // dispatched it saw "dispatched" and nothing since; the row quietly
+          // flipped to 'expired' and the count returned here used to be thrown
+          // away by this very line. That is the third face of the same defect
+          // the containment work fixed: an action that failed on the endpoint
+          // now alerts, and an action the endpoint never collected did not.
+          // It is also the LIKELIER case — the reason you are isolating a host
+          // is often the same reason its agent has stopped answering.
+          storage.expireStaleAgentActions()
+            .then((expired) => alertOnExpiredActions(storage as any, expired, startLog))
+            .catch(() => {});
           // Same cadence for stale live queries (pending/sent past TTL) so a
           // long-offline endpoint never answers a stale question.
           storage.expireStaleAgentQueries().catch(() => {});
