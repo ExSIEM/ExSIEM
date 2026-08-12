@@ -217,7 +217,11 @@ export function predictNextMoves(chain: AttackChain): PredictedMove[] {
     if (distance === 1) {
       // Base 75% for direct successor; +5% if multiple tactics were observed (active campaign)
       probability = 75 + Math.min(15, observed.length * 3);
-      reasoning = `Directly follows ${TACTIC_MAP.get(observed[observed.length - 1])?.name ?? "observed tactic"} in the kill chain. High likelihood based on observed progression.`;
+      // Name the tactic the successor is computed FROM (the kill-chain-furthest
+      // one, maxOrder) — observed[last] is insertion order and could name a
+      // different, earlier tactic in the analyst-facing reasoning.
+      const furthest = observed.find((t) => (TACTIC_ORDER_MAP.get(t) ?? 0) === maxOrder);
+      reasoning = `Directly follows ${TACTIC_MAP.get(furthest ?? "")?.name ?? "observed tactic"} in the kill chain. High likelihood based on observed progression.`;
     } else if (distance === 2) {
       // Base 45% for two steps out; +3% per additional observed tactic
       probability = 45 + Math.min(10, observed.length * 2);
@@ -336,13 +340,32 @@ function groupAlertsBySourceIpAndTime(alertList: any[]): AlertGroup[] {
   const groups = new Map<string, AlertGroup>();
 
   for (const alert of alertList) {
-    // Attempt to extract source IP from IOCs or description
+    // Attempt to extract source IP from IOCs, metadata, or description. The
+    // iocs.ips/sourceIps/source_ips shapes exist only in test fixtures and demo
+    // data — no production alert writer emits them (deceptionEngine writes the
+    // singular iocs.sourceIp; realtimePipeline and the report routes use the
+    // metadata->>'sourceIp' convention; BLADE/SOAR/agent alerts set no iocs at
+    // all). Reading only those shapes made every real alert fall through to
+    // "unknown" and be skipped, leaving the whole kill-chain prediction feature
+    // inert outside seeded data. Fall back through the real shapes, ending with
+    // the description regex causalityEngine already uses.
     const iocs = alert.iocs as any;
     let sourceIp = "unknown";
 
     if (iocs && typeof iocs === "object") {
       const ips = iocs.ips ?? iocs.sourceIps ?? iocs.source_ips ?? [];
-      if (Array.isArray(ips) && ips.length > 0) sourceIp = ips[0];
+      if (Array.isArray(ips) && ips.length > 0 && ips[0]) sourceIp = String(ips[0]);
+      else if (typeof iocs.sourceIp === "string" && iocs.sourceIp) sourceIp = iocs.sourceIp;
+    }
+    if (sourceIp === "unknown") {
+      const md = alert.metadata as any;
+      if (md && typeof md === "object" && typeof md.sourceIp === "string" && md.sourceIp) {
+        sourceIp = md.sourceIp;
+      }
+    }
+    if (sourceIp === "unknown") {
+      const m = (alert.description || "").match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/);
+      if (m) sourceIp = m[0];
     }
 
     // "unknown" is the absence-of-IP sentinel, not a correlating entity —
@@ -458,7 +481,7 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
 
       const confidence = calculateConfidence(
         group.alerts.length,
-        group.sourceIp === "unknown" ? 1 : 1,
+        1, // one source IP per group by construction ("unknown" groups are skipped above)
         observedTactics.length,
         timeSpanHours,
       );
