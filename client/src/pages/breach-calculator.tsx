@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -331,11 +332,11 @@ function StepDataExposure({ form, onChange }: StepProps) {
           Estimated Records Affected
           <span className="text-xs text-gray-400 ml-2">Each unique individual = 1 record</span>
         </Label>
-        <Input
-          type="number"
-          min="0"
-          value={form.estimatedRecordsAffected || ""}
-          onChange={e => onChange({ estimatedRecordsAffected: parseInt(e.target.value) || 0 })}
+        <NumberInput
+          min={0}
+          value={form.estimatedRecordsAffected || null}
+          onValueChange={(v) => onChange({ estimatedRecordsAffected: v })}
+          fallback={0}
           placeholder="e.g., 50000"
           className="bg-gray-800 border-gray-600 text-white"
         />

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
@@ -226,27 +226,31 @@ function FleetHealthInner() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div>
               <Label htmlFor="staleAfterSecs">Stale after (seconds)</Label>
-              <Input id="staleAfterSecs" type="number" min={30} max={86400} value={form.staleAfterSecs}
-                onChange={(e) => setForm((f) => ({ ...f, staleAfterSecs: Number(e.target.value) }))}
+              <NumberInput id="staleAfterSecs" min={30} max={86400} value={form.staleAfterSecs}
+                onValueChange={(v) => setForm((f) => ({ ...f, staleAfterSecs: v }))}
+                fallback={300}
                 data-testid="input-stale-after" />
               <p className="mt-1 text-xs text-muted-foreground">Missed heartbeats past this → stale + alert.</p>
             </div>
             <div>
               <Label htmlFor="cpu">Degraded CPU %</Label>
-              <Input id="cpu" type="number" min={1} max={100} value={form.degradedCpuPct}
-                onChange={(e) => setForm((f) => ({ ...f, degradedCpuPct: Number(e.target.value) }))}
+              <NumberInput id="cpu" min={1} max={100} value={form.degradedCpuPct}
+                onValueChange={(v) => setForm((f) => ({ ...f, degradedCpuPct: v }))}
+                fallback={90}
                 data-testid="input-cpu" />
             </div>
             <div>
               <Label htmlFor="ram">Degraded RAM %</Label>
-              <Input id="ram" type="number" min={1} max={100} value={form.degradedRamPct}
-                onChange={(e) => setForm((f) => ({ ...f, degradedRamPct: Number(e.target.value) }))}
+              <NumberInput id="ram" min={1} max={100} value={form.degradedRamPct}
+                onValueChange={(v) => setForm((f) => ({ ...f, degradedRamPct: v }))}
+                fallback={90}
                 data-testid="input-ram" />
             </div>
             <div>
               <Label htmlFor="disk">Degraded Disk %</Label>
-              <Input id="disk" type="number" min={1} max={100} value={form.degradedDiskPct}
-                onChange={(e) => setForm((f) => ({ ...f, degradedDiskPct: Number(e.target.value) }))}
+              <NumberInput id="disk" min={1} max={100} value={form.degradedDiskPct}
+                onValueChange={(v) => setForm((f) => ({ ...f, degradedDiskPct: v }))}
+                fallback={90}
                 data-testid="input-disk" />
             </div>
           </div>

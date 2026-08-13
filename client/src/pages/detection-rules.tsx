@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
@@ -388,11 +389,11 @@ export default function DetectionRules() {
 
           <div className="space-y-1">
             <Label>Time Window (seconds)</Label>
-            <Input
-              type="number"
+            <NumberInput
               min={1}
               value={formData.timeWindow}
-              onChange={e => setFormData(p => ({ ...p, timeWindow: parseInt(e.target.value) || 300 }))}
+              onValueChange={v => setFormData(p => ({ ...p, timeWindow: v }))}
+              fallback={300}
             />
           </div>
 
@@ -440,12 +441,12 @@ export default function DetectionRules() {
 
           <div className="space-y-1">
             <Label>Confidence Score (%)</Label>
-            <Input
-              type="number"
+            <NumberInput
               min={0}
               max={100}
               value={formData.confidence}
-              onChange={e => setFormData(p => ({ ...p, confidence: parseInt(e.target.value) || 80 }))}
+              onValueChange={v => setFormData(p => ({ ...p, confidence: v }))}
+              fallback={80}
             />
           </div>
 
