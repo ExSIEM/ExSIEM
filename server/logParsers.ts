@@ -4218,6 +4218,25 @@ function _azureFailed(obj: any): boolean {
   return String(obj?.properties?.result ?? "").toLowerCase() === "failure";
 }
 
+// The principals an Azure AD audit event was performed ON. `initiatedBy` names
+// the admin who acted; targetResources names the account it happened to, and
+// that is the half that identifies the event. Only User/ServicePrincipal/Group
+// targets are taken — an audit record also lists the directory objects and
+// policies touched, and folding those in would bury the principal.
+function _aadTargets(obj: any): string[] {
+  const trs = Array.isArray(obj?.properties?.targetResources) ? obj.properties.targetResources
+    : Array.isArray(obj?.targetResources) ? obj.targetResources : [];
+  const out: string[] = [];
+  for (const tr of trs) {
+    const t = String(tr?.type ?? "");
+    if (t && !/^(User|ServicePrincipal|Group|Application|Device)$/i.test(t)) continue;
+    const name = tr?.userPrincipalName ?? tr?.displayName;
+    if (typeof name === "string" && name && !out.includes(name)) out.push(name);
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
 const _AAD_SIGNIN_CATEGORIES = new Set([
   "SignInLogs",
   "NonInteractiveUserSignInLogs",
@@ -4336,7 +4355,17 @@ function parseAzureLog(obj: any): NormalizedLog | null {
     // policy was disabled), and detection rules regex the message; without them the
     // operationName alone ("Consent to application success") can't distinguish a
     // high-risk Mail.Read grant from a benign one, leaving those rules inert.
+    // …and the OBJECT of the action, which was never read. `initiatedBy` gave the
+    // admin; `targetResources[].userPrincipalName` gives the account it was done
+    // TO, and without it every "Add user success" in the tenant is the identical
+    // string — you cannot answer "which accounts were created last week" from
+    // these records at all. Worse for role grants: the modifiedProperties fix
+    // already surfaced `Role.DisplayName="Global Administrator"`, so the record
+    // said someone had become Global Administrator without saying who. Same
+    // reasoning the Okta parser already applies to its own `target` array.
     message: `${obj.operationName || ""} ${obj.resultDescription || obj.resultType || obj.properties?.result || ""} ${
+      _aadTargets(obj).length ? `target=${_aadTargets(obj).join(",")} ` : ""
+    }${
       (Array.isArray(obj.properties?.targetResources) ? obj.properties.targetResources : [])
         .flatMap((tr: any) => Array.isArray(tr?.modifiedProperties) ? tr.modifiedProperties : [])
         .map((mp: any) => `${mp?.displayName ?? ""}=${mp?.newValue ?? mp?.oldValue ?? ""}`)
@@ -4360,6 +4389,14 @@ function parseAzureLog(obj: any): NormalizedLog | null {
       const last = segs[segs.length - 1];
       if (!last || segs.length < 2 || /^microsoft\./i.test(last)) return undefined;
       return segs[segs.length - 2]?.toLowerCase() === "providers" ? undefined : last;
+    })(),
+    // `targetUser` is the established key for the object of an action — the
+    // detection-field extractor already populates it from text logs, and the
+    // Okta parser sets it from its own target array. Setting it here lets a rule
+    // group by "whose account was changed" rather than only by who did it.
+    fields: (() => {
+      const tgts = _aadTargets(obj);
+      return tgts.length ? { targetUser: tgts.join(",") } : undefined;
     })(),
     rawLine: JSON.stringify(obj),
     parserUsed: "azure",

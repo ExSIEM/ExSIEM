@@ -4033,6 +4033,73 @@ const covered = new Set<string>();
 }
 
 
+// ── 3as. An audit event names the account it was done TO ──────────────────
+// Found by scanning the corpus for pivot-critical evidence present in the raw
+// line and absent from the normalized record. `initiatedBy` gave the admin;
+// `targetResources[].userPrincipalName` — the account acted ON — was never read.
+// So every "Add user success" in a tenant was the identical string, and you
+// could not answer "which accounts were created last week" from these records
+// at all. Worse for role grants: the earlier modifiedProperties fix already put
+// `Role.DisplayName="Global Administrator"` in the message, so the record said
+// someone had become Global Administrator without saying who.
+{
+  const aad = (over: any) => JSON.stringify({
+    time: "2026-06-29T16:44:12.000Z", category: "AuditLogs",
+    tenantId: "1234abcd-12ab-34cd-56ef-1234567890ab", operationName: "Add user",
+    properties: {
+      activityDisplayName: "Add user", category: "UserManagement", result: "success",
+      initiatedBy: { user: { userPrincipalName: "admin@contoso.com", ipAddress: "52.168.1.10" } },
+      targetResources: [{ type: "User", userPrincipalName: "newhire@contoso.com",
+        displayName: "New Hire", id: "9f2b" }],
+      ...over,
+    },
+  });
+  const created: any = parseLogLine(aad({}));
+  ok(created?.source === "azure", `3as: an AAD audit event routes to azure (got ${created?.source})`);
+  ok(created?.user === "admin@contoso.com",
+    `3as: the admin who acted is still the actor (got ${created?.user})`);
+  ok(/newhire@contoso\.com/.test(String(created?.message)),
+    `3as: WHICH account was created survives (got ${String(created?.message).slice(0, 90)})`);
+  ok(created?.fields?.targetUser === "newhire@contoso.com",
+    `3as: the target lands on the established targetUser key so rules can group by it (got ${created?.fields?.targetUser})`);
+
+  // Two creations by the same admin must not be the same record.
+  const other: any = parseLogLine(aad({
+    targetResources: [{ type: "User", userPrincipalName: "contractor@contoso.com", displayName: "C" }],
+  }));
+  ok(String(other?.message) !== String(created?.message),
+    "3as: two Add-user events by one admin do not produce identical records");
+
+  // The privilege-escalation case: the role was already surfaced; the person was not.
+  const escalation: any = parseLogLine(JSON.stringify({
+    time: "2026-06-29T16:50:00.000Z", category: "AuditLogs", operationName: "Add member to role",
+    properties: {
+      activityDisplayName: "Add member to role", category: "RoleManagement", result: "success",
+      initiatedBy: { user: { userPrincipalName: "admin@contoso.com", ipAddress: "52.168.1.10" } },
+      targetResources: [{ type: "User", userPrincipalName: "contractor@contoso.com",
+        modifiedProperties: [{ displayName: "Role.DisplayName", newValue: "\"Global Administrator\"" }] }],
+    },
+  }));
+  ok(/Global Administrator/.test(String(escalation?.message)),
+    "3as: the granted role still survives");
+  ok(/contractor@contoso\.com/.test(String(escalation?.message)),
+    `3as: and WHO received Global Administrator survives (got ${String(escalation?.message).slice(0, 110)})`);
+
+  // Only principals — an audit record also lists directory objects and policies,
+  // and folding those in would bury the account under noise.
+  const policyOnly: any = parseLogLine(JSON.stringify({
+    time: "2026-06-29T17:00:00.000Z", category: "AuditLogs", operationName: "Update policy",
+    properties: {
+      result: "success",
+      initiatedBy: { user: { userPrincipalName: "admin@contoso.com" } },
+      targetResources: [{ type: "Policy", displayName: "Conditional Access Baseline" }],
+    },
+  }));
+  ok(policyOnly?.fields?.targetUser === undefined,
+    `3as: a Policy target is not recorded as a target USER (got ${policyOnly?.fields?.targetUser})`);
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -4067,7 +4134,7 @@ const covered = new Set<string>();
     "3t: every defect carries exactly one of the three statuses");
 
   const OPEN_CEILING = 4;    // may only shrink
-  const FIXED_FLOOR = 47;    // may only grow
+  const FIXED_FLOOR = 48;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

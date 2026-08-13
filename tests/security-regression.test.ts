@@ -16322,6 +16322,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with obj hoisted so the catch can still see the parsed record");
 }
 
+// ── 830. An Azure AD audit event must name the account it was done TO ────────
+// `initiatedBy` gave the admin; `targetResources[].userPrincipalName` — the
+// account acted ON — was never read, so every "Add user success" in a tenant was
+// the identical string and "which accounts were created last week" was
+// unanswerable. Worse for role grants: the modifiedProperties fix already put
+// `Role.DisplayName="Global Administrator"` in the message, so the record said
+// someone had become Global Administrator without saying who. The Okta parser
+// already applies this reasoning to its own `target` array.
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/function _aadTargets\(obj: any\): string\[\]/.test(lp),
+    "logParsers azure: the audit target principals are extracted");
+  ok(/if \(t && !\/\^\(User\|ServicePrincipal\|Group\|Application\|Device\)\$\/i\.test\(t\)\) continue;/.test(lp),
+    "logParsers azure: only principal-shaped targets count — policies and directory objects would bury the account");
+  ok(/target=\$\{_aadTargets\(obj\)\.join\(","\)\}/.test(lp),
+    "logParsers azure: the target reaches the message, which is what the detection rules regex");
+  ok(/tgts\.length \? \{ targetUser: tgts\.join\(","\) \} : undefined/.test(lp),
+    "logParsers azure: …and the established targetUser key, so a rule can group by whose account changed");
+  ok(/3as: two Add-user events by one admin do not produce identical records/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving a Policy target is not recorded as a target USER");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

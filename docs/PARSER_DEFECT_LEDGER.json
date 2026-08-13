@@ -336,6 +336,13 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "The catch at the bottom of parseJSON returned null, so a throwing parser also skipped the generic JSON reader in the same function. Now salvages through _buildGenericJsonResult."
+    },
+    {
+      "id": "azure-ad-audit-target-principal",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Azure AD audit events recorded initiatedBy (the admin) but never targetResources[].userPrincipalName (the account acted on). Every \"Add user success\" in a tenant was the identical string, and a role grant said someone became Global Administrator without saying who. Found by a corpus-wide scan for pivot-critical evidence present in the raw line and absent from the normalized record."
     }
   ]
 }
