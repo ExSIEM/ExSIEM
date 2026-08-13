@@ -4,6 +4,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
@@ -580,10 +581,12 @@ export default function RetentionSettings() {
                     <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
                       <Shield className="h-3 w-3" /> IOC Artifacts
                     </Label>
-                    <Input
-                      type="number"
+                    <NumberInput
+                      min={1}
+                      max={3650}
+                      fallback={90}
                       value={formData.iocRetentionDays}
-                      onChange={(e) => setFormData({ ...formData, iocRetentionDays: parseInt(e.target.value) || 0 })}
+                      onValueChange={(v) => setFormData({ ...formData, iocRetentionDays: v })}
                       className=""
                       data-testid="input-ioc-retention"
                     />
@@ -592,10 +595,12 @@ export default function RetentionSettings() {
                     <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
                       <AlertTriangle className="h-3 w-3" /> Offenses
                     </Label>
-                    <Input
-                      type="number"
+                    <NumberInput
+                      min={1}
+                      max={3650}
+                      fallback={365}
                       value={formData.offenseRetentionDays}
-                      onChange={(e) => setFormData({ ...formData, offenseRetentionDays: parseInt(e.target.value) || 0 })}
+                      onValueChange={(v) => setFormData({ ...formData, offenseRetentionDays: v })}
                       className=""
                       data-testid="input-offense-retention"
                     />
@@ -604,10 +609,12 @@ export default function RetentionSettings() {
                     <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
                       <Database className="h-3 w-3" /> Raw Logs
                     </Label>
-                    <Input
-                      type="number"
+                    <NumberInput
+                      min={1}
+                      max={3650}
+                      fallback={90}
                       value={formData.logRetentionDays}
-                      onChange={(e) => setFormData({ ...formData, logRetentionDays: parseInt(e.target.value) || 0 })}
+                      onValueChange={(v) => setFormData({ ...formData, logRetentionDays: v })}
                       className=""
                       data-testid="input-log-retention"
                     />
@@ -616,10 +623,12 @@ export default function RetentionSettings() {
                     <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
                       <Bell className="h-3 w-3" /> Alerts
                     </Label>
-                    <Input
-                      type="number"
+                    <NumberInput
+                      min={1}
+                      max={3650}
+                      fallback={180}
                       value={formData.alertRetentionDays}
-                      onChange={(e) => setFormData({ ...formData, alertRetentionDays: parseInt(e.target.value) || 0 })}
+                      onValueChange={(v) => setFormData({ ...formData, alertRetentionDays: v })}
                       className=""
                       data-testid="input-alert-retention"
                     />
@@ -628,10 +637,12 @@ export default function RetentionSettings() {
                     <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
                       <FileText className="h-3 w-3" /> Reports
                     </Label>
-                    <Input
-                      type="number"
+                    <NumberInput
+                      min={1}
+                      max={3650}
+                      fallback={730}
                       value={formData.reportRetentionDays}
-                      onChange={(e) => setFormData({ ...formData, reportRetentionDays: parseInt(e.target.value) || 0 })}
+                      onValueChange={(v) => setFormData({ ...formData, reportRetentionDays: v })}
                       className=""
                       data-testid="input-report-retention"
                     />
@@ -640,10 +651,12 @@ export default function RetentionSettings() {
                     <Label className="text-gray-600 dark:text-gray-400 text-xs flex items-center gap-1">
                       <Brain className="h-3 w-3" /> AI Insights
                     </Label>
-                    <Input
-                      type="number"
+                    <NumberInput
+                      min={1}
+                      max={3650}
+                      fallback={365}
                       value={formData.aiInsightRetentionDays}
-                      onChange={(e) => setFormData({ ...formData, aiInsightRetentionDays: parseInt(e.target.value) || 0 })}
+                      onValueChange={(v) => setFormData({ ...formData, aiInsightRetentionDays: v })}
                       className=""
                       data-testid="input-ai-retention"
                     />
