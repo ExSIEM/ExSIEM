@@ -37,6 +37,16 @@ import {
 import SIEMNavigation from "@/components/SIEMNavigation";
 import type { RetentionPolicy } from "@shared/schema";
 
+interface StorageUsageSummary {
+  totalLogCount: number;
+  hotTierLogs: number;
+  warmTierLogs: number;
+  coldTierLogs: number;
+  archiveTierLogs: number;
+}
+
+const formatCount = (n: number | null | undefined): string => (Number(n) || 0).toLocaleString();
+
 type ComplianceMode = "HIPAA" | "SOC2" | "PCI-DSS" | "GDPR" | "custom" | "";
 
 interface PolicyFormData {
@@ -170,6 +180,13 @@ export default function RetentionSettings() {
     queryKey: ['/api/retention-policies/default'],
   });
 
+  // What the policies below actually govern: how many logs currently exist in
+  // each storage tier for this tenant (resident hot/warm rows + archived
+  // cold/frozen row counts).
+  const { data: usage } = useQuery<StorageUsageSummary>({
+    queryKey: ['/api/storage/usage'],
+  });
+
   const createMutation = useMutation({
     mutationFn: (data: PolicyFormData) => apiJson<RetentionPolicy>('/api/retention-policies', 'POST', data),
     onSuccess: () => {
@@ -282,6 +299,35 @@ export default function RetentionSettings() {
             Create Policy
           </Button>
         </div>
+
+        {usage && (
+          <Card className="mb-6 border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/50">
+            <CardContent className="p-4">
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+                <div>
+                  <p className="text-sm text-gray-500 dark:text-gray-400">Total Logs</p>
+                  <p className="text-2xl font-bold text-gray-900 dark:text-white" data-testid="text-retention-total-logs">{formatCount(usage.totalLogCount)}</p>
+                </div>
+                <div>
+                  <p className="text-sm text-gray-500 dark:text-gray-400">Hot Tier</p>
+                  <p className="text-2xl font-bold text-gray-900 dark:text-white" data-testid="text-retention-hot-logs">{formatCount(usage.hotTierLogs)}</p>
+                </div>
+                <div>
+                  <p className="text-sm text-gray-500 dark:text-gray-400">Warm Tier</p>
+                  <p className="text-2xl font-bold text-gray-900 dark:text-white" data-testid="text-retention-warm-logs">{formatCount(usage.warmTierLogs)}</p>
+                </div>
+                <div>
+                  <p className="text-sm text-gray-500 dark:text-gray-400">Cold Tier</p>
+                  <p className="text-2xl font-bold text-gray-900 dark:text-white" data-testid="text-retention-cold-logs">{formatCount(usage.coldTierLogs)}</p>
+                </div>
+                <div>
+                  <p className="text-sm text-gray-500 dark:text-gray-400">Archived</p>
+                  <p className="text-2xl font-bold text-gray-900 dark:text-white" data-testid="text-retention-archive-logs">{formatCount(usage.archiveTierLogs)}</p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        )}
 
         {activePolicy && (
           <Card className="mb-6 border-cyan-500/30 bg-gradient-to-r from-cyan-500/5 to-transparent">

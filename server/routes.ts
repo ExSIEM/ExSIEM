@@ -7291,48 +7291,107 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/storage/usage", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      
+
       if (!tenantId) {
         // Return empty usage if no tenant context
         return res.json({
           totalSize: 0,
           hotTierSize: 0,
+          warmTierSize: 0,
           coldTierSize: 0,
           archiveTierSize: 0,
           objectCount: 0,
+          totalLogCount: 0,
+          hotTierLogs: 0,
+          warmTierLogs: 0,
+          coldTierLogs: 0,
+          archiveTierLogs: 0,
+          residentSizeEstimated: false,
           lastCalculated: new Date().toISOString(),
         });
       }
-      
-      // Get log object references to calculate storage usage
-      const objectRefs = await storage.getAllLogObjects(tenantId);
-      
-      let totalSize = 0;
-      let hotTierSize = 0;
-      let warmTierSize = 0;
-      let coldTierSize = 0;
-      let archiveTierSize = 0;
-      let objectCount = objectRefs.length;
 
-      for (const ref of objectRefs) {
-        // log_object_references stores bytes in `file_size_bytes` (fileSizeBytes,
-        // NOT NULL) — there is no `compressedSize`/`originalSize` column, so the old
-        // `(ref as any).compressedSize || ... || 0` always resolved to 0 and this
-        // endpoint reported 0 bytes for every tenant regardless of GBs stored. The
-        // sibling stats paths (missingRoutes SUM(file_size_bytes), getStorageTierStats)
-        // already use the real column.
-        const size = Number((ref as any).fileSizeBytes) || 0;
-        totalSize += size;
+      // Hot/warm logs are RESIDENT rows in security_logs — they only appear in
+      // log_object_references after the tiering engine archives them to cold
+      // parquet. The old implementation summed log_object_references alone (and
+      // through a 5000-row LIMIT), so until the first cold archive ran this
+      // endpoint reported 0 bytes / 0 objects no matter how many millions of
+      // logs had been ingested, and it never reported a log COUNT at all.
+      // Aggregate both stores in SQL: resident rows grouped by tier, archived
+      // objects summed without the row cap.
+      const rowsOf = (x: any): any[] => (x?.rows ?? x ?? []) as any[];
 
-        // storageTier enum is hot|warm|cold|frozen (schema.ts:1023) — there is no
-        // `archive` tier, so the old `=== 'archive'` branch was dead. Bucket every
-        // real tier; `frozen` (the deepest tier) fills the archive line for API compat.
-        const tier = ref.storageTier as string;
-        if (tier === 'hot') hotTierSize += size;
-        else if (tier === 'warm') warmTierSize += size;
-        else if (tier === 'cold') coldTierSize += size;
-        else if (tier === 'frozen') archiveTierSize += size;
+      const residentRes = await db.execute(sql`
+        SELECT COALESCE(storage_tier, 'hot') AS tier, COUNT(*)::bigint AS logs
+        FROM security_logs
+        WHERE tenant_id = ${tenantId}
+        GROUP BY COALESCE(storage_tier, 'hot')
+      `);
+      const archivedRes = await db.execute(sql`
+        SELECT storage_tier AS tier,
+               COUNT(*)::bigint                          AS objects,
+               COALESCE(SUM(file_size_bytes), 0)::bigint AS bytes,
+               COALESCE(SUM(row_count), 0)::bigint       AS logs
+        FROM log_object_references
+        WHERE tenant_id = ${tenantId}
+        GROUP BY storage_tier
+      `);
+
+      let residentHotLogs = 0, residentWarmLogs = 0;
+      for (const row of rowsOf(residentRes)) {
+        const n = Number(row.logs) || 0;
+        if (String(row.tier) === 'warm') residentWarmLogs += n;
+        else residentHotLogs += n; // 'hot' plus any unexpected value: still resident
       }
+      let hotTierLogs = residentHotLogs, warmTierLogs = residentWarmLogs;
+
+      let hotTierSize = 0, warmTierSize = 0, coldTierSize = 0, archiveTierSize = 0;
+      let coldTierLogs = 0, archiveTierLogs = 0, objectCount = 0;
+      for (const row of rowsOf(archivedRes)) {
+        const bytes = Number(row.bytes) || 0;
+        const logs = Number(row.logs) || 0;
+        objectCount += Number(row.objects) || 0;
+        switch (String(row.tier)) {
+          case 'hot':    hotTierSize += bytes;  hotTierLogs += logs;  break;
+          case 'warm':   warmTierSize += bytes; warmTierLogs += logs; break;
+          case 'cold':   coldTierSize += bytes; coldTierLogs += logs; break;
+          // schema tier enum is hot|warm|cold|frozen; frozen (deepest) fills the
+          // archive line for API compat with the existing UI.
+          case 'frozen': archiveTierSize += bytes; archiveTierLogs += logs; break;
+        }
+      }
+
+      // Bytes for RESIDENT rows: security_logs has no per-row size column, so
+      // prorate the table's real on-disk size (heap + indexes + TOAST) by this
+      // tenant's share of rows. reltuples is planner-maintained and can lag or
+      // read 0/-1 on a fresh table, so never divide by less than the rows we
+      // just counted. An estimate labeled as such (residentSizeEstimated) beats
+      // the old behavior of reporting these bytes as exactly 0.
+      const residentRows = residentHotLogs + residentWarmLogs;
+      let residentSizeEstimated = false;
+      try {
+        const sizeRes = await db.execute(sql`
+          SELECT pg_total_relation_size('security_logs')::bigint AS table_bytes,
+                 GREATEST((SELECT reltuples FROM pg_class WHERE oid = 'security_logs'::regclass), 0)::bigint AS est_rows
+        `);
+        const [sz] = rowsOf(sizeRes);
+        const tableBytes = Number(sz?.table_bytes) || 0;
+        const denom = Math.max(Number(sz?.est_rows) || 0, residentRows);
+        if (tableBytes > 0 && residentRows > 0 && denom > 0) {
+          const perRow = (tableBytes * (residentRows / denom)) / residentRows;
+          hotTierSize += Math.round(perRow * residentHotLogs);
+          warmTierSize += Math.round(perRow * residentWarmLogs);
+          residentSizeEstimated = true;
+        }
+      } catch (sizeErr: any) {
+        // pg_total_relation_size needs no special privilege, but stay graceful
+        // on managed Postgres variants that restrict catalog access: counts are
+        // exact regardless, only the resident byte estimate is skipped.
+        routeLog.warn(`storage usage: resident size estimate unavailable: ${sizeErr?.message ?? String(sizeErr)}`);
+      }
+
+      const totalSize = hotTierSize + warmTierSize + coldTierSize + archiveTierSize;
+      const totalLogCount = hotTierLogs + warmTierLogs + coldTierLogs + archiveTierLogs;
 
       res.json({
         totalSize,
@@ -7341,6 +7400,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         coldTierSize,
         archiveTierSize,
         objectCount,
+        totalLogCount,
+        hotTierLogs,
+        warmTierLogs,
+        coldTierLogs,
+        archiveTierLogs,
+        residentSizeEstimated,
         lastCalculated: new Date().toISOString(),
       });
     } catch (error: any) {

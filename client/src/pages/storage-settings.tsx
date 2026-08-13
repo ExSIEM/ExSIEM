@@ -34,7 +34,8 @@ import {
   Pencil,
   Trash2,
   Star,
-  FolderOpen
+  FolderOpen,
+  FileText
 } from "lucide-react";
 import { SiGooglecloud } from "react-icons/si";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -47,9 +48,18 @@ type BucketRole = "hot" | "warm" | "cold" | "frozen" | "ingest" | "export" | "ge
 interface StorageUsage {
   totalSize: number;
   hotTierSize: number;
+  warmTierSize: number;
   coldTierSize: number;
   archiveTierSize: number;
   objectCount: number;
+  /** Logs across every tier: resident (hot/warm) rows + archived (cold/frozen) row counts. */
+  totalLogCount: number;
+  hotTierLogs: number;
+  warmTierLogs: number;
+  coldTierLogs: number;
+  archiveTierLogs: number;
+  /** True when hot/warm bytes are prorated from the table's on-disk size (no per-row size exists). */
+  residentSizeEstimated: boolean;
   lastCalculated: string;
 }
 
@@ -102,6 +112,8 @@ const defaultBucketForm: BucketFormData = {
   minioAccessKey: '',
   minioSecretKey: '',
 };
+
+const formatCount = (n: number | null | undefined): string => (Number(n) || 0).toLocaleString();
 
 const formatBytes = (bytes: number): string => {
   if (bytes === 0) return '0 Bytes';
@@ -446,7 +458,19 @@ export default function StorageSettingsPage() {
           </div>
 
           {usage && (
-            <div className="grid grid-cols-4 gap-4">
+            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
+              <Card className="bg-gray-900/50 border-gray-800">
+                <CardContent className="p-4">
+                  <div className="flex items-center gap-3">
+                    <FileText className="h-8 w-8 text-amber-400" />
+                    <div>
+                      <p className="text-sm text-gray-400">Total Logs</p>
+                      <p className="text-xl font-bold text-white" data-testid="text-total-logs">{formatCount(usage.totalLogCount)}</p>
+                      <p className="text-xs text-gray-500">across all tiers</p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
               <Card className="bg-gray-900/50 border-gray-800">
                 <CardContent className="p-4">
                   <div className="flex items-center gap-3">
@@ -454,6 +478,7 @@ export default function StorageSettingsPage() {
                     <div>
                       <p className="text-sm text-gray-400">Total Storage</p>
                       <p className="text-xl font-bold text-white" data-testid="text-total-storage">{formatBytes(usage.totalSize)}</p>
+                      {usage.residentSizeEstimated && <p className="text-xs text-gray-500">hot/warm estimated</p>}
                     </div>
                   </div>
                 </CardContent>
@@ -465,6 +490,19 @@ export default function StorageSettingsPage() {
                     <div>
                       <p className="text-sm text-gray-400">Hot Tier</p>
                       <p className="text-xl font-bold text-white" data-testid="text-hot-tier">{formatBytes(usage.hotTierSize)}</p>
+                      <p className="text-xs text-gray-500" data-testid="text-hot-tier-logs">{formatCount(usage.hotTierLogs)} logs</p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+              <Card className="bg-gray-900/50 border-gray-800">
+                <CardContent className="p-4">
+                  <div className="flex items-center gap-3">
+                    <Server className="h-8 w-8 text-yellow-400" />
+                    <div>
+                      <p className="text-sm text-gray-400">Warm Tier</p>
+                      <p className="text-xl font-bold text-white" data-testid="text-warm-tier">{formatBytes(usage.warmTierSize)}</p>
+                      <p className="text-xs text-gray-500" data-testid="text-warm-tier-logs">{formatCount(usage.warmTierLogs)} logs</p>
                     </div>
                   </div>
                 </CardContent>
@@ -476,6 +514,7 @@ export default function StorageSettingsPage() {
                     <div>
                       <p className="text-sm text-gray-400">Cold Tier</p>
                       <p className="text-xl font-bold text-white" data-testid="text-cold-tier">{formatBytes(usage.coldTierSize)}</p>
+                      <p className="text-xs text-gray-500" data-testid="text-cold-tier-logs">{formatCount(usage.coldTierLogs)} logs</p>
                     </div>
                   </div>
                 </CardContent>
@@ -487,6 +526,7 @@ export default function StorageSettingsPage() {
                     <div>
                       <p className="text-sm text-gray-400">Archive</p>
                       <p className="text-xl font-bold text-white" data-testid="text-archive-tier">{formatBytes(usage.archiveTierSize)}</p>
+                      <p className="text-xs text-gray-500" data-testid="text-archive-tier-logs">{formatCount(usage.archiveTierLogs)} logs</p>
                     </div>
                   </div>
                 </CardContent>
