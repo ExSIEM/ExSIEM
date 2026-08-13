@@ -332,6 +332,16 @@ export async function getIpReputation(ip: string, tenantId: string): Promise<IpR
   };
 }
 
+/**
+ * Geolocation only — no IOC / alert / offense scoring queries. For callers
+ * (like the threat-map stream) that need coordinates, not a verdict: a full
+ * getIpReputation costs ~4 DB round-trips per IP, while this is a cache hit
+ * or a single MaxMind/ip-api lookup.
+ */
+export async function lookupGeo(ip: string): Promise<GeoData | null> {
+  return fetchGeoIp(ip);
+}
+
 // Batch reputation for multiple IPs (used by alert enrichment)
 export async function batchIpReputation(
   ips: string[],

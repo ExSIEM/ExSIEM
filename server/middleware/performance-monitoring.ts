@@ -120,16 +120,14 @@ export class PerformanceMonitor {
   static apiPerformanceMiddleware() {
     return (req: Request, res: Response, next: NextFunction) => {
       const startTime = process.hrtime.bigint();
-      const startMemory = process.memoryUsage();
-      
+
       // Generate unique request tracking ID
       const requestId = req.id || 'unknown';
-      
+
       res.on('finish', () => {
         const endTime = process.hrtime.bigint();
-        const endMemory = process.memoryUsage();
         const duration = Number(endTime - startTime) / 1000000; // Convert to milliseconds
-        
+
         // Key the metric by the MATCHED Express route pattern (already low-
         // cardinality: `/api/offenses/:id`). When no route matched (404s, vuln
         // scanners, path-probing, malformed agent/webhook URLs), `req.route` is
@@ -144,63 +142,54 @@ export class PerformanceMonitor {
           : `${req.method} <unmatched>`;
         const user = (req as any).user;
         const tenantId = (req as any).tenantId;
-        
-        // Store performance metrics
-        this.recordAPIMetrics(endpoint, duration, res.statusCode);
-        
-        // Enhanced performance logging
-        const performanceData = {
-          requestId,
-          endpoint,
-          method: req.method,
-          path: req.path,
-          duration,
-          statusCode: res.statusCode,
-          memoryDelta: {
-            heapUsed: endMemory.heapUsed - startMemory.heapUsed,
-            heapTotal: endMemory.heapTotal - startMemory.heapTotal,
-            external: endMemory.external - startMemory.external
-          },
-          requestSize: req.get('content-length') || 0,
-          responseSize: res.get('content-length') || 0,
-          userAgent: req.get('User-Agent'),
-          tenantId,
-          userId: user?.id,
-          query: this.sanitizeQuery(req.query),
-          timestamp: new Date().toISOString()
-        };
 
-        // Log performance metric
-        performanceLog(`api_${req.method}_${this.normalizeRoute(req.path)}`, duration, performanceData, user);
-        
-        // Check for performance issues
-        this.checkPerformanceAlerts(performanceData, tenantId);
-        
-        // Log slow requests with additional detail
-        if (duration > this.thresholds.slowResponseTime) {
-          performanceLog('slow_api_request', duration, {
-            ...performanceData,
-            alertLevel: duration > this.thresholds.verySlowResponseTime ? 'critical' : 'warning'
-          }, user);
-        }
-        
-        // Track database-heavy operations
-        if (this.isDatabaseOperation(req.path)) {
-          performanceLog('database_operation_api', duration, {
-            ...performanceData,
-            operationType: 'database'
-          }, user);
-        }
-        
-        // Track AI operations
-        if (this.isAIOperation(req.path)) {
-          performanceLog('ai_operation_api', duration, {
-            ...performanceData,
-            operationType: 'ai'
-          }, user);
+        // Store performance metrics (in-memory, cheap — always on; this is what
+        // feeds the analytics dashboard and regression detector)
+        this.recordAPIMetrics(endpoint, duration, res.statusCode);
+
+        // File-transport logging is reserved for requests worth investigating:
+        // slow ones and server errors. This middleware used to capture full V8
+        // heap statistics twice per request (process.memoryUsage() at start and
+        // finish — the "delta" was meaningless anyway with concurrent requests
+        // and GC interleaved) and then write 1-3 winston JSON lines for EVERY
+        // API call, adding measurable per-request overhead on exactly the hot
+        // paths the monitor exists to protect.
+        const isSlow = duration > this.thresholds.slowResponseTime;
+        const isError = res.statusCode >= 500;
+        if (isSlow || isError) {
+          const performanceData = {
+            requestId,
+            endpoint,
+            method: req.method,
+            path: req.path,
+            duration,
+            statusCode: res.statusCode,
+            requestSize: req.get('content-length') || 0,
+            responseSize: res.get('content-length') || 0,
+            userAgent: req.get('User-Agent'),
+            tenantId,
+            userId: user?.id,
+            query: this.sanitizeQuery(req.query),
+            operationType: this.isAIOperation(req.path) ? 'ai'
+              : this.isDatabaseOperation(req.path) ? 'database' : 'api',
+            timestamp: new Date().toISOString()
+          };
+
+          performanceLog(
+            isSlow ? 'slow_api_request' : `api_${req.method}_${this.normalizeRoute(req.path)}`,
+            duration,
+            isSlow
+              ? { ...performanceData, alertLevel: duration > this.thresholds.verySlowResponseTime ? 'critical' : 'warning' }
+              : performanceData,
+            user
+          );
+
+          // Check for performance issues (only slow/error requests can trigger
+          // the slow-response alert anyway — the threshold is above `isSlow`)
+          this.checkPerformanceAlerts(performanceData, tenantId);
         }
       });
-      
+
       next();
     };
   }

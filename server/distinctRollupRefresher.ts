@@ -126,44 +126,29 @@ async function refreshWithExtension(): Promise<number> {
 }
 
 /**
- * JS-fallback rollup. We stream rows in (tenant, hour, dim) order so we
- * can build one (HLL_users, HLL_source_ips) pair per cell incrementally
- * — no need to buffer raw values, only the active cell's sketches.
+ * JS-fallback rollup. Pulls DISTINCT (cell, dim) tuples — one query per
+ * dimension — and streams them into a Node-side HLL per cell.
+ *
+ * The previous implementation SELECTed every raw row in the trailing window
+ * (no LIMIT, plus an ORDER BY over the whole window) and hashed each row
+ * synchronously: at 1k EPS that is ~7M rows materialized into one JS array
+ * and two murmur hashes per row with no yield — the event loop froze for the
+ * duration, every 60s, which is exactly an "the UI is slow at times" profile.
+ * GROUP BY in the database instead: Postgres dedups with a hash aggregate, so
+ * only distinct tuples (typically orders of magnitude fewer than raw rows)
+ * cross the wire, and the identical values that dominated the hash loop are
+ * gone. HLL results are unchanged — adding a value once or N times is the
+ * same sketch. The remaining loop yields to the event loop periodically so
+ * even a high-cardinality window can't stall concurrent requests.
  */
 async function refreshWithJs(): Promise<number> {
-  // Pull only the columns we need, ordered so that all rows for the same
-  // cell are adjacent. Postgres handles sort cheaply with the existing
-  // tenant_timestamp index plus an in-memory sort on the smaller window.
-  const rowsResult = await db.execute(sql`
-    SELECT
-      tenant_id,
-      date_trunc('hour', timestamp) AS hour_bucket,
-      COALESCE(source,   'unknown') AS source,
-      COALESCE(level,    'info')    AS level,
-      COALESCE(category, 'general') AS category,
-      "user"     AS user_val,
-      source_ip  AS src_ip_val
-    FROM security_logs
-    -- Hour-aligned trailing window — same reason as the extension path above:
-    -- avoids clobbering completed hours' sketches with partial-hour fragments.
-    WHERE timestamp >= date_trunc('hour', NOW()) - (${REAGG_HOURS} || ' hours')::interval
-      AND tenant_id IS NOT NULL
-    ORDER BY tenant_id, hour_bucket, source, level, category
-  `);
-
-  const rows = (rowsResult as any).rows as Array<{
-    tenant_id: string; hour_bucket: Date | string;
-    source: string; level: string; category: string;
-    user_val: string | null; src_ip_val: string | null;
-  }>;
-
   type Cell = {
     tenantId: string; hourBucket: Date; source: string; level: string; category: string;
     users: HLL; ips: HLL; userAdded: boolean; ipAdded: boolean;
   };
 
   const cells = new Map<string, Cell>();
-  for (const r of rows) {
+  const getCell = (r: { tenant_id: string; hour_bucket: Date | string; source: string; level: string; category: string }): Cell => {
     const hour = r.hour_bucket instanceof Date ? r.hour_bucket : new Date(r.hour_bucket);
     const key = `${r.tenant_id}|${hour.toISOString()}|${r.source}|${r.level}|${r.category}`;
     let cell = cells.get(key);
@@ -176,14 +161,44 @@ async function refreshWithJs(): Promise<number> {
       };
       cells.set(key, cell);
     }
-    if (r.user_val !== null && r.user_val !== undefined) {
-      cell.users.add(r.user_val);
-      cell.userAdded = true;
-    }
-    if (r.src_ip_val !== null && r.src_ip_val !== undefined) {
-      cell.ips.add(r.src_ip_val);
-      cell.ipAdded = true;
-    }
+    return cell;
+  };
+
+  const YIELD_EVERY = 5_000;
+  const yieldToLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  const distinctTuples = (dimCol: ReturnType<typeof sql.raw>) => db.execute(sql`
+    SELECT
+      tenant_id,
+      date_trunc('hour', timestamp) AS hour_bucket,
+      COALESCE(source,   'unknown') AS source,
+      COALESCE(level,    'info')    AS level,
+      COALESCE(category, 'general') AS category,
+      ${dimCol} AS dim_val
+    FROM security_logs
+    -- Hour-aligned trailing window — same reason as the extension path above:
+    -- avoids clobbering completed hours' sketches with partial-hour fragments.
+    WHERE timestamp >= date_trunc('hour', NOW()) - (${REAGG_HOURS} || ' hours')::interval
+      AND tenant_id IS NOT NULL
+      AND ${dimCol} IS NOT NULL
+    GROUP BY 1, 2, 3, 4, 5, 6
+  `);
+
+  const userRows = ((await distinctTuples(sql.raw(`"user"`))) as any).rows as any[];
+  let n = 0;
+  for (const r of userRows) {
+    const cell = getCell(r);
+    cell.users.add(String(r.dim_val));
+    cell.userAdded = true;
+    if (++n % YIELD_EVERY === 0) await yieldToLoop();
+  }
+
+  const ipRows = ((await distinctTuples(sql.raw("source_ip"))) as any).rows as any[];
+  for (const r of ipRows) {
+    const cell = getCell(r);
+    cell.ips.add(String(r.dim_val));
+    cell.ipAdded = true;
+    if (++n % YIELD_EVERY === 0) await yieldToLoop();
   }
 
   if (cells.size === 0) return 0;

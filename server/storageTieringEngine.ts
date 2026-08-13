@@ -29,7 +29,7 @@ const tlog = createChildLogger("tiering");
 import { db, pool } from "./db";
 import {
   securityLogs, retentionPolicies, tenants,
-  logStorageBuckets, logObjectReferences,
+  logStorageBuckets, logObjectReferences, logStorageConfigs,
   type SecurityLog,
 } from "@shared/schema";
 import { eq, and, sql, lte, gte, lt, inArray, asc } from "drizzle-orm";
@@ -130,6 +130,20 @@ async function ensureLogObjectReferencesUncompressedColumn(): Promise<void> {
     // we just lose the ratio in the UI for this row.
     tlog.warn(`Could not ensure schema columns: ${err?.message ?? String(err)}`);
   }
+}
+
+// Resolve the tenant's configured gzip level (log_storage_configs.compressionLevel,
+// 1-9). Falls back to 6 (zlib default) when unset, out of range, or unreadable.
+async function getTenantGzipLevel(tenantId: string): Promise<number> {
+  try {
+    const [cfg] = await db.select({ level: logStorageConfigs.compressionLevel })
+      .from(logStorageConfigs)
+      .where(eq(logStorageConfigs.tenantId, tenantId))
+      .limit(1);
+    const n = Number(cfg?.level);
+    if (Number.isFinite(n) && n >= 1 && n <= 9) return Math.floor(n);
+  } catch { /* no config row / old schema — use the default */ }
+  return 6;
 }
 
 // ── Tier Transition: Hot → Warm ──────────────────────────────────────────────
@@ -236,6 +250,11 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
 
 async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig): Promise<number> {
   const cutoff = new Date(Date.now() - config.warmRetentionDays * 24 * 60 * 60 * 1000);
+
+  // The tenant's configured gzip level (Storage Settings → compressionLevel).
+  // Every gzip call in this export path previously ran at zlib's default —
+  // the setting was stored but never reached a writer. Loaded once per cycle.
+  const gzipLevel = await getTenantGzipLevel(tenantId);
 
   // Get warm logs that are past the warm retention window
   let totalExported = 0;
@@ -388,7 +407,7 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
         // intended and the `.gz` name/metadata lied. The reader gunzips (decrypt →
         // gunzip for the encrypted case), matching the local path's semantics.
         const { gzipSync } = await import("zlib");
-        let blob = gzipSync(Buffer.from(ndjson));
+        let blob = gzipSync(Buffer.from(ndjson), { level: gzipLevel });
         if (shouldEncrypt) {
           const enc = await encryptColdForWrite(blob, `${tenantId}:${objectKey}`);
           blob = enc.blob;
@@ -403,7 +422,7 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
         // Local fallback: the unencrypted path stores gzip(ndjson) and the
         // reader gunzips, so encrypt the gzipped bytes (reader: decrypt → gunzip).
         const { gzipSync } = await import("zlib");
-        const enc = await encryptColdForWrite(gzipSync(Buffer.from(ndjson)), `${tenantId}:${objectKey}`);
+        const enc = await encryptColdForWrite(gzipSync(Buffer.from(ndjson), { level: gzipLevel }), `${tenantId}:${objectKey}`);
         encryptionAlgorithm = enc.algorithm;
         encryptionIv = enc.iv;
         encryptionAuthTag = enc.authTag;
@@ -416,7 +435,7 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
         // Record the actual on-disk (gzip-compressed) size, not the uncompressed
         // NDJSON length — the latter made the storage-settings compression-ratio card
         // report ~1.0x for files that are heavily compressed.
-        fileSizeBytes = await writeToLocalColdStorage(tenantId, objectKey, ndjson);
+        fileSizeBytes = await writeToLocalColdStorage(tenantId, objectKey, ndjson, gzipLevel);
       }
     }
 
@@ -929,14 +948,14 @@ function coldLocalPath(objectKey: string): string {
   return full;
 }
 
-async function writeToLocalColdStorage(tenantId: string, objectKey: string, data: string): Promise<number> {
+async function writeToLocalColdStorage(tenantId: string, objectKey: string, data: string, gzipLevel = 6): Promise<number> {
   const fullPath = coldLocalPath(objectKey);
   await fs.mkdir(path.dirname(fullPath), { recursive: true });
 
-  // Compress with gzip
+  // Compress with gzip at the tenant's configured level
   const { writeFile } = await import("fs/promises");
   const { gzipSync } = await import("zlib");
-  const compressed = gzipSync(Buffer.from(data));
+  const compressed = gzipSync(Buffer.from(data), { level: gzipLevel });
   await writeFile(fullPath, compressed);
   return compressed.length; // actual on-disk size for accurate fileSizeBytes metadata
 }

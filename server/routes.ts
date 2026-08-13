@@ -192,7 +192,7 @@ import { startModelInstall, getInstallJob, listInstallJobs } from './aiModelInst
 import { autoDiscoverAndRegisterOllama as _autoDiscoverOllamaForInstall } from './ollamaDiscovery';
 import { getFeeds as tiGetFeeds, addFeed as tiAddFeed, removeFeed as tiRemoveFeed, runThreatIntelCycle } from './threatIntelHub';
 import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch, coerceAlertMinResults } from './savedSearches';
-import { getIpReputation, batchIpReputation } from './ipReputationEngine';
+import { getIpReputation, batchIpReputation, lookupGeo } from './ipReputationEngine';
 import { enrichIndicator, getEnrichment, getEnrichmentStats, startEnrichmentWorker } from './iocEnrichmentService';
 import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps } from './networkBaseline';
 import { inferenceJobs, aiQueryCache } from '@shared/schema';
@@ -2925,6 +2925,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // stream had no equivalent — mirror it here.
   const THREAT_MAP_MAX_SSE = parseInt(process.env.MAX_SSE_PER_TENANT ?? "50", 10);
   const threatMapSseByTenant = new Map<string, number>();
+  // Per-tenant shared frame: N concurrent streams for the same tenant used to
+  // each run their OWN GROUP BY over security_logs plus their own geo lookups
+  // every 3s — N-fold duplicate work for byte-identical frames. One in-flight
+  // build per tenant, shared by every stream for one tick.
+  const threatMapFrameByTenant = new Map<string, { ts: number; promise: Promise<string> }>();
+  const THREAT_MAP_FRAME_TTL_MS = 2500;
   app.get("/api/stream/threat-map", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     const tenantId: string = req.tenantId;
 
@@ -2964,123 +2970,154 @@ export async function registerRoutes(app: Express): Promise<Server> {
       IL: { lat: 31.0, lng: 34.9 },  MA: { lat: 31.8, lng: -7.1 },
     };
 
-    const sendEvents = async () => {
-      // Bail out if the client is already gone — prevents a zombie interval
-      // from doing DB work and trying to write to a dead socket forever.
-      if (res.writableEnded || res.destroyed) return;
-      try {
-        // security_logs uses `level` (error/warn/info/debug), not `severity`.
-        // Group by level and map to the threat-map's severity enum below.
-        // Previously this query referenced a non-existent `severity` column
-        // and failed every 3s with "Failed query" — silently for the client
-        // because the SSE stream just paused.
-        const rows = await db.execute(sql`
-          SELECT source_ip, level, COUNT(*) AS cnt
-          FROM security_logs
-          WHERE tenant_id = ${tenantId}
-            AND timestamp > NOW() - INTERVAL '5 minutes'
-            AND source_ip IS NOT NULL
-            AND source_ip != ''
-          GROUP BY source_ip, level
-          ORDER BY cnt DESC
-          LIMIT 100
-        `);
+    const buildFrame = async (): Promise<string> => {
+      // security_logs uses `level` (error/warn/info/debug), not `severity`.
+      // Group by level and map to the threat-map's severity enum below.
+      // Previously this query referenced a non-existent `severity` column
+      // and failed every 3s with "Failed query" — silently for the client
+      // because the SSE stream just paused.
+      const rows = await db.execute(sql`
+        SELECT source_ip, level, COUNT(*) AS cnt
+        FROM security_logs
+        WHERE tenant_id = ${tenantId}
+          AND timestamp > NOW() - INTERVAL '5 minutes'
+          AND source_ip IS NOT NULL
+          AND source_ip != ''
+        GROUP BY source_ip, level
+        ORDER BY cnt DESC
+        LIMIT 100
+      `);
 
-        const events: Array<{
-          id: string;
-          // Nullable on purpose: an un-geolocatable source reports NO position
-          // rather than an invented one (see the emit site below).
-          lat: number | null;
-          lng: number | null;
-          located?: boolean;
-          country: string;
-          severity: "critical" | "high" | "medium" | "low";
-          count: number;
-          source: string;
-        }> = [];
+      const events: Array<{
+        id: string;
+        // Nullable on purpose: an un-geolocatable source reports NO position
+        // rather than an invented one (see the emit site below).
+        lat: number | null;
+        lng: number | null;
+        located?: boolean;
+        country: string;
+        severity: "critical" | "high" | "medium" | "low";
+        count: number;
+        source: string;
+      }> = [];
 
-        // Map log level → frontend severity bucket
-        const levelToSeverity: Record<string, "critical" | "high" | "medium" | "low"> = {
-          error: "high",
-          warn:  "medium",
-          warning: "medium",
-          info:  "low",
-          debug: "low",
-        };
+      // Map log level → frontend severity bucket
+      const levelToSeverity: Record<string, "critical" | "high" | "medium" | "low"> = {
+        error: "high",
+        warn:  "medium",
+        warning: "medium",
+        info:  "low",
+        debug: "low",
+      };
 
-        for (const row of (rows as any).rows ?? rows) {
-          const ip: string = (row.source_ip as string) ?? "";
-          const count = parseInt(String(row.cnt ?? 1), 10);
-          const rawLevel = String(row.level ?? "info").toLowerCase();
-          const severity = levelToSeverity[rawLevel] ?? "low";
+      const isPrivate = (ip: string) =>
+        ip.startsWith("10.") ||
+        ip.startsWith("192.168.") ||
+        ip.startsWith("127.") ||
+        ip.startsWith("172.1") ||
+        ip.startsWith("172.2") ||
+        ip.startsWith("172.3");
 
-          // Skip private / loopback ranges
-          if (
-            ip.startsWith("10.") ||
-            ip.startsWith("192.168.") ||
-            ip.startsWith("127.") ||
-            ip.startsWith("172.1") ||
-            ip.startsWith("172.2") ||
-            ip.startsWith("172.3")
-          ) {
-            continue;
-          }
+      const rowList = ((rows as any).rows ?? rows) as any[];
 
-          // Try geo lookup via ip reputation engine
-          try {
-            const rep = await getIpReputation(ip, tenantId);
-            const geo = rep.geolocation;
-            if (geo?.lat != null && geo?.lon != null) {
-              events.push({
-                id: `${ip}-${severity}`,
-                lat: geo.lat,
-                lng: geo.lon,
-                country: geo.country ?? geo.countryCode ?? "Unknown",
-                severity,
-                count,
-                source: ip,
-              });
-              continue;
-            }
-            // Fall back to centroid lookup using countryCode
-            if (geo?.countryCode && COUNTRY_CENTROIDS[geo.countryCode]) {
-              const c = COUNTRY_CENTROIDS[geo.countryCode];
-              events.push({
-                id: `${ip}-${severity}`,
-                lat: c.lat,
-                lng: c.lng,
-                country: geo.country ?? geo.countryCode,
-                severity,
-                count,
-                source: ip,
-              });
-              continue;
-            }
-          } catch {
-            // geo lookup failed — try centroid by country code in ip
-          }
+      // Geolocate all public IPs CONCURRENTLY, and only geolocate. The old loop
+      // awaited a full getIpReputation() per row, sequentially — ~4 DB queries
+      // per IP (of which only the geo field was used), and with cold geo entries
+      // an external lookup with a 3s timeout each. 100 uncached IPs meant the
+      // frame could take minutes while ticks piled up behind it and the DB pool
+      // saturated — a per-open-tab, every-3s driver of intermittent UI stalls.
+      // lookupGeo is cache-backed, so steady-state ticks are near-free.
+      const publicIps = [...new Set(rowList
+        .map((row) => String(row.source_ip ?? ""))
+        .filter((ip) => ip && !isPrivate(ip)))];
+      const geoByIp = new Map<string, Awaited<ReturnType<typeof lookupGeo>>>();
+      await Promise.allSettled(publicIps.map(async (ip) => {
+        geoByIp.set(ip, await lookupGeo(ip).catch(() => null));
+      }));
 
-          // No geolocation for this IP. The previous code invented a position —
-          // a random scatter across the continental US — and shipped it to the
-          // threat map, so an analyst saw threats plotted in places they had
-          // never come from. A made-up coordinate is worse than no coordinate:
-          // it is indistinguishable from a real one on the map. Emit the event
-          // WITHOUT lat/lng so the client can list it as "unlocated" instead of
-          // drawing it somewhere false.
+      for (const row of rowList) {
+        const ip: string = (row.source_ip as string) ?? "";
+        const count = parseInt(String(row.cnt ?? 1), 10);
+        const rawLevel = String(row.level ?? "info").toLowerCase();
+        const severity = levelToSeverity[rawLevel] ?? "low";
+
+        // Skip private / loopback ranges
+        if (!ip || isPrivate(ip)) continue;
+
+        const geo = geoByIp.get(ip);
+        if (geo?.lat != null && geo?.lon != null) {
           events.push({
             id: `${ip}-${severity}`,
-            lat: null,
-            lng: null,
-            located: false,
-            country: "Unknown",
+            lat: geo.lat,
+            lng: geo.lon,
+            country: geo.country ?? geo.countryCode ?? "Unknown",
             severity,
             count,
             source: ip,
           });
+          continue;
+        }
+        // Fall back to centroid lookup using countryCode
+        if (geo?.countryCode && COUNTRY_CENTROIDS[geo.countryCode]) {
+          const c = COUNTRY_CENTROIDS[geo.countryCode];
+          events.push({
+            id: `${ip}-${severity}`,
+            lat: c.lat,
+            lng: c.lng,
+            country: geo.country ?? geo.countryCode,
+            severity,
+            count,
+            source: ip,
+          });
+          continue;
         }
 
+        // No geolocation for this IP. The previous code invented a position —
+        // a random scatter across the continental US — and shipped it to the
+        // threat map, so an analyst saw threats plotted in places they had
+        // never come from. A made-up coordinate is worse than no coordinate:
+        // it is indistinguishable from a real one on the map. Emit the event
+        // WITHOUT lat/lng so the client can list it as "unlocated" instead of
+        // drawing it somewhere false.
+        events.push({
+          id: `${ip}-${severity}`,
+          lat: null,
+          lng: null,
+          located: false,
+          country: "Unknown",
+          severity,
+          count,
+          source: ip,
+        });
+      }
+
+      return JSON.stringify(events);
+    };
+
+    // Re-entrancy guard: if a frame is still being built when the next 3s tick
+    // fires, skip the tick instead of stacking a second build behind it.
+    let sendInFlight = false;
+    const sendEvents = async () => {
+      // Bail out if the client is already gone — prevents a zombie interval
+      // from doing DB work and trying to write to a dead socket forever.
+      if (res.writableEnded || res.destroyed) return;
+      if (sendInFlight) return;
+      sendInFlight = true;
+      try {
+        // Share one frame build per tenant per tick across all of the tenant's
+        // open streams (and this stream's own consecutive ticks).
+        let entry = threatMapFrameByTenant.get(tenantId);
+        if (!entry || Date.now() - entry.ts > THREAT_MAP_FRAME_TTL_MS) {
+          entry = { ts: Date.now(), promise: buildFrame() };
+          threatMapFrameByTenant.set(tenantId, entry);
+          // A failed build must not be served from cache for the rest of its TTL.
+          entry.promise.catch(() => {
+            if (threatMapFrameByTenant.get(tenantId) === entry) threatMapFrameByTenant.delete(tenantId);
+          });
+        }
+        const payload = await entry.promise;
         if (!res.writableEnded && !res.destroyed) {
-          res.write(`data: ${JSON.stringify(events)}\n\n`);
+          res.write(`data: ${payload}\n\n`);
         }
       } catch (err: any) {
         routeLog.error(`threat-map SSE query error: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -3088,6 +3125,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!res.writableEnded && !res.destroyed) {
           try { res.write(`data: []\n\n`); } catch { /* socket already gone */ }
         }
+      } finally {
+        sendInFlight = false;
       }
     };
 
@@ -3103,7 +3142,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (interval) clearInterval(interval);
       // Release the per-tenant stream slot (once, guarded by `cleaned`).
       const _n = (threatMapSseByTenant.get(tenantId) ?? 1) - 1;
-      if (_n <= 0) threatMapSseByTenant.delete(tenantId); else threatMapSseByTenant.set(tenantId, _n);
+      if (_n <= 0) {
+        threatMapSseByTenant.delete(tenantId);
+        // Last stream for this tenant gone — drop its cached frame too.
+        threatMapFrameByTenant.delete(tenantId);
+      } else {
+        threatMapSseByTenant.set(tenantId, _n);
+      }
     };
     // Register teardown BEFORE the first (awaited) frame. sendEvents() runs a
     // GROUP BY over security_logs plus up to 100 reputation lookups and can take
@@ -5993,51 +6038,73 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get(["/api/system-status", "/api/system/status"], isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
-      
-      // Get AI models count (active models for this tenant)
-      const aiModels = await storage.getAiModels(tenantId);
-      // The schema field is `isEnabled` (column `is_enabled`); there is no
-      // `status` or `isActive` field on ai_models. Without this fix
-      // aiModelsActive was always 0 even when models were enabled — the home
-      // page status indicator showed "0/N models active" indefinitely.
-      const activeModels = aiModels.filter((m: any) => m.isEnabled === true).length;
-      
-      // Get offenses for this tenant
-      const offenses = await storage.getOffenses(tenantId);
-      
-      // Recent alerts = only active offenses (open, new, investigating).
-      // Single-pass over offenses computing both count and severity-weight
-      // sum together — was filter() then reduce(), two traversals.
-      const severityWeights: { [key: string]: number } = {
-        critical: 10,
-        high: 7,
-        medium: 4,
-        low: 1
-      };
-      let activeCount = 0;
-      let totalWeight = 0;
-      for (const o of offenses as any[]) {
-        if (o.status !== 'open' && o.status !== 'new' && o.status !== 'investigating') continue;
-        activeCount++;
-        totalWeight += severityWeights[o.severity?.toLowerCase()] || 2;
+
+      // The DB-derived numbers (model counts, offense aggregate) are cached for
+      // 15s: this endpoint is polled every 30s per open tab and used to fetch up
+      // to 500 full offense rows per hit just to compute two scalars. The
+      // pipeline/ingestion stats stay live — they're in-memory reads.
+      const statusCache = CacheService.getInstance();
+      const statusCacheKey = `system-status:${tenantId ?? "all"}`;
+      let dbStats = statusCache.get<{
+        aiModelsActive: number; aiModelsTotal: number;
+        recentAlerts: number; threatScore: number;
+      }>('query', statusCacheKey);
+
+      if (!dbStats) {
+        // Get AI models count (active models for this tenant)
+        const aiModels = await storage.getAiModels(tenantId);
+        // The schema field is `isEnabled` (column `is_enabled`); there is no
+        // `status` or `isActive` field on ai_models. Without this fix
+        // aiModelsActive was always 0 even when models were enabled — the home
+        // page status indicator showed "0/N models active" indefinitely.
+        const activeModels = aiModels.filter((m: any) => m.isEnabled === true).length;
+
+        // Active-offense count + severity-weighted score, aggregated in the DB.
+        // storage.getOffenses() pulled up to 500 full rows per hit (and capped
+        // the count at 500 on larger tenants) purely to derive these scalars.
+        const severityWeights: { [key: string]: number } = {
+          critical: 10,
+          high: 7,
+          medium: 4,
+          low: 1
+        };
+        let activeCount = 0;
+        let totalWeight = 0;
+        const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
+        const offRows: any = await db.execute(sql`
+          SELECT COALESCE(severity,'low') AS severity, COUNT(*)::int AS n
+          FROM offenses
+          WHERE ${tFilter} AND status IN ('open','new','investigating')
+          GROUP BY COALESCE(severity,'low')
+        `);
+        for (const r of ((offRows as any).rows ?? [])) {
+          const n = Number(r.n) || 0;
+          activeCount += n;
+          totalWeight += (severityWeights[String(r.severity).toLowerCase()] || 2) * n;
+        }
+        const threatScore = activeCount > 0
+          ? Math.min(10, Math.round((totalWeight / activeCount) * 10) / 10)
+          : 0;
+
+        dbStats = {
+          aiModelsActive: activeModels,
+          aiModelsTotal: aiModels.length,
+          recentAlerts: activeCount,
+          threatScore: threatScore || 0,
+        };
+        statusCache.set('query', statusCacheKey, dbStats, 15_000);
       }
-      const recentAlerts = activeCount;
-      const threatScore = activeCount > 0
-        ? Math.min(10, Math.round((totalWeight / activeCount) * 10) / 10)
-        : 0;
-      
+
       // System status - check database connectivity (if we got here, it's online)
-      const systemStatus = 'online';
-      
       res.json({
-        systemStatus,
-        aiModelsActive: activeModels,
-        aiModelsTotal: aiModels.length,
+        systemStatus: 'online',
+        aiModelsActive: dbStats.aiModelsActive,
+        aiModelsTotal: dbStats.aiModelsTotal,
         // Real-time pipeline stats
         pipeline: getPipelineStats(),
         ingestion: batchLogWriter.getStats(),
-        recentAlerts,
-        threatScore: threatScore || 0
+        recentAlerts: dbStats.recentAlerts,
+        threatScore: dbStats.threatScore
       });
     } catch (error: any) {
       routeLog.error(`Error fetching system status: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -6200,6 +6267,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "groupBy must be 'hour' or 'source'" });
       }
 
+      // Short-lived cache: the dashboard polls this endpoint (twice — user and
+      // source_ip dimensions) every 60s per open tab, and the JS-fallback path
+      // below can pull tens of MB of sketches per request. Underlying sketches
+      // refresh every ~60s, so a 45s TTL never serves meaningfully stale data.
+      const distinctCache = CacheService.getInstance();
+      const distinctCacheKey = `dash-distinct:${tenantId ?? "all"}:${dim}:${groupBy}:${windowHours}`;
+      const cachedDistinct = distinctCache.get<any>('query', distinctCacheKey);
+      if (cachedDistinct) {
+        res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+        return res.json(cachedDistinct);
+      }
+
       const { readQuery } = await import("./db");
       const { sql } = await import("drizzle-orm");
       const { ensureDistinctRollupReady, isDistinctRollupExtensionActive } =
@@ -6229,12 +6308,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
           GROUP BY ${groupCol}
           ORDER BY bucket
         `));
-        return res.json({
+        const extPayload = {
           dimension: dim, groupBy, windowHours,
           path: "postgres-hll",
           ms: Date.now() - startedAt,
           rows: (rows as any).rows,
-        });
+        };
+        distinctCache.set('query', distinctCacheKey, extPayload, 45_000);
+        return res.json(extPayload);
       }
 
       // JS fallback: pull sketches, union per group in Node. Sketches are
@@ -6257,11 +6338,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const rows = (rowsResult as any).rows as Array<{ bucket: any; sketch: Buffer }>;
       const byBucket = new Map<string, HLLType>();
       const bucketKey = (b: any) => (b instanceof Date ? b.toISOString() : String(b));
+      // Each merge walks a 16 KB register array; at the row cap that's a long
+      // synchronous stretch on the main thread. Yield periodically so this
+      // request can't freeze every other request while it merges.
+      let mergedCount = 0;
       for (const r of rows) {
         const k = bucketKey(r.bucket);
         let h = byBucket.get(k);
         if (!h) { h = HLL.empty(); byBucket.set(k, h); }
         h.merge(HLL.deserialize(r.sketch));
+        if (++mergedCount % 500 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
       }
       const out: Array<{ bucket: any; distinct_count: number }> = [];
       // Preserve the original bucket value (Date for hour buckets) by
@@ -6278,12 +6364,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const ak = bucketKey(a.bucket), bk = bucketKey(b.bucket);
         return ak < bk ? -1 : ak > bk ? 1 : 0;
       });
-      return res.json({
+      const fbPayload = {
         dimension: dim, groupBy, windowHours,
         path: "js-fallback",
         ms: Date.now() - startedAt,
         rows: out,
-      });
+      };
+      distinctCache.set('query', distinctCacheKey, fbPayload, 45_000);
+      return res.json(fbPayload);
     } catch (err: any) {
       routeLog.error(`GET /api/dashboards/distinct failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
@@ -6294,6 +6382,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get(["/api/dashboard-stats", "/api/dashboard/stats"], isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
+
+      // 30s cache (mirrors /api/dashboard/metrics): this endpoint runs 6+
+      // aggregation queries and is polled every 60s by the dashboard page AND
+      // by every MetricCardWidget — uncached, each open tab multiplied the
+      // full query set.
+      const statsCache = CacheService.getInstance();
+      const statsCacheKey = `dashboard-stats:${tenantId ?? "all"}`;
+      const cachedStats = statsCache.get<any>('query', statsCacheKey);
+      if (cachedStats) {
+        res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+        return res.json(cachedStats);
+      }
+
       // Superadmins have tenantId === null and see ALL tenants (matches
       // storage.getOffenses(null)). For them, drop the tenant filter from the
       // raw aggregation queries instead of `tenant_id = NULL` (matches nothing).
@@ -6451,7 +6552,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         heatmapData = [];
       }
 
-      res.json({
+      const statsPayload = {
         threatEvents,
         severityDistribution,
         totalOffenses,
@@ -6463,7 +6564,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         attackPatterns: attackTypeMap,
         recentOffenses: offenses.slice(0, 10),
         heatmapData,
-      });
+      };
+      statsCache.set('query', statsCacheKey, statsPayload, 30_000);
+      res.json(statsPayload);
     } catch (error: any) {
       routeLog.error(`Error fetching dashboard stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ 
@@ -7303,46 +7406,103 @@ Be specific, actionable, and concise. Use security terminology.`;
           lastCalculated: new Date().toISOString(),
         });
       }
-      
-      // Get log object references to calculate storage usage
-      const objectRefs = await storage.getAllLogObjects(tenantId);
-      
-      let totalSize = 0;
-      let hotTierSize = 0;
-      let warmTierSize = 0;
-      let coldTierSize = 0;
-      let archiveTierSize = 0;
-      let objectCount = objectRefs.length;
 
-      for (const ref of objectRefs) {
-        // log_object_references stores bytes in `file_size_bytes` (fileSizeBytes,
-        // NOT NULL) — there is no `compressedSize`/`originalSize` column, so the old
-        // `(ref as any).compressedSize || ... || 0` always resolved to 0 and this
-        // endpoint reported 0 bytes for every tenant regardless of GBs stored. The
-        // sibling stats paths (missingRoutes SUM(file_size_bytes), getStorageTierStats)
-        // already use the real column.
-        const size = Number((ref as any).fileSizeBytes) || 0;
-        totalSize += size;
+      // Cached: the resident-tier estimate below runs tenant-wide COUNTs over
+      // security_logs, which is too expensive to repeat on every page focus.
+      const usageCache = CacheService.getInstance();
+      const usageCacheKey = `storage-usage:${tenantId}`;
+      const cachedUsage = usageCache.get<any>('query', usageCacheKey);
+      if (cachedUsage) return res.json(cachedUsage);
 
-        // storageTier enum is hot|warm|cold|frozen (schema.ts:1023) — there is no
-        // `archive` tier, so the old `=== 'archive'` branch was dead. Bucket every
-        // real tier; `frozen` (the deepest tier) fills the archive line for API compat.
-        const tier = ref.storageTier as string;
-        if (tier === 'hot') hotTierSize += size;
-        else if (tier === 'warm') warmTierSize += size;
-        else if (tier === 'cold') coldTierSize += size;
-        else if (tier === 'frozen') archiveTierSize += size;
+      // Archived tiers (cold/frozen) live in log_object_references. Aggregate in
+      // SQL — the previous getAllLogObjects() loop capped at 5000 refs, silently
+      // undercounting any archive with more objects. uncompressed_bytes is summed
+      // only over refs that carry it (paired with the same refs' file bytes) so
+      // the compression ratio compares like with like.
+      const refRows: any = await db.execute(sql`
+        SELECT storage_tier AS tier,
+               COUNT(*)::bigint AS objects,
+               COALESCE(SUM(file_size_bytes), 0)::bigint AS bytes,
+               COALESCE(SUM(uncompressed_bytes) FILTER (WHERE uncompressed_bytes > 0), 0)::bigint AS un_bytes,
+               COALESCE(SUM(file_size_bytes)    FILTER (WHERE uncompressed_bytes > 0), 0)::bigint AS bytes_with_un
+        FROM log_object_references
+        WHERE tenant_id = ${tenantId}
+        GROUP BY storage_tier
+      `);
+      let hotTierSize = 0, warmTierSize = 0, coldTierSize = 0, archiveTierSize = 0;
+      let objectCount = 0, archivedUncompressedBytes = 0, archivedBytesWithUncompressed = 0;
+      for (const r of ((refRows as any).rows ?? refRows ?? [])) {
+        const bytes = Number(r.bytes) || 0;
+        objectCount += Number(r.objects) || 0;
+        archivedUncompressedBytes += Number(r.un_bytes) || 0;
+        archivedBytesWithUncompressed += Number(r.bytes_with_un) || 0;
+        // storageTier enum is hot|warm|cold|frozen (schema.ts:1023); `frozen`
+        // (the deepest tier) fills the archive line for API compat.
+        if (r.tier === 'hot') hotTierSize += bytes;
+        else if (r.tier === 'warm') warmTierSize += bytes;
+        else if (r.tier === 'cold') coldTierSize += bytes;
+        else if (r.tier === 'frozen') archiveTierSize += bytes;
       }
 
-      res.json({
+      // Resident tiers: hot/warm rows still live in security_logs, NOT in
+      // log_object_references — the tiering engine only creates refs at the
+      // warm→cold export (storageTieringEngine.ts). Counting refs alone rendered
+      // "Hot Tier: 0 Bytes" on every normal install even with millions of hot
+      // rows. Postgres can't give exact per-tenant bytes, so prorate the table's
+      // real on-disk size by the tenant's share of rows (exact for single-tenant;
+      // flagged `residentEstimated` for the UI). reltuples is the planner's
+      // estimate — cheap, but -1/0 before first ANALYZE, so floor it with the
+      // tenant's own counted rows.
+      let residentHotBytes = 0, residentWarmBytes = 0, residentEstimated = false;
+      try {
+        const [resident]: any = await db.execute(sql`
+          SELECT pg_total_relation_size('security_logs')::bigint AS table_bytes,
+                 GREATEST((SELECT reltuples FROM pg_class WHERE oid = 'security_logs'::regclass), 0)::bigint AS est_total_rows,
+                 COUNT(*) FILTER (WHERE storage_tier = 'warm')::bigint AS warm_rows,
+                 COUNT(*) FILTER (WHERE storage_tier = 'hot' OR storage_tier IS NULL)::bigint AS hot_rows
+          FROM security_logs
+          WHERE tenant_id = ${tenantId}
+        `).then((r: any) => r.rows ?? r);
+        const tableBytes = Number(resident?.table_bytes) || 0;
+        const hotRows = Number(resident?.hot_rows) || 0;
+        const warmRows = Number(resident?.warm_rows) || 0;
+        const totalRows = Math.max(Number(resident?.est_total_rows) || 0, hotRows + warmRows, 1);
+        residentHotBytes = Math.round((tableBytes * hotRows) / totalRows);
+        residentWarmBytes = Math.round((tableBytes * warmRows) / totalRows);
+        residentEstimated = residentHotBytes > 0 || residentWarmBytes > 0;
+      } catch (residentErr: any) {
+        // Size probe unavailable (permissions) — report the ref-based numbers
+        // rather than failing the whole endpoint.
+        routeLog.warn(`storage/usage resident-size probe failed: ${residentErr?.message ?? String(residentErr)}`);
+      }
+      hotTierSize += residentHotBytes;
+      warmTierSize += residentWarmBytes;
+
+      const totalSize = hotTierSize + warmTierSize + coldTierSize + archiveTierSize;
+      // Ratio of pre-compression bytes to on-disk bytes over the archived objects
+      // that recorded both; null (not 1.0 or 0) when nothing measurable exists.
+      const compressionRatio =
+        archivedUncompressedBytes > 0 && archivedBytesWithUncompressed > 0
+          ? archivedUncompressedBytes / archivedBytesWithUncompressed
+          : null;
+
+      const payload = {
         totalSize,
         hotTierSize,
         warmTierSize,
         coldTierSize,
         archiveTierSize,
         objectCount,
+        residentEstimated,
+        compression: {
+          uncompressedBytes: archivedUncompressedBytes,
+          compressedBytes: archivedBytesWithUncompressed,
+          ratio: compressionRatio,
+        },
         lastCalculated: new Date().toISOString(),
-      });
+      };
+      usageCache.set('query', usageCacheKey, payload, 30_000);
+      res.json(payload);
     } catch (error: any) {
       routeLog.error(`GET /api/storage/usage failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch storage usage" });

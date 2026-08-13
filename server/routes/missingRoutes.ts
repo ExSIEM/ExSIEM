@@ -607,10 +607,15 @@ router.get("/storage/tiers", isAuthenticated, enforceTenantIsolation, async (req
     // security_logs therefore returned 0 for cold/frozen for every tiering-enabled tenant
     // regardless of the real archived volume (and sizeGB was hard-coded 0). Source those
     // tiers' row counts + byte sizes from the object references (as getStorageTierStats does).
+    // NULL storage_tier counts as HOT — schema default is 'hot' and the tiering
+    // engine treats NULL as hot everywhere (see getStorageTierStats). Filtering
+    // on IN ('hot','warm') alone made every NULL-tier row invisible here.
     const hwRes = await db.execute(sql`
-      SELECT storage_tier AS tier, COUNT(*)::bigint AS logs
-      FROM security_logs WHERE ${tenantWhere} AND storage_tier IN ('hot','warm')
-      GROUP BY storage_tier
+      SELECT CASE WHEN storage_tier = 'warm' THEN 'warm' ELSE 'hot' END AS tier,
+             COUNT(*)::bigint AS logs
+      FROM security_logs
+      WHERE ${tenantWhere} AND (storage_tier IN ('hot','warm') OR storage_tier IS NULL)
+      GROUP BY 1
     `);
     const cfRes = await db.execute(sql`
       SELECT storage_tier AS tier,
@@ -623,12 +628,53 @@ router.get("/storage/tiers", isAuthenticated, enforceTenantIsolation, async (req
     const byTier: Record<string, { logs: number; bytes: number }> = {};
     for (const row of rowsOf(hwRes)) byTier[String(row.tier)] = { logs: Number(row.logs ?? 0), bytes: 0 };
     for (const row of rowsOf(cfRes)) byTier[String(row.tier)] = { logs: Number(row.logs ?? 0), bytes: Number(row.bytes ?? 0) };
+
+    // Hot/Warm bytes were hard-coded 0 — the resident rows DO occupy disk, in
+    // security_logs. Prorate the table's on-disk size by each tier's share of
+    // rows (planner's reltuples estimate, floored by the counted rows, so a
+    // never-ANALYZEd table can't divide by -1/0). Exact for single-tenant.
+    try {
+      const szRes = await db.execute(sql`
+        SELECT pg_total_relation_size('security_logs')::bigint AS table_bytes,
+               GREATEST((SELECT reltuples FROM pg_class WHERE oid = 'security_logs'::regclass), 0)::bigint AS est_total_rows
+      `);
+      const sz = rowsOf(szRes)[0];
+      const tableBytes = Number(sz?.table_bytes ?? 0);
+      const hotLogs = byTier.hot?.logs ?? 0;
+      const warmLogs = byTier.warm?.logs ?? 0;
+      const totalRows = Math.max(Number(sz?.est_total_rows ?? 0), hotLogs + warmLogs, 1);
+      if (byTier.hot) byTier.hot.bytes = Math.round((tableBytes * hotLogs) / totalRows);
+      if (byTier.warm) byTier.warm.bytes = Math.round((tableBytes * warmLogs) / totalRows);
+    } catch (szErr: any) {
+      missingLog.warn(`storage/tiers resident-size probe failed: ${szErr?.message ?? String(szErr)}`);
+    }
+
+    // Retention days come from the tenant's ACTUAL tiering policy (same
+    // resolution the tiering engine uses), not the hard-coded 1/7/180/365 that
+    // contradicted retention_policies on any configured tenant. frozen=0 means
+    // "keep forever" — reported as null rather than an invented 365.
+    let retention = { hotDays: 1, warmDays: 7, coldDays: 180, frozenDays: 0 };
+    if (tenantId) {
+      try {
+        const { getTierConfig } = await import("../storageTieringEngine");
+        const cfg = await getTierConfig(tenantId);
+        retention = {
+          hotDays: Math.max(1, Math.ceil(cfg.hotRetentionHours / 24)),
+          warmDays: cfg.warmRetentionDays,
+          coldDays: cfg.coldRetentionDays,
+          frozenDays: cfg.frozenRetentionDays,
+        };
+      } catch (cfgErr: any) {
+        missingLog.warn(`storage/tiers policy lookup failed: ${cfgErr?.message ?? String(cfgErr)}`);
+      }
+    }
+
     const gb = (b: number) => Math.round((b / (1024 ** 3)) * 100) / 100;
     res.json({
-      hot:    { label: "Hot (resident)",    logs: byTier.hot?.logs ?? 0,    sizeGB: 0,                            retentionDays: 1   },
-      warm:   { label: "Warm (resident)",   logs: byTier.warm?.logs ?? 0,   sizeGB: 0,                            retentionDays: 7   },
-      cold:   { label: "Cold (archived)",   logs: byTier.cold?.logs ?? 0,   sizeGB: gb(byTier.cold?.bytes ?? 0),   retentionDays: 180 },
-      frozen: { label: "Frozen (archived)", logs: byTier.frozen?.logs ?? 0, sizeGB: gb(byTier.frozen?.bytes ?? 0), retentionDays: 365 },
+      hot:    { label: "Hot (resident)",    logs: byTier.hot?.logs ?? 0,    sizeGB: gb(byTier.hot?.bytes ?? 0),    sizeEstimated: true,  retentionDays: retention.hotDays },
+      warm:   { label: "Warm (resident)",   logs: byTier.warm?.logs ?? 0,   sizeGB: gb(byTier.warm?.bytes ?? 0),   sizeEstimated: true,  retentionDays: retention.warmDays },
+      cold:   { label: "Cold (archived)",   logs: byTier.cold?.logs ?? 0,   sizeGB: gb(byTier.cold?.bytes ?? 0),   sizeEstimated: false, retentionDays: retention.coldDays },
+      frozen: { label: "Frozen (archived)", logs: byTier.frozen?.logs ?? 0, sizeGB: gb(byTier.frozen?.bytes ?? 0), sizeEstimated: false, retentionDays: retention.frozenDays || null },
     });
   } catch (err: any) {
     missingLog.error(`GET /storage/tiers failed: ${err?.message ?? String(err)}`, { stack: err?.stack });

@@ -47,9 +47,16 @@ type BucketRole = "hot" | "warm" | "cold" | "frozen" | "ingest" | "export" | "ge
 interface StorageUsage {
   totalSize: number;
   hotTierSize: number;
+  warmTierSize?: number;
   coldTierSize: number;
   archiveTierSize: number;
   objectCount: number;
+  residentEstimated?: boolean;
+  compression?: {
+    uncompressedBytes: number;
+    compressedBytes: number;
+    ratio: number | null;
+  };
   lastCalculated: string;
 }
 
@@ -446,7 +453,7 @@ export default function StorageSettingsPage() {
           </div>
 
           {usage && (
-            <div className="grid grid-cols-4 gap-4">
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
               <Card className="bg-gray-900/50 border-gray-800">
                 <CardContent className="p-4">
                   <div className="flex items-center gap-3">
@@ -463,8 +470,19 @@ export default function StorageSettingsPage() {
                   <div className="flex items-center gap-3">
                     <Zap className="h-8 w-8 text-green-400" />
                     <div>
-                      <p className="text-sm text-gray-400">Hot Tier</p>
+                      <p className="text-sm text-gray-400">Hot Tier{usage.residentEstimated ? ' (est.)' : ''}</p>
                       <p className="text-xl font-bold text-white" data-testid="text-hot-tier">{formatBytes(usage.hotTierSize)}</p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+              <Card className="bg-gray-900/50 border-gray-800">
+                <CardContent className="p-4">
+                  <div className="flex items-center gap-3">
+                    <Server className="h-8 w-8 text-amber-400" />
+                    <div>
+                      <p className="text-sm text-gray-400">Warm Tier{usage.residentEstimated ? ' (est.)' : ''}</p>
+                      <p className="text-xl font-bold text-white" data-testid="text-warm-tier">{formatBytes(usage.warmTierSize ?? 0)}</p>
                     </div>
                   </div>
                 </CardContent>
@@ -487,6 +505,19 @@ export default function StorageSettingsPage() {
                     <div>
                       <p className="text-sm text-gray-400">Archive</p>
                       <p className="text-xl font-bold text-white" data-testid="text-archive-tier">{formatBytes(usage.archiveTierSize)}</p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+              <Card className="bg-gray-900/50 border-gray-800">
+                <CardContent className="p-4">
+                  <div className="flex items-center gap-3">
+                    <RefreshCw className="h-8 w-8 text-teal-400" />
+                    <div>
+                      <p className="text-sm text-gray-400">Compression</p>
+                      <p className="text-xl font-bold text-white" data-testid="text-compression-ratio">
+                        {usage.compression?.ratio != null ? `${usage.compression.ratio.toFixed(1)}×` : '—'}
+                      </p>
                     </div>
                   </div>
                 </CardContent>
