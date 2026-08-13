@@ -14,6 +14,7 @@ import { authLimiter as authRateLimiter, decryptMfaSecret, encryptField, isEncry
 import { seedOutOfBoxRules } from './outOfBoxRules';
 import { seedOutOfBoxPlaybooks } from './outOfBoxPlaybooks';
 import { seedDefaultRoles } from './seedDefaultRoles';
+import { seedRetentionAndStorageDefaults } from './seedRetentionStorageDefaults';
 import { scheduleRegistrationPing } from './registrationPing';
 
 // Record a freshly-established NATIVE session in the session-audit table and apply the
@@ -238,6 +239,11 @@ export function setupLocalAuth(app: Express) {
       seedDefaultRoles((user as any).tenantId || user.id).catch((e: any) => authLog.warn(`Role seeding skipped: ${e?.message ?? String(e)}`));
       seedOutOfBoxRules().catch((e: any) => authLog.warn(`Rule seeding skipped: ${e?.message ?? String(e)}`));
       seedOutOfBoxPlaybooks().catch((e: any) => authLog.warn(`Playbook seeding skipped: ${e?.message ?? String(e)}`));
+      // Default retention policy + per-tenant storage config, so the Retention
+      // and Storage pages show real governing rows on first login instead of
+      // looking unconfigured (startup also seeds these; registration creates
+      // the first tenant AFTER startup ran, so it must seed again here).
+      seedRetentionAndStorageDefaults().catch((e: any) => authLog.warn(`Retention/storage default seeding skipped: ${e?.message ?? String(e)}`));
 
       // Non-blocking phone-home: records the registration in the DB and POSTs to
       // EXSIEM_REGISTRATION_URL (if configured). No-ops when EXSIEM_OFFLINE=true.

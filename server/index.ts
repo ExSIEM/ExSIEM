@@ -37,6 +37,7 @@ import { seedOutOfBoxRules } from "./outOfBoxRules";
 import { seedDefaultGateRules } from "./defaultGateRules";
 import { seedOutOfBoxAgentDetectionRules } from "./outOfBoxAgentRules";
 import { seedDefaultRoles } from "./seedDefaultRoles";
+import { seedRetentionAndStorageDefaults } from "./seedRetentionStorageDefaults";
 import { ensureNodeMetricsTable } from "./fleetMonitor";
 import { ensureAttackChainsTable } from "./attackChainPredictor";
 import { ensureMaintenanceTable, startMaintenanceMonitor } from "./maintenanceMonitor";
@@ -734,6 +735,11 @@ async function startServer(): Promise<void> {
         if (seeded > 0) log(`Seeded ${seeded} out-of-box agent detection rules`);
         if (skipped > 0) log(`Skipped ${skipped} agent rules (already exist)`);
       }).catch((err: any) => startLog.error(`[Seed] Agent-rule seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+
+      seedRetentionAndStorageDefaults().then(({ policySeeded, configsSeeded }) => {
+        if (policySeeded) log(`Seeded platform-default retention policy`);
+        if (configsSeeded > 0) log(`Seeded default storage config for ${configsSeeded} tenant(s)`);
+      }).catch((err: any) => startLog.error(`[Seed] Retention/storage default seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
       // Apply DB performance optimizations once, SERIALIZED and LEADER-GATED.
       // optimizeDatabase() and optimizeBrinIndexes() both issue CREATE/DROP INDEX
