@@ -37,6 +37,7 @@ import { seedOutOfBoxRules } from "./outOfBoxRules";
 import { seedDefaultGateRules } from "./defaultGateRules";
 import { seedOutOfBoxAgentDetectionRules } from "./outOfBoxAgentRules";
 import { seedDefaultRoles } from "./seedDefaultRoles";
+import { seedDefaultPolicies as seedRetentionAndStorageDefaults } from "./seedDefaultPolicies";
 import { ensureNodeMetricsTable } from "./fleetMonitor";
 import { ensureAttackChainsTable } from "./attackChainPredictor";
 import { ensureMaintenanceTable, startMaintenanceMonitor } from "./maintenanceMonitor";
@@ -358,6 +359,11 @@ async function startServer(): Promise<void> {
     // exists) so superadmins/unassigned users — who view the default tenant —
     // get the standard admin/analyst/viewer roles out of the box.
     .then(() => seedDefaultRoles(schema.DEFAULT_TENANT_ID))
+    // Seed the global default retention policy and the default tenant's log
+    // storage config (after the tenant row exists — the config FK-references
+    // it), so a fresh install has visible, editable policies instead of
+    // invisible hard-coded engine fallbacks.
+    .then(() => seedRetentionAndStorageDefaults(schema.DEFAULT_TENANT_ID))
     .catch((e: any) => startLog.warn(`default tenant seed skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
   // Ensure the canonical "system" actor exists. Engine-generated offenses

@@ -3887,6 +3887,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       seedAiSecurityRules(tenant.id).catch((e: any) =>
         routeLog.warn(`AI security rule seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
       );
+      // Seed the tenant's log storage config so Storage Settings shows a real,
+      // persisted config (local backend, sane tiering) instead of an unsaved
+      // in-memory fallback. Retention is covered by the global default policy.
+      import("./seedDefaultPolicies")
+        .then(({ seedDefaultStorageConfig }) => seedDefaultStorageConfig(tenant.id))
+        .catch((e: any) =>
+          routeLog.warn(`Storage config seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
+        );
       CacheService.getInstance().delete('query', 'tenants:all');
       res.status(201).json(tenant);
     } catch (error: any) {
