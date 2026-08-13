@@ -57,6 +57,14 @@ interface StorageUsage {
     compressedBytes: number;
     ratio: number | null;
   };
+  dataStores?: Array<{
+    key: string;
+    label: string;
+    rows: number;
+    sizeBytes: number;
+    estimated: boolean;
+  }>;
+  databaseSize?: number;
   lastCalculated: string;
 }
 
@@ -523,6 +531,32 @@ export default function StorageSettingsPage() {
                 </CardContent>
               </Card>
             </div>
+          )}
+
+          {usage?.dataStores && usage.dataStores.length > 0 && (
+            <Card className="bg-gray-900/50 border-gray-800">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base text-white">Case &amp; Intel Data Stores</CardTitle>
+                <CardDescription className="text-gray-400">
+                  Estimated database footprint of offenses, alerts, artifacts and IOC entries
+                  (governed by their own retention policies)
+                  {usage.databaseSize != null ? ` — ${formatBytes(usage.databaseSize)} total` : ''}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  {usage.dataStores.map((store) => (
+                    <div key={store.key} className="rounded-md border border-gray-800 p-3">
+                      <p className="text-sm text-gray-400">{store.label}</p>
+                      <p className="text-lg font-bold text-white" data-testid={`text-store-${store.key}`}>
+                        {formatBytes(store.sizeBytes)}{store.estimated ? ' (est.)' : ''}
+                      </p>
+                      <p className="text-xs text-gray-500">{store.rows.toLocaleString()} rows</p>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
           )}
 
           <Tabs defaultValue="buckets" className="space-y-6">

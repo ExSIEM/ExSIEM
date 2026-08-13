@@ -7486,6 +7486,52 @@ Be specific, actionable, and concise. Use security terminology.`;
           ? archivedUncompressedBytes / archivedBytesWithUncompressed
           : null;
 
+      // Case & intel data stores: offenses, alerts, artifacts and IOC entries
+      // occupy real database disk (each with its own retention knob in
+      // retention_policies) but appeared in NO storage number anywhere — the
+      // tiles above track log data only. Same prorated-by-row-share estimate as
+      // the resident tiers. Table names are hard-coded constants, never user
+      // input — sql.raw is safe here.
+      const DATA_STORES = [
+        { table: "offenses",          key: "offenses",  label: "Offenses" },
+        { table: "alerts",            key: "alerts",    label: "Alerts" },
+        { table: "offense_artifacts", key: "artifacts", label: "Offense Artifacts" },
+        { table: "ioc_entries",       key: "iocs",      label: "IOC Entries" },
+      ] as const;
+      let dataStores: Array<{ key: string; label: string; rows: number; sizeBytes: number; estimated: boolean }> = [];
+      let databaseSize = 0;
+      try {
+        const parts = DATA_STORES.map((s) => sql`
+          SELECT ${s.key} AS key,
+                 pg_total_relation_size(${sql.raw(`'${s.table}'`)})::bigint AS table_bytes,
+                 GREATEST((SELECT reltuples FROM pg_class WHERE oid = ${sql.raw(`'${s.table}'`)}::regclass), 0)::bigint AS est_rows,
+                 (SELECT COUNT(*) FROM ${sql.raw(s.table)} WHERE tenant_id = ${tenantId})::bigint AS tenant_rows
+        `);
+        const storeRes: any = await db.execute(sql.join(parts, sql` UNION ALL `));
+        const byKey = new Map<string, any>();
+        for (const r of ((storeRes as any).rows ?? storeRes ?? [])) byKey.set(String(r.key), r);
+        dataStores = DATA_STORES.map((s) => {
+          const r = byKey.get(s.key);
+          const tableBytes = Number(r?.table_bytes) || 0;
+          const tenantRows = Number(r?.tenant_rows) || 0;
+          const totalRows = Math.max(Number(r?.est_rows) || 0, tenantRows, 1);
+          return {
+            key: s.key,
+            label: s.label,
+            rows: tenantRows,
+            sizeBytes: Math.round((tableBytes * tenantRows) / totalRows),
+            estimated: true,
+          };
+        });
+        databaseSize = dataStores.reduce((sum, s) => sum + s.sizeBytes, 0);
+      } catch (storeErr: any) {
+        // Report the tier numbers rather than failing the endpoint; an empty
+        // breakdown renders as "unavailable", not as zeros.
+        routeLog.warn(`storage/usage data-store probe failed: ${storeErr?.message ?? String(storeErr)}`);
+        dataStores = [];
+        databaseSize = 0;
+      }
+
       const payload = {
         totalSize,
         hotTierSize,
@@ -7499,6 +7545,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           compressedBytes: archivedBytesWithUncompressed,
           ratio: compressionRatio,
         },
+        dataStores,
+        databaseSize,
         lastCalculated: new Date().toISOString(),
       };
       usageCache.set('query', usageCacheKey, payload, 30_000);
