@@ -3,6 +3,12 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1002.0] - 2026-08-13
+
+- **Azure AD audit events name the account they were done to.** `targetResources[].userPrincipalName` reaches both the message and `fields.targetUser`, so two "Add user" events by one admin are no longer byte-identical and a Global Administrator grant says who received it. Only principal-shaped targets count — policies and directory objects would bury the account.
+- **New evidence-survival scan** over the corpus: CVE ids, SHA-256 hashes and email addresses present in a raw line are checked against everything the normalized record exposes. 46 candidates adjudicated to one real defect.
+- **Negative results recorded:** the crash-discard fuzz extended to text/syslog lines found zero discards in 13,594 probes; Trivy's and Anchore's finding counts were both suspected wrong and both verified correct.
+
 ## [2.1001.0] - 2026-08-12
 
 ### Fixed — the source described 38 rules that did not run
