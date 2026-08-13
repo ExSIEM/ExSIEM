@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -287,7 +288,7 @@ export default function ThreatIntelHub() {
               </div>
               <div className="space-y-2">
                 <label className="text-sm font-medium">Poll Interval (minutes)</label>
-                <Input type="number" value={newFeed.pollIntervalMinutes} onChange={e => setNewFeed(p => ({ ...p, pollIntervalMinutes: parseInt(e.target.value) || 60 }))} />
+                <NumberInput value={newFeed.pollIntervalMinutes} onValueChange={v => setNewFeed(p => ({ ...p, pollIntervalMinutes: v }))} fallback={60} />
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <Button variant="outline" onClick={() => setShowAddFeed(false)}>Cancel</Button>
