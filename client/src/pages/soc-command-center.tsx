@@ -291,7 +291,9 @@ function BreachGauge({
             {/* Fix the angular scale to 0–100. Without it Recharts infers the max
                 from the single datum, so 5% and 90% both filled the whole semicircle. */}
             <PolarAngleAxis type="number" domain={[0, 100]} tick={false} />
-            <RadialBar dataKey="value" cornerRadius={4} background={{ fill: "#1f2937" }} />
+            {/* No re-animation: this page polls every 15s and an animated gauge
+                replays its fill tween on every poll cycle. */}
+            <RadialBar dataKey="value" cornerRadius={4} background={{ fill: "#1f2937" }} isAnimationActive={false} />
           </RadialBarChart>
         </ResponsiveContainer>
       </div>

@@ -1862,6 +1862,11 @@ export const agents = pgTable("agents", {
   // idx_agents_tenant removed: strict prefix of agents_tenant_name_unique. Declaring it here also
   // re-created it on every db:push, undoing dbOptimize's drop each deploy.
   index("idx_agents_group").on(table.groupId),
+  // authenticateAgent looks up WHERE api_key_hash = $1 on EVERY agent poll
+  // (config, pending actions/queries, heartbeats, log batches). Without this
+  // index each poll sequential-scanned the agents table — continuous scans
+  // that grow linearly with fleet size, on the same table the fleet UI reads.
+  index("idx_agents_api_key_hash").on(table.apiKeyHash),
   // Prevent duplicate agent names within a tenant. Without this, concurrent
   // POST /api/agents with the same name produced N rows (a misconfigured
   // installer script re-running, an admin double-clicking the form, an

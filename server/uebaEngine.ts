@@ -622,6 +622,14 @@ export function canonicalUser(u: string | null | undefined): string | null | und
   return c || String(u).trim().toLowerCase();
 }
 
+// Let queued I/O (API requests, SSE frames) run between synchronous chunks.
+// BLADE shares its process with the UI server: the profile builders and the
+// 24-detector loop used to run as ONE contiguous synchronous block over up to
+// 50k logs per tenant, stalling the event loop for seconds every 5-minute
+// cycle — the exact "UI is slow at times" cadence.
+const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+const YIELD_EVERY_ENTITIES = 100;
+
 async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<void> {
   // Group by user
   const byUser = new Map<string, BladeLog[]>();
@@ -644,7 +652,9 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
   };
   const pending: PendingUpsert[] = [];
 
+  let _entityN = 0;
   for (const [userId, userLogs] of byUser) {
+    if (++_entityN % YIELD_EVERY_ENTITIES === 0) await yieldToEventLoop();
     const profileKey = `user:${tenantId}:${userId}`;
     const existing = profileCache.get(profileKey) || {
       entityId: userId, entityType: "user" as const,
@@ -819,16 +829,17 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
       for (const p of existingProfiles) if (p.username) idByUser.set(p.username, p.id);
 
       const inserts: any[] = [];
+      const updates: Array<{ id: string; risk_factors: any; baseline_complete: boolean; normal_hours: any; last_activity: string }> = [];
       for (const p of pending) {
         const existingId = idByUser.get(p.userId);
         if (existingId) {
-          await tx.update(uebaUserProfiles).set({
-            riskFactors: p.riskFactors as any,
-            behaviorBaselineComplete: p.baselineComplete,
-            normalLoginHours: p.normalHours,
-            lastActivityAt: p.lastActivity,
-            updatedAt: new Date(),
-          }).where(and(eq(uebaUserProfiles.id, existingId), eq(uebaUserProfiles.tenantId, tenantId)));
+          updates.push({
+            id: existingId,
+            risk_factors: p.riskFactors,
+            baseline_complete: p.baselineComplete,
+            normal_hours: p.normalHours,
+            last_activity: new Date(p.lastActivity).toISOString(),
+          });
         } else {
           inserts.push({
             tenantId,
@@ -842,6 +853,24 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
             lastActivityAt: p.lastActivity,
           });
         }
+      }
+      // One statement for ALL existing profiles. The old per-profile
+      // tx.update loop was ~N sequential round-trips executed while holding
+      // both a pool connection and the per-tenant advisory lock the anomaly
+      // writers also need — at ~1k entities that serialized everything behind
+      // this transaction for the whole loop.
+      if (updates.length > 0) {
+        await tx.execute(sql`
+          UPDATE ueba_user_profiles p SET
+            risk_factors               = v.risk_factors,
+            behavior_baseline_complete = v.baseline_complete,
+            normal_login_hours         = v.normal_hours,
+            last_activity_at           = v.last_activity,
+            updated_at                 = NOW()
+          FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb)
+            AS v(id text, risk_factors jsonb, baseline_complete boolean, normal_hours jsonb, last_activity timestamptz)
+          WHERE p.id = v.id AND p.tenant_id = ${tenantId}
+        `);
       }
       if (inserts.length > 0) {
         await tx.insert(uebaUserProfiles).values(inserts as any[]).onConflictDoNothing();
@@ -864,7 +893,9 @@ async function buildEndpointProfiles(tenantId: string, logs: BladeLog[]): Promis
     byEndpoint.get(ep)!.push(l);
   }
 
+  let _entityN = 0;
   for (const [epId, epLogs] of byEndpoint) {
+    if (++_entityN % YIELD_EVERY_ENTITIES === 0) await yieldToEventLoop();
     const profileKey = `endpoint:${tenantId}:${epId}`;
     const existing = profileCache.get(profileKey) || {
       entityId: epId, entityType: "endpoint" as const,
@@ -2584,6 +2615,11 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
         } catch (err: any) {
           log.error(`Detector ${detector.name} failed: ${err?.message ?? String(err)}`, { stack: err?.stack, tenantId });
         }
+        // Each detector synchronously scans 10-20k in-memory logs (most with
+        // regexes per log). Running all 24 back-to-back was one contiguous
+        // ~300-500k-iteration event-loop block; yielding between detectors
+        // caps any single stall at one detector's cost.
+        await yieldToEventLoop();
       }
 
       // One behavior must not be counted twice: drop the absolute-threshold
@@ -2908,6 +2944,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
 
 let cycleTimer: NodeJS.Timeout | null = null;
 let cycleCount = 0;
+let _cycleRunning = false;
 
 export function startUebaEngine(): void {
   // Idempotent: a re-promotion flap must not overwrite (orphan) a running interval —
@@ -2922,9 +2959,18 @@ export function startUebaEngine(): void {
   });
 
   function cycle() {
+    // Reentrancy guard (same rationale as alertStitchingEngine's): a cycle
+    // that outruns the 5-min interval must not get a second cycle stacked on
+    // top of it — overlap doubles the CPU/DB burn exactly when the system is
+    // already struggling.
+    if (_cycleRunning) {
+      log.warn(`BLADE cycle #${cycleCount + 1} skipped — previous cycle still running`);
+      return;
+    }
+    _cycleRunning = true;
     cycleCount++;
     const start = Date.now();
-    runAnalysisCycle().then(result => {
+    runAnalysisCycle().finally(() => { _cycleRunning = false; }).then(result => {
       const duration = Date.now() - start;
       if (result.anomaliesFound > 0 || cycleCount % 12 === 0) {
         log.info(`BLADE cycle #${cycleCount}`, {

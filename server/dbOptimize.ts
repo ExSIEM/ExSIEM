@@ -238,6 +238,13 @@ const CRITICAL_INDEXES = [
   // did a per-page sort of the tenant's offenses. This composite serves it directly.
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_offenses_tenant_updated ON offenses (tenant_id, last_updated DESC, id DESC)`,
 
+  // agents — authenticateAgent resolves WHERE api_key_hash = $1 on EVERY agent
+  // poll (config, pending actions/queries, heartbeats, log batches). No index
+  // existed on the column, so each poll sequential-scanned agents — load that
+  // grows with fleet size on the same table the fleet dashboard reads. Name
+  // matches the declaration in shared/schema.ts so drizzle-pushed DBs no-op.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_agents_api_key_hash ON agents (api_key_hash)`,
+
   // alerts — alerts.offense_id is an unindexed FK (Postgres does not auto-index
   // them). The alert-stitching cycle joins `offenses o JOIN alerts a ON
   // a.offense_id = o.id` every 60s inside an advisory lock, and socOperations /

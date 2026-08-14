@@ -36,18 +36,21 @@ export function auditMiddleware(req: Request, res: Response, next: NextFunction)
   const originalJson = res.json;
   
   let responseBody: any;
-  let responseSize = 0;
 
-  // Capture response data
+  // Capture the response body REFERENCE only (used solely for >=400 error
+  // logging below). The old res.json override also ran
+  // Buffer.byteLength(JSON.stringify(data)) on EVERY response purely to record
+  // responseSize — serializing each JSON payload twice (express stringifies it
+  // again immediately after), on the event loop, globally. For the big polled
+  // payloads (500 offenses, 1000 agents, log lists) that doubled serialization
+  // CPU per request. Size now comes from the Content-Length header on finish.
   res.send = function(data: any) {
     responseBody = data;
-    responseSize = Buffer.isBuffer(data) ? data.length : Buffer.byteLength(data || '', 'utf8');
     return originalSend.call(this, data);
   };
 
   res.json = function(data: any) {
     responseBody = data;
-    responseSize = Buffer.byteLength(JSON.stringify(data || {}), 'utf8');
     return originalJson.call(this, data);
   };
 
@@ -55,6 +58,7 @@ export function auditMiddleware(req: Request, res: Response, next: NextFunction)
   res.on('finish', () => {
     const [seconds, nanoseconds] = process.hrtime(startTime);
     const duration = seconds * 1000 + nanoseconds / 1000000; // Convert to milliseconds
+    const responseSize = Number(res.getHeader('content-length')) || 0;
 
     // Basic API logging
     apiLog(

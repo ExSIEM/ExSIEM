@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRole } from "@/hooks/useRole";
@@ -546,7 +546,10 @@ export default function UebaPage() {
       return Array.isArray(data) ? data : [];
     },
   });
-  const userProfiles = Array.isArray(userProfilesData) ? userProfilesData : [];
+  const userProfiles = useMemo(
+    () => (Array.isArray(userProfilesData) ? userProfilesData : []),
+    [userProfilesData]
+  );
 
   const { data: anomaliesData = [], isError: anomaliesError } = useQuery<Anomaly[]>({
     queryKey: ["/api/ueba/anomalies"],
@@ -644,12 +647,27 @@ export default function UebaPage() {
     return "bg-green-500";
   };
 
-  const filteredUsers = userProfiles.filter(user =>
-    !searchQuery ||
-    user.username.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    user.email?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    user.department?.toLowerCase().includes(searchQuery.toLowerCase())
+  // Up to 500 profiles come back and searchQuery is undebounced — filtering in
+  // the render body re-scanned all of them on every keystroke (and on every
+  // unrelated re-render). Memoize on the actual inputs.
+  const filteredUsers = useMemo(
+    () =>
+      userProfiles.filter(user =>
+        !searchQuery ||
+        user.username.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        user.email?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        user.department?.toLowerCase().includes(searchQuery.toLowerCase())
+      ),
+    [userProfiles, searchQuery]
   );
+
+  // Same windowing pattern as the anomalies tab above: each match renders as a
+  // heavy Card, so cap the DOM and reveal more on demand.
+  const USERS_PAGE = 50;
+  const [usersShown, setUsersShown] = useState(USERS_PAGE);
+  useEffect(() => {
+    setUsersShown(USERS_PAGE);
+  }, [userProfilesData, searchQuery]);
 
   const highRiskUsers = userProfiles.filter(u => u.riskLevel === "high" || u.riskLevel === "critical").length;
   const newAnomalies = anomalies.filter(a => a.status === "new").length;
@@ -778,7 +796,8 @@ export default function UebaPage() {
                     </CardContent>
                   </Card>
                 ) : (
-                  filteredUsers.map((user) => (
+                  <>
+                  {filteredUsers.slice(0, usersShown).map((user) => (
                     <Card
                       key={user.id}
                       className={`cursor-pointer transition-colors ${
@@ -819,7 +838,19 @@ export default function UebaPage() {
                         </div>
                       </CardContent>
                     </Card>
-                  ))
+                  ))}
+                  {filteredUsers.length > usersShown && (
+                    <div className="text-center pt-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setUsersShown((n) => n + USERS_PAGE)}
+                        data-testid="show-more-users">
+                        Show more ({filteredUsers.length - usersShown} remaining)
+                      </Button>
+                    </div>
+                  )}
+                  </>
                 )}
               </div>
 
