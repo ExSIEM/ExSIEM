@@ -86,7 +86,7 @@ import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLear
 import { triageAnomaly, recordAnomalyFeedback, suggestDetectorTuning, ensureBladeAITable, type AnomalyInput } from './bladeAI';
 import { listUserModelAccess, setUserModelAccess } from './aiModelAcl';
 import { listUserTaskAccess, setUserTaskAccess } from './aiTaskAcl';
-import { AI_TASK_TYPES } from '@shared/schema';
+import { AI_TASK_TYPES, soarPlaybookExecutions } from '@shared/schema';
 import { clickhouse } from './clickhouseClient';
 import { ensureMaintenanceTable, runMaintenanceChecks, MAINTENANCE_CHECKS, getCheckConfig, setCheckEnabled } from './maintenanceMonitor';
 import { validateCertKey, installCert, getInstalledCert } from './tlsCert';
@@ -17720,8 +17720,15 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/soar/executions/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const executions = await storage.getSoarPlaybookExecutions(undefined, tenantId);
-      const execution = executions.find((e: any) => e.id === req.params.id);
+      // Single-row lookup instead of fetching the tenant's newest 500
+      // executions (jsonb payloads included) just to .find() one id. A missing
+      // tenantId means superadmin cross-tenant (no tenant filter) — the same
+      // semantics the list fetch + .find() had.
+      const [execution] = await db.select().from(soarPlaybookExecutions)
+        .where(tenantId
+          ? and(eq(soarPlaybookExecutions.id, req.params.id), eq(soarPlaybookExecutions.tenantId, tenantId))
+          : eq(soarPlaybookExecutions.id, req.params.id))
+        .limit(1);
       if (!execution) {
         return res.status(404).json({ message: "Execution not found" });
       }
@@ -17736,9 +17743,15 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
-      // Verify execution belongs to this tenant before updating
-      const executions = await storage.getSoarPlaybookExecutions(undefined, tenantId);
-      const existing = executions.find((e: any) => e.id === req.params.id);
+      // Verify execution belongs to this tenant before updating — single-row
+      // lookup rather than the tenant's newest 500 executions + .find(). A
+      // missing tenantId means superadmin cross-tenant (no tenant filter),
+      // matching the old list-then-find behavior.
+      const [existing] = await db.select().from(soarPlaybookExecutions)
+        .where(tenantId
+          ? and(eq(soarPlaybookExecutions.id, req.params.id), eq(soarPlaybookExecutions.tenantId, tenantId))
+          : eq(soarPlaybookExecutions.id, req.params.id))
+        .limit(1);
       if (!existing) {
         return res.status(404).json({ message: "Execution not found" });
       }
@@ -18910,7 +18923,22 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       const status = req.query.status as string | undefined;
       const userProfileId = req.query.userProfileId as string | undefined;
-      const anomalies = await storage.getUebaAnomalies(userProfileId, tenantId, status);
+      // The dashboard polls this every 30s and renders a handful of cards —
+      // default to 200 rows instead of the storage-layer 500 cap; an explicit
+      // ?limit is honored up to that cap.
+      let limit = parseInt(req.query.limit as string, 10);
+      if (isNaN(limit) || limit < 1) limit = 200;
+      if (limit > 500) limit = 500;
+      // Short per-tenant cache keyed on every query param that shapes the
+      // result, so concurrent pollers share one DB read.
+      const cache = CacheService.getInstance();
+      const cacheKey = `ueba-anomalies:${tenantId}:${userProfileId ?? ""}:${status ?? ""}:${limit}`;
+      const cached = cache.get<any>('query', cacheKey);
+      if (cached) {
+        res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+        return res.json(cached);
+      }
+      const anomalies = await storage.getUebaAnomalies(userProfileId, tenantId, status, limit);
       // The UI binds to `anomalyScore`, but the schema only has
       // `riskContribution` (rule-output magnitude) and `baselineDeviation`
       // (std-dev distance from baseline). Compute a single rendered value
@@ -18922,6 +18950,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           ?? a.baselineDeviation
           ?? 0,
       }));
+      cache.set('query', cacheKey, withScore, 15_000);
+      res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
       res.json(withScore);
     } catch (error: any) {
       routeLog.error(`Error fetching UEBA anomalies: ${error?.message ?? String(error)}`, { stack: error?.stack });

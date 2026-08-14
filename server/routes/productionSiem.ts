@@ -4268,70 +4268,90 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
       return res.status(400).json({ error: "Tenant context required" });
     }
     
-    // All counts done in SQL — never pull all rows into JS
+    // This endpoint is polled every 30s by two pages, so a short per-tenant
+    // cache absorbs the duplicate polls. eventsPerSecond comes from the
+    // in-process batchLogWriter (no DB read), so it is read fresh on every
+    // response even on a cache hit.
+    const cache = CacheService.getInstance();
+    const cacheKey = `siem-metrics-realtime:${tenantId}`;
+    const cached = cache.get<any>('query', cacheKey);
+    if (cached) {
+      return res.json({
+        ...cached,
+        logIngestion: {
+          ...cached.logIngestion,
+          eventsPerSecond: batchLogWriter.getStats().eventsPerSecond || 0,
+        },
+      });
+    }
+
+    // All counts done in SQL — never pull all rows into JS. Two grouped scans
+    // over alerts (GROUP BY status with FILTERed time windows, GROUP BY
+    // severity — the pattern of /api/offenses/counts) plus one combined query
+    // for the three small "active" counts, instead of ~16 count(*) round trips.
     const now = new Date();
     const oneHourAgo  = new Date(now.getTime() -      60 * 60 * 1000);
     const oneDayAgo   = new Date(now.getTime() -  24 * 60 * 60 * 1000);
 
-    const countWhere = (extra: any) =>
-      db.select({ n: sql<number>`count(*)::int` }).from(alerts)
-        .where(and(eq(alerts.tenantId, tenantId), extra));
-
-    const [
-      [{ n: totalAlerts }],
-      [{ n: lastHour }],
-      [{ n: last24h }],
-      [{ n: newAlerts }],
-      [{ n: investigating }],
-      [{ n: escalated }],
-      [{ n: resolved }],
-      [{ n: acknowledged }],
-      [{ n: critAlerts }],
-      [{ n: highAlerts }],
-      [{ n: medAlerts }],
-      [{ n: lowAlerts }],
-      [{ n: infoAlerts }],
-      activeRulesRows,
-      activeSourcesRows,
-      activeIntegRows,
-    ] = await Promise.all([
-      countWhere(sql`1=1`),
-      countWhere(sql`${alerts.createdAt} >= ${oneHourAgo}`),
-      countWhere(sql`${alerts.createdAt} >= ${oneDayAgo}`),
-      countWhere(eq(alerts.status, 'new')),
-      countWhere(eq(alerts.status, 'investigating')),
-      countWhere(eq(alerts.status, 'escalated')),
-      countWhere(eq(alerts.status, 'resolved')),
-      countWhere(eq(alerts.status, 'acknowledged')),
-      countWhere(eq(alerts.severity, 'critical')),
-      countWhere(eq(alerts.severity, 'high')),
-      countWhere(eq(alerts.severity, 'medium')),
-      countWhere(eq(alerts.severity, 'low')),
-      countWhere(eq(alerts.severity, 'informational')),
-      db.select({ n: sql<number>`count(*)::int` }).from(correlationRules)
-        .where(and(eq(correlationRules.tenantId, tenantId), eq(correlationRules.isEnabled, true))),
-      db.select({ n: sql<number>`count(*)::int` }).from(logIngestionSources)
-        .where(and(eq(logIngestionSources.tenantId, tenantId), eq(logIngestionSources.status, 'active'))),
-      db.select({ n: sql<number>`count(*)::int` }).from(integrationConnectors)
-        .where(and(eq(integrationConnectors.tenantId, tenantId), eq(integrationConnectors.status, 'active'))),
+    const [statusRows, severityRows, [activeAgg]] = await Promise.all([
+      db.execute(sql`
+        SELECT status,
+               COUNT(*)::int                                              AS n,
+               COUNT(*) FILTER (WHERE created_at >= ${oneHourAgo})::int   AS last_hour,
+               COUNT(*) FILTER (WHERE created_at >= ${oneDayAgo})::int    AS last_24h
+        FROM alerts WHERE tenant_id = ${tenantId}
+        GROUP BY status
+      `).then((r: any) => r.rows ?? []),
+      db.execute(sql`
+        SELECT severity, COUNT(*)::int AS n
+        FROM alerts WHERE tenant_id = ${tenantId}
+        GROUP BY severity
+      `).then((r: any) => r.rows ?? []),
+      db.execute(sql`
+        SELECT
+          (SELECT COUNT(*) FROM correlation_rules
+            WHERE tenant_id = ${tenantId} AND is_enabled = true)::int  AS rules,
+          (SELECT COUNT(*) FROM log_ingestion_sources
+            WHERE tenant_id = ${tenantId} AND status = 'active')::int  AS sources,
+          (SELECT COUNT(*) FROM integration_connectors
+            WHERE tenant_id = ${tenantId} AND status = 'active')::int  AS integrations
+      `).then((r: any) => r.rows ?? [{}]),
     ]);
 
-    res.json({
+    let totalAlerts = 0, lastHour = 0, last24h = 0;
+    const byStatus = { new: 0, investigating: 0, escalated: 0, resolved: 0, acknowledged: 0 };
+    for (const r of statusRows) {
+      const n = Number(r.n) || 0;
+      totalAlerts += n;
+      lastHour    += Number(r.last_hour) || 0;
+      last24h     += Number(r.last_24h)  || 0;
+      const st = String(r.status);
+      if (st in byStatus) (byStatus as any)[st] += n;
+    }
+    const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, informational: 0 };
+    for (const r of severityRows) {
+      const sev = String(r.severity);
+      if (sev in bySeverity) (bySeverity as any)[sev] += Number(r.n) || 0;
+    }
+
+    const payload = {
       timestamp: now.toISOString(),
       alerts: {
         total:       totalAlerts,
         lastHour:    lastHour,
         last24Hours: last24h,
-        byStatus:   { new: newAlerts, investigating, escalated, resolved, acknowledged },
-        bySeverity: { critical: critAlerts, high: highAlerts, medium: medAlerts, low: lowAlerts, informational: infoAlerts },
+        byStatus,
+        bySeverity,
       },
-      correlationRules: { active: activeRulesRows[0]?.n || 0 },
+      correlationRules: { active: Number((activeAgg as any)?.rules) || 0 },
       logIngestion: {
-        activeSources:    activeSourcesRows[0]?.n || 0,
+        activeSources:    Number((activeAgg as any)?.sources) || 0,
         eventsPerSecond:  batchLogWriter.getStats().eventsPerSecond || 0,
       },
-      integrations: { active: activeIntegRows[0]?.n || 0 },
-    });
+      integrations: { active: Number((activeAgg as any)?.integrations) || 0 },
+    };
+    cache.set('query', cacheKey, payload, 15_000);
+    res.json(payload);
   } catch (error: any) {
     siemLog.error(`Error fetching realtime metrics: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch metrics" });

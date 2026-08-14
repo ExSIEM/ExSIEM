@@ -125,7 +125,11 @@ function getEmitter(tenantId: string): EventEmitter {
 export function publishLog(tenantId: string, entry: LiveLogEntry): void {
   const emitter = tenantEmitters.get(tenantId);
   if (emitter && emitter.listenerCount("log") > 0) {
-    emitter.emit("log", entry);
+    // Serialize ONCE per published log, not once per subscriber: each handler
+    // used to JSON.stringify the same entry, so K viewers cost K serializations
+    // per ingested log at ingest rate. Handlers still get the entry object for
+    // filter evaluation, and write the shared pre-serialized string.
+    emitter.emit("log", entry, JSON.stringify(entry));
   }
 }
 
@@ -195,8 +199,9 @@ export function subscribeLiveLogs(
   // buffered bytes (terminating a hopelessly-slow consumer).
   let paused = false;
   const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
-  const handler = (entry: LiveLogEntry) => {
-    // Apply filters
+  const handler = (entry: LiveLogEntry, serialized: string) => {
+    // Apply filters (against the entry object; the pre-serialized string from
+    // publishLog is shared by every subscriber, so no per-subscriber stringify)
     if (opts.levelFilter && entry.level !== opts.levelFilter) return;
     if (opts.categoryFilter && entry.category !== opts.categoryFilter) return;
     if (opts.searchFilter) {
@@ -210,7 +215,7 @@ export function subscribeLiveLogs(
     }
     let ok = true;
     try {
-      ok = res.write(`data: ${JSON.stringify(entry)}\n\n`);
+      ok = res.write(`data: ${serialized}\n\n`);
     } catch {
       try { res.end(); } catch { /* already closing */ }
       return;

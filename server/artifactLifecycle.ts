@@ -120,11 +120,34 @@ async function updateRelevanceScores(): Promise<number> {
 
 // ── Job 2: Cross-Case Correlation ────────────────────────────────────────────
 
+// Runtime schema upkeep: both the GROUP BY (value, artifact_type, tenant_id)
+// discovery query and the per-value UPDATE loop below scan offense_artifacts
+// with no supporting index — every 5-min correlation pass was a sequential
+// scan (N+1 of them for the UPDATEs) over a hot table. Idempotent,
+// once-per-process ensure matching the pattern used by
+// storageTieringEngine.ensureLogObjectReferencesUncompressedColumn; new
+// installs get the index here too since it lives outside drizzle-kit push.
+let _artifactValueIndexEnsured = false;
+async function ensureArtifactValueIndex(): Promise<void> {
+  if (_artifactValueIndexEnsured) return;
+  try {
+    await db.execute(sql`
+      CREATE INDEX IF NOT EXISTS idx_offense_artifacts_tenant_type_value
+      ON offense_artifacts (tenant_id, artifact_type, value)
+    `);
+    _artifactValueIndexEnsured = true;
+  } catch (err: any) {
+    // Not fatal — correlation still works without the index, just slower.
+    alog.warn(`Could not ensure offense_artifacts index: ${err?.message ?? String(err)}`);
+  }
+}
+
 async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; offensesLinked: number }> {
   let correlated = 0;
   let offensesLinked = 0;
 
   try {
+    await ensureArtifactValueIndex();
     // Find artifact values that appear in multiple offenses
     const sharedArtifacts = await db.execute(sql`
       SELECT value, artifact_type, tenant_id, 
@@ -394,14 +417,32 @@ async function runArtifactLifecycle(): Promise<void> {
 let correlationTimer: NodeJS.Timeout | null = null;
 let lifecycleTimer: NodeJS.Timeout | null = null;
 
+// Reentrancy guard for the 5-min correlation timer (same pattern as
+// alertStitchingEngine): a correlation pass issues one UPDATE per shared
+// artifact value plus offense/activity writes, so on a busy install it can
+// exceed the 5-min interval. Without this, setInterval fired a second
+// concurrent run over the same GROUP BY result — duplicate offense links and
+// doubled DB load. Skip a tick if the prior one is still in flight.
+let correlationRunning = false;
+function runCorrelationTick(): void {
+  if (correlationRunning) {
+    alog.info("Cross-case correlation still running — skipping this 5-min tick");
+    return;
+  }
+  correlationRunning = true;
+  correlateArtifactsAcrossCases()
+    .catch((e: any) => alog.debug(`Background task failed: ${e?.message ?? String(e)}`))
+    .finally(() => { correlationRunning = false; });
+}
+
 export function startArtifactLifecycle(): void {
   // Double-start guard: a second call would orphan the prior intervals —
   // stopArtifactLifecycle can only clear the most-recent handles.
   if (correlationTimer || lifecycleTimer) return;
   // Cross-case correlation: every 5 minutes
   const CORRELATION_INTERVAL = 5 * 60 * 1000;
-  setTimeout(() => correlateArtifactsAcrossCases().catch((e: any) => alog.debug(`Background task failed: ${e?.message ?? String(e)}`)), 45_000).unref();
-  correlationTimer = setInterval(() => correlateArtifactsAcrossCases().catch((e: any) => alog.debug(`Background task failed: ${e?.message ?? String(e)}`)), CORRELATION_INTERVAL);
+  setTimeout(runCorrelationTick, 45_000).unref();
+  correlationTimer = setInterval(runCorrelationTick, CORRELATION_INTERVAL);
   correlationTimer.unref();
 
   // Relevance decay + retention: every hour

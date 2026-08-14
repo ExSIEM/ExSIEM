@@ -38,7 +38,8 @@
  */
 
 import { db } from './db';
-import { randomBytes, pbkdf2Sync, createCipheriv, createDecipheriv, createHash, timingSafeEqual } from "crypto";
+import { randomBytes, pbkdf2, createCipheriv, createDecipheriv, createHash, timingSafeEqual } from "crypto";
+import { promisify } from "util";
 import { createChildLogger } from "./logger";
 const secureLog = createChildLogger("secure-backup");
 import {
@@ -144,11 +145,16 @@ async function persistSecureBackup(m: SecureBackupMetadata): Promise<void> {
 // KEY DERIVATION
 // ─────────────────────────────────────────────────────────────────────────────
 
-function deriveKey(passphrase: string, salt: Buffer): Buffer {
+// Async pbkdf2: at 600k iterations the sync variant blocked the shared event
+// loop for hundreds of ms per backup/verify/restore request; the promisified
+// form runs in libuv's threadpool with identical parameters and output.
+const pbkdf2Async = promisify(pbkdf2);
+
+async function deriveKey(passphrase: string, salt: Buffer): Promise<Buffer> {
   if (passphrase.length < 12) {
     throw new Error("Backup passphrase must be at least 12 characters");
   }
-  return pbkdf2Sync(passphrase, salt, PBKDF2_ITERATIONS, KEY_LENGTH, "sha256");
+  return pbkdf2Async(passphrase, salt, PBKDF2_ITERATIONS, KEY_LENGTH, "sha256");
 }
 
 function verificationHashOf(key: Buffer): string {
@@ -230,7 +236,7 @@ export async function createSecureBackup(
 
   // Derive encryption key from passphrase
   const salt = randomBytes(SALT_LENGTH);
-  const key = deriveKey(passphrase, salt);
+  const key = await deriveKey(passphrase, salt);
   const verificationHash = verificationHashOf(key);
 
   const metadata: SecureBackupMetadata = {
@@ -448,7 +454,7 @@ export async function verifyBackupPassphrase(
     }
 
     const salt = Buffer.from(parsed.metadata.encryption.salt, "hex");
-    const key = deriveKey(passphrase, salt);
+    const key = await deriveKey(passphrase, salt);
     const hash = verificationHashOf(key);
     key.fill(0);
 
@@ -492,7 +498,7 @@ export async function decryptBackup(
     }
 
     const salt = Buffer.from(parsed.metadata.encryption.salt, "hex");
-    const key = deriveKey(passphrase, salt);
+    const key = await deriveKey(passphrase, salt);
 
     // Verify passphrase before doing work (timing-safe comparison)
     const computedHash = verificationHashOf(key);

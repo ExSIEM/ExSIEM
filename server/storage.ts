@@ -828,7 +828,7 @@ export interface IStorage {
   
   // UEBA Anomaly operations
   createUebaAnomaly(anomaly: InsertUebaAnomaly): Promise<UebaAnomaly>;
-  getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string): Promise<UebaAnomaly[]>;
+  getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string | string[], limit?: number): Promise<UebaAnomaly[]>;
   updateUebaAnomaly(id: string, anomaly: Partial<UebaAnomaly>): Promise<UebaAnomaly>;
   
   // UEBA Risk Rule operations

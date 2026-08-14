@@ -41,6 +41,13 @@ export async function ensureNodeMetricsTable(): Promise<void> {
     await db.execute(sql.raw(`
       CREATE INDEX IF NOT EXISTS node_metrics_node_sampled ON node_metrics(node_id, sampled_at DESC)
     `));
+    // Bare sampled_at index for the 30s retention prune (DELETE ... WHERE
+    // sampled_at < NOW() - 7 days). The (node_id, sampled_at) index above can't
+    // serve a predicate on sampled_at alone, so every prune was a sequential
+    // scan of the whole metrics table, twice a minute, forever.
+    await db.execute(sql.raw(`
+      CREATE INDEX IF NOT EXISTS idx_node_metrics_sampled_at ON node_metrics (sampled_at)
+    `));
   } catch {
     // Tables already exist (created by drizzle-kit push) — no action needed
   }

@@ -37,11 +37,17 @@ import { eq, and, sql, lte, gte, lt, inArray, asc } from "drizzle-orm";
 // the retention engine must agree on the row, or one can archive/purge under a
 // policy the other (and the UI) never saw. See retentionPolicyResolution.ts.
 import { POLICY_PRECEDENCE_SQL, pickPolicyPerTenant } from "./retentionPolicyResolution";
-import { createGzip } from "zlib";
+import { createGzip, gzip } from "zlib";
+import { promisify } from "util";
 import { pipeline } from "stream/promises";
 import { Readable } from "stream";
 import * as fs from "fs/promises";
 import * as path from "path";
+
+// Async gzip for the NDJSON cold-write blobs. gzipSync compressed multi-MB
+// batches on the shared event loop during the hourly leader cycle, stalling
+// ingest + HTTP for the duration of each compress.
+const gzipAsync = promisify(gzip);
 
 // ── Configuration ────────────────────────────────────────────────────────────
 
@@ -406,8 +412,7 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
         // gzipped), so every cold file in a configured bucket was ~10x larger than
         // intended and the `.gz` name/metadata lied. The reader gunzips (decrypt →
         // gunzip for the encrypted case), matching the local path's semantics.
-        const { gzipSync } = await import("zlib");
-        let blob = gzipSync(Buffer.from(ndjson), { level: gzipLevel });
+        let blob = await gzipAsync(Buffer.from(ndjson), { level: gzipLevel });
         if (shouldEncrypt) {
           const enc = await encryptColdForWrite(blob, `${tenantId}:${objectKey}`);
           blob = enc.blob;
@@ -421,8 +426,7 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
       } else if (shouldEncrypt) {
         // Local fallback: the unencrypted path stores gzip(ndjson) and the
         // reader gunzips, so encrypt the gzipped bytes (reader: decrypt → gunzip).
-        const { gzipSync } = await import("zlib");
-        const enc = await encryptColdForWrite(gzipSync(Buffer.from(ndjson), { level: gzipLevel }), `${tenantId}:${objectKey}`);
+        const enc = await encryptColdForWrite(await gzipAsync(Buffer.from(ndjson), { level: gzipLevel }), `${tenantId}:${objectKey}`);
         encryptionAlgorithm = enc.algorithm;
         encryptionIv = enc.iv;
         encryptionAuthTag = enc.authTag;
@@ -954,8 +958,7 @@ async function writeToLocalColdStorage(tenantId: string, objectKey: string, data
 
   // Compress with gzip at the tenant's configured level
   const { writeFile } = await import("fs/promises");
-  const { gzipSync } = await import("zlib");
-  const compressed = gzipSync(Buffer.from(data), { level: gzipLevel });
+  const compressed = await gzipAsync(Buffer.from(data), { level: gzipLevel });
   await writeFile(fullPath, compressed);
   return compressed.length; // actual on-disk size for accurate fileSizeBytes metadata
 }

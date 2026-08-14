@@ -386,7 +386,19 @@ let _riskTimer: ReturnType<typeof setInterval> | null = null;
 export function scheduleAssetRiskScoring(): void {
   if (_riskTimer) return;
 
+  // Reentrancy guard (same pattern as alertStitchingEngine): runAll paginates
+  // over every tenant with sequential per-tenant scoring, so a cycle can exceed
+  // the 15-min interval on large installs. Without this, setInterval fired a
+  // second concurrent run that re-scored the same tenants — doubled DB load for
+  // no benefit. Skip a tick if the prior one is still in flight.
+  let runAllRunning = false;
+
   async function runAll() {
+    if (runAllRunning) {
+      log.warn("Asset risk scoring cycle still running — skipping this tick");
+      return;
+    }
+    runAllRunning = true;
     try {
       // Paginate over ALL tenants. A single `LIMIT 1000` silently skipped asset
       // risk scoring for every tenant beyond the cap (in nondeterministic physical
@@ -411,6 +423,8 @@ export function scheduleAssetRiskScoring(): void {
     } catch (err: any) {
       const _cause = (err as any)?.cause?.message ?? '';
       log.error(`Asset risk scoring cycle failed: ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
+    } finally {
+      runAllRunning = false;
     }
   }
 

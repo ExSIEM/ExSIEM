@@ -726,6 +726,7 @@ export async function analyzeOffense(offenseId: string, tenantId: string): Promi
 // ── Background Cycle ─────────────────────────────────────────────────────────
 
 let cycleTimer: NodeJS.Timeout | null = null;
+let cycleRunning = false;
 
 export function startCausalityEngine(): void {
   // Double-start guard: a second call would orphan the prior interval —
@@ -738,10 +739,21 @@ export function startCausalityEngine(): void {
   });
 
   function cycle() {
+    // Reentrancy guard (same pattern as alertStitchingEngine): a causality run
+    // walks recent events and persists chains with several DB round-trips, so a
+    // cycle can exceed the 10-min interval on a busy install. Without this,
+    // setInterval fired a second concurrent run over the same event window —
+    // duplicate chains and doubled DB load. Skip a tick if the prior one is
+    // still in flight.
+    if (cycleRunning) {
+      log.info("Causality cycle still running — skipping this tick");
+      return;
+    }
+    cycleRunning = true;
     runCausalityAnalysis().catch((e: any) => {
       const _c = e?.cause?.message ?? '';
       log.error(`Causality cycle error: ${e?.message ?? String(e)}${_c ? ` | cause: ${_c}` : ''}`, { stack: e?.stack });
-    });
+    }).finally(() => { cycleRunning = false; });
   }
 
   // First run after 2 minutes
