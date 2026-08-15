@@ -216,7 +216,11 @@ export const RULE_FIXTURES: RuleFixture[] = [
 
   // ── Credential access ──────────────────────────────────────────────────────
   {
-    rule: "Mimikatz LSASS Memory Dump",
+    // Was "Mimikatz LSASS Memory Dump" — retired into "LSASS Process Memory
+    // Accessed" (a Sysmon EventID-10 process-ACCESS behaviour), which this
+    // process-CREATE command-line fixture can never match. The rule that owns
+    // a mimikatz command line is the tool detector (B32 audit RULE-001).
+    rule: "Credential Dumping Tool Detected",
     technique: "T1003.001",
     fire: [
       "<13>Jul  2 10:10:00 WIN01 Sysmon: Process Create: Image: C:\\Users\\Public\\mimikatz.exe CommandLine: mimikatz.exe sekurlsa::logonpasswords User: CORP\\admin",
@@ -240,8 +244,11 @@ export const RULE_FIXTURES: RuleFixture[] = [
     ],
   },
   {
-    rule: "Golden Ticket - Abnormal Kerberos TGT",
-    technique: "T1558.001",
+    // Was "Golden Ticket - Abnormal Kerberos TGT": a 4769 RC4 SERVICE-ticket
+    // request is Kerberoasting semantics (T1558.003), not a forged TGT — the
+    // fixture's attack and its rule owner are corrected together (B32 RULE-001).
+    rule: "Kerberoasting Attack Detected",
+    technique: "T1558.003",
     fire: [
       "<13>Jul  2 10:13:00 DC01 Microsoft-Windows-Security-Auditing: 4769 A Kerberos service ticket was requested. Ticket Encryption Type: 0x17 Ticket Options: 0x40810000 Account Name: svc_sql",
     ],
@@ -303,7 +310,9 @@ export const RULE_FIXTURES: RuleFixture[] = [
     ],
   },
   {
-    rule: "Port Scan Detected (pattern match)",
+    // Was "Port Scan Detected (pattern match)" — no shipped rule carries that
+    // name; the IDS-verdict line is owned by "Port Scan Detected" (B32 RULE-001).
+    rule: "Port Scan Detected",
     technique: "T1046",
     fire: [
       // The IDS-verdict strategy — a distinct rule from the count-based

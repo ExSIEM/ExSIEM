@@ -657,12 +657,19 @@ async function testAiModel(model: any) {
       // so the pre-flight isPublicFetchUrlSafe check (above) and the actual request
       // can't diverge via DNS rebinding (a raw fetch re-resolves independently);
       // it also refuses redirects to an internal target. Mirrors /api/ai/probe-endpoint.
+      // The pre-flight above deliberately admits a loopback endpoint for LOCAL
+      // model types (Ollama/vLLM/llamafile legitimately run on this host), but
+      // strict guardedFetch re-blocked exactly that — so /test ALWAYS failed
+      // for a local model the chat path happily uses (B32 audit mock-provider
+      // probe). Only a loopback endpoint that already passed the type-aware
+      // pre-check reaches here, so relax to allowPrivateExceptMetadata for it:
+      // metadata/link-local stays blocked and the connection stays pinned.
       const response = await guardedFetch(model.endpoint, {
         method: "POST",
         headers,
         body: JSON.stringify(requestBody),
         signal: AbortSignal.timeout(model.timeoutMs || 30000),
-      });
+      }, isLoopbackEndpoint(model.endpoint) ? { allowPrivateExceptMetadata: true } : {});
 
       const responseTime = Date.now() - startTime;
 
