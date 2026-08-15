@@ -51,6 +51,21 @@ console.log("\n=== genuine ExQL is still run verbatim (no regression) ===");
   ok(looksLikeExQL("severity>3 last 1h") === true, "a field op value stays ExQL");
 }
 
+console.log("\n=== SQL-style ExQL classifies as structured (v2.1002 audit DEF-002) ===");
+{
+  // Bare SELECTs — no WHERE clause — used to fall through to the NL/AI path
+  // and burn the 10-per-5-min AI budget instead of the 300/min ExQL budget.
+  ok(looksLikeExQL("SELECT * FROM logs LIMIT 10") === true, "SELECT * … LIMIT stays ExQL");
+  ok(looksLikeExQL("SELECT COUNT(*) FROM logs") === true, "SELECT COUNT(*) stays ExQL");
+  ok(looksLikeExQL("SELECT category, COUNT(*) FROM logs GROUP BY category") === true, "GROUP BY aggregate stays ExQL");
+  ok(looksLikeExQL("SELECT * FROM logs ORDER BY timestamp DESC LIMIT 50 OFFSET 50") === true, "ORDER BY/LIMIT/OFFSET stays ExQL");
+  ok(looksLikeExQL("select source, count(*) from alerts group by source") === true, "lowercase SQL stays ExQL");
+  ok(looksLikeExQL("SELECT * FROM logs WHERE message CONTAINS 'Failed' LIMIT 10") === true, "SELECT with WHERE stays ExQL");
+  // Prose that merely uses the words select/from must still hit the translator.
+  ok(looksLikeExQL("select all failed logins from last week") === false, "NL sentence with select…from → NL");
+  ok(looksLikeExQL("select the top users from yesterday") === false, "NL sentence with select…from (no source) → NL");
+}
+
 console.log("\n=== a clock time (HH:MM:SS) must not be mistaken for a bare IPv6 ===");
 {
   // 12:30:45 has only two colons — the IPv6 branch requires 3+ hextet groups or a `::`.

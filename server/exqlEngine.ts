@@ -405,6 +405,41 @@ function parseExQL(rawQuery: string): ParsedQuery {
 function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // If query starts with a bare aggregation/pipe command (no base query), prepend implicit base
   let rawQueryFixed = rawQuery.trim();
+
+  // ── SQL-style ExQL → pipe form ─────────────────────────────────────────────
+  // SELECT <cols> FROM <source> [WHERE …] [GROUP BY f] [ORDER BY f [dir]]
+  // [LIMIT n] [OFFSET n] is documented ExQL surface syntax, but the pipe
+  // parser below had no notion of it: the SELECT/FROM/GROUP BY tokens survived
+  // into the keyword extractor as literal search terms, silently poisoning the
+  // filter (v2.1002 audit DEF-002 follow-through — the classifier fix routes
+  // these queries here, so the engine must genuinely parse them). Rewrite to
+  // the equivalent pipe query and let the existing parser do the rest.
+  {
+    const sqlM = rawQueryFixed.match(
+      /^select\s+(.+?)\s+from\s+(\w+)(?:\s+where\s+(.+?))?(?:\s+group\s+by\s+([\w.]+))?(?:\s+order\s+by\s+([\w.]+)(?:\s+(asc|desc))?)?(?:\s+limit\s+(\d+))?(?:\s+offset\s+\d+)?\s*;?\s*$/is,
+    );
+    if (sqlM) {
+      const [, colsRaw, src, whereRaw, groupField, orderField, orderDir, limitRaw] = sqlM;
+      const cols = colsRaw.trim();
+      let base = src.toLowerCase();
+      if (whereRaw) base += ` ${whereRaw.trim()}`;
+      const pipes: string[] = [];
+      const isCountStar = (s: string) => /^count\s*\(\s*\*?\s*\)$/i.test(s.trim());
+      if (groupField) {
+        // SELECT f, COUNT(*) … GROUP BY f → count by f
+        pipes.push(`count by ${groupField.trim()}`);
+      } else if (isCountStar(cols)) {
+        pipes.push("stats count");
+      } else if (cols !== "*" && !/[()]/.test(cols)) {
+        pipes.push(`table ${cols}`);
+      }
+      if (orderField) pipes.push(`sort ${orderField} ${(orderDir ?? "desc").toLowerCase()}`);
+      if (limitRaw) pipes.push(`head ${Math.max(1, parseInt(limitRaw, 10) || 1)}`);
+      // OFFSET is pagination — handled by the executeExQL offset parameter,
+      // not the query text; dropped from the rewrite.
+      rawQueryFixed = pipes.length ? `${base} | ${pipes.join(" | ")}` : base;
+    }
+  }
   if (/^(count\s+by|top\s+\d+|rare\s+\d+|stats\s+|timechart\s+|sort\s+|table\s+|dedup\s+|head\s+\d+|tail\s+\d+|regex\s+|where\s+|eval\s+|ioclookup\s+|risk\b|streamstats\s+|eventstats\s+|delta\s+|accum\s+|transaction\s+|extract\s+|multistats\s+)/i.test(rawQueryFixed)) {
     rawQueryFixed = "last 24h | " + rawQueryFixed;
   }
