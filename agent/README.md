@@ -1,6 +1,6 @@
 # ExSIEM Endpoint Agent
 
-Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, macOS, and AIX with Node.js 18+.
+Lightweight Node.js agent (v1.29.6) for shipping logs, system metrics, and security events to ExSIEM. Runs on Windows, Linux, macOS, and AIX with Node.js 18+.
 
 ## Features
 

@@ -1,0 +1,33 @@
+[
+  {
+    "label": "ruckus-smartzone-vendor-event-client-auth-failure",
+    "line": "{\"eventType\":\"CLIENT_AUTH_FAILURE\",\"eventCode\":204,\"severity\":\"Warning\",\"timestamp\":\"2026-08-10T14:22:31Z\",\"apMac\":\"58:B6:33:1A:2B:3C\",\"apName\":\"AP-Lobby-3F\",\"clientMac\":\"A4:83:E7:44:55:66\",\"ssid\":\"CORP-WLAN\",\"zoneName\":\"HQ-Zone\",\"reason\":\"Invalid EAP credentials\",\"clientIp\":\"10.20.30.44\"}",
+    "wantSourceIp": "10.20.30.44",
+    "wantFields": {
+      "parserUsed": "ruckus-smartzone-json",
+      "level": "warn",
+      "hostname": "AP-Lobby-3F",
+      "action": "CLIENT_AUTH_FAILURE"
+    }
+  },
+  {
+    "label": "armis-ot-asset-vendor-api-record-siemens-plc",
+    "line": "{\"id\":165722,\"name\":\"PLC-Line4-Siemens\",\"type\":\"PLC\",\"category\":\"Industrial\",\"manufacturer\":\"Siemens\",\"model\":\"S7-1500\",\"ipAddress\":\"10.60.4.21\",\"macAddress\":\"00:1C:06:2A:4F:91\",\"riskLevel\":9,\"purdueLevel\":1,\"boundaries\":\"OT\",\"site\":\"Plant-A\",\"firstSeen\":\"2026-06-01T00:00:00Z\",\"lastSeen\":\"2026-08-15T09:12:00Z\"}",
+    "wantSourceIp": "10.60.4.21",
+    "wantFields": {
+      "parserUsed": "parseArmisOTAssetJson",
+      "level": "error",
+      "hostname": "PLC-Line4-Siemens"
+    }
+  },
+  {
+    "label": "claroty-xdome-vendor-asset-record-hmi-insecure-protocols",
+    "line": "{\"asset_id\":\"xd-40213\",\"asset_name\":\"HMI-Station-7\",\"asset_type\":\"HMI\",\"site_name\":\"Refinery-East\",\"ip_address\":\"10.77.8.15\",\"mac_address\":\"00:80:F4:09:51:3B\",\"vendor\":\"Rockwell Automation\",\"risk_score\":82,\"insecure_protocols\":[\"telnet\",\"ftp\"],\"purdue_level\":2,\"last_seen\":\"2026-08-14T22:41:07Z\"}",
+    "wantSourceIp": "10.77.8.15",
+    "wantFields": {
+      "parserUsed": "parseClarotyXDomeAssetJson",
+      "level": "error",
+      "hostname": "HMI-Station-7"
+    }
+  }
+]

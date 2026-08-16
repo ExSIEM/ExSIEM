@@ -3067,17 +3067,39 @@ export function parseClarotyXDomeAssetSyslog(line: string): NormalizedLog | null
 export function parseClarotyXDomeAssetJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.claroty_xdome_asset && obj.product !== "ClarotyxDomeAsset") return null;
+    // Ledger defect parseClarotyXDomeAssetSyslog (confirmed loss — the JSON
+    // form is the one that fell to the generic reader): six xDome parsers each
+    // gated on an invented literal marker, so the realistic asset record
+    // (asset_id/asset_name/asset_type/ip_address/risk_score/insecure_protocols/
+    // purdue_level — snake_case, per the xDome asset export) matched none of
+    // them. The vendor gate requires xDome's own asset identifier plus an
+    // OT-risk attribute (purdue_level/insecure_protocols/risk_score) plus a
+    // second asset attribute — three signals, no invented marker. snake_case
+    // keys also keep it disjoint from the camelCase Armis shape above. The
+    // legacy marker shape stays accepted for existing fixtures.
+    const vendorShape = obj.asset_id !== undefined
+      && (obj.purdue_level !== undefined || obj.insecure_protocols !== undefined || obj.risk_score !== undefined)
+      && !!(obj.asset_type || obj.asset_name || obj.ip_address);
+    const legacyShape = !!obj.claroty_xdome_asset || obj.product === "ClarotyxDomeAsset";
+    if (!vendorShape && !legacyShape) return null;
+    const risk = Number(obj.risk_score);
+    const insecure = Array.isArray(obj.insecure_protocols) ? obj.insecure_protocols : [];
+    const level = vendorShape
+      ? (Number.isFinite(risk) && risk >= 75 ? "error" : (Number.isFinite(risk) && risk >= 40) || insecure.length ? "warn" : "info")
+      : mapSeverity(obj.severity || obj.level || "info");
+    const message = vendorShape
+      ? `ClarotyxDomeAsset: ${obj.asset_name ?? obj.asset_id}${obj.asset_type ? ` type=${obj.asset_type}` : ""}${obj.vendor ? ` vendor=${obj.vendor}` : ""}${obj.site_name ? ` site=${obj.site_name}` : ""}${Number.isFinite(risk) ? ` risk=${risk}` : ""}${obj.purdue_level !== undefined ? ` purdue=${obj.purdue_level}` : ""}${insecure.length ? ` insecure=${insecure.join(",")}` : ""}`
+      : _msgOrSummary(obj);
     return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
+      timestamp: obj.timestamp ?? obj.last_seen ?? new Date().toISOString(),
       source: "ClarotyxDomeAsset",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level,
       category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      message,
+      sourceIp: safeIp(obj.ip_address || obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
+      hostname: obj.asset_name || obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseClarotyXDomeAssetJson",
     } as any;
@@ -3190,17 +3212,38 @@ export function parseArmisOTAssetSyslog(line: string): NormalizedLog | null {
 export function parseArmisOTAssetJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.armis_ot_asset && obj.product !== "ArmisOTAsset") return null;
+    // Ledger defect parseArmisOTAssetJson (confirmed loss): the gate demanded
+    // an invented `armis_ot_asset` / product marker that Armis never emits, so
+    // every real asset record fell through to the generic JSON reader. The
+    // vendor gate below is grounded in the Armis API asset schema (camelCase:
+    // id/name/type/category/manufacturer/model/ipAddress/macAddress/riskLevel,
+    // with purdueLevel and boundaries on OT assets): an OT-placement field
+    // (purdueLevel/boundaries) plus a device identity (macAddress/ipAddress)
+    // plus Armis's risk attribution (riskLevel) — three independent signals,
+    // so a generic asset inventory cannot satisfy it by accident. The legacy
+    // marker shape stays accepted for existing fixtures.
+    const vendorShape = (obj.purdueLevel !== undefined || obj.boundaries !== undefined)
+      && !!(obj.macAddress || obj.ipAddress)
+      && obj.riskLevel !== undefined;
+    const legacyShape = !!obj.armis_ot_asset || obj.product === "ArmisOTAsset";
+    if (!vendorShape && !legacyShape) return null;
+    const risk = Number(obj.riskLevel);
+    const level = vendorShape
+      ? (Number.isFinite(risk) && risk >= 8 ? "error" : Number.isFinite(risk) && risk >= 5 ? "warn" : "info")
+      : mapSeverity(obj.severity || obj.level || "info");
+    const message = vendorShape
+      ? `ArmisOTAsset: ${obj.name ?? obj.id ?? "asset"}${obj.type ? ` type=${obj.type}` : ""}${obj.manufacturer ? ` vendor=${obj.manufacturer}` : ""}${obj.model ? ` model=${obj.model}` : ""}${obj.macAddress ? ` mac=${obj.macAddress}` : ""} risk=${obj.riskLevel}${obj.purdueLevel !== undefined ? ` purdue=${obj.purdueLevel}` : ""}${obj.boundaries ? ` boundary=${obj.boundaries}` : ""}${obj.site ? ` site=${obj.site}` : ""}`
+      : _msgOrSummary(obj);
     return {
-      timestamp: obj.timestamp ?? new Date().toISOString(),
+      timestamp: obj.timestamp ?? obj.lastSeen ?? new Date().toISOString(),
       source: "ArmisOTAsset",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level,
       category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      message,
+      sourceIp: safeIp(obj.ipAddress || obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
+      hostname: obj.name || obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseArmisOTAssetJson",
     } as any;

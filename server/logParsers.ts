@@ -12864,13 +12864,13 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7628142))) { /*lit:tenableotassetmgmt,tenable ot asset*/ const parsed = parseTenableOTAssetMgmtSyslog(trimmed); if (parsed) return _memoHit(parseTenableOTAssetMgmtSyslog, parsed); }
   if ((NG.has(7628142))) { /*lit:tenable_ot_asset_mgmt,tenableotassetmgmt*/ const parsed = parseTenableOTAssetMgmtJson(trimmed); if (parsed) return _memoHit(parseTenableOTAssetMgmtJson, parsed); }
   if ((NG.has(6515809))) { /*lit:clarotyxdomeasset,claroty xdome asset*/ const parsed = parseClarotyXDomeAssetSyslog(trimmed); if (parsed) return _memoHit(parseClarotyXDomeAssetSyslog, parsed); }
-  if ((NG.has(6515809))) { /*lit:claroty_xdome_asset,clarotyxdomeasset*/ const parsed = parseClarotyXDomeAssetJson(trimmed); if (parsed) return _memoHit(parseClarotyXDomeAssetJson, parsed); }
+  if ((NG.has(6515809) || NG.has(6386547))) { /*lit:claroty_xdome_asset,asset_id — vendor shape requires asset_id (ledger parseClarotyXDomeAssetSyslog/Json)*/ const parsed = parseClarotyXDomeAssetJson(trimmed); if (parsed) return _memoHit(parseClarotyXDomeAssetJson, parsed); }
   if ((NG.has(7237498))) { /*lit:nozomiassetintel,nozomi asset intelligence*/ const parsed = parseNozomiAssetIntelSyslog(trimmed); if (parsed) return _memoHit(parseNozomiAssetIntelSyslog, parsed); }
   if ((NG.has(7237498))) { /*lit:nozomi_asset_intel,nozomiassetintel*/ const parsed = parseNozomiAssetIntelJson(trimmed); if (parsed) return _memoHit(parseNozomiAssetIntelJson, parsed); }
   if ((NG.has(6713202))) { /*lit:forescoutotasset,forescout ot asset*/ const parsed = parseForescoutOTAssetSyslog(trimmed); if (parsed) return _memoHit(parseForescoutOTAssetSyslog, parsed); }
   if ((NG.has(6713202))) { /*lit:forescout_ot_asset,forescoutotasset*/ const parsed = parseForescoutOTAssetJson(trimmed); if (parsed) return _memoHit(parseForescoutOTAssetJson, parsed); }
   if ((NG.has(6386285))) { /*lit:armisotasset,armis ot asset*/ const parsed = parseArmisOTAssetSyslog(trimmed); if (parsed) return _memoHit(parseArmisOTAssetSyslog, parsed); }
-  if ((NG.has(6386285))) { /*lit:armis_ot_asset,armisotasset*/ const parsed = parseArmisOTAssetJson(trimmed); if (parsed) return _memoHit(parseArmisOTAssetJson, parsed); }
+  if ((NG.has(6386285) || NG.has(7370098) || NG.has(6451061))) { /*lit:armis_ot_asset,purduelevel,boundaries — vendor shape requires purdueLevel|boundaries (ledger parseArmisOTAssetJson)*/ const parsed = parseArmisOTAssetJson(trimmed); if (parsed) return _memoHit(parseArmisOTAssetJson, parsed); }
   if ((NG.has(6449524))) { /*lit:bitlockeraudit,bitlocker audit*/ const parsed = parseBitlockerAuditSyslog(trimmed); if (parsed) return _memoHit(parseBitlockerAuditSyslog, parsed); }
   if ((NG.has(6449524))) { /*lit:bitlocker_audit,bitlockeraudit*/ const parsed = parseBitlockerAuditJson(trimmed); if (parsed) return _memoHit(parseBitlockerAuditJson, parsed); }
   if ((NG.has(6711660))) { /*lit:filevaultaudit,filevault audit*/ const parsed = parseFileVaultAuditSyslog(trimmed); if (parsed) return _memoHit(parseFileVaultAuditSyslog, parsed); }

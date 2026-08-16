@@ -1,10 +1,10 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { promisify } from 'util';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { logger, performanceLogger } from '../logger';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 interface LogConfig {
   application: string;
@@ -139,10 +139,15 @@ export class LogManager {
   // Get disk usage for logs directory
   async getDiskUsage(): Promise<DiskUsage> {
     try {
-      const { stdout } = await execAsync(`du -sb ${this.logsDir}`);
+      // execFile with an argument VECTOR, not a shell string: logsDir defaults
+      // to /var/log/exsiem but can fall back to process.cwd()/logs, and a
+      // working directory containing spaces or shell metacharacters would be
+      // word-split / interpreted by the shell under exec() (independent build
+      // audit F-03). No shell means the path is a single argv entry, verbatim.
+      const { stdout } = await execFileAsync("du", ["-sb", this.logsDir]);
       const usedBytes = parseInt(stdout.split('\t')[0]);
 
-      const { stdout: dfOutput } = await execAsync(`df -B1 ${this.logsDir}`);
+      const { stdout: dfOutput } = await execFileAsync("df", ["-B1", this.logsDir]);
       const lines = dfOutput.trim().split('\n');
       // df -B1 columns: Filesystem, 1B-blocks, Used, Available, Use%, Mounted
       const [, totalStr, , availableStr] = lines[1].split(/\s+/);

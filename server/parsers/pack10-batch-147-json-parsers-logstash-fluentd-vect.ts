@@ -3097,18 +3097,44 @@ export function parseMicrosoftNPSJson(obj: any): NormalizedLog | null {
 }
 
 // Ruckus SmartZone JSON event
-//   { "ap": "RSZ-ap-lobby", "client": "aa:bb:cc:dd:ee:02", "ssid": "GuestWiFi", "event": "client_associated", "smartzone_version": "6.1.2" }
+//   Vendor shape (SmartZone Alarm & Event Reference / northbound event export —
+//   camelCase event attributes):
+//   { "eventType": "CLIENT_AUTH_FAILURE", "eventCode": 204, "severity": "Warning",
+//     "apMac": "58:B6:33:1A:2B:3C", "apName": "AP-Lobby-3F",
+//     "clientMac": "A4:83:E7:44:55:66", "ssid": "CORP-WLAN", "zoneName": "HQ-Zone",
+//     "reason": "Invalid EAP credentials" }
+//   Legacy fixture shape (kept so existing corpus lines keep resolving):
+//   { "ap": "ap-lobby", "client": "aa:bb:cc:dd:ee:02", "ssid": "GuestWiFi", "event": "client_associated", "smartzone_version": "6.1.2" }
 export function parseRuckusSmartZoneJson(obj: any): NormalizedLog | null {
-  // The `RSZ` prefix was INVENTED by a fixture, not emitted by the product:
-  // requiring it rejected every real record before the vendor-evidence gate
-  // below could run. The field must still be present; the discriminating
-  // work is done by that gate, which is unchanged.
-  if (!obj?.ap) return null;
-  if (!obj?.smartzone_version) return null;
+  // Ledger defect ruckus-smartzone-json (confirmed loss): the only gate was
+  // `smartzone_version`, a field the product does not emit — every REAL
+  // SmartZone event fell through to the generic JSON reader. The vendor gate
+  // below is grounded in the SmartZone event schema: eventType together with
+  // an AP identity (apMac/apName) AND a client/WLAN attribute
+  // (clientMac/ssid/zoneName) is the controller's own event fingerprint — no
+  // single generic field admits, and no invented marker is required.
+  const vendorShape = typeof obj?.eventType === "string"
+    && !!(obj.apMac || obj.apName)
+    && !!(obj.clientMac || obj.ssid || obj.zoneName);
+  const legacyShape = !!obj?.ap && !!obj?.smartzone_version;
+  if (!vendorShape && !legacyShape) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
-  const lvl = obj.level ?? (obj.error ? "error" : "info");
-  const msg = obj.message ?? `RuckusSmartZone ap=${obj.ap} client=${obj.client ?? "?"} ssid=${obj.ssid ?? "?"} event=${obj.event ?? "?"}`;
-  return { timestamp: ts, source: "ruckus-smartzone", level: lvl, category: "wireless", message: msg, sourceIp: safeIp(obj.src_ip), rawLine: JSON.stringify(obj), parserUsed: "ruckus-smartzone-json" };
+  const sev = String(obj.severity ?? "");
+  const lvl = obj.level
+    ?? (/critical|major|error/i.test(sev) ? "error"
+      : /warn/i.test(sev) || /FAILURE|DENIED|ROGUE/i.test(String(obj.eventType ?? "")) ? "warn"
+      : obj.error ? "error" : "info");
+  const msg = obj.message ?? (vendorShape
+    ? `RuckusSmartZone event=${obj.eventType}${obj.apName ? ` ap=${obj.apName}` : ""}${obj.apMac ? ` apMac=${obj.apMac}` : ""}${obj.clientMac ? ` client=${obj.clientMac}` : ""}${obj.ssid ? ` ssid=${obj.ssid}` : ""}${obj.zoneName ? ` zone=${obj.zoneName}` : ""}${obj.reason ? ` reason=${obj.reason}` : ""}`
+    : `RuckusSmartZone ap=${obj.ap} client=${obj.client ?? "?"} ssid=${obj.ssid ?? "?"} event=${obj.event ?? "?"}`);
+  return {
+    timestamp: ts, source: "ruckus-smartzone", level: lvl, category: "wireless",
+    message: msg,
+    sourceIp: safeIp(obj.clientIp ?? obj.src_ip),
+    hostname: obj.apName || undefined,
+    action: typeof obj.eventType === "string" ? obj.eventType : (typeof obj.event === "string" ? obj.event : undefined),
+    rawLine: JSON.stringify(obj), parserUsed: "ruckus-smartzone-json",
+  };
 }
 
 // ── Batch 109 JSON parsers ────────────────────────────────────────────────────────────────────────

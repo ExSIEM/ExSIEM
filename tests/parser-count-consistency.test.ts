@@ -77,6 +77,37 @@ console.log("\n=== SUPPORTED_LOG_SOURCES defines the numbers instead of contradi
   ok(!/^\*\*78 built-in parsers\*\*/m.test(sls), "the standalone '78 built-in parsers' headline (contradicting 3,869) is gone");
 }
 
+console.log("\n=== independent-audit F-05: the remaining drifted surfaces are pinned too ===");
+{
+  // The agent README carried "v1.1.0" while agent/package.json shipped 1.29.6 —
+  // a 28-minor-version lie in the first sentence a customer reads. The README
+  // must cite the version the package actually declares.
+  const agentPkg = JSON.parse(read("agent/package.json"));
+  const agentReadme = read("agent/README.md");
+  ok(typeof agentPkg.version === "string" && agentPkg.version.length > 0,
+    `agent/package.json declares a version (${agentPkg.version})`);
+  ok(agentReadme.includes(`(v${agentPkg.version})`),
+    `agent/README.md cites the real agent version v${agentPkg.version} — regenerate it when the agent version bumps`);
+
+  // DESIGN-PARTNERS.md quoted its own parser count (3,864) disagreeing with
+  // both the README and the source. Same contract as the README headline:
+  // never overstate, stay reasonably current.
+  const dp = read("docs/DESIGN-PARTNERS.md");
+  const dpMatch = dp.match(/([\d,]+) parsers/);
+  const dpCount = dpMatch ? Number(dpMatch[1].replace(/,/g, "")) : NaN;
+  ok(Number.isFinite(dpCount), `DESIGN-PARTNERS.md states a parser count (${dpMatch?.[1]})`);
+  ok(dpCount <= actualParsers,
+    `DESIGN-PARTNERS count (${dpCount}) does not overstate the source (${actualParsers})`);
+  ok(actualParsers - dpCount <= 250,
+    `DESIGN-PARTNERS count is reasonably current (drift ${actualParsers - dpCount} ≤ 250)`);
+
+  // 149 historical release notes were ALL labelled "Latest (…)". Exactly one
+  // entry may carry the label; history gets fixed version headings.
+  const latestCount = (readme.match(/^> \*\*Latest \(/gm) || []).length;
+  ok(latestCount === 1,
+    `exactly one README release note is labelled "Latest" (found ${latestCount}) — demote the old one when cutting a release`);
+}
+
 console.log(`\n=== parser-count-consistency: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) { console.log("❌ FAILURES"); process.exit(1); }
 console.log("✅ Parser counts are defined and the README headline is verified against the source (never overstated).");

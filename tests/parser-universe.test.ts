@@ -4157,8 +4157,8 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  const OPEN_CEILING = 4;    // may only shrink
-  const FIXED_FLOOR = 48;    // may only grow
+  const OPEN_CEILING = 0;    // may only shrink
+  const FIXED_FLOOR = 52;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

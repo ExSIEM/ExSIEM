@@ -1,5 +1,5 @@
 # Parser identities with NO corpus line exercising them.
-# 1286 of 3875 as of the last run of tests/parser-universe.test.ts.
+# 1283 of 3875 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
@@ -108,7 +108,6 @@ parseArmisB213Json
 parseArmisCentrixJson
 parseArmisExtJson
 parseArmisExtSyslog
-parseArmisOTAssetJson
 parseArmisOTAssetSyslog
 parseArubaClearPassExtSyslog
 parseArubaClearPassSyslog
@@ -271,7 +270,6 @@ parseClarotyCTDB319Syslog
 parseClarotyCtdJson
 parseClarotyCtdSyslog
 parseClarotySyslog
-parseClarotyXDomeAssetJson
 parseClarotyXDomeAssetSyslog
 parseClarotyXDomeExtJson
 parseClarotyXDomeExtSyslog
@@ -1234,7 +1232,6 @@ radware-appwall-syslog
 raw
 raw-oversized-token
 riskrecon-syslog
-ruckus-smartzone-json
 runzero-json
 secureworks
 sekoia-io-json
