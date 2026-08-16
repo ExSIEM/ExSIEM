@@ -42,7 +42,7 @@ import {
 import { desc, eq, and, sql } from 'drizzle-orm';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { writeBackupFile } from './backupStorage';
+import { writeBackupFile, resolveBackupDir, assertBackupDirWritable } from './backupStorage';
 // Object storage client — uses local filesystem when no cloud storage configured
 let _objectStorageAvailable = false;
 let _objectStorageClient: any = null;
@@ -221,6 +221,13 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
   await persistPlainBackup(metadata);
 
   try {
+    // Prove the backup directory is writable BEFORE exporting anything — a
+    // permissions problem fails fast here with an error naming BACKUP_DIR
+    // (recorded on the backup row by the catch below) instead of a raw EACCES
+    // after minutes of export work.
+    const backupDir = resolveBackupDir();
+    await assertBackupDirWritable(backupDir);
+
     const tableExports: Record<string, any[]> = {};
     // Per-table row cap. Sized to fit alerts/IOCs of a busy tenant without
     // OOMing the backup JSON. When a table actually hits the cap, we mark
@@ -312,7 +319,7 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
     // alerts, security_logs, IOCs, login history, audit trail — with only
     // field-level auth redaction, so the default 0644 made every local account
     // on the box a reader of the tenant's entire security history.
-    const storagePath = path.join(process.env.BACKUP_DIR || '/opt/exsiem-backups', `${backupId}.json`);
+    const storagePath = path.join(backupDir, `${backupId}.json`);
     await writeBackupFile(storagePath, jsonData);
     metadata.storagePath = storagePath;
     metadata.status = 'completed';
@@ -474,7 +481,7 @@ export async function getStorageInfo(tenantId?: string): Promise<{
   }
   return {
     storageBackend: process.env.OBJECT_STORAGE_ENDPOINT ? 'cloud' : 'local',
-    backupDir: process.env.BACKUP_DIR || '/opt/exsiem-backups',
+    backupDir: resolveBackupDir(),
     backupCount,
     totalBackupSize,
     lastBackup,

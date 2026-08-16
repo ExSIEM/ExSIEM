@@ -51,7 +51,7 @@ import { eq, sql, getTableColumns } from 'drizzle-orm';
 import { ensureBackupTable, type BackupTruncation } from './backupService';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { writeBackupFile } from './backupStorage';
+import { writeBackupFile, resolveBackupDir, assertBackupDirWritable } from './backupStorage';
 
 // Algorithm constants — DO NOT CHANGE without bumping backup format version
 const ALGORITHM = "aes-256-gcm";
@@ -271,6 +271,13 @@ export async function createSecureBackup(
   await persistSecureBackup(metadata);
 
   try {
+    // Prove the backup directory is writable BEFORE exporting anything — a
+    // permissions problem fails fast here with an error naming BACKUP_DIR
+    // (recorded on the backup row by the catch below) instead of a raw EACCES
+    // after minutes of export work.
+    const backupDir = resolveBackupDir();
+    await assertBackupDirWritable(backupDir);
+
     const tableExports: Record<string, any[]> = {};
     // Per-table row cap. See notes in backupService.ts — when a table
     // actually hits the cap we record it in metadata so the operator sees
@@ -390,10 +397,7 @@ export async function createSecureBackup(
     const jsonData = JSON.stringify(backupData, null, 2);
     metadata.sizeBytes = Buffer.byteLength(jsonData, "utf8");
 
-    const storagePath = path.join(
-      process.env.BACKUP_DIR || "/opt/exsiem-backups",
-      `${backupId}.json`,
-    );
+    const storagePath = path.join(backupDir, `${backupId}.json`);
     // Restrictive permissions — this file still contains encrypted secrets plus
     // a large amount of UNENCRYPTED operational data.
     //

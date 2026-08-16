@@ -72,8 +72,9 @@ function admittedCount(limiter: any, n: number, key: string): Promise<number> {
 async function main() {
   console.log("=== the predicate that decides which limiter applies ===");
   // These must match how performAiLogSearch branches: structured → engine only.
-  // ExQL is a Splunk-style pipe language, NOT SQL — these are the real forms a
-  // dashboard panel, saved search or the ExQL Explorer emits.
+  // ExQL accepts both the Splunk-style pipe dialect AND SQL-style
+  // `SELECT … FROM <source>` — these are the real forms a dashboard panel,
+  // saved search or the ExQL Explorer emits.
   for (const q of [
     "source=firewall | stats count",
     "severity:critical last 24h",
@@ -82,15 +83,26 @@ async function main() {
   ]) {
     ok(looksLikeExQL(q), `structured ExQL is recognised: ${JSON.stringify(q)}`);
   }
+  // SQL-style structured ExQL. The engine parses `SELECT … FROM <source>`
+  // directly, but the classifier used to hand it to the NL translator (v2.1002
+  // audit DEF-002) — so every dashboard panel or saved search written in the
+  // SQL dialect burned the 10-per-5-minutes AI budget instead of the 300/min
+  // structured limiter. These must classify as structured ExQL:
+  for (const q of [
+    "SELECT * FROM logs LIMIT 10",
+    "SELECT COUNT(*) FROM logs",
+    "SELECT src_ip, COUNT(*) FROM logs GROUP BY src_ip",
+    "SELECT category, COUNT(*) FROM alerts GROUP BY category ORDER BY COUNT(*) DESC",
+  ]) {
+    ok(looksLikeExQL(q), `SQL-style structured ExQL is recognised (hits the 300/min structured limiter): ${JSON.stringify(q)}`);
+  }
   for (const q of ["show me failed logins from yesterday", "what happened on the DC last night"]) {
     ok(!looksLikeExQL(q), `natural language is recognised as NL (goes to the LLM): ${JSON.stringify(q)}`);
   }
-  // Worth pinning explicitly: SQL is not ExQL. An external report filed
-  // "SELECT * FROM logs LIMIT 10 returns zero rows" as a broken no-filter query
-  // path; in fact that string is not ExQL at all, so it is handed to the NL
-  // translator and keyword-matched. The engine is not consulted with a SELECT.
-  ok(!looksLikeExQL("SELECT * FROM logs LIMIT 10"),
-    "SQL is NOT ExQL — a SELECT goes to the NL translator, which is why it returns keyword matches rather than a table scan");
+  // Prose that merely CONTAINS select/from must still be NL — the ^SELECT-with-
+  // known-FROM-source anchor is what keeps the SQL rule from swallowing English.
+  ok(!looksLikeExQL("select all failed logins from last week"),
+    "SELECT-flavoured prose still routes to the NL translator (goes to the AI budget)");
 
   console.log("\n=== the two limiters have materially different ceilings ===");
   // The reporter's repro: 11 structured queries in quick succession. Under the old
