@@ -10,7 +10,7 @@ import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
-import { enforceTenantIsolation, apiLimiter, aiSearchLimiter, requestTenantId } from "../security";
+import { enforceTenantIsolation, apiLimiter, aiSearchLimiter, exqlSearchLimiter, requestTenantId } from "../security";
 import { createChildLogger } from "../logger";
 const featureLog = createChildLogger("features");
 import {
@@ -540,7 +540,14 @@ function enrichExQLQuery(query: string, timeRange?: string, limit?: number): str
   return q;
 }
 
-router.post("/exql/execute", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+// exqlSearchLimiter, NOT aiSearchLimiter (B35 audit P2-01): this endpoint only
+// ever runs executeExQL on an already-structured query — no model is invoked on
+// any path through it — yet it shipped behind the 10-per-5-minute AI budget,
+// so dashboards, saved searches and the ExQL Explorer exhausted "AI" quota
+// while performing zero inference and analysts hit 429 after ~20 queries.
+// The structured limiter (300/min) is the one sized — and documented in
+// security.ts — for exactly this deterministic query traffic.
+router.post("/exql/execute", exqlSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     // tenantId is null for superadmins (cross-tenant) and a string for regular users
     const tenantId: string | null = (req as any).tenantId ?? null;
@@ -557,8 +564,9 @@ router.post("/exql/execute", aiSearchLimiter, isAuthenticated, enforceTenantIsol
   }
 });
 
-// /api/logs/exql — UI alias for /api/exql/execute
-router.post("/logs/exql", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+// /api/logs/exql — UI alias for /api/exql/execute (same structured-only path,
+// same structured limiter; see the P2-01 note above).
+router.post("/logs/exql", exqlSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId: string | null = (req as any).tenantId ?? null;
     const isSuperAdmin = (req as any).isSuperAdmin;

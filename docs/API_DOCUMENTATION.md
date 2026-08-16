@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.868.0 · 1072 endpoints · generated from the live route table.
+> Version 2.1002.0 · 1072 endpoints · generated from the live route table.
 
 Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.
 
@@ -11,7 +11,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [agent-groups](#agent-groups) (4)
 - [agent-version](#agent-version) (1)
 - [agents](#agents) (34)
-- [ai](#ai) (17)
+- [ai](#ai) (20)
 - [ai-agent](#ai-agent) (7)
 - [ai-analyses](#ai-analyses) (2)
 - [ai-analyst](#ai-analyst) (2)
@@ -37,7 +37,6 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [breach-assessments](#breach-assessments) (6)
 - [breach-likelihood](#breach-likelihood) (3)
 - [calculated-roi-metrics](#calculated-roi-metrics) (1)
-- [callback](#callback) (1)
 - [cases](#cases) (15)
 - [causality](#causality) (2)
 - [chart](#chart) (1)
@@ -102,8 +101,6 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [log-pipeline-rules](#log-pipeline-rules) (4)
 - [log-search](#log-search) (1)
 - [log-sources](#log-sources) (1)
-- [login](#login) (1)
-- [logout](#logout) (1)
 - [logs](#logs) (22)
 - [maintenance-alerts](#maintenance-alerts) (5)
 - [meta](#meta) (1)
@@ -271,6 +268,9 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `PATCH` | `/api/ai/harness/recommendations/:id` | Update recommendation |
 | `POST` | `/api/ai/harness/recommendations/:id/apply` | Apply apply |
 | `POST` | `/api/ai/harness/route` | Route route |
+| `GET` | `/api/ai/model-recommendations` | List model recommendations |
+| `POST` | `/api/ai/models/install` | Install install |
+| `GET` | `/api/ai/models/install/:id` | Get install by id |
 | `GET` | `/api/ai/network-hierarchy` | List network hierarchys |
 | `GET` | `/api/ai/offense-notes` | List offense notes |
 | `POST` | `/api/ai/ollama-discover` | Create ollama discover |
@@ -519,12 +519,6 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/calculated-roi-metrics` | List calculated roi metrics |
-
-## callback
-
-| Method | Path | Description |
-|--------|------|-------------|
-| `GET` | `/api/callback` | List callbacks |
 
 ## cases
 
@@ -1156,18 +1150,6 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/log-sources/health` | List healths |
-
-## login
-
-| Method | Path | Description |
-|--------|------|-------------|
-| `GET` | `/api/login` | List logins |
-
-## logout
-
-| Method | Path | Description |
-|--------|------|-------------|
-| `GET` | `/api/logout` | List logouts |
 
 ## logs
 

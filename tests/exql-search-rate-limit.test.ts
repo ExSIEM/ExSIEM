@@ -118,6 +118,28 @@ async function main() {
   ok(exqlAdmitted > aiAdmitted * 2,
     `and the ExQL ceiling is materially higher than the AI one (${exqlAdmitted} vs ${aiAdmitted}), not a cosmetic bump`);
 
+  console.log("\n=== the dedicated structured endpoints are WIRED to the structured limiter ===");
+  // B35 audit P2-01: everything above passed while production still 429'd,
+  // because this suite proved the limiters' ceilings and the ai-search
+  // dispatch — but /api/exql/execute and /api/logs/exql (featureRoutes.ts)
+  // had aiSearchLimiter attached directly, so 20 structured queries exhausted
+  // the "AI" budget across two workers without ever invoking a model. Ceilings
+  // mean nothing if the route is bolted to the wrong one: pin the attachment.
+  const { readFileSync } = await import("fs");
+  const featureSrc = readFileSync(new URL("../server/routes/featureRoutes.ts", import.meta.url), "utf8");
+  for (const route of ["/exql/execute", "/logs/exql"]) {
+    ok(new RegExp(`router\\.post\\("${route.replace(/\//g, "\\/")}",\\s*exqlSearchLimiter`).test(featureSrc),
+      `POST ${route} attaches exqlSearchLimiter (the 300/min structured budget)`);
+    ok(!new RegExp(`router\\.post\\("${route.replace(/\//g, "\\/")}",\\s*aiSearchLimiter`).test(featureSrc),
+      `POST ${route} does NOT attach aiSearchLimiter — it never invokes a model on any path`);
+  }
+  // The audit's acceptance shape, against the real middleware: >20 consecutive
+  // structured queries (the exact count that exhausted the two-worker AI budget)
+  // must all be admitted by the limiter those endpoints now attach.
+  const structuredBurst = await admittedCount(exqlSearchLimiter, 21, "p2-01-burst-ip");
+  ok(structuredBurst === 21,
+    `21 consecutive structured queries are all admitted (got ${structuredBurst}) — the two-worker 20-then-429 failure shape is gone`);
+
   console.log(`\n=== exql-search-rate-limit: ${passed} passed, ${failed} failed ===`);
   if (failed) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }
 }

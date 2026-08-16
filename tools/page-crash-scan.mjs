@@ -9,13 +9,18 @@ import { readFileSync } from "node:fs";
 
 const EMAIL = process.argv[2] ?? "ui@test.com";
 const PASSWORD = process.argv[3] ?? "Sup3r!Pass23";
-const BASE = process.argv[4] ?? process.env.EXSIEM_BASE ?? "http://localhost:5060";
+// Default matches the server's own default (server/index.ts: PORT || "5000"),
+// honoring the same PORT env var, so a scan against a default install needs no
+// arguments. The previous default of 5060 was doubly wrong: it is not the
+// server's default, AND it sits on Chromium's restricted-ports list (SIP), so
+// the browser refused it with ERR_UNSAFE_PORT before reaching the login page
+// (B35 audit P3-02).
+const BASE = process.argv[4] ?? process.env.EXSIEM_BASE
+  ?? `http://localhost:${process.env.PORT || "5000"}`;
 
-// ExSIEM's default port 5060 is on Chromium's restricted-ports list (it is the
-// SIP port), so a bare `fetch`/navigation to it dies with ERR_UNSAFE_PORT and
-// the scan can't even reach the login page. Explicitly allow whatever port the
-// target URL uses — harmless for already-safe ports — so the tool works against
-// a default install without the operator needing to know this browser quirk.
+// If the operator DOES point the scan at a Chromium-restricted port (5060 and
+// friends), explicitly allow it — harmless for already-safe ports — so the
+// tool works without the operator needing to know this browser quirk.
 const BASE_PORT = (() => { try { return new URL(BASE).port; } catch { return ""; } })();
 
 // Derive the route list straight from App.tsx so the scan can NEVER drift behind
