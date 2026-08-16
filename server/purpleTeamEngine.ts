@@ -508,7 +508,12 @@ const SCENARIOS: PurpleTeamScenario[] = [
       `{"time":"2026-05-13T19:30:00Z","src":"10.10.1.45","dst":"10.10.2.20","proto":"tcp","dport":3389,"bytes_out":102400,"bytes_in":204800,"action":"allow"}`,
       `{"time":"2026-05-13T19:30:05Z","src":"10.10.2.20","dst":"10.10.2.30","proto":"tcp","dport":3389,"bytes_out":102400,"action":"allow"}`,
     ],
-    expectedRulePatterns: ["rdp", "lateral movement", "remote desktop", "logon type 10"],
+    // "explicit credentials" credits the 4648 rule: a RunAs/explicit-credential
+    // logon (4648) chained to a Type-10 session is THE canonical Windows
+    // telemetry for RDP lateral movement, and it is the rule this scenario's
+    // own injected events actually fire — the previous pattern list scored the
+    // scenario "not detected" while the library was detecting it.
+    expectedRulePatterns: ["rdp", "lateral movement", "remote desktop", "logon type 10", "explicit credentials"],
     iocValues: ["10.10.1.45"],
   },
 

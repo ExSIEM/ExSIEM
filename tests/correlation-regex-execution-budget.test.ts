@@ -71,9 +71,13 @@ const VALUE_RE = [
 ];
 const seen = new Set<string>();
 const corpus: string[] = [];
-for (const f of readdirSync(join(ROOT, "server")).filter((n) => n.endsWith(".ts"))) {
+// The shipped rule/parser content moved from single-file monoliths into the
+// server/rules and server/parsers packs — scan those subdirectories too, or the
+// corpus silently shrinks to the handful of regexes left in top-level engines.
+const CORPUS_DIRS = ["server", "server/rules", "server/parsers"];
+for (const dir of CORPUS_DIRS) for (const f of readdirSync(join(ROOT, dir)).filter((n) => n.endsWith(".ts"))) {
   let src = "";
-  try { src = readFileSync(join(ROOT, "server", f), "utf8"); } catch { continue; }
+  try { src = readFileSync(join(ROOT, dir, f), "utf8"); } catch { continue; }
   for (const rx of VALUE_RE) {
     rx.lastIndex = 0;
     let m: RegExpExecArray | null;

@@ -1894,4 +1894,57 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.004"],
   },
+  // ── Purple-team inert-scenario sweep (backlog #171 continuation) ────────────
+  // Three shipped purple-team scenarios could never score `detected`: every
+  // library rule that even MATCHED their telemetry was a threshold rule grouped
+  // by an entity (host/user) the simulator's injected rows never populate, so
+  // no enabled rule could fire and coverage was structurally under-reported.
+  // These are single-event, high-confidence composite indicators — each one is
+  // an incident on its own the first time it appears, which is what justifies
+  // threshold 1 out of the box.
+  {
+    name: "Ransomware Activity - Mass Rename or Ransom Note",
+    description: "High-confidence ransomware execution indicators in a single event: a mass-rename summary to a known ransomware extension (.locked/.encrypted/.crypt*), a dropped ransom-note filename (READ_ME_RANSOM, HOW_TO_DECRYPT and variants), or decrypt-instruction artifacts. Behavioural threshold rules for the same activity group per host, which purple-team-simulated and agent-summarised telemetry cannot always populate — one confirmed indicator of encryption in progress must page on its own.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(mass file rename[^\\n]{0,80}\\.(locked|encrypted|crypt\\w{0,8})|read_?me_?ransom|ransom[-_ ]?note|how_?to_?decrypt|decrypt[-_ ]?(instructions?|files?)\\b|your files have been encrypted)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "Ransomware Activity - Mass File Rename / Ransom Note Detected",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1486"],
+  },
+  {
+    name: "Critical Service Stopped - Core Infrastructure",
+    description: "A core infrastructure service (NTDS, Kdc, Netlogon, DNS, MSSQLSERVER, EventLog) entered the stopped state, or `net stop`/`sc stop` was issued against one. Ransomware operators stop directory, database and logging services before encryption so files unlock and the trail goes dark; outside change windows this is service disruption either way. Windows 7036 service-state transitions carry no source IP or user, so per-entity threshold rules never see them — the first stop of a critical service is the alert.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(\"ServiceName\":\"(NTDS|Kdc|Netlogon|DNS|MSSQLSERVER|EventLog)\"[^\\n]{0,80}\"ServiceState\":\"stopped\"|(net|sc)\\s+stop\\s+[\"']?(NTDS|Kdc|Netlogon|DNS|MSSQLSERVER|EventLog)\\b|The (Active Directory Domain Services|Kerberos Key Distribution Center|Netlogon|DNS Server|SQL Server) service entered the stopped state)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "Critical Service Stopped - Possible Service Disruption Attack",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1489"],
+  },
+  {
+    name: "Cloud Storage Exfiltration Tooling (rclone/Mega/S3)",
+    description: "Execution of bulk cloud-copy tooling with an upload-shaped command line: rclone copy/sync/move to a remote, MEGAcmd/MEGAsync, or aws s3 cp/sync pushing local paths to a bucket. rclone-to-Mega is the single most common exfiltration channel in ransomware double-extortion casework; legitimate rclone backup jobs exist, which is why the rule requires the transfer-verb + remote shape rather than the bare binary name.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(rclone(\\.exe)?\\b[^\\n]{0,60}\\b(copy|sync|move|mount)\\b[^\\n]{0,120}\\w[\\w.-]*:|mega(cmd|sync|-put)\\b|aws\\s+s3\\s+(cp|sync)\\b[^\\n]{0,120}s3:)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Exfiltration",
+    alertTitle: "Cloud Storage Exfiltration - Bulk Upload Tooling Executed",
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1567.002"],
+  },
 ];

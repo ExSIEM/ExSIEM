@@ -301,8 +301,8 @@ async function startServer(): Promise<void> {
   // B34 P2: every statement below is AWAITED, and the whole block runs under a
   // cross-process Postgres advisory lock (withStartupDdlLock). Before this the
   // statements were fire-and-forget and every cluster worker ran them
-  // concurrently, so a PRISTINE database's first multi-worker boot raced
-  // CREATE TABLE IF NOT EXISTS in the catalog and logged duplicate-key errors.
+  // concurrently, so a PRISTINE database's first multi-worker boot raced its
+  // idempotent create-table DDL in the catalog and logged duplicate-key errors.
   // Serialized, the first process to the lock does the real work and the rest
   // find everything already present. Awaiting also means a worker only reaches
   // listen() with its schema init complete, so "listening" implies "schema

@@ -46,7 +46,10 @@ ok(/await guardedFetch\(csvUrl/.test(csvBody), "CSV import fetches via guardedFe
 
 console.log("\nF3 — testAiModel uses guardedFetch:");
 ok(
-  /Test custom API endpoint[\s\S]{0,500}?await guardedFetch\(model\.endpoint/.test(routes),
+  // The proximity window is generous: the explanatory comment between the
+  // marker and the call grew past 500 chars (B32 loopback-relaxation rationale).
+  // The invariant is that the request leaves via guardedFetch, not comment size.
+  /Test custom API endpoint[\s\S]{0,2000}?await guardedFetch\(model\.endpoint/.test(routes),
   "testAiModel custom-endpoint request goes through guardedFetch",
 );
 

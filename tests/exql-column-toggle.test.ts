@@ -39,8 +39,14 @@ ok(!/slice\(0, 14\)/.test(SRC),
    "no hardcoded slice(0, 14) survives — every site goes through COLUMN_PREVIEW");
 
 // The control itself
-ok(/<button[\s\S]{0,300}setShowAllColumns\(v => !v\)/.test(SRC),
+// The click handler was extracted into a memoized useCallback (render-perf
+// sweep), so the <button> references it by name instead of an inline arrow.
+// Assert the same invariant through the indirection: a real button wired to a
+// handler, and that handler flips showAllColumns.
+ok(/<button[\s\S]{0,300}onClick=\{onToggleColumns\}/.test(SRC),
    "the '+N more' summary is a real <button> that toggles");
+ok(/const toggleColumns = useCallback\(\(\) => \{\s*setShowAllColumns\(v => !v\);/.test(SRC),
+   "…and the wired handler flips the show-all state");
 ok(/aria-expanded=\{showAllColumns\}/.test(SRC),
    "it exposes its expanded state to assistive tech");
 ok(/show fewer columns/.test(SRC),

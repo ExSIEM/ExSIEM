@@ -243,8 +243,8 @@ export function startCluster(startServer: () => Promise<void>): void {
     // is listening. A worker only listens after its awaited startup-DDL block
     // (index.ts) has completed, so on a PRISTINE database slot 1 creates every
     // dynamic table by itself and slots 2..N boot into a fully-initialized
-    // schema — no more concurrent CREATE TABLE IF NOT EXISTS catalog races
-    // spraying duplicate-key errors on first boot. (The DDL is also advisory-
+    // schema — no more concurrent create-table catalog races spraying
+    // duplicate-key errors on first boot. (The DDL is also advisory-
     // locked in-database for the multi-NODE case; this stagger keeps a single
     // node's logs clean and its cold start deterministic.) If slot 1 dies or
     // stalls before listening, the rest fork anyway after a bounded wait — a
