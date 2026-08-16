@@ -19588,9 +19588,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       // `rejected` remains the aggregate for existing senders; the two named
       // classes carry the retry contract: re-send `backpressureDropped` events
       // (they were lost), never re-send `policyDropped` ones (they were judged).
+      // `retryAdvised` is the explicit machine-readable retry signal (B37-P3-02):
+      // true only when the writer refused events, so an unattended sender can
+      // key its retry decision on one boolean instead of interpreting counts.
       res.json({
         accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length,
         policyDropped, backpressureDropped,
+        retryAdvised: backpressureDropped > 0,
       });
     } catch (error: any) {
       routeLog.error(`[Ingest] HTTP log ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
