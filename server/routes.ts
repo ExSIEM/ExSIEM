@@ -2881,7 +2881,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const r = (parseLogLine as any)(String(req.body?.line || ""));
       res.json(r);
     } catch (e: any) {
-      res.status(500).json({ error: e?.message });
+      // B38 static review: the raw exception message stays server-side — even on
+      // an admin-gated debug route, echoing internals (stack hints, dependency
+      // versions) to the client violates defense-in-depth.
+      routeLog.error(`/_debug/parse-log failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+      return res.status(500).json({ error: "Parse failed" });
     }
   });
 
@@ -16664,7 +16668,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       });
     } catch (error: any) {
       routeLog.error(`Error running detection rule backtest: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Detection rule backtest failed" });
+      return res.status(500).json({ message: "Detection rule backtest failed" });
     }
   });
 
@@ -20793,7 +20797,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const isPrivate = /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(ip) || ip === "127.0.0.1";
       const ioc = iocHits.rows[0] as any; const aRow2 = alertHits.rows[0] as any;
       res.json({ ip, isPrivate, geo, iocMatch: ioc ? { severity: ioc.severity, tags: ioc.tags, lastSeen: ioc.last_seen } : null, recentAlerts: { count: parseInt(aRow2?.cnt ?? 0), lastSeen: aRow2?.last_seen }, recentLogs: (recentLogs.rows as any[]).slice(0,5).map((r: any) => ({ timestamp: r.timestamp, level: r.level, category: r.category, source: r.source, messageSnippet: String(r.message ?? "").slice(0,120) })), enrichedAt: new Date() });
-    } catch (error: any) { routeLog.error(`IP enrich error: ${error?.message ?? String(error)}`, { stack: error?.stack }); res.status(500).json({ error: "Enrichment failed" }); }
+    } catch (error: any) { routeLog.error(`IP enrich error: ${error?.message ?? String(error)}`, { stack: error?.stack }); return res.status(500).json({ error: "Enrichment failed" }); }
   });
 
   // ─── IP Reputation Engine ─────────────────────────────────────────────────
@@ -20956,7 +20960,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const apd = matchCount / days; const whf = threshold2 > 0 ? Math.floor(matchCount / threshold2) : matchCount;
       const rec2 = matchCount === 0 ? "No matches — tune conditions or add more data" : apd > 100 ? `Too noisy (${apd.toFixed(0)}/day) — raise threshold` : apd > 20 ? `High volume (${apd.toFixed(1)}/day) — consider raising threshold` : whf > 0 ? `Good coverage — ~${whf} alert(s) over ${days} days` : `Low activity — reduce threshold from ${threshold2}`;
       res.json({ ruleId: req.params.id, ruleName: rule.name, period: `${days}d`, since: since.toISOString(), totalMatchingEvents: matchCount, avgEventsPerDay: parseFloat(apd.toFixed(2)), wouldHaveFired: whf, threshold: threshold2, sampleMatches: sampleMatches2, recommendation: rec2 });
-    } catch (error: any) { routeLog.error(`Backtest error: ${error?.message ?? String(error)}`, { stack: error?.stack }); res.status(500).json({ error: "Backtest failed" }); }
+    } catch (error: any) { routeLog.error(`Backtest error: ${error?.message ?? String(error)}`, { stack: error?.stack }); return res.status(500).json({ error: "Backtest failed" }); }
   });
 
   // ─── Alert FP Feedback ────────────────────────────────────────────────────

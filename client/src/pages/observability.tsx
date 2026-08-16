@@ -171,16 +171,23 @@ export default function ObservabilityPage() {
   });
 
   const setModeMutation = useMutation({
-    mutationFn: (mode: string) =>
-      fetch('/api/enterprise/ai-resource/mode', {
+    // async/await so every failure path — network unreachable (fetch rejects
+    // with a TypeError), non-2xx status, malformed body — resolves to a thrown
+    // standard Error that React Query routes to onError (B38 static review).
+    // statusText is empty under HTTP/2, so prefer the server's JSON message.
+    mutationFn: async (mode: string) => {
+      const r = await fetch('/api/enterprise/ai-resource/mode', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({ mode }),
-      }).then(r => {
-        if (!r.ok) throw new Error(`${r.status}: ${r.statusText}`);
-        return r.json();
-      }),
+      });
+      if (!r.ok) {
+        const detail = await r.json().then((d: any) => d?.message || d?.error).catch(() => null);
+        throw new Error(detail || `Request failed (HTTP ${r.status})`);
+      }
+      return r.json();
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/enterprise/ai-resource'] });
       toast({ title: 'AI Resource Mode Updated', description: 'Mode change takes effect immediately.' });
