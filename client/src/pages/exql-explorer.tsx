@@ -30,6 +30,13 @@ interface ExQLResult {
   format?: string;
   error?: string;
   /**
+   * Non-fatal engine advisories (unknown where-field failed closed, aggregation
+   * limited to the hot/warm tier, …). Rendered prominently: B36 audit
+   * EXQL-B36-01 found the API reported these while this page dropped them, so
+   * a filter typo produced a clean-looking empty result — a false-negative hunt.
+   */
+  warnings?: string[];
+  /**
    * Cross-tier query plan. `totalCountIsLowerBound` is set when the fan-out
    * filled its ClickHouse page and then re-applied in memory the filters
    * ClickHouse could not evaluate — the total is then a floor, not a count, and
@@ -699,6 +706,19 @@ export default function ExQLExplorer() {
                 </div>
               </div>
 
+              {(result.warnings ?? []).length > 0 && (
+                /* Engine advisories must be as visible as the rows: an unknown
+                   where-field fails closed, so without this banner the analyst
+                   reads "0 results" as a clean hunt instead of a typo. */
+                <div className="px-4 pt-4 space-y-1.5" data-testid="exql-warnings">
+                  {(result.warnings ?? []).map((w, i) => (
+                    <div key={i} className="bg-amber-500/10 border border-amber-500/25 rounded p-2.5 text-xs text-amber-300 flex gap-2">
+                      <span aria-hidden className="shrink-0">⚠</span>
+                      <span>{w}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
               {result.error ? (
                 <div className="p-4">
                   <div className="bg-red-500/10 border border-red-500/20 rounded p-3 text-sm font-mono text-red-300">

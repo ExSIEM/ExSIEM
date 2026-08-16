@@ -33,7 +33,7 @@ import { customParsers } from "@shared/schema";
 import { testParser, getCustomParserStats, refreshCustomParsers, isSafeRegex } from "../customParserEngine";
 import { DETECTORS, BLADE_CONFIG } from "../uebaEngine";
 import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
-import { executeExQL, EXQL_SYNTAX_HELP } from "../exqlEngine";
+import { executeExQL, EXQL_SYNTAX_HELP, structuredExQLPreflight } from "../exqlEngine";
 import { getSavedSearch, getRunHistory } from "../savedSearches";
 import { aiTaskAssignments } from "@shared/schema";
 import {
@@ -540,6 +540,7 @@ function enrichExQLQuery(query: string, timeRange?: string, limit?: number): str
   return q;
 }
 
+
 // exqlSearchLimiter, NOT aiSearchLimiter (B35 audit P2-01): this endpoint only
 // ever runs executeExQL on an already-structured query — no model is invoked on
 // any path through it — yet it shipped behind the 10-per-5-minute AI budget,
@@ -556,6 +557,11 @@ router.post("/exql/execute", exqlSearchLimiter, isAuthenticated, enforceTenantIs
     const { query, offset, timeRange, limit } = req.body;
     if (!query || typeof query !== "string") return res.status(400).json({ error: "Query required" });
     const enriched = enrichExQLQuery(query, timeRange, limit ? Number(limit) : undefined);
+    // Fail fast on malformed structured queries — same contract as ai-search
+    // (see structuredExQLPreflight). Runs on the ENRICHED query so injected
+    // time/head pipes are covered too.
+    const rejected = structuredExQLPreflight(enriched);
+    if (rejected) return res.status(rejected.status).json(rejected.body);
     const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {
@@ -574,6 +580,9 @@ router.post("/logs/exql", exqlSearchLimiter, isAuthenticated, enforceTenantIsola
     const { query, offset, timeRange, limit } = req.body;
     if (!query || typeof query !== "string") return res.status(400).json({ error: "Query required" });
     const enriched = enrichExQLQuery(query, timeRange, limit ? Number(limit) : undefined);
+    // Same fail-fast preflight as /exql/execute — the alias must never drift.
+    const rejected = structuredExQLPreflight(enriched);
+    if (rejected) return res.status(rejected.status).json(rejected.body);
     const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {

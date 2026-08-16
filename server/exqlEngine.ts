@@ -8764,6 +8764,58 @@ export function detectUnknownSqlSource(query: string): ExQLUnknownSqlSource | nu
   return { unknownSource: src, supportedSources: EXQL_SQL_SUPPORTED_SOURCES };
 }
 
+/**
+ * Strict structured-query preflight for the DIRECT ExQL endpoints — the same
+ * fail-fast contract /api/logs/ai-search enforces (EXQL-001/002/005), factored
+ * so the two surfaces can never diverge again (B36 audit EXQL-B36-01: these
+ * routes executed `logs | tabel source` as a 200 whose warning the ExQL
+ * Explorer never rendered, and `SELECT * FROM imaginary_source` fell silently
+ * to an empty keyword query with no warning at all — a false-negative hunt
+ * that LOOKED like a clean empty result).
+ *
+ * Everything here is validated: these endpoints accept only structured ExQL
+ * (there is no natural-language branch to route to), so no looksLikeExQL gate
+ * applies. Rejected with a machine-readable 400:
+ *   - SQL-style SELECT … FROM an unknown source (with the supported list);
+ *   - unknown pipe commands (with a did-you-mean suggestion);
+ *   - invalid pipe arguments (head/tail/limit/top/rare non-positive counts).
+ * Deliberately NOT rejected: unknown where-fields — the engine fails those
+ * closed and reports a warning, which the ExQL Explorer now renders.
+ *
+ * Returns null when the query may execute, else the {status, body} to send.
+ * Exported for the route-level regression (tests/exql-direct-route-validation).
+ */
+export function structuredExQLPreflight(query: string): { status: number; body: Record<string, unknown> } | null {
+  const sqlSourceError = detectUnknownSqlSource(query);
+  if (sqlSourceError) {
+    return {
+      status: 400,
+      body: {
+        error: `Unknown ExQL source "${sqlSourceError.unknownSource}" in SELECT … FROM. Supported sources: ${sqlSourceError.supportedSources.join(", ")}.`,
+        unknownSource: sqlSourceError.unknownSource,
+        supportedSources: sqlSourceError.supportedSources,
+      },
+    };
+  }
+  const v = validateExQL(query);
+  if (v.unknownCommands.length > 0 || v.argErrors.length > 0) {
+    const firstSuggestion = v.unknownCommands.map((c: string) => v.suggestions[c]).find(Boolean);
+    return {
+      status: 400,
+      body: {
+        error: v.unknownCommands.length > 0
+          ? `Unknown ExQL command${v.unknownCommands.length > 1 ? "s" : ""}: ${v.unknownCommands.join(", ")}`
+          : `Invalid ExQL pipe argument${v.argErrors.length > 1 ? "s" : ""}: ${v.argErrors.join("; ")}`,
+        unknownCommands: v.unknownCommands,
+        argErrors: v.argErrors,
+        ...(firstSuggestion ? { suggestion: `Did you mean "${firstSuggestion}"?` } : {}),
+        warnings: v.warnings,
+      },
+    };
+  }
+  return null;
+}
+
 // ── Syntax Help ──────────────────────────────────────────────────────────────
 
 export const EXQL_SYNTAX_HELP = {
