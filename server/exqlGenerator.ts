@@ -269,7 +269,13 @@ export async function generateExQL(nl: string, tenantId: string, userId?: string
   try {
     resp = await aiModelProvider.chat(
       [{ role: "system", content: sys }, { role: "user", content: nl }],
-      { tenantId, userId, taskType: "log_search", temperature: 0.1, maxTokens: 200 });
+      // maxTokens 600 (was 200) + reasoningEffort 'low': GPT-5/o-series models
+      // count hidden reasoning tokens against the completion budget — at 200
+      // they spent it all reasoning and returned finish_reason:"length" with
+      // no content (measured live: 3 of 4 prompts produced nothing, starving
+      // the learned cache). 600 survives low-effort reasoning; non-reasoning
+      // models simply get more headroom on a short structured output.
+      { tenantId, userId, taskType: "log_search", temperature: 0.1, maxTokens: 600, reasoningEffort: "low" });
   } catch (e: any) { log.warn(`generateExQL chat failed: ${e?.message ?? String(e)}`); return null; }
   if (!resp?.content) return null;
 
@@ -286,7 +292,7 @@ export async function generateExQL(nl: string, tenantId: string, userId?: string
         { role: "user", content: nl },
         { role: "assistant", content: exql },
         { role: "user", content: `That query was invalid: ${v.warnings.join(" ")} Output a corrected ExQL query using only documented commands and fields.` },
-      ], { tenantId, userId, taskType: "log_search", temperature: 0, maxTokens: 200 });
+      ], { tenantId, userId, taskType: "log_search", temperature: 0, maxTokens: 600, reasoningEffort: "low" });
       if (fix?.content) { exql = _clean(fix.content); v = validateExQL(exql); }
     } catch (e: any) { log.warn(`generateExQL self-correct failed: ${e?.message ?? String(e)}`); }
   }
