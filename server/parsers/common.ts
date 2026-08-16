@@ -1,0 +1,1414 @@
+// AUTO-SPLIT (mechanical) from server/logParsers.ts — shared types, helpers and
+// single-writer memo state used by every parser pack and by the dispatch barrel.
+// Declarations are byte-verbatim from the original file; only `export` was added.
+
+/**
+ * ExSIEM Security Log Parser Library v0.2.3
+ *
+ * 25+ parsers covering every major security log format:
+ *
+ * STANDARDS:
+ *   1.  CEF (Common Event Format) — ArcSight, McAfee, Symantec, many SIEMs
+ *   2.  LEEF (Log Event Extended Format) — IBM QRadar
+ *   3.  Syslog RFC 5424 (structured with PRI + SD)
+ *   4.  Syslog RFC 3164 (BSD traditional)
+ *
+ * OPERATING SYSTEMS:
+ *   5.  Linux auth.log / secure
+ *   6.  Linux auditd
+ *   7.  Windows Event Log (text/XML export, EventID mapping)
+ *   8.  macOS Unified Log (log show output)
+ *
+ * WEB / PROXY:
+ *   9.  Apache/Nginx access log (Combined Log Format)
+ *  10.  HAProxy HTTP log
+ *  11.  Squid proxy access log
+ *
+ * NETWORK / FIREWALL:
+ *  12.  Palo Alto PAN-OS traffic/threat/system
+ *  13.  Cisco IOS/ASA syslog
+ *  14.  Fortinet (all products)
+ *  15.  Checkpoint SmartConsole / LEA
+ *  16.  iptables / nftables / UFW
+ *
+ * IDS / NDR:
+ *  17.  Suricata EVE JSON
+ *  18.  Zeek/Bro (conn.log, dns.log, http.log, files.log TSV)
+ *  19.  Snort alert log
+ *
+ * CLOUD:
+ *  20.  AWS CloudTrail
+ *  21.  AWS VPC Flow Logs
+ *  22.  Azure Activity / Diagnostic Logs
+ *  23.  GCP Cloud Audit Logs
+ *  24.  Cloudflare WAF / Firewall Events
+ *
+ * ENDPOINT / EDR:
+ *  25.  CrowdStrike Falcon JSON
+ *  26.  Microsoft Defender / 365
+ *
+ * INFRASTRUCTURE:
+ *  27.  Docker / Kubernetes container logs
+ *  28.  DNS server logs (BIND / Unbound)
+ *  29.  DHCP server logs
+ *  30.  PostgreSQL / MySQL audit logs
+ *
+ * All parsers return NormalizedLog or null (if the line doesn't match).
+ * The master parseLogLine() function tries all parsers in priority order.
+ *
+ * #StumpIndustriesLLC;)
+ */
+
+// ── Shared Types ─────────────────────────────────────────────────────────────
+
+export interface NormalizedLog {
+  timestamp: Date | string;
+  source: string;
+  level: "error" | "warn" | "info" | "debug" | string;
+  category: string;
+  message: string;
+  sourceIp?: string;
+  destinationIp?: string;
+  port?: number;
+  protocol?: string;
+  action?: string;
+  user?: string;
+  hostname?: string;
+  application?: string;
+  rawLine: string;
+  parserUsed?: string;
+  // IOCs extracted from the message — file hashes (md5/sha1/sha256), URLs,
+  // CVE ids, email addresses. Populated post-parse by parseLogLine() so
+  // every parser auto-benefits; IPs are intentionally NOT duplicated here
+  // since they already land in sourceIp / destinationIp. Stored in
+  // security_logs.iocs (text[]) so detection rules and threat-intel
+  // enrichment can pivot on them without a LIKE scan of message.
+  iocs?: string[];
+  // Detection-engineering fields surfaced uniformly across every parser by the
+  // centralized post-parse extractor (see _extractDetectionFields). Lets
+  // correlation rules, BLADE, and ad-hoc ExQL queries pivot on Windows /
+  // Sysmon EventID, process name, command line, parent process, HTTP status /
+  // method / URL, user agent, file name / path, target-user (impersonation),
+  // and MITRE technique ID without each of 100+ vendor parsers having to
+  // plumb them through. Parsers may pre-populate to override the extractor.
+  fields?: Record<string, string | number>;
+}
+
+export const IP_RE = /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\b/g;
+// IPv6 — covers full (2001:0db8:85a3::8a2e:370:7334), compressed (2001:db8::1,
+// ::1, fe80::), and link-local. The hard part is the leading group when the
+// address starts with non-:: characters — e.g. `2001:db8::1`. We anchor on
+// 'one or more hex:hex group plus optional ::' to avoid greedy backtracking
+// matching only the tail.
+export const IPV6_RE = /\b(?:(?:[0-9a-fA-F]{1,4}:)+(?::[0-9a-fA-F]{1,4})*(?:[0-9a-fA-F]{1,4})?|::[0-9a-fA-F:]{0,39})\b/g;
+
+export function extractIPs(line: string): string[] {
+  const v4 = line.match(IP_RE) || [];
+  // IPv6: scan token by token, validate each via Node URL parser (works
+  // for both bracketed [::1] and bare ::1 forms). Avoids the regex
+  // complexity that kept truncating compressed forms like 2001:db8::1.
+  const v6: string[] = [];
+  // Match tokens that look like IPv6: hex+colon runs surrounded by
+  // non-IPv6 chars. Use lookarounds instead of \b because \b doesn't
+  // fire before/after ':' (which is what ::1 and 2001::1 need). The
+  // boundary excludes ALL ASCII letters/digits (not just hex) so an
+  // IPv6-shaped fragment embedded in a word is not mistaken for an
+  // address — e.g. `sekurlsa::logonpasswords` must not yield `a::`
+  // (which URL parses as the valid address 000a::). Real addresses in
+  // logs are delimited by whitespace/brackets/quotes/=/, not letters.
+  // Include '.' in the token class so an IPv6 address with a dotted-quad tail
+  // (IPv4-mapped ::ffff:1.2.3.4, NAT64 64:ff9b::1.2.3.4, x:x::x:d.d.d.d) is
+  // captured WHOLE. The old class stopped at the first '.', so those addresses
+  // were truncated to a garbage fragment (::ffff:10) that still URL-parsed as a
+  // valid v6 and was emitted as destinationIp by ~40 parsers. Strip a trailing
+  // dot (sentence-final "fe80::1.") before validating.
+  for (let tok of (line.match(/(?<![0-9A-Za-z:.])[0-9a-fA-F:.]{2,45}(?![0-9A-Za-z:])/g) ?? [])) {
+    tok = tok.replace(/\.+$/, "");
+    if (!tok.includes(":")) continue;
+    if (tok.includes(":::")) continue;
+    // Reject things that are clearly NOT IPv6: only digits+colons but
+    // forms like 12:34:56 (clock), 1:1:1 (ratio) won't be valid IPv6.
+    // Quick validate: try URL constructor with bracketed form.
+    try {
+      new URL(`http://[${tok}]`);
+      v6.push(tok);
+    } catch { /* not a valid IPv6 */ }
+  }
+  return [...v4, ...v6];
+}
+
+// v13 QA bug #8: real-world Palo Alto logs sometimes carry a "port" field
+// of 2147483648 (an internal-use sentinel beyond the 32-bit signed max).
+// Postgres `integer` column then rejected the entire batch insert with
+// "value out of range for type integer", and EVERY log in that batch
+// disappeared. Clamp to the legal 0..65535 TCP/UDP range — anything
+// outside is non-meaningful for a port field anyway. Applied at every
+// parser that extracts a port + at the writer as a belt-and-suspenders.
+export function safePort(val: unknown): number | undefined {
+  if (val === null || val === undefined || val === "") return undefined;
+  const n = typeof val === "number" ? val : parseInt(String(val), 10);
+  if (!Number.isFinite(n)) return undefined;
+  if (n < 0 || n > 65535) return undefined;
+  return Math.trunc(n);
+}
+
+/**
+ * Keep an IP field ONLY when it holds an actual address.
+ *
+ * source_ip / destination_ip are `text` columns, so a non-address passes into
+ * storage silently and then poisons every IP-keyed feature at once: threat-intel
+ * lookups, geo enrichment, IP correlation, UEBA entity resolution, watchlists.
+ * Real examples the corpus audit surfaced: CloudTrail puts a SERVICE DNS NAME
+ * ("ec2.amazonaws.com") in sourceIPAddress for service-initiated calls, and
+ * Zeek's dhcp.log carries a MAC where conn.log has resp_h, so a positional read
+ * wrote "00:0c:29:aa:bb:cc" into destinationIp.
+ *
+ * Accepts IPv4 (octets bounded), IPv6 (compressed or full) and an optional CIDR
+ * suffix. A 6-group MAC has neither "::" nor 8 groups, so it is rejected.
+ * Extract-less beats extract-wrong: dropping a bad value costs one empty field,
+ * keeping it corrupts every downstream join on that address.
+ */
+// IANA protocol numbers a device may put in a `proto`/`protocol` field instead of
+// a name. FortiGate writes proto=6, CEF and LEEF pass the number through, OPNsense
+// emits IPv6 extension numbers. Storing the digits means a rule written
+// `protocol=tcp` never matches that source at all.
+export const _IANA_PROTO: Record<string, string> = {
+  "0": "hopopt", "1": "icmp", "2": "igmp", "4": "ipv4", "6": "tcp", "8": "egp",
+  "9": "igp", "17": "udp", "27": "rdp", "33": "dccp", "41": "ipv6", "43": "ipv6-route",
+  "44": "ipv6-frag", "46": "rsvp", "47": "gre", "50": "esp", "51": "ah",
+  "58": "ipv6-icmp", "59": "ipv6-nonxt", "60": "ipv6-opts", "88": "eigrp",
+  "89": "ospf", "94": "ipip", "103": "pim", "112": "vrrp", "115": "l2tp",
+  "132": "sctp", "136": "udplite", "137": "mpls-in-ip",
+};
+
+/**
+ * Normalise a protocol field to ONE canonical spelling.
+ *
+ * The same protocol was being stored three ways — "tcp" (72 corpus lines), "TCP"
+ * (28) and "Tcp" (1) — because each vendor writes it its own way and every parser
+ * passed the raw token through. Suricata, AWS Network Firewall, Azure Firewall,
+ * Zscaler, Sophos XG, Snort3, Defender, CEF and LEEF all emit uppercase, so a rule
+ * written `protocol=tcp` silently missed every one of them. Numeric IANA values had
+ * the same effect for FortiGate/CEF/LEEF/OPNsense.
+ *
+ * Case is folded, IANA numbers are resolved to their name, and an empty or unknown
+ * numeric value becomes undefined rather than a meaningless digit string. Named
+ * application protocols (http, ssh, radius, …) are kept — they are real information,
+ * just lowercased so they compare consistently.
+ */
+export function safeProto(val: unknown): string | undefined {
+  if (typeof val === "number") {
+    if (!Number.isFinite(val)) return undefined;
+    return _IANA_PROTO[String(val)] ?? undefined;
+  }
+  if (typeof val !== "string") return undefined;
+  const s = val.trim();
+  if (!s) return undefined;
+  if (/^\d+$/.test(s)) return _IANA_PROTO[s] ?? undefined;
+  const lower = s.toLowerCase();
+  if (_USER_PLACEHOLDER.test(lower)) return undefined;
+  return lower.length > 24 ? undefined : lower;
+}
+
+export function safeIp(val: unknown): string | undefined {
+  if (typeof val !== "string") return undefined;
+  const s = val.trim();
+  if (!s) return undefined;
+  const bare = s.split("/")[0];
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(bare)) {
+    return bare.split(".").every((o) => Number(o) <= 255) ? s : undefined;
+  }
+  if (bare.includes(":")) {
+    if (/^([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$/.test(bare)) return s;
+    if (bare.includes("::") && /^[0-9a-fA-F:]+$/.test(bare)) return s;
+  }
+  return undefined;
+}
+
+/**
+ * Drop placeholder usernames.
+ *
+ * Vendors write "-", "N/A", "unknown", "null" and "" into a user field to mean
+ * ABSENT. Passing those through invents an entity: UEBA builds a baseline for a
+ * user called "N/A", watchlists can match it, and "who did this" answers with a
+ * placeholder instead of admitting it does not know. Found on real Palo Alto,
+ * FortiGate, Hillstone and Keycloak lines in the corpus audit.
+ */
+export const _USER_PLACEHOLDER = /^(?:-+|n\/?a|null|none|unknown|undefined|nil|\?+|\*+|empty|<none>|not_available)$/i;
+export function safeUser(val: unknown): string | undefined {
+  if (typeof val !== "string") return undefined;
+  const s = val.trim();
+  if (!s || _USER_PLACEHOLDER.test(s)) return undefined;
+  return s;
+}
+
+// Coerce a JSON field to a clean string for our normalized fields. Used by
+// the generic JSON fallback because many ECS-shaped payloads put OBJECTS
+// where we expect primitives — `user: {name, roles}`, `host: {name, ip}`,
+// `source: {ip, port}` — and stashing the object into `source` / `user`
+// breaks the writer downstream. Return undefined for non-string values so
+// the `||` chain falls through to the next candidate.
+export function _str(v: unknown): string | undefined {
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return undefined;
+}
+
+export function normalizeLevel(level: unknown): "error" | "warn" | "info" | "debug" {
+  // Coerce first, exactly as normalizeAction does. The parameter was typed
+  // `string` and callers pass `obj.severity` straight through — but severity is
+  // a NUMBER in a large share of vendor exports, and `(3).toLowerCase()` throws.
+  // That throw did not lose a field: the whole ~3,000-parser JSON chain lives in
+  // one try, so one numeric severity discarded the entire record to `raw`
+  // (source=unknown, level=info, category=raw) AND skipped every parser after
+  // the one that threw. A type-fuzz over the JSON corpus — 40,325 probes, one
+  // leaf field at a time — traced 118 discard sites across 105 parsers back
+  // here. A Sophos Central ransomware CLEANUP whose `severity` arrived as 3
+  // rather than "3" lost its vendor, its level, its host and every field.
+  //
+  // Numbers are stringified rather than dropped, because the regexes below
+  // already understand the CEF/syslog numeric scale ("10"|"9"|"8" → error) —
+  // a numeric severity is meaningful input, not junk.
+  const raw = level == null ? ""
+    : typeof level === "string" ? level
+    : typeof level === "number" || typeof level === "boolean" ? String(level)
+    : Array.isArray(level) ? String(level.find(v => typeof v === "string" || typeof v === "number") ?? "")
+    : "";
+  const l = raw.toLowerCase();
+  // Include the full-word forms (emergency/notification) alongside the abbrevs —
+  // the anchored regex otherwise let a vendor's HIGHEST-severity "emergency" fall
+  // through to the default "info", below the routine "warn" floor.
+  // `panic` (Go/kernel/app fatal) is top-severity → error. The Go normalizeLevel
+  // (parser.go) already maps panic → error; keep the two in lockstep so a `level=panic`
+  // line is not `error` in the Go firehose but `info` in Node.
+  if (/^(emerg|emergency|alert|crit|critical|error|err|fatal|panic|10|9|8)$/.test(l)) return "error";
+  // `very-high` is the TOP CEF/ArcSight string severity (above `high`); without it
+  // the highest string severity fell through to the default "info", below the warn
+  // floor — exactly the class this function guards against. The Go normalizeLevel
+  // (parser.go) already maps very-high → warn; keep the two in lockstep so a
+  // Very-High CEF/LEEF line is not `warn` in the Go firehose but `info` in Node.
+  if (/^(warn|warning|notice|notification|high|very-high|7|6|5|4)$/.test(l)) return "warn";
+  if (/^(debug|trace|verbose|0|1)$/.test(l)) return "debug";
+  return "info";
+}
+
+/**
+ * Pull file hashes out of a raw event and return them as typed IOC strings.
+ *
+ * `iocs` is a persisted text[] column read by ExQL search, the attack-chain
+ * predictor and the AI analysis path, so a hash that never reaches it cannot be
+ * pivoted on, searched for, or matched against threat intel. The CrowdStrike
+ * Falcon parser already did this; Defender, SentinelOne, Carbon Black, Cortex XDR
+ * and Cylance each extracted a process hash from the vendor payload and then threw
+ * it away (found by tools/audit-parser-fidelity.ts). EDR is where hashes matter
+ * most, so the inconsistency cost exactly the sources it could least afford.
+ *
+ * Length identifies the algorithm — 64 sha256, 40 sha1, 32 md5 — which is how the
+ * Falcon parser already labels them, so the emitted form is identical.
+ */
+export function extractHashIocs(raw: string, max = 6): string[] | undefined {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const re = /\b([0-9a-fA-F]{64}|[0-9a-fA-F]{40}|[0-9a-fA-F]{32})\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) && out.length < max) {
+    const h = m[1].toLowerCase();
+    // All-digit runs of these lengths are far more likely to be an id or a
+    // timestamp concatenation than a hash; requiring a hex letter avoids
+    // manufacturing IOCs out of numeric fields.
+    if (!/[a-f]/.test(h)) continue;
+    if (seen.has(h)) continue;
+    seen.add(h);
+    out.push(`${h.length === 64 ? "sha256" : h.length === 40 ? "sha1" : "md5"}:${h}`);
+  }
+  return out.length ? out : undefined;
+}
+
+
+/**
+ * Message body for the ~1,100 template-generated vendor syslog parsers.
+ *
+ * Those parsers all read `msg=` when the vendor sends one and otherwise fell
+ * back to `line.slice(0, 120)`. Two problems, both silent:
+ *
+ *   · 120 characters is SHORTER THAN THE PAYLOAD of an ordinary syslog line.
+ *     After the RFC3164 header (`Jul 22 10:05:00 mtd morphisec: `) roughly 80
+ *     remain, so any field past that vanished from the only column detection
+ *     rules read. A Morphisec exploit block spelled
+ *     `alert_type=exploit-prevention technique=T1055 host=FIN-WS-09
+ *     severity=high status=blocked` lost `status=blocked` — the verdict — to
+ *     the cut.
+ *   · The header itself ate a third of the budget for no benefit: the
+ *     timestamp and host are already in typed columns.
+ *
+ * Strip the header, then keep a bound that is generous enough to hold a real
+ * vendor line (the message column is capped at 2000 downstream regardless).
+ */
+export function _extSyslogBody(line: string): string {
+  const body = line
+    .replace(/^<\d{1,3}>/, "")
+    .replace(/^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+/, "")
+    .replace(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+\S+\s+/, "")
+    .trim();
+  return (body || line).slice(0, 1000);
+}
+
+// Normalize vendor-specific action strings to a consistent set:
+//   allow | block | detect | quarantine | fail | challenge
+// Unrecognized values are returned as-is so no data is lost.
+export function normalizeAction(action: unknown): string | undefined {
+  if (action === null || action === undefined || action === "") return undefined;
+  // `action` is typed string but nothing enforces it: ~900 parsers assign it
+  // straight from the vendor payload, and a vendor is free to send an array.
+  // Akamai's SIEM connectors emit attackData.ruleActions as a PARALLEL ARRAY
+  // (`["deny"]`), and parseAkamai passed it through — so `.toLowerCase()` threw
+  // TypeError from parseLogLine, OUTSIDE parseLogLineInternal's try/catch, and
+  // a blocked WAF event was DISCARDED rather than degraded. Dropping a `deny`
+  // is the worst possible direction for that failure. Coerce here, at the one
+  // place every parser's action passes through.
+  const first = Array.isArray(action)
+    ? action.find(v => typeof v === "string" || typeof v === "number")
+    : action;
+  if (first === null || first === undefined || first === "") return undefined;
+  if (typeof first === "object") return undefined;
+  const raw = String(first);
+  if (!raw.trim()) return undefined;
+  const a = raw.toLowerCase().trim();
+  if (/^(allow|allowed|accept|accepted|permit|permitted|pass|passed|forward|forwarded|trust|trusted|ok|success|succeeded|built|build|open|opened|established|connect|connected|grant|granted|authorize|authorized|clean|safe|none|noaction|no.action|skip|skipped|exempt|exempted|whitelist|whitelisted)$/.test(a)) return "allow";
+  if (/^(block|blocked|deny|denied|drop|dropped|reject|rejected|reset|reset-client|reset-server|reset-both|reset-both|discard|discarded|prevent|prevented|close|closed|kill|killed|abort|aborted|terminate|terminated|refuse|refused|teardown|blacklist|blacklisted|sinkhole|sinkhol)$/.test(a)) return "block";
+  // Two vendors spell a block with a compound word, and both fell straight
+  // through as-is — so a rule keying the canonical `block` could not see them:
+  //   • FortiWeb: `Alert_Deny` is the WAF's ordinary enforcement verdict (alert
+  //     AND deny), `Deny_No_Log` and `Block-period` are the quieter forms, and
+  //     `Send_403_Forbidden` is a block delivered as a status code. A FortiWeb
+  //     signature hit reached storage with the request refused and nothing in
+  //     the verdict vocabulary saying so.
+  //   • PAN-OS URL filtering: `block-url` and `block-ip` are blocks.
+  // `Alert_Erase`/`Erase` are deliberately NOT here — FortiWeb erases the
+  // sensitive data from a RESPONSE it still delivered; calling that a block
+  // would claim the request was stopped when it was not.
+  // Stump Industries, LLC
+  if (/^(alert[_-]deny|deny[_-]no[_-]log|block[_-]period|send[_-]403[_-]forbidden|block-url|block-ip)$/.test(a)) return "block";
+  // PAN-OS shows the user an interstitial they can click through (continue) or
+  // unlock with a password (override). That is an interruption, not a block —
+  // mapping it to `block` would report traffic as stopped that the user then
+  // completed. `challenge` is the bucket that means exactly this.
+  if (/^(block-continue|block-override)$/.test(a)) return "challenge";
+  if (/^(alert|alerted|detected|detect|monitor|monitored|observe|observed|log|logged|scan|scanned|audit|audited|flag|flagged|mark|marked|inspect|inspected|warn|warned|threat-indicator|threat.indicator|indicator|ioc|suspicious|anomaly|anomalous)$/.test(a)) return "detect";
+  // `mitigated` is SentinelOne's word for it, and it was falling through
+  // unmapped — so the rule that fires on a canonical block/quarantine verdict
+  // could not see a SentinelOne mitigation at all.
+  if (/^(quarantine|quarantined|isolate|isolated|sandbox|sandboxed|contain|contained|remediate|remediated|mitigate|mitigated|clean|cleaned|cleanedup|cleaned.up|cleanup)$/.test(a)) return "quarantine";
+  if (/^(fail|failed|failure|error|unauthorized|unauthenticated|invalid|invalid.credential|expire|expired|lockout|locked.out|locked|ban|banned|revoke|revoked)$/.test(a)) return "fail";
+  if (/^(challenge|challenged|mfa|prompt|prompted|step.up|redirect|redirected|verify|verified|captcha|2fa|otp)$/.test(a)) return "challenge";
+  // Unrecognised values are returned as-is so no data is lost — but as the
+  // COERCED string, never the caller's original object.
+  return raw;
+}
+
+// ── Text parsers must decline a JSON DOCUMENT ────────────────────────────────
+// A text/syslog parser's gate is usually a vendor-name substring, which a
+// vendor's own JSON satisfies just as well as its syslog. So whenever a
+// `{`-leading line reaches the text chain, those parsers claim it AHEAD of the
+// *Json parser written for it, and emit the raw blob or an all-empty template
+// as the message — observed for Akeyless and Digital Shadows, whose *Syslog
+// parsers intercepted their own vendors' JSON records.
+//
+// Today `parseJSON` short-circuits every `{`-leading line at dispatch step 1, so
+// this is defence-in-depth rather than a live fix — and it is the prerequisite
+// for lifting that short-circuit, which is what makes 800 shadowed parsers
+// reachable (see the dispatch comment at step 1).
+//
+// `{` only: `[` is NOT a usable marker. Apache error, ModSecurity, Envoy access,
+// Elasticsearch and WebSphere logs all open with a bracketed timestamp, and
+// guarding on `[` sent ten corpus lines to the raw fallback.
+export function _isJsonDoc(line: string): boolean {
+  return line.charCodeAt(0) === 123 /* { */;
+}
+
+export function parseSeverityFromPRI(pri: number): { facility: number; severity: number; level: "error" | "warn" | "info" | "debug" } {
+  const severity = pri & 7;
+  const facility = pri >> 3;
+  const level = severity <= 3 ? "error" : severity <= 5 ? "warn" : severity === 7 ? "debug" : "info";
+  return { facility, severity, level };
+}
+
+// ── Helpers used by extended parsers (batches 136+) ──────────────────────────
+
+// ── RFC3164 timestamp: deterministic UTC interpretation ──────────────────────
+// Classic BSD-syslog timestamps ("Jul 21 14:30:00") carry NO timezone. The old
+// code fed them to `new Date(...)`, which V8 interprets in the SERVER's local
+// timezone — so the same device stream landed at different absolute times
+// depending on where the SIEM happened to run (and any non-UTC server skewed
+// every RFC3164 event by its UTC offset; the classic legacy-SIEM off-by-offset
+// bug). Interpretation is now deterministic: UTC by default, with
+// SYSLOG_TZ_OFFSET_MINUTES for fleets whose devices send local wall-clock time
+// (e.g. -420 for US-Pacific DST senders). This also makes the core engine
+// consistent with the custom-parser engine, which already defaulted to UTC.
+export const _RFC3164_MONTHS: Record<string, number> = {
+  Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
+  Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11,
+};
+// The inverse, for rebuilding an RFC3164-shaped stamp when a 5424 line has to
+// be handed to a parser whose regex anchors on the 3164 date form.
+export const _MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const _SYSLOG_TZ_OFFSET_MIN = (() => {
+  const v = parseInt(process.env.SYSLOG_TZ_OFFSET_MINUTES ?? "0", 10);
+  return Number.isFinite(v) && Math.abs(v) <= 14 * 60 ? v : 0;
+})();
+// How far ahead of "now" a year-less stamp may legitimately land before we
+// conclude it belongs to the previous year. Must comfortably exceed real device
+// clock skew and timezone misconfiguration — SYSLOG_TZ_OFFSET_MINUTES itself
+// permits |14h| — so a genuinely-current event is never pushed back a year.
+export const _YEARLESS_FUTURE_TOLERANCE_MS = 26 * 60 * 60 * 1000;
+// Only ever consults the year AFTER this one within the tolerance window above,
+// i.e. within ~a day of a New Year boundary; this guard keeps a legitimately
+// old January archive from being dragged forward.
+export const _YEARLESS_STALE_MS = 300 * 24 * 60 * 60 * 1000;
+
+/**
+ * Choose the year for a timestamp format that does not carry one (RFC-3164
+ * syslog, Snort fast-alert, klog, …) and return it as epoch ms in UTC.
+ *
+ * Stamping the CURRENT year unconditionally is wrong whenever the month/day is
+ * later in the year than today: an "Oct 15" line read on Aug 1 is from LAST
+ * October — this October has not happened yet. That is the normal case for a
+ * spool replay after an outage, a re-forwarded archive, or any device catching
+ * up, and the consequence is severe: a future-stamped event sorts to the top of
+ * every time-ordered view, falls outside every retention window, and can never
+ * be joined by time-windowed correlation. The rule used to special-case only
+ * December-arriving-in-January, so every other backdated month was stamped
+ * months into the future.
+ *
+ * The rule is now simply "the most recent occurrence of this month/day that is
+ * not meaningfully in the future", with a symmetric forward roll that only
+ * engages within ~a day of a New Year boundary (a "Jan 01 00:05" line read at
+ * 23:59 on Dec 31 belongs to the year about to start, not the one ending).
+ */
+export function _yearlessUtcMs(
+  mon: number, day: number, hh: number, mi: number, ss: number, ms: number, offsetMin: number,
+): number {
+  const nowMs = Date.now();
+  const stamp = (y: number) => Date.UTC(y, mon, day, hh, mi, ss, ms) - offsetMin * 60_000;
+  const year = new Date(nowMs).getUTCFullYear();
+  let t = stamp(year);
+  if (t - nowMs > _YEARLESS_FUTURE_TOLERANCE_MS) {
+    t = stamp(year - 1);
+  } else if (nowMs - t > _YEARLESS_STALE_MS) {
+    const forward = stamp(year + 1);
+    if (forward - nowMs <= _YEARLESS_FUTURE_TOLERANCE_MS) t = forward;
+  }
+  return t;
+}
+
+// Per-source override (Log Sources → parserConfig.timezoneOffsetMinutes) wins
+// over the global env default — Splunk-props-style per-device timezones.
+export function _syslogOffsetMin(tzOffsetMinutes?: number): number {
+  return tzOffsetMinutes !== undefined && Number.isFinite(tzOffsetMinutes) && Math.abs(tzOffsetMinutes) <= 14 * 60
+    ? tzOffsetMinutes : _SYSLOG_TZ_OFFSET_MIN;
+}
+
+export function _parseRfc3164Utc(ts: string, tzOffsetMinutes?: number): Date | null {
+  const m = ts.match(/^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})/);
+  if (!m) return null;
+  const mon = _RFC3164_MONTHS[m[1]];
+  if (mon === undefined) return null;
+  const t = _yearlessUtcMs(
+    mon, parseInt(m[2], 10), parseInt(m[3], 10), parseInt(m[4], 10), parseInt(m[5], 10), 0,
+    _syslogOffsetMin(tzOffsetMinutes),
+  );
+  const d = new Date(t);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+/** Coerce a vendor's own time value into a Date, whatever unit or shape it
+ *  chose. Returns undefined when the value is absent or not a time, so the
+ *  caller keeps its existing fallback rather than inventing an epoch-0 event.
+ *
+ *  Written because three parsers had three DIFFERENT versions of the same bug:
+ *  Tracee emits `timestamp` in NANOSECONDS and it was passed through raw
+ *  (yielding a date around the year 57,000); Akamai emits `httpMessage.start`
+ *  as a STRING of epoch seconds, which `new Date(str)` parses as a date-string
+ *  and returns Invalid Date for; and Salesforce's `TIMESTAMP` is the compact
+ *  `yyyyMMddHHmmss.SSS` form, which nothing recognised at all. Each was
+ *  silently stamped with ingest time instead.
+ *
+ *  Numeric epochs are disambiguated by MAGNITUDE, not by trusting the vendor:
+ *  10 digits is seconds, 13 milliseconds, 16 microseconds, 19 nanoseconds.
+ *  Stump Industries, LLC */
+export function _flexibleEventTime(v: unknown): Date | undefined {
+  if (v === null || v === undefined || v === "") return undefined;
+  if (v instanceof Date) return isNaN(v.getTime()) ? undefined : v;
+  if (typeof v === "number" || (typeof v === "string" && /^\d{9,19}$/.test(v.trim()))) {
+    const n = typeof v === "number" ? v : Number(v.trim());
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    const digits = Math.floor(Math.abs(n)).toString().length;
+    const ms = digits >= 18 ? n / 1e6      // nanoseconds
+      : digits >= 15 ? n / 1e3            // microseconds
+      : digits >= 12 ? n                  // milliseconds
+      : n * 1000;                         // seconds
+    const d = new Date(ms);
+    // Anything outside a plausible log window is not a timestamp we understand.
+    if (isNaN(d.getTime())) return undefined;
+    const y = d.getUTCFullYear();
+    return y >= 1990 && y <= 2100 ? d : undefined;
+  }
+  if (typeof v !== "string") return undefined;
+  const s = v.trim();
+  // Salesforce EventLogFile `TIMESTAMP`: yyyyMMddHHmmss with optional .SSS.
+  const sf = s.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:\.(\d{1,3}))?$/);
+  if (sf) {
+    const d = new Date(Date.UTC(+sf[1], +sf[2] - 1, +sf[3], +sf[4], +sf[5], +sf[6], +(sf[7] ?? 0)));
+    return isNaN(d.getTime()) ? undefined : d;
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? undefined : d;
+}
+
+export function extractTimestamp(line: string): string {
+  const iso = line.match(/\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:?\d{2})?)\b/);
+  // Guard with isNaN like the branches below: the regex matches structurally-
+  // valid but out-of-range values (e.g. "2026-13-45T25:99:99"), and
+  // `new Date(bad).toISOString()` throws a RangeError. Unguarded, that throw
+  // propagates up through the ~1300 parser call sites into parseLogLine's outer
+  // catch, collapsing a fully-parsed event to a parse_error row and discarding
+  // every field already extracted. Fall through to the other formats instead.
+  if (iso) {
+    const d = new Date(iso[1]);
+    if (!isNaN(d.getTime())) return d.toISOString();
+  }
+  // `Mon DD YYYY HH:MM:SS` — RFC3164 WITH the year. Cisco ASA emits this
+  // whenever `logging timestamp` is configured (it usually is), and ESET
+  // Endpoint uses it too. Neither the ISO branch above nor the yearless
+  // RFC3164 branch below matches it, and it carries no epoch digits, so every
+  // such event fell all the way through to `new Date()` and was stamped with
+  // INGEST time. On a firewall that silently destroys ordering and defeats
+  // every time-windowed rule — and Cisco ASA is one of the highest-volume
+  // sources any SIEM carries.
+  //
+  // Not anchored to `^`, because the header may be preceded by a PRI
+  // (`<133>Jun 30 2026 …`), but confined to the first 48 characters so a date
+  // written inside a message body is never mistaken for the event time.
+  // Stump Industries, LLC
+  const dated = line.slice(0, 48).match(/\b([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\b/);
+  if (dated) {
+    const mon = _RFC3164_MONTHS[dated[1]];
+    if (mon !== undefined) {
+      const off = _syslogOffsetMin();
+      const d = new Date(Date.UTC(parseInt(dated[3], 10), mon, parseInt(dated[2], 10),
+        parseInt(dated[4], 10), parseInt(dated[5], 10), parseInt(dated[6], 10)) - off * 60_000);
+      if (!isNaN(d.getTime())) return d.toISOString();
+    }
+  }
+  // Fortinet splits the two halves across separate KV fields
+  // (`date=2026-07-02 time=14:23:11`), which no single-token pattern can see.
+  // FortiGate, FortiWeb and FortiAnalyzer all emit this shape.
+  const fortiDate = line.match(/\bdate=(\d{4}-\d{2}-\d{2})\b/);
+  const fortiTime = line.match(/\btime=(\d{2}:\d{2}:\d{2})\b/);
+  if (fortiDate && fortiTime) {
+    const d = new Date(`${fortiDate[1]}T${fortiTime[1]}Z`);
+    if (!isNaN(d.getTime())) return d.toISOString();
+  }
+  const rfc3164 = line.match(/^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})/);
+  if (rfc3164) {
+    // Deterministic UTC (env-adjustable) — never the server's local timezone.
+    const d = _parseRfc3164Utc(rfc3164[1]);
+    if (d) return d.toISOString();
+  }
+  const epochMs = line.match(/\b(1[5-9]\d{11}|2\d{12})\b/);
+  if (epochMs) return new Date(parseInt(epochMs[1], 10)).toISOString();
+  const epochS = line.match(/\b(1[5-9]\d{8}|2\d{9})\b/);
+  if (epochS) return new Date(parseInt(epochS[1], 10) * 1000).toISOString();
+  return new Date().toISOString();
+}
+
+export function extractHostname(line: string): string | undefined {
+  const m = line.match(/\bhost(?:name)?[=:]\s*"?([A-Za-z0-9_.\-]+)"?/i);
+  if (m) return m[1];
+  const rfc3164 = line.match(/^[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+([A-Za-z0-9_.\-]+)\s/);
+  if (rfc3164) return rfc3164[1];
+  return undefined;
+}
+
+export function mapSeverity(s: string | undefined | null): "error" | "warn" | "info" | "debug" {
+  if (s == null) return "info";
+  return normalizeLevel(String(s));
+}
+
+// The ~1,100 vendor-Ext syslog parsers built on one template derive level ONLY
+// from a literal `severity=` token — which most of those vendors do not emit.
+// They emit their verdict as risk_score=90, risk_level=HIGH, bot_score=97,
+// statement_risk=High, action=block, response=406, status=FAIL, blocked=true —
+// so a credential-stuffing block, a 90-risk exfiltration and a failed
+// supply-chain verification all landed at "info", below every alerting
+// threshold. One shared fallback reads those verdict tokens when `severity=`
+// is absent; lines that do carry severity= are unchanged.
+export function _extRiskLevel(line: string): "warn" | "info" {
+  return /\b(?:risk_score=(?:[7-9]\d|\d{3})|risk_level=(?:HIGH|CRITICAL)|statement_risk=(?:High|Critical)|bot_score=(?:[7-9]\d|\d{3})|action=(?:block|blocked|deny|denied|terminate)|response=(?:403|406)|status=FAIL|alert_name=|blocked=true)\b/i.test(line)
+    ? "warn" : "info";
+}
+
+// Rank of a normalized level (higher = more severe) so a parser can take the
+// WORST of two independent signals (e.g. an explicit severity field AND an
+// action keyword) instead of letting one silently mask the other.
+export const _LEVEL_RANK: Record<string, number> = { debug: 0, info: 1, warn: 2, error: 3 };
+export function worstLevel(a: "error" | "warn" | "info" | "debug", b: "error" | "warn" | "info" | "debug"): "error" | "warn" | "info" | "debug" {
+  return (_LEVEL_RANK[a] ?? 1) >= (_LEVEL_RANK[b] ?? 1) ? a : b;
+}
+
+// Check Point's `severity` (Threat Prevention / IPS / Anti-Bot / Anti-Virus)
+// uses its OWN scale — NOT the syslog 0-7 PRI scale. Textual values are
+// N/A|Informational|Low|Medium|High|Critical; the numeric encoding is
+// 1=Low 2=Medium 3=High 4=Critical (Log Exporter). normalizeLevel() would
+// mis-map both — it lets "medium"/"high" fall to info/warn and reads the
+// numeric "4" on the 0-10 CEF scale (→warn) instead of Check Point's Critical
+// (→error). Map explicitly; return null for absent/unknown so plain firewall
+// connection logs (no threat severity) keep their action-derived level.
+export function checkPointSeverityLevel(sev: string | undefined | null): "error" | "warn" | "info" | "debug" | null {
+  const s = String(sev ?? "").trim().toLowerCase();
+  if (!s || s === "n/a" || s === "na" || s === "unknown" || s === "informational" || s === "info") return null;
+  if (/^\d+$/.test(s)) {
+    const n = parseInt(s, 10);
+    return n >= 4 ? "error" : n === 3 ? "warn" : n === 2 ? "warn" : "info"; // 4 Critical, 3 High, 2 Medium, 1 Low
+  }
+  if (s.startsWith("crit")) return "error";
+  if (s.startsWith("high")) return "warn";
+  if (s.startsWith("med"))  return "warn";
+  if (s.startsWith("low"))  return "info";
+  return null;
+}
+
+// ── Fast IOC extractor (post-parse) ─────────────────────────────────────────
+// Runs once per parsed event from parseLogLine() so every parser surfaces
+// hashes / URLs / CVEs / emails without per-parser changes. Costs ~3-5us per
+// call; gate with a length floor + single regex test so trivial messages
+// (auth events, heartbeat, etc.) skip the full scan.
+export const _IOC_TRIGGER  = /[A-Fa-f0-9]{32}|https?:\/\/|CVE-\d|@/;
+export const _IOC_MD5      = /\b[a-fA-F0-9]{32}\b/g;
+export const _IOC_SHA1     = /\b[a-fA-F0-9]{40}\b/g;
+export const _IOC_SHA256   = /\b[a-fA-F0-9]{64}\b/g;
+export const _IOC_URL      = /https?:\/\/[^\s"'<>{}|\\^`]+/g;
+export const _IOC_CVE      = /\bCVE-\d{4}-\d{4,7}\b/gi;
+// Bounded quantifiers (local ≤64, domain ≤255, TLD ≤24 — RFC 5321 ceilings) are
+// LOAD-BEARING, not cosmetic. The prior unbounded `[..._%+-]+@[...-]+\.[A-Za-z]{2,}`
+// is O(n²): on a long dotted delimiter-free run (`a.a.a…`) the local-part class
+// (which includes `.`) matches the whole tail at every start position, then
+// backtracks looking for `@`/a valid TLD. This sweep runs post-parse on every
+// event's message (up to _MAX_PARSE_BYTES = 16 KB), and `_IOC_TRIGGER` fires on a
+// lone `@` OR `http://`, so a single 16 KB line of dotted noise + one `@` costs
+// ~1.3 s of single-threaded CPU (22 s at 64 KB pre-cap) — a polynomial ReDoS that
+// stalls the ingest loop for every tenant. Bounding each quantifier caps the
+// backtracking window to a constant, making the scan linear; the ceilings still
+// admit every real-world address (see tests/parser-corpus-redos.test.ts).
+export const _IOC_EMAIL    = /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,24}\b/g;
+export function _extractIOCsFromMessage(text: string): string[] | undefined {
+  if (!text || text.length < 32) return undefined;
+  if (!_IOC_TRIGGER.test(text)) return undefined;
+  const found = new Set<string>();
+  // Hash order matters: longest first so a sha256 substring doesn't get re-
+  // matched as md5/sha1. Tag with prefix so detection rules can disambiguate.
+  const sha256 = text.match(_IOC_SHA256);
+  if (sha256) for (const h of sha256) found.add(`sha256:${h.toLowerCase()}`);
+  const sha1 = text.match(_IOC_SHA1);
+  if (sha1) for (const h of sha1) {
+    const lc = h.toLowerCase();
+    // Skip if already matched as a sha256 prefix (a sha256 ends with sha1-length hex)
+    if (![...found].some(f => f.endsWith(lc))) found.add(`sha1:${lc}`);
+  }
+  const md5 = text.match(_IOC_MD5);
+  if (md5) for (const h of md5) {
+    const lc = h.toLowerCase();
+    // A JA3/JA3S TLS fingerprint is 32 hex characters and is NOT a file hash.
+    // Filing one as `md5:` would send a TLS client fingerprint to be compared
+    // against file-hash threat-intel feeds — a fabricated IOC that could
+    // surface a bogus "known malware" verdict on an ordinary HTTPS session.
+    // Only the label distinguishes them, so read it.
+    if (new RegExp(`ja3s?\\s*[=:]\\s*"?${h}`, "i").test(text)) continue;
+    if (![...found].some(f => f.endsWith(lc))) found.add(`md5:${lc}`);
+  }
+  const urls = text.match(_IOC_URL);
+  if (urls) for (const u of urls) found.add(`url:${u}`);
+  const cves = text.match(_IOC_CVE);
+  if (cves) for (const c of cves) found.add(`cve:${c.toUpperCase()}`);
+  const emails = text.match(_IOC_EMAIL);
+  if (emails) for (const e of emails) found.add(`email:${e.toLowerCase()}`);
+  if (found.size === 0) return undefined;
+  // Cap at 32 IOCs/event to bound the worst case (a log full of hex bytes).
+  const arr = [...found];
+  return arr.length > 32 ? arr.slice(0, 32) : arr;
+}
+
+// ── Detection-engineering field extractor ───────────────────────────────────
+// Surfaces high-value tokens (Windows EventID, process name, command line,
+// parent process, HTTP status / method / URL, user agent, file name / path,
+// target user, MITRE technique) into `NormalizedLog.fields` for every parser
+// in one centralized pass. Correlation rules and BLADE can then pivot on
+// these without each of 100+ vendor parsers having to expose them. ~3-8us
+// per call; gated by a cheap pre-check so plain auth-style lines skip.
+// Trigger gate — must catch KV form, JSON form, and Apache access-log shape.
+//
+// This gate is a PERFORMANCE pre-check, so it must never be narrower than the
+// extractor it guards — and it was. It listed `FileName`, `FilePath` and
+// `LogonType` in camelCase only, which do not match the snake_case spellings
+// `file_name`, `file_path`, `full_path` and `logon_type` that the extractor
+// itself goes looking for three hundred lines below. A syslog line reading
+// `alert=malware file_path=C:\Temp\dropper.exe` therefore returned from this
+// gate before a single field was extracted: no filePath, and no eventId,
+// processName or commandLine either, because one missing spelling skips the
+// whole pass. `target_filename=` worked only by accident — "FileName" happens
+// to appear inside it — which is exactly the kind of coincidence that makes a
+// gap like this survive a green test suite.
+// Stump Industries, LLC
+export const _FIELD_TRIGGER = /\bEvent\s*ID|process|Image|CommandLine|cmd|file[_-]?name|file[_-]?path|full[_-]?path|status[=:\s"]|method|UserAgent|user[_-]?agent|URL|url|URI|uri|TargetUserName|target_user|parent|T\d{4}|RemoteAddress|ClientIP|sourceIP|outcome|HTTP\/[12]|"GET |"POST |"PUT |"DELETE |"PATCH |EdgeResponseStatus|ClientRequest|logon[_-]?type/i;
+// Match either KV (`key=val`, `key: val`) or JSON (`"key":"val"` or
+// `"key":N`) shape for a list of alternate field names. Returns the
+// captured value, or undefined if no match.
+/** Undo JSON string escaping on a value lifted out of raw JSON text by regex.
+ *  Only the escapes JSON itself defines are recognised; a stray backslash that
+ *  begins no valid escape is left exactly as it is, so a malformed record is
+ *  never silently rewritten. Stump Industries, LLC */
+export function _unescapeJsonString(v: string): string {
+  if (!v.includes("\\")) return v;
+  // A capture that stops at the first `"` splits `\"` in half and leaves the
+  // backslash dangling at the end, so `C:\Temp\a"b` came back as `C:\Temp\a\`
+  // — a path that never existed. A trailing RUN of backslashes is genuine only
+  // when its length is even (each pair is one real backslash); an odd run means
+  // the last one is the orphaned first half of an escape the truncation cut, so
+  // it is dropped. Stump Industries, LLC
+  const trailing = /\\+$/.exec(v)?.[0].length ?? 0;
+  const body = trailing % 2 === 1 ? v.slice(0, -1) : v;
+  return body.replace(/\\(u[0-9a-fA-F]{4}|["\\/bfnrt])/g, (whole, esc: string) => {
+    switch (esc[0]) {
+      case "u": return String.fromCharCode(parseInt(esc.slice(1), 16));
+      case "b": return "\b";
+      case "f": return "\f";
+      case "n": return "\n";
+      case "r": return "\r";
+      case "t": return "\t";
+      default: return esc; // " \ /
+    }
+  });
+}
+
+export function _kvMatch(text: string, keys: string[], valuePattern: string): string | undefined {
+  const keyAlt = keys.join("|");
+  // Form 1: KV — `key="val"` or `key=val` or `key: val`.
+  // Form 2: JSON — `"key":"val"` or `"key":val`.
+  // The leading `(?:\b|")` and trailing `(?:"\s*[:=]|\s*[:=])` handle both.
+  //
+  // The `(?![[{])` is load-bearing. Callers pass permissive value patterns —
+  // userAgent uses `[^"]{1,300}` — and this runs against the RAW record text,
+  // so when a vendor nests the key as an OBJECT the capture began at the brace
+  // and stopped at the next quote, yielding the single character `{`. Okta
+  // (`client.userAgent: {rawUserAgent, os, browser}`) and Azure AD sign-in logs
+  // both do exactly that, so `fields.userAgent` was the literal "{" on two of
+  // the highest-volume identity sources any SIEM ingests — a value that is not
+  // merely useless but actively wrong, since it groups every record together.
+  // Declining here lets the engine keep scanning for a later, scalar
+  // occurrence of the same key rather than settling for the brace.
+  // Stump Industries, LLC
+  // The opening quote is captured (group 1) so the code below can tell a
+  // QUOTED value from a bare one. That distinction decides where a bare value
+  // is allowed to end.
+  const re = new RegExp(`(?:\\b|")(?:${keyAlt})(?:"\\s*:|\\s*[=:])\\s*(?![\\[{])(")?(${valuePattern})"?`, "i");
+  const m = text.match(re);
+  if (!m) return undefined;
+  const quoted = m[1] !== undefined;
+  let v = m[2];
+  if (v === undefined) return undefined;
+  // A bare KV value has no closing delimiter, and the permissive patterns
+  // callers pass (`[^"]{1,400}`) therefore ran to end of line on a syslog
+  // record with no quotes at all — so `filePath` on a CEF malware alert came
+  // back as `C:\Temp\dropper.exe fname=dropper.exe act=blocked`, three fields
+  // welded into one. A rule keyed on the path matched nothing, and the value
+  // shown to an analyst was wrong rather than merely long.
+  //
+  // The value is cut at the next ` key=` / ` key:` pair instead of at the first
+  // space, because Windows paths legitimately contain spaces ("C:\Program
+  // Files\...") and cutting there would truncate more records than it fixed.
+  // Quoted values are left alone: their delimiter is the quote.
+  // Stump Industries, LLC
+  if (!quoted) {
+    const nextKey = v.search(/\s+[A-Za-z_][\w.-]*\s*=/);
+    if (nextKey > 0) v = v.slice(0, nextKey);
+    v = v.replace(/[\s,;]+$/, "");
+  }
+  if (!v) return undefined;
+  // This matches against the RAW record, so a value taken out of a JSON
+  // document still carries JSON's own escaping: the text holds `C:\\Users` for
+  // the value `C:\Users`. Nothing undid it, so EVERY Windows path the central
+  // extractor pulled out of JSON was doubled —
+  // `C:\\Windows\\System32\\cmd.exe` in fields.processName on a 4688 Process
+  // Create, the single most rule-carrying process telemetry there is, and the
+  // same on SentinelOne, CrowdStrike and anything else shipping paths as JSON.
+  // A rule written against the real path matches none of them.
+  //
+  // Unescaping is gated on the record actually BEING a JSON document: in a
+  // plain KV syslog line (`path=C:\Users\x`) a lone backslash is literal and
+  // must survive untouched. Stump Industries, LLC
+  return _isJsonDoc(text) ? _unescapeJsonString(v) : v;
+}
+// ── Message-of-last-resort ───────────────────────────────────────────────────
+// ~850 parsers shared the literal `obj.message || obj.msg || obj.description || ""`.
+// Any record lacking all three of those top-level keys — which is most vendor
+// JSON, since almost none of it uses the word "message" — was therefore claimed
+// and emitted with an EMPTY message. That is strictly worse than declining the
+// line: the row is marked parsed, so nothing retries it, yet it is unreadable in
+// search, unmatched by every message-substring rule, and invisible to the
+// post-parse IOC sweep, which scans `message` and finds nothing to scan. It was
+// found and fixed three separate times as a one-off (netflow-b169, tracee-b167,
+// veeam-ext) before being addressed here as the class it is.
+//
+// When the conventional keys are absent, render the record's own most
+// informative scalar fields instead, highest-signal first.
+export const _MSG_DIRECT = ["message", "msg", "description", "Description", "detail", "details",
+  "summary", "title", "text", "reason", "event_description", "eventDescription"];
+export const _MSG_PRIORITY = ["event_name", "eventName", "event_type", "eventType", "eventId", "event_id",
+  "operation", "operationName", "action", "verb", "method", "verdict", "disposition",
+  "rule", "rule_name", "ruleName", "alertRuleName", "alert_rule_name",
+  "policy", "policy_name", "policyName", "policyId", "policy_id",
+  "threat", "threat_name", "threatName", "detection", "detectionName", "signature",
+  "status", "state", "result", "outcome", "severity", "priority", "risk", "score",
+  "user", "username", "user_name", "userName", "account", "actor", "principal",
+  "src_ip", "source_ip", "sourceIp", "client_ip", "dst_ip", "dest_ip", "destination_ip",
+  "host", "hostname", "device", "device_name", "resource", "target",
+  "file", "file_name", "fileName", "path", "url", "uri", "query", "command", "cmdline"];
+export const _MSG_SKIP = new Set(["rawline", "raw", "timestamp", "time", "@timestamp", "date", "_raw"]);
+
+
+/**
+ * Append the record's high-signal identifiers to a free-text message, skipping
+ * anything the prose already spells out. Bounded on both the number of pairs
+ * and the total length: the point is to make the deciding fields matchable, not
+ * to serialize the whole record into the message column.
+ */
+export function _withPriorityFields(lead: string, obj: any): string {
+  const lower = lead.toLowerCase();
+  const bits: string[] = [];
+  for (const k of _MSG_PRIORITY) {
+    if (bits.length >= 6) break;
+    const v = (obj as any)[k];
+    if (v == null || typeof v === "object") continue;
+    const sv = String(v);
+    if (!sv || sv.length > 120) continue;
+    if (lower.includes(sv.toLowerCase())) continue;
+    bits.push(`${k}=${sv}`);
+  }
+  return bits.length ? `${lead} ${bits.join(" ")}`.slice(0, 900) : lead;
+}
+
+/**
+ * File hashes from a parsed JSON record, as `sha256:<hex>` / `sha1:` / `md5:`
+ * entries for the persisted `iocs` text[].
+ *
+ * WHY THIS EXISTS. `extractLogHashes` (realtimePipeline) is the only thing that
+ * turns a log into a hash-IOC candidate, and it reads exactly two places:
+ * `log.iocs`, and bare hex tokens in `log.message`. It does NOT read `rawLine`.
+ *
+ * So a parser that keeps the digest only in rawLine — or writes a TRUNCATED one
+ * into the message, as the SentinelOne Deep Visibility parser did with
+ * `sha256.slice(0, 16) + "..."` — contributes nothing. Sixteen hex characters
+ * match none of the {32}/{40}/{64} alternatives, so the candidate list comes
+ * back empty and a record carrying a known-bad SHA-256 produces zero hits.
+ * That is the exact failure `extractLogHashes` was written to fix; it was fixed
+ * at the matcher while these parsers still never presented the hash where the
+ * matcher looks.
+ *
+ * NAME allowlist, deliberately, NOT hex shape. The corpus is full of hex-shaped
+ * values that are identifiers rather than file hashes — `aid`, `SensorId`,
+ * `DeviceId`, `machineId`, `container_id`, `sys_id`, `ja3`, `thumbprint`.
+ * Matching on shape would file every one of them as a file hash. They would be
+ * inert for MATCHING (only exact cache hits fire), but `iocs` is a persisted
+ * column that ExQL search and the attack-chain builder read and analysts see, so
+ * junk in it is a real cost.
+ */
+export const _HASH_FIELD_NAMES = new Set([
+  "sha256", "sha256hash", "sha256hashdata", "sha256string", "sha256_after",
+  "filesha256", "tgtfilesha256", "process_sha256", "processsha256",
+  "causality_actor_process_image_sha256", "imagesha256",
+  "sha1", "sha1hash", "sha1string", "filesha1", "process_sha1",
+  "md5", "md5hash", "md5string", "filemd5", "process_md5",
+  "hash", "filehash", "file_hash", "digest", "imagedigest", "image_digest",
+  "artifactdigest", "artifact_digest", "manifestdigest", "manifest_digest",
+]);
+export const _HASH_HEX = /^(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+export function _hashIocs(obj: any, extra?: Array<string | undefined | null>): string[] | undefined {
+  const out = new Set<string>();
+  const add = (raw: any) => {
+    if (out.size >= 8 || typeof raw !== "string") return;
+    // Registry digests arrive as "sha256:<hex>" — keep the algorithm, drop the
+    // duplicate prefix rather than emitting "sha256:sha256:<hex>".
+    const v = raw.trim().replace(/^(sha256|sha1|md5)\s*[:=]\s*/i, "").toLowerCase();
+    if (!_HASH_HEX.test(v)) return;
+    const algo = v.length === 64 ? "sha256" : v.length === 40 ? "sha1" : "md5";
+    out.add(`${algo}:${v}`);
+  };
+  for (const e of extra ?? []) add(e);
+  // A value that NAMES its own algorithm is unambiguous whatever the field is
+  // called. Container tooling relies on this: Trivy's `ImageID`, Grype's
+  // `imageID` and Tetragon's `id` all carry "sha256:<64 hex>" — real content
+  // digests, in fields a name allowlist would (correctly, for bare hex) refuse.
+  // `id: "9f2c1a4b…"` is an identifier; `id: "sha256:9f2c…"` is a digest, and
+  // the prefix is what tells them apart. So: self-describing values are accepted
+  // on sight, bare hex only under an allowlisted name.
+  const _SELF_DESCRIBING = /^(sha256|sha1|md5)\s*[:=]\s*[0-9a-f]{32,64}$/i;
+  // Depth 8, not 4: Kubernetes-shaped records nest deeply and the digest is
+  // often at the bottom. Tetragon puts the image digest at
+  // .process_exec.process.pod.container.image.id — depth 6 — so a limit of 4
+  // walked past the only hash in the record. Still bounded, and the 8-value cap
+  // stops a pathological document doing work.
+  const walk = (o: any, key: string, depth: number) => {
+    if (depth > 8 || out.size >= 8) return;
+    if (Array.isArray(o)) { for (const v of o) walk(v, key, depth + 1); return; }
+    if (o && typeof o === "object") {
+      for (const k of Object.keys(o)) walk(o[k], k, depth + 1);
+      return;
+    }
+    if (typeof o !== "string") return;
+    if (_SELF_DESCRIBING.test(o.trim()) || _HASH_FIELD_NAMES.has(key.toLowerCase())) add(o);
+  };
+  walk(obj, "", 0);
+  return out.size ? Array.from(out) : undefined;
+}
+
+/** Exported for tests/parser-hash-ioc-reachability.test.ts — the allowlist's
+ *  identifier-vs-digest distinction is the part worth pinning. */
+export const _testHashIocs = (obj: any) => _hashIocs(obj);
+
+/** Twistlock/Prisma puts the literal process command in audits[].command; the
+ *  top-level `msg` is prose about it. Bounded scan, first command wins. */
+export function _twistlockCommand(obj: any): string | undefined {
+  const audits = Array.isArray(obj?.audits) ? obj.audits : [];
+  for (const a of audits.slice(0, 8)) {
+    const c = a?.command ?? a?.cmd ?? a?.process?.command;
+    if (typeof c === "string" && c.trim()) return c.trim().slice(0, 300);
+  }
+  return undefined;
+}
+
+/** Trellix ATD nests the family attribution under Summary. */
+export function _atdMalwareName(obj: any): string | undefined {
+  const n = obj?.Summary?.MalwareName ?? obj?.Summary?.malwareName ?? obj?.MalwareName;
+  return typeof n === "string" && n.trim() ? n.trim().slice(0, 120) : undefined;
+}
+
+/** The endpoint named in Nagios check-plugin output. check_tcp and friends
+ *  print "<ip> port <n>"; nothing else is accepted, so an address appearing
+ *  incidentally in a plugin's prose is not promoted to a connection.
+ *  Stump Industries, LLC */
+export function _nagiosCheckEndpoint(output: string): { destinationIp?: string; port?: number } {
+  if (!output) return {};
+  const m = output.match(/\b((?:\d{1,3}\.){3}\d{1,3})\s+port\s+(\d{1,5})\b/i);
+  if (!m) return {};
+  const ip = safeIp(m[1]);
+  return ip ? { destinationIp: ip, port: safePort(m[2]) } : {};
+}
+
+/** Peers named INSIDE a Loki entry, as opposed to in its stream labels. nginx
+ *  and Envoy both write `client=<ip>` and `upstream=<host:port>`; the labels
+ *  only ever describe the shipper. Both `upstream=10.4.2.19:8080` and
+ *  `upstream="http://10.4.2.19:8080/path"` occur, so the URL form is handled
+ *  too. Stump Industries, LLC */
+export function _lokiEmbeddedPeers(text: string): { sourceIp?: string; destinationIp?: string; port?: number } {
+  const out: { sourceIp?: string; destinationIp?: string; port?: number } = {};
+  if (!text) return out;
+  const client = text.match(/\bclient(?:_ip|_addr)?[=:]\s*"?((?:\d{1,3}\.){3}\d{1,3})/i)?.[1];
+  if (client) out.sourceIp = safeIp(client);
+  const up = text.match(/\bupstream(?:_addr)?[=:]\s*"?(?:https?:\/\/)?((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?/i);
+  if (up) { out.destinationIp = safeIp(up[1]); if (up[2]) out.port = safePort(up[2]); }
+  return out;
+}
+
+/** Carbon Black process identity. NormalizedLog has no `process` column, so
+ *  the binary and its command line are surfaced through the queryable fields
+ *  bag — where a hunt can ask for them by name rather than substring-matching
+ *  the message. Stump Industries, LLC */
+export function _cbProcessFields(d: any): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  const name = d?.process_name ?? d?.processName;
+  const cmd = d?.process_cmdline ?? d?.cmdline ?? d?.process_command_line;
+  if (typeof name === "string" && name) out.process = name;
+  if (typeof cmd === "string" && cmd) out.commandLine = cmd.slice(0, 400);
+  if (typeof d?.parent_name === "string") out.parentProcess = d.parent_name;
+  if (typeof d?.sensor_action === "string") out.sensorAction = d.sensor_action;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** The host a Suricata EVE record actually observed — the HTTP Host header,
+ *  the DNS question, or the TLS SNI — plus the sensor interface. Surfaced as
+ *  fields because `application` already carries the signature identity on
+ *  alerts. Stump Industries, LLC */
+export function _suricataObserved(obj: any): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  const observed = obj?.http?.hostname ?? obj?.tls?.sni ?? obj?.dns?.rrname;
+  if (typeof observed === "string" && observed) out.observedHost = observed;
+  if (typeof obj?.http?.url === "string") out.requestUrl = obj.http.url;
+  if (typeof obj?.http?.http_method === "string") out.httpMethod = obj.http.http_method;
+  if (typeof obj?.in_iface === "string") out.sensorInterface = obj.in_iface;
+  if (obj?.alert?.signature_id !== undefined && Number.isFinite(Number(obj.alert.signature_id))) {
+    out.signatureId = Number(obj.alert.signature_id);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Envoy access-log peers. The default format is
+ *    [ts] "METHOD PATH PROTO" STATUS FLAGS BYTES… "DOWNSTREAM" "UA" "REQ-ID" "AUTHORITY" "UPSTREAM-HOST"
+ *  The quoted tail is positional, and only the entries that actually look like
+ *  an address or a host are used — a user agent string is never mistaken for
+ *  one. Stump Industries, LLC */
+export function _envoyPeers(line: string): { sourceIp?: string; destinationIp?: string; port?: number; hostname?: string } {
+  const quoted = [...line.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+  const out: { sourceIp?: string; destinationIp?: string; port?: number; hostname?: string } = {};
+  for (const q of quoted) {
+    if (!q || q === "-") continue;
+    const hostPort = q.match(/^((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})$/);
+    if (hostPort) {
+      // "IP:PORT" is the UPSTREAM host — the service that answered.
+      if (!out.destinationIp) { out.destinationIp = safeIp(hostPort[1]); out.port = safePort(hostPort[2]); }
+      continue;
+    }
+    const bare = safeIp(q);
+    // A bare address is the DOWNSTREAM client.
+    if (bare) { out.sourceIp ??= bare; continue; }
+    // The authority: a dotted name, no spaces, no slashes — excludes "curl/7.68.0".
+    if (!out.hostname && /^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}$/.test(q)) out.hostname = q;
+  }
+  return out;
+}
+
+/** The PTR name nmap resolved for a scanned host, if it resolved one.
+ *  Stump Industries, LLC */
+export function _nmapPtrName(host: any): string | undefined {
+  const hn = host?.hostnames?.hostname;
+  const first = Array.isArray(hn) ? hn[0] : hn;
+  const name = first?.["@name"];
+  return typeof name === "string" && name ? name : undefined;
+}
+
+/** Open/filtered port inventory from an nmap host. Deliberately NOT folded into
+ *  NormalizedLog.port — see the call site. Stump Industries, LLC */
+export function _nmapPortFields(portList: any[]): Record<string, string | number> | undefined {
+  if (!Array.isArray(portList) || !portList.length) return undefined;
+  const open = portList.filter((p: any) => p?.state?.["@state"] === "open")
+    .map((p: any) => `${p?.["@portid"]}/${p?.["@protocol"] ?? "tcp"}`).slice(0, 32);
+  const out: Record<string, string | number> = { portsScanned: portList.length };
+  if (open.length) out.openPorts = open.join(",");
+  return out;
+}
+
+/** The audit entry behind a Twistlock incident — the process record that
+ *  actually fired the rule, carrying the account and the effect.
+ *  Stump Industries, LLC */
+export function _twistlockAudit(obj: any): any {
+  const a = obj?.audits;
+  return Array.isArray(a) ? a.find((e: any) => e && typeof e === "object") : undefined;
+}
+
+/** The peer address a Twistlock reverse-shell incident connected OUT to. Read
+ *  from the audit command first (structured), falling back to the prose msg.
+ *  Only a bare IPv4 followed by a port or word boundary counts, so a version
+ *  string in an image tag is not promoted to a network indicator.
+ *  Stump Industries, LLC */
+export function _twistlockPeerIp(obj: any): string | undefined {
+  const text = [_twistlockAudit(obj)?.command, obj?.msg].find((t) => typeof t === "string" && t) as string | undefined;
+  if (!text) return undefined;
+  const m = text.match(/\b((?:\d{1,3}\.){3}\d{1,3})(?::\d{1,5}|\s+\d{1,5}\b|\b)/);
+  return m ? safeIp(m[1]) : undefined;
+}
+
+/** Azure App Service request detail. The instance name rotates, so it is a
+ *  field rather than the hostname. Stump Industries, LLC */
+export function _azureAppServiceFields(props: any): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  if (typeof props?.CsMethod === "string") out.httpMethod = props.CsMethod;
+  if (typeof props?.CsUriStem === "string") out.requestUrl = props.CsUriStem;
+  if (props?.ScStatus !== undefined && Number.isFinite(Number(props.ScStatus))) out.httpStatus = Number(props.ScStatus);
+  if (typeof props?.UserAgent === "string") out.userAgent = props.UserAgent;
+  if (typeof props?.ComputerName === "string") out.instance = props.ComputerName;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Tetragon process identity plus the pod it ran in. Stump Industries, LLC */
+export function _tetragonFields(proc: any, binary: unknown, pid: unknown): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  if (typeof binary === "string") out.process = binary;
+  if (typeof pid === "number") out.pid = pid;
+  if (typeof proc?.arguments === "string") out.commandLine = proc.arguments;
+  if (typeof proc?.pod?.name === "string") out.pod = proc.pod.name;
+  if (typeof proc?.pod?.namespace === "string") out.namespace = proc.pod.namespace;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Sysmon event 22 (DnsQuery) returns its answers in `QueryResults` as a
+ *  semicolon-separated list, often with an IPv6 "type: " prefix per entry.
+ *  Returns the first entry that is a real address; safeIp rejects the rest.
+ *  Stump Industries, LLC */
+export function _sysmonFirstAnswer(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || !raw) return undefined;
+  for (const part of raw.split(";")) {
+    const v = part.trim().replace(/^type:\s*\d+\s+/i, "");
+    const ip = safeIp(v);
+    if (ip) return ip;
+  }
+  return undefined;
+}
+
+/** Aqua runtime-policy detail: which control fired, and on what.
+ *  Stump Industries, LLC */
+export function _aquaFields(obj: any): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  if (typeof obj?.process_name === "string") out.process = obj.process_name;
+  if (typeof obj?.cmd === "string") out.commandLine = obj.cmd;
+  if (typeof obj?.container_name === "string") out.container = obj.container_name;
+  if (typeof obj?.rule === "string") out.rule = obj.rule;
+  if (typeof obj?.policy_name === "string") out.policy = obj.policy_name;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Extreme EXOS switch topology: the interface and VLAN an event concerns.
+ *  Kept out of NormalizedLog.port on purpose — see the call site.
+ *  Stump Industries, LLC */
+export function _extremeFields(obj: any): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  if (typeof obj?.port === "string" || typeof obj?.port === "number") out.switch_interface = obj.port;
+  if (typeof obj?.vlan_name === "string") out.vlan = obj.vlan_name;
+  if (typeof obj?.stacking_slot === "string" || typeof obj?.stacking_slot === "number") out.stacking_slot = obj.stacking_slot;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** IP indicators out of a MISP Event, honouring MISP's own attribute-type
+ *  direction: `ip-src`/`ip-src|port` describe the attacker side, `ip-dst`/
+ *  `ip-dst|port` the contacted side. Attributes may also be nested one level
+ *  down inside Object[].Attribute[]. The `|port` composite types encode the
+ *  value as "ip|port", so the port is split out rather than fed to safeIp,
+ *  which would reject the whole thing and lose the address too.
+ *  Stump Industries, LLC */
+export function _mispIndicators(ev: any): { sourceIp?: string; destinationIp?: string; port?: number } {
+  const attrs: any[] = [];
+  const push = (a: unknown) => { if (Array.isArray(a)) attrs.push(...a); };
+  push(ev?.Attribute);
+  if (Array.isArray(ev?.Object)) for (const o of ev.Object) push(o?.Attribute);
+  const out: { sourceIp?: string; destinationIp?: string; port?: number } = {};
+  for (const a of attrs) {
+    const type = typeof a?.type === "string" ? a.type : "";
+    if (!/^ip-(src|dst)(\|port)?$/.test(type) || typeof a?.value !== "string") continue;
+    const [rawIp, rawPort] = a.value.split("|");
+    const ip = safeIp(rawIp);
+    if (!ip) continue;
+    if (type.startsWith("ip-src")) { if (!out.sourceIp) out.sourceIp = ip; }
+    else if (!out.destinationIp) out.destinationIp = ip;
+    if (out.port === undefined && rawPort !== undefined) out.port = safePort(rawPort);
+  }
+  return out;
+}
+
+/** Callback IP literal embedded in a PowerShell script block — only from an
+ *  http(s):// URL, so an unrelated dotted-quad in a string argument (a version
+ *  number, a subnet mask, a file path) is not promoted to a network indicator.
+ *  Private/loopback ranges are kept: lateral movement to an internal host is a
+ *  real detection, and safeIp already rejects anything malformed.
+ *  Stump Industries, LLC */
+export function _psScriptCallbackIp(text: unknown): string | undefined {
+  if (typeof text !== "string" || !text) return undefined;
+  const m = text.match(/https?:\/\/((?:\d{1,3}\.){3}\d{1,3})(?::\d+)?(?:[/?#]|$)/i);
+  return m ? safeIp(m[1]) : undefined;
+}
+
+/** Tracee syscall identity: the syscall name, the binary that made it, and the
+ *  container it ran in. Returns undefined rather than an empty object so the
+ *  field stays absent when the record carries none of them.
+ *  Stump Industries, LLC */
+export function _traceeFields(obj: any): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  if (typeof obj?.eventName === "string") out.syscall = obj.eventName;
+  if (typeof obj?.processName === "string") out.process = obj.processName;
+  if (typeof obj?.processId === "number") out.pid = obj.processId;
+  if (typeof obj?.containerName === "string") out.container = obj.containerName;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** First network indicator from a Trellix ATD Summary.Ips array. ATD emits
+ *  `Ips: [{Ipv4, Port}]` with both values as STRINGS; the caller runs them
+ *  through safeIp/safePort so a malformed entry yields undefined rather than a
+ *  bogus field. Returns the first entry only — the rest stay in rawLine.
+ *  Stump Industries, LLC */
+export function _atdFirstIp(summary: any): { Ipv4?: unknown; Port?: unknown } | undefined {
+  const ips = summary?.Ips ?? summary?.ips;
+  if (!Array.isArray(ips)) return undefined;
+  const first = ips.find((e: any) => e && typeof e === "object" && (e.Ipv4 ?? e.ipv4));
+  if (!first) return undefined;
+  return { Ipv4: first.Ipv4 ?? first.ipv4, Port: first.Port ?? first.port };
+}
+
+/** Windows 4625 Status/SubStatus, appended only when present and only when the
+ *  value is not already carried by `failureReason` (which prefers SubStatus). */
+export function _winStatus(ed: any, obj: any): string | undefined {
+  const st = ed?.Status ?? obj?.Status;
+  const sub = ed?.SubStatus ?? obj?.SubStatus;
+  const parts: string[] = [];
+  if (typeof st === "string" && /^0x[0-9a-f]+$/i.test(st)) parts.push(`status=${st}`);
+  if (typeof sub === "string" && /^0x[0-9a-f]+$/i.test(sub)) parts.push(`subStatus=${sub}`);
+  return parts.length ? " " + parts.join(" ") : undefined;
+}
+
+export function _msgOrSummary(obj: any): string {
+  if (obj == null || typeof obj !== "object") return "";
+  for (const k of _MSG_DIRECT) {
+    const v = (obj as any)[k];
+    // A free-text `message` used to WIN OUTRIGHT, discarding every structured
+    // field on the record — across the 850+ parsers that call this. Prisma
+    // Cloud is the clean example: `message: "S3 bucket exposed to public read"`
+    // is prose a human reads, while `alertRuleName: "S3 bucket public"` is the
+    // POLICY that fired, which is what rules and compliance mapping key on.
+    // Prose and identifiers are not substitutes for each other; keep the prose
+    // as the lead and append the identifiers it does not already contain.
+    if (typeof v === "string" && v.trim()) return _withPriorityFields(v.slice(0, 500), obj);
+    if (typeof v === "number" || typeof v === "boolean") return _withPriorityFields(String(v), obj);
+  }
+  const bits: string[] = [];
+  const seen = new Set<string>();
+  const push = (k: string, v: any) => {
+    if (seen.has(k) || bits.length >= 12) return;
+    if (_MSG_SKIP.has(k.toLowerCase())) return;
+    if (v == null || typeof v === "object") return;
+    const sv = String(v);
+    if (!sv || sv.length > 200) return;
+    seen.add(k); bits.push(`${k}=${sv}`);
+  };
+  for (const k of _MSG_PRIORITY) push(k, (obj as any)[k]);
+  for (const k of Object.keys(obj)) push(k, (obj as any)[k]);
+  return bits.join(" ").slice(0, 400);
+}
+
+export function _extractDetectionFields(raw: string, msg: string): Record<string, string | number> | undefined {
+  if (!raw && !msg) return undefined;
+  const text = raw || msg;
+  if (text.length < 16) return undefined;
+  if (!_FIELD_TRIGGER.test(text)) return undefined;
+  const out: Record<string, string | number> = {};
+  // Windows / Sysmon Event ID (accepts "EventID", "Event ID", "Event id").
+  const eid = text.match(/(?:\b|")Event\s*ID(?:"\s*:|\s*[=:])\s*"?(\d{1,5})\b/i);
+  if (eid) out.eventId = Number(eid[1]);
+  // Logon type (Windows 4624/4625).
+  const lt = _kvMatch(text, ["LogonType", "logon_type"], "\\d{1,2}");
+  if (lt) out.logonType = Number(lt);
+  // Process / Image.
+  const proc = _kvMatch(text, ["NewProcessName", "process_name", "processName", "ProcessName", "Image",
+                               // The names the three biggest EDRs actually emit. `(?:\b|")` cannot
+                               // match INSIDE a prefixed key — there is no word boundary between the
+                               // `s` of "actor_process" and the `i` of "image_name" — so each vendor
+                               // spelling has to be listed in full or it is simply never found.
+                               "actor_process_image_name", "os_actor_process_image_name",
+                               "process_image_name", "target_process_image_name"], "[^\",;\\s]{1,300}");
+  if (proc) out.processName = proc;
+  // Command line. This is the single highest-value EDR field, and it was NULL in
+  // storage for Microsoft Defender for Endpoint, Carbon Black Cloud and Cortex
+  // XDR — all three name it with a PREFIX (ProcessCommandLine, process_cmdline,
+  // actor_process_command_line), which `(?:\b|")CommandLine` cannot reach.
+  // logNormalizer maps fields.commandLine onto the `CommandLine` alias that
+  // populates normalized_payload, so every encoded-PowerShell, LOLBin and
+  // living-off-the-land rule matched nothing on those three sources.
+  // The ACTING process comes first; the initiating parent is only a fallback,
+  // because a rule that matches the parent when it meant the child is worse than
+  // no match at all.
+  const cmd = _kvMatch(text, ["ProcessCommandLine", "actor_process_command_line", "process_cmdline",
+                              "target_process_command_line"], "[^\"]{1,500}")
+           ?? _kvMatch(text, ["CommandLine", "command_line", "cmdline", "process_command_line"], "[^\"]{1,500}")
+           ?? _kvMatch(text, ["CommandLine", "command_line", "cmdline"], "[^,;]{1,300}")
+           ?? _kvMatch(text, ["InitiatingProcessCommandLine", "parent_cmdline",
+                              "causality_actor_process_command_line"], "[^\"]{1,500}");
+  if (cmd) out.commandLine = cmd.trim().slice(0, 500);
+  // Parent process (Sysmon EventID 1 / EDR alerts).
+  const parent = _kvMatch(text, ["ParentImage", "ParentProcessName", "parent_process_name", "parent_image", "parentImage",
+                                 "InitiatingProcessFileName", "parent_name",
+                                 "causality_actor_process_image_name"], "[^\",;\\s]{1,300}");
+  if (parent) out.parentProcess = parent;
+  // HTTP status code — KV/JSON form OR Apache `"... HTTP/1.x" NNN` form.
+  const status = _kvMatch(text, ["status_code", "sc-status", "EdgeResponseStatus", "response_status", "http_status", "httpStatus", "statusCode"], "[1-5]\\d{2}")
+              ?? text.match(/HTTP\/[12](?:\.\d)?"\s+([1-5]\d{2})\b/)?.[1];
+  if (status) out.httpStatus = Number(status);
+  // HTTP method — KV/JSON form OR Apache `"GET /path HTTP/1.x"` form.
+  const method = _kvMatch(text, ["method", "http_method", "verb", "cs-method", "HttpMethod", "ClientRequestHTTPMethodName"], "GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE")
+              ?? text.match(/"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE)\s+[\/\w][^"]*HTTP\//)?.[1];
+  if (method) out.httpMethod = method.toUpperCase();
+  // Request URL / URI. Accept fully-qualified or absolute path; Apache form
+  // is the path inside the request-line quoted token.
+  const url = _kvMatch(text, ["request_url", "requestedUrl", "cs-uri-stem", "ClientRequestPath", "URL", "url", "uri", "URI"], "https?:\\/\\/[^\\s\"]{1,500}|\\/[^\\s\"?]{0,500}(?:\\?[^\\s\"]{0,200})?")
+           ?? text.match(/"(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) (\/[^\s"?]{0,500}(?:\?[^\s"]{0,200})?) HTTP\//)?.[1];
+  if (url) out.requestUrl = url.slice(0, 500);
+  // User agent — IIS `cs(User-Agent)` / Apache combined-log (final quoted
+  // token) / KV variants.
+  // `rawUserAgent` is Okta's own name for the scalar inside the object that
+  // used to yield "{"; naming it here recovers the real value rather than
+  // merely declining to invent one.
+  const ua = _kvMatch(text, ["User-Agent", "User_Agent", "UserAgent", "user_agent", "rawUserAgent"], "[^\"]{1,300}")
+          ?? text.match(/cs\(User-Agent\)\s*[=:]\s*"([^"]{1,300})"/i)?.[1]
+          ?? text.match(/"([^"]*(?:Mozilla|curl|wget|python|Go-http|okhttp|axios|PostmanRuntime)[^"]{0,250})"\s*$/i)?.[1];
+  if (ua) out.userAgent = ua.trim().slice(0, 300);
+  // File name / path.
+  const fn = _kvMatch(text, ["FileName", "file_name", "filename"], "[^\",;\\s]{1,300}");
+  if (fn) out.fileName = fn;
+  const fp = _kvMatch(text, ["FilePath", "file_path", "TargetFilename", "target_filename", "fullPath"], "[^\"]{1,400}")
+          ?? _kvMatch(text, ["FilePath", "file_path", "TargetFilename", "target_filename"], "[^,;]{1,400}");
+  if (fp) out.filePath = fp.trim().slice(0, 400);
+  // Target user (impersonation / privilege use).
+  const tu = _kvMatch(text, ["TargetUserName", "target_user", "target_username", "targetUser", "impersonatedUser"], "[^\",;\\s]{1,128}");
+  if (tu) out.targetUser = tu;
+  // MITRE technique ID (T#### or T####.###).
+  const mitre = text.match(/\b(T\d{4}(?:\.\d{3})?)\b/);
+  if (mitre) out.mitreTechniqueId = mitre[1];
+  // Outcome (success/failure) — ECS canonical.
+  const outcome = _kvMatch(text, ["event_outcome", "event\\.outcome", "outcome", "result"], "success|failure|allow|deny|block|denied|allowed|accept|rejected");
+  if (outcome) out.outcome = /success|allow|accept/i.test(outcome) ? "success" : "failure";
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+// ── Single-call JSON parse memo ──────────────────────────────────────────────
+// The JSON dispatch chain runs ~300 batch parsers per non-matching line. Each
+// one historically did its own `JSON.parse(line)` → for an unmatched ECS
+// event the same JSON was being parsed ~300 times in a row (bench: 1083us
+// per call). Memoize on the line identity so the parse cost is paid once.
+//
+// parseLogLine is single-threaded per worker, so a module-level slot is safe.
+// Cache the thrown error too so the catch branches still fire identically.
+export let _jsonMemoLine: string | null = null;
+export let _jsonMemoObj: any = null;
+export let _jsonMemoErr: unknown = null;
+export function _parseJsonMemo(line: string): any {
+  if (_jsonMemoLine === line) {
+    if (_jsonMemoErr !== null) throw _jsonMemoErr;
+    return _jsonMemoObj;
+  }
+  _jsonMemoLine = line;
+  _jsonMemoErr = null;
+  _jsonMemoObj = null;
+  try {
+    _jsonMemoObj = JSON.parse(line);
+    return _jsonMemoObj;
+  } catch (e) {
+    _jsonMemoErr = e;
+    throw e;
+  }
+}
+
+export function parseCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') { current += '"'; i++; }
+      else if (ch === '"') { inQuotes = false; }
+      else { current += ch; }
+    } else {
+      if (ch === '"') { inQuotes = true; }
+      else if (ch === ',') { fields.push(current.trim()); current = ''; }
+      else { current += ch; }
+    }
+  }
+  fields.push(current.trim());
+  return fields;
+}

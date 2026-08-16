@@ -53,7 +53,21 @@ function ok(cond: any, msg: string) {
 }
 
 // ── The universe: every parser identity declared in the source ───────────────
-const src = fs.readFileSync(path.join(ROOT, "server", "logParsers.ts"), "utf8");
+// The parser library is a dispatch barrel (server/logParsers.ts) plus pack
+// modules under server/parsers/ — the universe is declared across all of them.
+const srcFiles: string[] = ["logParsers.ts", ...fs.readdirSync(path.join(ROOT, "server", "parsers"))
+  .filter((f) => f.endsWith(".ts")).sort().map((f) => path.join("parsers", f))]
+  .map((f) => fs.readFileSync(path.join(ROOT, "server", f), "utf8"));
+const src = srcFiles.join("\n");
+// Line index (in src.split("\n") space) at which each source file ends. A
+// function-body slice bounded only by "the next function" would otherwise run
+// across a file boundary and swallow the next file's header and imports.
+const _fileEndLines: number[] = (() => {
+  const out: number[] = []; let acc = 0;
+  for (const t of srcFiles) { acc += t.split("\n").length; out.push(acc); }
+  return out;
+})();
+const fileEndOfLine = (line: number) => _fileEndLines.find((e) => e > line) ?? _fileEndLines[_fileEndLines.length - 1];
 const universe = new Set([...src.matchAll(/parserUsed: "([^"]+)"/g)].map((m) => m[1]));
 // Template-literal identities (`zeek-${type}` etc.) are matched by prefix.
 const templatePrefixes = [...src.matchAll(/parserUsed: `([^$`]+)\$\{/g)].map((m) => m[1]);
@@ -1782,21 +1796,25 @@ const covered = new Set<string>();
 
   // Every parser that takes a raw line and does not itself parse JSON must
   // decline a JSON document. Verified structurally: the guard is present in each.
-  const lpSrc = src;
   // Bound each body at the next function of ANY signature, not the next
   // `(line: string)` one. Slicing only between text parsers swept up every
   // obj-taking parser that happened to sit between two of them, so a
   // `JSON.parse` added to an unrelated (obj: any) parser was attributed to
   // whichever text parser preceded it — reporting a live parser as dead code.
-  const anyFnRe = /^function (parse\w+)\((line|obj): [\w ]+\): NormalizedLog \| null \{$/gm;
-  const all: [number, string, string][] = [];
-  let fm: RegExpExecArray | null;
-  while ((fm = anyFnRe.exec(lpSrc)) !== null) all.push([fm.index, fm[1], fm[2]]);
+  // Scanned PER FILE so a body can never leak across a pack-file boundary and
+  // swallow the next file's imports (which name _parseJsonMemo / _isJsonDoc).
+  const anyFnRe = /^(?:export )?function (parse\w+)\((line|obj): [\w ]+\): NormalizedLog \| null \{$/gm;
   const bodies: [string, string][] = [];
-  for (let i = 0; i < all.length; i++) {
-    if (all[i][2] !== "line") continue;                  // text parsers only
-    const end = i + 1 < all.length ? all[i + 1][0] : lpSrc.length;
-    bodies.push([all[i][1], lpSrc.slice(all[i][0], end)]);
+  for (const lpSrc of srcFiles) {
+    const all: [number, string, string][] = [];
+    let fm: RegExpExecArray | null;
+    anyFnRe.lastIndex = 0;
+    while ((fm = anyFnRe.exec(lpSrc)) !== null) all.push([fm.index, fm[1], fm[2]]);
+    for (let i = 0; i < all.length; i++) {
+      if (all[i][2] !== "line") continue;                  // text parsers only
+      const end = i + 1 < all.length ? all[i + 1][0] : lpSrc.length;
+      bodies.push([all[i][1], lpSrc.slice(all[i][0], end)]);
+    }
   }
   let textParsers = 0, guarded = 0;
   for (const [name, body] of bodies) {
@@ -1860,7 +1878,7 @@ const covered = new Set<string>();
   {
     let cur: string | null = null;
     for (const l of srcLines) {
-      const m = /^function (\w+)\(/.exec(l);
+      const m = /^(?:export )?function (\w+)\(/.exec(l);
       if (m) cur = m[1]; else if (l === "}") cur = null;
       fnAt.push(cur);
     }
@@ -1885,13 +1903,13 @@ const covered = new Set<string>();
   const offenders: string[] = [];
   const fnStarts: [number, string][] = [];
   for (let i = 0; i < srcLines.length; i++) {
-    const m = /^function (parse\w+)\(/.exec(srcLines[i]);
+    const m = /^(?:export )?function (parse\w+)\(/.exec(srcLines[i]);
     if (m) fnStarts.push([i, m[1]]);
   }
   const GUARD = /if \(([\s\S]*?)\)\s*(?:\{\s*\n\s*return null;|return null;)/g;
   for (let i = 0; i < fnStarts.length; i++) {
     const [start, name] = fnStarts[i];
-    const end = i + 1 < fnStarts.length ? fnStarts[i + 1][0] : srcLines.length;
+    const end = Math.min(i + 1 < fnStarts.length ? fnStarts[i + 1][0] : srcLines.length, fileEndOfLine(start));
     const body = srcLines.slice(start, end).join("\n");
     GUARD.lastIndex = 0;
     const guards: string[] = [];
@@ -2047,13 +2065,13 @@ const covered = new Set<string>();
   const srcLines = src.split("\n");
   const fnStarts: [number, string][] = [];
   for (let i = 0; i < srcLines.length; i++) {
-    const m = /^function (parse\w+)\(/.exec(srcLines[i]);
+    const m = /^(?:export )?function (parse\w+)\(/.exec(srcLines[i]);
     if (m) fnStarts.push([i, m[1]]);
   }
   const idOf = new Map<string, string>();
   { let cur: string | null = null;
     for (const l of srcLines) {
-      const m = /^function (parse\w+)\(/.exec(l); if (m) { cur = m[1]; continue; }
+      const m = /^(?:export )?function (parse\w+)\(/.exec(l); if (m) { cur = m[1]; continue; }
       const p = /parserUsed:\s*"([^"]+)"/.exec(l);
       if (p && cur && !idOf.has(cur)) idOf.set(cur, p[1]);
     } }
@@ -2077,7 +2095,7 @@ const covered = new Set<string>();
   const examples: string[] = [];
   for (let i = 0; i < fnStarts.length; i++) {
     const [start, name] = fnStarts[i];
-    const end = i + 1 < fnStarts.length ? fnStarts[i + 1][0] : srcLines.length;
+    const end = Math.min(i + 1 < fnStarts.length ? fnStarts[i + 1][0] : srcLines.length, fileEndOfLine(start));
     const body = srcLines.slice(start, end).join("\n");
     if (!body.includes("_parseJsonMemo") && !body.includes("JSON.parse")
         && !/\(obj: any\)/.test(srcLines[start])) continue;
@@ -2768,7 +2786,8 @@ const covered = new Set<string>();
 // multiplied one by 1000; both produced Invalid Date and were stamped with
 // INGEST time, which is silent and looks well-formed.
 {
-  const src = fs.readFileSync(path.join(process.cwd(), "server/logParsers.ts"), "utf8");
+  // Uses the module-level `src` (barrel + all pack files) — the parser bodies
+  // this scans moved to server/parsers/*.ts in the mechanical split.
   const srcLines = src.split("\n");
   const WANT_ISO = "2026-03-15T12:34:56.000Z", WANT = Date.parse(WANT_ISO);
 
@@ -3007,7 +3026,8 @@ const covered = new Set<string>();
 // it first. Two maps emitted "critical": Cisco IOS syslog severities 0-2 and
 // ServiceNow priority 1, i.e. exactly the most severe records in each.
 {
-  const src = fs.readFileSync(path.join(process.cwd(), "server/logParsers.ts"), "utf8");
+  // Uses the module-level `src` (barrel + all pack files) — the level maps
+  // this scans live in the parser packs since the mechanical split.
   const LEGAL = new Set(["error", "warn", "info", "debug"]);
   const offenders: string[] = [];
   const srcLines = src.split("\n");

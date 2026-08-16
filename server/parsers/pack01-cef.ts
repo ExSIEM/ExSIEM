@@ -1,0 +1,3570 @@
+// AUTO-SPLIT (mechanical) from server/logParsers.ts (pack01-cef).
+// Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
+// defined solely by server/logParsers.ts — adding a parser here does nothing
+// until the barrel's dispatch chain calls it.
+import {
+  NormalizedLog, _MONTH_ABBR, _hashIocs, _isJsonDoc, _parseRfc3164Utc, _suricataObserved, extractHashIocs, extractIPs,
+  extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
+} from "./common";
+import { parseAzureADSignIn } from "./pack02-sonicwall";
+import { parseAzureBlobJson, parseAzureNSGFlowJson } from "./pack12-batch-80-json-parsers";
+import { parseWindowsCredentialAccess, parseWindowsPowerShellEvent } from "./pack13-juniper-fortinac-varonis-proofpoint-tap-mime";
+import { parseAzureFirewallJson, parseGoogleCloudIDSJson } from "./pack14-more-endpoint-email-security";
+import { parseAzureAKSAuditJson, parseGCPArtifactRegistryJson, parseGCPBeyondCorpJson } from "./pack15-batch-46-json-parsers-google-workspace-audit";
+import { parseCrowdStrikeFalconJson } from "./pack16-batch-33-json-parsers-email-security-pam-ide";
+import { _houseCategory } from "./pack18-pingone";
+
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 1. CEF (Common Event Format)
+//    CEF:Version|Device Vendor|Device Product|Device Version|Signature ID|Name|Severity|Extension
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseCEF(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/CEF:(\d+)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/);
+  if (!m) return null;
+
+  const extensions: Record<string, string> = {};
+  const extStr = m[8];
+  // Parse CEF extension key=value pairs.
+  // Strategy: find all "key=" positions, then slice the value between them.
+  // CEF extensions are SPACE-DELIMITED key=value pairs, so a new key boundary must be
+  // preceded by whitespace (or the start of the extension string) — NOT any `\b\w+=`
+  // anywhere. The old `\b(\w+)=` promoted every `word=` substring found INSIDE a value
+  // to a top-level field: a WAF/proxy that emits CEF puts the raw request URL into
+  // `request=`, so an attacker-chosen query string
+  // (`request=http://site/login?u=x&src=10.0.0.1&suser=root act=blocked`) had its
+  // `&src=`/`&suser=` promoted to extensions.src/suser and forged sourceIp/user — which
+  // feed detection/suppression/SOAR keying (frame a host, evade a brute-force threshold
+  // by varying src, spoof user for allowlist match). Requiring a whitespace boundary
+  // makes `&src=`/`?u=` inside a value stay part of that value (also stops the real
+  // `request` URL being truncated).
+  const keyPositions: Array<{ key: string; start: number }> = [];
+  const keyRe = /(?:^|\s)(\w+)=/g;
+  let km: RegExpExecArray | null;
+  while ((km = keyRe.exec(extStr)) !== null) {
+    keyPositions.push({ key: km[1], start: km.index + km[0].length });
+  }
+  for (let ki = 0; ki < keyPositions.length; ki++) {
+    const end = ki + 1 < keyPositions.length ? keyPositions[ki + 1].start - keyPositions[ki + 1].key.length - 1 : extStr.length;
+    extensions[keyPositions[ki].key] = extStr.slice(keyPositions[ki].start, end).trim();
+  }
+
+  // Collect any file hashes that the device emits as named CEF extensions.
+  // Different vendors use different keys: fileHash (Palo Alto), oldFileHash,
+  // and the common "custom string" cs1Label="SHA256" + cs1=<hash> pattern.
+  const cefIocs: string[] = [];
+  const pushHashIfHex = (raw: string | undefined, hint?: string) => {
+    if (!raw) return;
+    const v = raw.trim().toLowerCase();
+    if (!/^[a-f0-9]+$/.test(v)) return;
+    const tag = hint
+      ? hint.toLowerCase()
+      : v.length === 64 ? "sha256" : v.length === 40 ? "sha1" : v.length === 32 ? "md5" : undefined;
+    if (tag) cefIocs.push(`${tag}:${v}`);
+  };
+  pushHashIfHex(extensions.fileHash);
+  pushHashIfHex(extensions.oldFileHash);
+  // cs1Label / cs2Label / ... carry the type for cs1 / cs2 — common for hashes
+  for (let i = 1; i <= 6; i++) {
+    const label = extensions[`cs${i}Label`];
+    const value = extensions[`cs${i}`];
+    if (label && value && /hash|md5|sha1|sha256|sha-?256/i.test(label)) pushHashIfHex(value, label);
+  }
+
+  // The label/value pairs are how CEF carries anything the standard extension
+  // set has no field for — and vendors put the VERDICT there. Cortex XDR sends
+  // `cs1Label=action cs1=Blocked cs2Label=category cs2=Malware`; only the hash
+  // labels above were being resolved, so the block verdict was discarded and
+  // `action` fell through to the CEF Name ("Behavioral Threat detected"), which
+  // is an event title, not an outcome. Resolve every labelled pair once, then
+  // use it for the verdict and surface the rest in the message.
+  const labelled: Record<string, string> = {};
+  for (const prefix of ["cs", "cn", "flexString", "flexNumber", "deviceCustomString", "deviceCustomNumber"]) {
+    for (let i = 1; i <= 6; i++) {
+      const label = extensions[`${prefix}${i}Label`];
+      const value = extensions[`${prefix}${i}`];
+      if (label && value) {
+        const k = label.toLowerCase().trim();
+        if (labelled[k] === undefined) labelled[k] = value;
+      }
+    }
+  }
+  const labelledVerdict = labelled["action"] ?? labelled["outcome"] ?? labelled["verdict"]
+                       ?? labelled["disposition"] ?? labelled["result"];
+  // Everything except the hash pairs (already in iocs[]) and the verdict
+  // (already in `action`) goes on the message so rules can read it.
+  const labelledExtra = Object.entries(labelled)
+    .filter(([k]) => !/hash|md5|sha1|sha256|sha-?256|^action$|^outcome$|^verdict$|^disposition$|^result$/i.test(k))
+    .map(([k, v]) => `${k}=${v}`)
+    .join(" ");
+  if (extensions.request && /^https?:/i.test(extensions.request)) cefIocs.push(`url:${extensions.request}`);
+
+  return {
+    timestamp: extensions.rt ? new Date(parseInt(extensions.rt) || extensions.rt) :
+               extensions.end ? new Date(extensions.end) : new Date(),
+    source: `${m[2]}/${m[3]}`,
+    level: normalizeLevel(m[7]),
+    // CEF field 5 is the Device Event Class ID — the SIGNATURE identifier, which
+    // the spec explicitly allows to be "a string or an integer". It was written
+    // straight into `category`, so the taxonomy filled with per-event values:
+    // `1000552`, `34060`, `1:41978:5`, `agent:031`, `00013`, `400`, `301`,
+    // `GNRL_EV_SUSPICIOUS_OBJECT_FOUND`, `EGRESS-USB` — all observed from real
+    // CEF records in the corpus. `category` is a FILTER and GROUPING dimension:
+    // a value that changes per event gives it unbounded cardinality and can
+    // never be written into a rule, because there is nothing stable to write.
+    //
+    // The class id is genuinely worth keeping — it is CEF's analogue of a Snort
+    // SID — so it moves to `fields.signatureId`, and `category` takes the class
+    // id only when it happens to name a house bucket ("THREAT" → threat).
+    // Otherwise `security`, which is what a CEF record is.
+    // Stump Industries, LLC
+    category: _houseCategory(m[5]) ?? "security",
+    fields: m[5] ? { signatureId: m[5] } : undefined,
+    // v13 QA #2: CEF Name (m[6]) is a SHORT label like "Traffic" or "Threat".
+    // The actual evidence — "C2 beaconing detected to 1.2.3.4" — lives in
+    // the msg= extension. Scoring ran against m[6] alone, so high-severity
+    // threats with a generic Name field scored 0 and were dropped. Append
+    // msg= to the message so the gate has the real text to score against.
+    message: ((extensions.msg
+      ? `${m[6] || "cef"}: ${extensions.msg}`
+      : (m[6] || line))
+      + (labelledVerdict ? ` action=${labelledVerdict}` : "")
+      + (labelledExtra ? ` ${labelledExtra}` : "")
+      + (extensions.deviceProcessName ? ` process=${extensions.deviceProcessName}` : "")
+      + (extensions.fname ? ` file=${extensions.fname}` : "")).substring(0, 2000),
+    // CEF shost/dhost are Source/Destination *Host Name* (hostnames), NOT IPs — they
+    // feed `hostname` below. They must NOT sit in the IP chain: they were ordered ahead
+    // of sourceAddress/destinationAddress (the long-form IP fields), so a CEF event using
+    // shost + sourceAddress wrote the hostname into the IP-typed sourceIp and discarded the
+    // real IP, breaking IP correlation / GeoIP / IOC-blocklist matching.
+    sourceIp: safeIp(extensions.src || extensions.srcip || extensions.sourceAddress),
+    destinationIp: safeIp(extensions.dst || extensions.dstip || extensions.destinationAddress),
+    port: safePort(extensions.dpt || extensions.dstport),
+    protocol: safeProto(extensions.proto),
+    // act is the canonical CEF action field ("blocked", "allowed", "alerted").
+    // Fall back to the Name field (m[6]) when act is absent — many CEF
+    // producers omit act for non-network events and rely on Name to convey
+    // the operation. Length-bound so a giant Name doesn't pollute the
+    // structured field.
+    action: extensions.act ?? labelledVerdict ?? (m[6] && m[6].length <= 64 ? m[6] : undefined),
+    user: safeUser(extensions.suser || extensions.duser || extensions.user),
+    // dvchost/ahost identify the reporting device/agent — the natural
+    // hostname for endpoint (EDR) CEF events where shost/dhost are absent.
+    hostname: extensions.shost || extensions.dhost || extensions.dvchost || extensions.ahost,
+    // app: the producing application (browser/process). Some CEF emitters
+    // use requestClientApplication for the same concept (User-Agent).
+    application: extensions.app || extensions.requestClientApplication,
+    iocs: cefIocs.length ? cefIocs : undefined,
+    rawLine: line,
+    parserUsed: "cef",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 2. LEEF (Log Event Extended Format — IBM QRadar)
+//    LEEF:Version|Vendor|Product|Version|EventID|Extension
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseLEEF(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  // LEEF 1.0: '|' is the extension separator
+  // LEEF 2.0: extension separator is configurable, defaults to tab, but
+  //          some implementations also use '|' for compatibility with 1.0.
+  // Pre-fix the regex matched both versions but always split on tab —
+  // a real LEEF 1.0 line with pipe-separated extensions had ZERO
+  // extensions parsed, fallback message was 'Vendor EventID' with no
+  // signal. Detect the separator: tab if any present in the extension
+  // section, else fall back to '|'.
+  // LEEF 2.0 adds an explicit delimiter-character field BEFORE extensions:
+  //   "LEEF:2.0|Vendor|Product|Version|EventID|<delim>|key=val<delim>key=val..."
+  // Try the 6-header form first; fall back to the 5-header LEEF 1.0 form.
+  let m = line.match(/LEEF:(2(?:\.\d+)?)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/);
+  let extStr: string;
+  let sep: string;
+  let v = "";
+  let vendor = "";
+  let product = "";
+  let prodVer = "";
+  let eventId = "";
+  if (m) {
+    v = m[1]; vendor = m[2]; product = m[3]; prodVer = m[4]; eventId = m[5];
+    // Explicit delimiter field. The LEEF 2.0 spec allows it as a literal character OR
+    // as a hex escape (x09 or 0x09 = tab) — producers commonly use the hex form because
+    // a literal tab in the header is awkward. Decode the hex form; a raw x09 used verbatim
+    // as the split string never matches the actual tab, collapsing every extension into one.
+    sep = m[6] && m[6].length > 0 ? m[6] : "\t";
+    if (/^0?x[0-9a-fA-F]{2}$/.test(sep)) sep = String.fromCharCode(parseInt(sep.replace(/^0?x/i, ""), 16));
+    extStr = m[7];
+  } else {
+    m = line.match(/LEEF:(\d+(?:\.\d+)?)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/);
+    if (!m) return null;
+    v = m[1]; vendor = m[2]; product = m[3]; prodVer = m[4]; eventId = m[5];
+    extStr = m[6];
+    sep = extStr.includes("\t") ? "\t" : "|";
+  }
+  const extensions: Record<string, string> = {};
+  // Cap at 1000 extensions — real LEEF logs have <100. A malformed line with
+  // 100k tab-separated fragments would otherwise allocate a huge array.
+  for (const pair of extStr.split(sep).slice(0, 1000)) {
+    const eqIdx = pair.indexOf("=");
+    if (eqIdx > 0) extensions[pair.substring(0, eqIdx)] = pair.substring(eqIdx + 1);
+  }
+
+  // Hash IOCs: LEEF emitters commonly use fileHash, md5, sha1, sha256.
+  const leefIocs: string[] = [];
+  const addHash = (raw: string | undefined, hint?: string) => {
+    if (!raw) return;
+    const v = raw.trim().toLowerCase();
+    if (!/^[a-f0-9]+$/.test(v)) return;
+    const tag = hint?.toLowerCase()
+      ?? (v.length === 64 ? "sha256" : v.length === 40 ? "sha1" : v.length === 32 ? "md5" : undefined);
+    if (tag) leefIocs.push(`${tag}:${v}`);
+  };
+  addHash(extensions.fileHash);
+  addHash(extensions.sha256, "sha256");
+  addHash(extensions.sha1, "sha1");
+  addHash(extensions.md5, "md5");
+  if (extensions.url && /^https?:/i.test(extensions.url)) leefIocs.push(`url:${extensions.url}`);
+  if (extensions.cve && /^CVE-/i.test(extensions.cve)) leefIocs.push(`cve:${extensions.cve.toUpperCase()}`);
+
+  // LEEF devTime is commonly epoch-millis (a numeric string): new Date("1622642400000")
+  // is Invalid Date. Coerce numeric strings first (mirrors the CEF `rt` handling),
+  // and guard so an unparseable value falls back to ingest time instead of NaN.
+  const leefTs = extensions.devTime
+    ? new Date(/^\d+$/.test(String(extensions.devTime)) ? parseInt(extensions.devTime, 10) : extensions.devTime)
+    : new Date();
+  return {
+    timestamp: isNaN(leefTs.getTime()) ? new Date() : leefTs,
+    source: `${vendor}/${product}`,
+    // `sev` is LEEF's own numeric attribute, but plenty of vendors send a NAMED
+    // `severity=` extension instead — Check Point SmartDefense among them. With
+    // only `sev` consulted, a Check Point IPS drop of MS17-010 (EternalBlue)
+    // carrying `severity=Critical` was graded `info` and sat below every alert.
+    // Stump Industries, LLC
+    level: normalizeLevel(extensions.sev || extensions.severity || "info"),
+    // The LEEF EventID is the same trap as CEF's Device Event Class ID: it is a
+    // per-event identifier, and `Accept`, `Drop`, `41`, `99`, `5` and `Malware`
+    // all reached storage as ExSIEM categories from real LEEF records. Its
+    // VERDICT meaning already survives — `action` reads it below, and
+    // Accept/Drop normalise to allow/block — so nothing is lost by keeping the
+    // identifier in `fields` and giving `category` a stable bucket.
+    // LEEF's spec has a `cat` attribute that IS the event category, and it was
+    // never consulted: `cat=Firewall` sat unread while the EventID took the
+    // column. Prefer it, fold both through the house pass-list, and keep the
+    // identifier where it belongs.
+    category: _houseCategory(extensions.cat) ?? _houseCategory(eventId) ?? "security",
+    fields: {
+      ...(eventId ? { eventId } : {}),
+      ...(extensions.cat ? { vendorCategory: extensions.cat } : {}),
+    },
+    // Surface msg= alongside the EventID label so the scorer sees the
+    // threat description (mirrors the CEF Bug #2 fix).
+    message: extensions.msg
+      ? `${eventId || "leef"}: ${extensions.msg}`
+      : `${vendor} ${eventId}`,
+    // identSrc is the LEEF "identity source" address — per the IBM QRadar /
+    // Juniper JSA LEEF spec it is "an extra IPv4 or IPv6 address" that ties an
+    // event to a true user/host identity, NOT a user name. It belongs at the
+    // END of the IP chain (a last-resort source IP for identity-only events),
+    // never in the `user` chain — see the fix on that field below.
+    sourceIp: safeIp(extensions.src || extensions.srcip || extensions.sourceAddress || extensions.identSrc),
+    destinationIp: safeIp(extensions.dst || extensions.dstip || extensions.destinationAddress),
+    port: safePort(extensions.dstPort || extensions.dstport),
+    protocol: safeProto(extensions.proto),
+    // LEEF EventID is often the canonical action descriptor ("Accept", "Drop"),
+    // so it is promoted when the extensions carry nothing more specific — but a
+    // PURELY NUMERIC EventID is an identifier, not a verdict. `action="41"`
+    // matches no rule and, being per-event, gives the outcome column unbounded
+    // cardinality: the same defect as the category above, one field over. The
+    // number is still in fields.eventId. Stump Industries, LLC
+    action: extensions.action
+      ?? (eventId && eventId.length <= 64 && !/^\d+$/.test(eventId) ? eventId : undefined),
+    // `usrName` is the LEEF-standard user-name attribute. `identSrc` used to sit
+    // in this chain, but it is an IPv4/IPv6 address (see sourceIp above): a LEEF
+    // identity event that carried identSrc without usrName wrote the IP into the
+    // username field, poisoning user-keyed UEBA / identity correlation / allowlist
+    // matching with an address. usrName (or a bare `user=`) is the only real name here.
+    user: safeUser(extensions.usrName || extensions.user),
+    // identHostName/hostname are the LEEF-standard endpoint identifiers;
+    // Cortex XDR emits the agent host in resource=.
+    hostname: extensions.devName || extensions.identHostName || extensions.hostname || extensions.resource,
+    application: extensions.proc || extensions.application,
+    iocs: leefIocs.length ? leefIocs : undefined,
+    rawLine: line,
+    parserUsed: "leef",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 3. Syslog RFC 5424
+//    <PRI>VERSION TIMESTAMP HOSTNAME APP-NAME PROCID MSGID [SD] MSG
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseSyslog5424(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  // v13 QA #9: structured data slot is `-` (NILVALUE per RFC 5424 §6.3)
+  // when no SD is present. The previous regex only matched `[stuff]`, so
+  // a NILVALUE log fell through and the literal `-` was prepended to the
+  // captured message, breaking downstream parsers that try to match the
+  // inner CEF/Zeek/etc. text. Accept both forms — bracketed SD OR `-`.
+  //
+  // The SD element body must also allow MULTIPLE elements (RFC 5424 §6.5
+  // routinely emits `[timeQuality …][origin …]`) and escaped `]` (`\]`, §6.3.3).
+  // A single `[^\]]*` element stopped at the first `]`, spilling every later
+  // SD element — or the text after an escaped `]` — into the message field,
+  // which corrupts full-text detection matches and defeats the inner-payload
+  // re-parse (a syslog-wrapped CEF/Zeek line no longer starts cleanly). Match
+  // one-or-more `[...]` elements, honoring escapes.
+  const m = line.match(/^<(\d{1,3})>(\d)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(?:-|(?:\[(?:[^\]\\]|\\.)*\])+)\s*(.*)/);
+  if (!m) return null;
+
+  const { level } = parseSeverityFromPRI(parseInt(m[1]));
+
+  // Defend against attacker-crafted timestamps. `new Date(garbage)` returns an
+  // Invalid Date object; `.toISOString()` later throws RangeError and kills
+  // the ingestion worker. Fall back to "now" when the parsed date isn't valid.
+  const parsedTs = new Date(m[3]);
+  const tsValid = !isNaN(parsedTs.getTime());
+
+  // Prefer the appname for source; if it's NILVALUE (`-`) fall back to
+  // hostname, and if that's also `-` use a literal "syslog" rather than
+  // storing the dash (which downstream gates can't reason about).
+  const app  = m[5] !== "-" ? m[5] : undefined;
+  const host = m[4] !== "-" ? m[4] : undefined;
+
+  // parseSyslog3164 has an AUTH_PROGRAM_RE hand-off to parseAuthLog (F-006);
+  // this parser had none, and the dispatcher's inner re-parse cannot rescue it
+  // because the bare body ("Failed password for root from …") carries no syslog
+  // framing for parseAuthLog's regex to anchor on — it returns raw, which the
+  // dispatch branch rejects. RFC 5424 is what rsyslog emits under
+  // RSYSLOG_SyslogProtocol23Format and what syslog-ng's syslog() driver emits,
+  // i.e. the standard for TLS/relay forwarding, so on those hosts every SSH
+  // brute force, every successful root login and every sudo landed as
+  // category "syslog" with user and action NULL — a failed root login was
+  // field-identical to a successful publickey login. Reconstruct the 3164
+  // shape parseAuthLog anchors on and keep the auth fields.
+  if (app && AUTH_PROGRAM_RE.test(app)) {
+    const d = tsValid ? parsedTs : new Date();
+    const stamp = `${_MONTH_ABBR[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2, " ")} `
+      + `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}:`
+      + `${String(d.getUTCSeconds()).padStart(2, "0")}`;
+    const pid = m[6] !== "-" ? `[${m[6]}]` : "";
+    const auth = parseAuthLog(`${stamp} ${host || "-"} ${app}${pid}: ${m[8] || ""}`);
+    if (auth) {
+      return {
+        ...auth,
+        // The 5424 timestamp is full-precision and zone-qualified; the
+        // reconstructed year-less stamp above exists only to satisfy the
+        // regex, so never let it become the event time.
+        timestamp: tsValid ? parsedTs : new Date(),
+        source: app || host || "syslog",
+        hostname: host,
+        application: app,
+        rawLine: line,
+        parserUsed: "syslog5424_auth",
+      };
+    }
+  }
+
+  return {
+    timestamp: tsValid ? parsedTs : new Date(),
+    source: app || host || "syslog",
+    level,
+    category: "syslog",
+    message: m[8] || "",
+    hostname: host,
+    application: app,
+    sourceIp: safeIp(extractIPs(m[8] || "")[0]),
+    rawLine: line,
+    parserUsed: "syslog5424",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 4. Syslog RFC 3164
+//    <PRI>Mon DD HH:MM:SS HOSTNAME TAG: MSG
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseSyslog3164(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  // Try strict app:msg form first; fall back to "no app token" form
+  // (some appliances emit '<134>Jun 02 22:00:00 host arbitrary text...'
+  // with no 'app:' separator). Without the fallback that input fell
+  // through to raw with the full '<PRI>date host …' kept in the message
+  // — losing the syslog framing entirely.
+  let m = line.match(/^<(\d{1,3})>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+?)(?:\[(\d+)\])?:\s*(.*)/);
+  let hasApp = true;
+  if (!m) {
+    const m2 = line.match(/^<(\d{1,3})>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(.*)/);
+    if (!m2) return null;
+    // Reshape into the same capture-group layout: [_, pri, ts, host, app, pid, msg]
+    m = [m2[0], m2[1], m2[2], m2[3], "", undefined as any, m2[4]] as any;
+    hasApp = false;
+  }
+  // PRI must be 0..191 per RFC; out-of-range = malformed. Reject so the
+  // dispatcher can try other format detectors instead of stamping garbage.
+  const priNum = parseInt(m![1]);
+  if (priNum < 0 || priNum > 191) return null;
+
+  const { level } = parseSeverityFromPRI(priNum);
+
+  // BSD syslog allows omitting the host token entirely — the tag arrives
+  // right after the timestamp ('<13>Jun  2 22:00:00 myapp[1234]: msg').
+  // In that case the fallback above captures `myapp[1234]:` as the host,
+  // which is wrong on two counts: it's the appname, and the trailing
+  // colon doesn't belong. Detect + repair.
+  let host = m![3];
+  let app: string | undefined = hasApp ? m![4] : undefined;
+  const hostTagM = host.match(/^([\w.-]+)(?:\[(\d+)\])?:?$/);
+  if (!hasApp && hostTagM && host.endsWith(":")) {
+    app = hostTagM[1];
+    host = "";
+  }
+  // And strip any stray trailing colon that snuck through.
+  host = host.replace(/:+$/, "");
+
+  // F-006: a PRI-prefixed auth line (`<34>Jul 21 14:30:00 host sshd[777]: Failed
+  // password for invalid user root from 203.0.113.77`) used to be stamped as generic
+  // category:"syslog" with user/action NULL — parseAuthLog's regex doesn't match the
+  // `<PRI>` prefix, so it never ran, and brute-force rules / user pivots / auth
+  // dashboards lost structured context. When the program tag is an auth daemon,
+  // reconstruct the de-PRI'd RFC3164 line and dispatch it to the auth normalizer,
+  // then keep the auth fields (user/action/category/port) while preserving the
+  // syslog framing (source/host/rawLine).
+  if (app && AUTH_PROGRAM_RE.test(app)) {
+    const pid = m![5] ? `[${m![5]}]` : "";
+    const auth = parseAuthLog(`${m![2]} ${host || "-"} ${app}${pid}: ${m![6] || ""}`);
+    if (auth) {
+      return {
+        ...auth,
+        source: app || host,
+        hostname: host || undefined,
+        application: app,
+        rawLine: line,
+        parserUsed: "syslog3164_auth",
+      };
+    }
+  }
+
+  return {
+    timestamp: _parseRfc3164Utc(m![2]) ?? new Date(),
+    source: app || host,
+    level,
+    category: "syslog",
+    message: m![6] || "",
+    hostname: host || undefined,
+    application: app,
+    sourceIp: safeIp(extractIPs(m![6] || "")[0]),
+    rawLine: line,
+    parserUsed: "syslog3164",
+  };
+}
+
+// Auth daemons whose PRI-prefixed syslog lines carry sshd/sudo/pam-style user +
+// outcome that parseAuthLog can normalize (see F-006 in parseSyslog3164).
+export const AUTH_PROGRAM_RE = /^(sshd|sudo|su|login|passwd|useradd|userdel|usermod|groupadd|chpasswd|pam[_-]?\w*|systemd-logind|polkitd|gdm|xdm|lightdm|sddm|cron|crond|dovecot|vsftpd|proftpd)$/i;
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 5. Linux auth.log / secure
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseAuthLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+?)(?:\[\d+\])?:\s+(.*)$/);
+  if (!m) return null;
+
+  const body = m[4];
+  // Match "fail" (not "failed"): PAM's ubiquitous "authentication failure" wording
+  // (sshd/sudo) contains "failure", which /failed/ missed — so a failed privilege
+  // escalation was logged at level "info" while the same line was classified
+  // action:"login_failed" below.
+  const isFailed = /fail|invalid|error|denied/i.test(body);
+  // Pick a username with priority: sshd "for invalid user X from", sshd
+  // "for X from", sudo "username : TTY=", systemd "Session N of user X",
+  // PAM "for user X by Y" (PAM's su:session), and finally a /user|for X/
+  // catch-all. Strip trailing punctuation and collapse "." that systemd
+  // lines end with.
+  const sshdInvalidUser = body.match(/\bfor\s+invalid\s+user\s+(\S+?)\s+from\b/i)?.[1];
+  const sshdUser        = body.match(/\bfor\s+(\S+?)\s+from\b/i)?.[1];
+  // 'Accepted certificate signed by CA from alice from 1.2.3.4'
+  // 'User alice from 1.2.3.4 not allowed...'
+  const sshdCertUser    = body.match(/\bfrom\s+([A-Za-z_][\w.@-]*)\s+from\b/i)?.[1];
+  const sshdBannerUser  = body.match(/^User\s+([A-Za-z_][\w.@-]*)\s+from\b/i)?.[1];
+  // sudo lines start 'username : TTY=pts/0 ; PWD=/...' — require the
+  // 'TTY=' literal (or 'COMMAND=') so PAM-style 'pam_tally2(sshd:auth):
+  // user admin' doesn't mistakenly capture the PAM module name.
+  const sudoUser        = body.match(/^([\w._\-]+)\s*:\s*TTY=/i)?.[1]
+                        ?? body.match(/^([\w._\-]+)\s*:\s*[^:]*\bCOMMAND=/i)?.[1];
+  const sessionUser     = body.match(/\bSession\s+\d+\s+of\s+user\s+(\S+)/i)?.[1];
+  // PAM "session opened for user root by admin(uid=1000)" — pick root,
+  // not the literal word "user" that the looser fallback would grab.
+  const pamUser         = body.match(/\bfor\s+user\s+(\S+?)(?:\s+by\b|\s*$)/i)?.[1];
+  // openssh PAM auth failure "user=admin" key=value form
+  const kvUser          = body.match(/\buser=([^\s,;]+)/i)?.[1];
+  // Generic "user Y" / "for Y" with a stop on "from"/"by" to avoid
+  // grabbing the next word like "user" from "for user X". Final fallback
+  // takes the next whitespace-bounded token so 'user admin (1000)' still
+  // captures 'admin'.
+  const genericUser     = body.match(/\buser\s+(\S+?)(?:\s+from\b|\s+by\b|\s*$|[,;])/i)?.[1]
+                        ?? body.match(/\bfor\s+(\S+?)(?:\s+from\b|\s+by\b|\s*$)/i)?.[1]
+                        ?? body.match(/\buser\s+([A-Za-z_][\w.@-]*)/i)?.[1];
+  // 'su: (to root) alice on pts/0' — the "(to X)" form is su's signature
+  // for a successful invocation. The user is the second token after.
+  const suUser          = body.match(/^\(to\s+\S+\)\s+(\S+)\s+on\b/i)?.[1];
+  // cron job lines: 'CRON[123]: (root) CMD (/path/to/job)' — the account
+  // the job ran as is the parenthesized token before CMD.
+  const cronUser        = body.match(/^\((\S+)\)\s+CMD\b/)?.[1];
+  const rawUser = sshdInvalidUser || sshdUser || sshdCertUser || sshdBannerUser || sudoUser || sessionUser || pamUser || kvUser || suUser || cronUser || genericUser;
+  const user = rawUser?.replace(/[.,;:]+$/, "");
+
+  // sudo lines also surface COMMAND=... — promote it to action so the
+  // analyst sees the privileged command, not just "authentication".
+  const sudoCmd = body.match(/\bCOMMAND=(.+?)(?:$|\s+;)/)?.[1];
+
+  // Classify the action so ExQL queries like `action=login_failed user=root`
+  // hit a structured field instead of relying on full-text scan of message.
+  // Order matters: sudo command takes priority (already a security event of
+  // its own); then session boundaries; then login outcome.
+  let action: string | undefined;
+  if (sudoCmd) {
+    action = `sudo: ${sudoCmd.substring(0, 200)}`;
+  } else if (/\bAccepted\s+(?:password|publickey|keyboard-interactive|certificate|none)\b/i.test(body)) {
+    action = "login_success";
+  } else if (/\bFailed\s+(?:password|publickey|keyboard-interactive|none)\b/i.test(body)
+          || /\bauthentication\s+failure\b/i.test(body)
+          || /\binvalid\s+user\b/i.test(body)
+          || /\baccount\s+locked\b/i.test(body)
+          || /\baccess\s+denied\b/i.test(body)) {
+    action = "login_failed";
+  } else if (/\bsession\s+opened\b/i.test(body)) {
+    action = "session_opened";
+  } else if (/\bsession\s+closed\b/i.test(body)) {
+    action = "session_closed";
+  } else if (/\bdisconnected|\bconnection\s+closed\b/i.test(body)) {
+    action = "disconnect";
+  }
+
+  return {
+    timestamp: _parseRfc3164Utc(m[1]) ?? new Date(),
+    source: m[2],
+    level: isFailed ? "warn" : "info",
+    category: "authentication",
+    message: body,
+    sourceIp: safeIp(extractIPs(body)[0]),
+    // sshd reports the client's source port as 'from <ip> port NNNNN'.
+    port: safePort(body.match(/\bport\s+(\d{1,5})\b/i)?.[1]),
+    user: safeUser(user),
+    hostname: m[2],
+    application: m[3],
+    action,
+    rawLine: line,
+    parserUsed: "authlog",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 6. Linux auditd
+//    type=SYSCALL msg=audit(1679900000.123:456): arch=... syscall=... ...
+// ══════════════════════════════════════════════════════════════════════════════
+
+// auditd hex-encodes any EXECVE argument or PROCTITLE that contains a space,
+// quote or NUL — which is precisely the shape an attacker's command line has.
+// Decoding it is what turns `a1=2D6C61` back into `-la`.
+export function _auditHexDecode(v: string): string | undefined {
+  // Length/parity checked arithmetically rather than as `(?:[0-9A-Fa-f]{2}){2,}`:
+  // a nested quantifier is the shape the ReDoS scanner flags, and this runs on
+  // every auditd field on the ingest hot path.
+  if (v.length < 4 || v.length % 2 !== 0 || !/^[0-9A-Fa-f]+$/.test(v)) return undefined;
+  let out = "";
+  for (let i = 0; i < v.length; i += 2) {
+    const c = parseInt(v.slice(i, i + 2), 16);
+    // NUL separates PROCTITLE arguments; anything below space that isn't a
+    // separator means this was a number, not hex-encoded text.
+    if (c === 0) { out += " "; continue; }
+    if (c < 0x20 || c > 0x7e) return undefined;
+    out += String.fromCharCode(c);
+  }
+  return out;
+}
+
+export function parseAuditd(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const typeMatch = line.match(/type=(\S+)/);
+  const auditMatch = line.match(/msg=audit\((\d+\.\d+):\d+\)/);
+  if (!typeMatch) return null;
+  // Native /var/log/audit/audit.log AVC records start `type=AVC msg=audit(`, so
+  // this parser — dispatch step 10 — claimed 100% of them and parseSELinuxAVC,
+  // step 230, was structurally unreachable for the primary SELinux source. An
+  // AVC record has no op=, and isExec is false, so action came out undefined:
+  // `action=deny` rules never matched an SELinux denial, a granted AVC was
+  // stamped "warn" identically to a denial, and comm= plus the scontext/tcontext
+  // pair — the two fields every AVC rule keys on — were dropped. The `node=`
+  // prefixed variant (remote audispd forwarding) escaped this gate and reached
+  // the right parser, so the same event normalized two incompatible ways
+  // depending only on transport. Decline it here; the specialist handles it.
+  if (/^AVC$/i.test(typeMatch[1]) && /avc:\s+(?:denied|granted)/i.test(line)) return null;
+
+  const fields: Record<string, string> = {};
+  const kvRe = /(\w+)=(?:"([^"]*)"|(\S+))/g;
+  let kv;
+  while ((kv = kvRe.exec(line)) !== null) {
+    fields[kv[1]] = kv[2] || kv[3];
+  }
+
+  const auditType = typeMatch[1];
+  const isAuth = /USER_AUTH|USER_LOGIN|USER_ACCT|CRED_ACQ|USER_ERR/.test(auditType);
+  const isExec = /EXECVE|SYSCALL|PROCTITLE/.test(auditType);
+
+  // The operation lives in op= inside the quoted msg='...' blob (which the
+  // generic kv pass swallows as part of the msg value), with the outcome in
+  // res=; syscall/exec records convey the action via the executable.
+  const op = line.match(/\bop=([^\s']+)/)?.[1];
+  const res = fields.res?.replace(/'+$/, "");
+
+  // EXECVE is the record that carries the argv, and it was parsed into the local
+  // `fields` map and then emitted in NO structured field at all — the executed
+  // command line is the single highest-value field in Linux process telemetry.
+  // Worse, the post-parse extractor's user-agent fallback matches any trailing
+  // quoted token containing curl/wget/python, so a download cradle
+  // (`curl -s http://…/x.sh | bash`) was filed into fields.userAgent: the
+  // command-line rules found nothing AND the UA baselines were poisoned with
+  // shell commands. Reconstruct argv in index order, decoding auditd's hex form.
+  const argvParts: string[] = [];
+  {
+    const argRe = /\ba(\d{1,3})=(?:"([^"]*)"|(\S+))/g;
+    let am: RegExpExecArray | null;
+    while ((am = argRe.exec(line)) !== null) {
+      const idx = parseInt(am[1], 10);
+      const val = am[2] !== undefined ? am[2] : (_auditHexDecode(am[3]) ?? am[3]);
+      argvParts[idx] = val;
+    }
+  }
+  const argv = argvParts.filter((v) => v !== undefined);
+  // PROCTITLE carries the whole cmdline hex-encoded with NUL separators.
+  const proctitle = fields.proctitle ? _auditHexDecode(fields.proctitle) : undefined;
+  const commandLine = (argv.length ? argv.join(" ") : proctitle?.trim()) || undefined;
+  const processName = argv[0] ?? fields.exe ?? proctitle?.trim().split(/\s+/)[0];
+
+  const action = op
+    ? (res ? `${op}:${res}` : op)
+    : isExec && fields.exe ? `exec:${fields.exe}`
+    : isExec && processName ? `exec:${processName}` : undefined;
+  // NOTE: auditSuccess is computed below and folded into level/message; the action
+  // string keeps the op:res shape callers already match on.
+
+  // auditd emits addr=? and hostname=? for every LOCAL (non-network) event — nearly all
+  // sudo/cron/local-login/PAM records. The generic KV pass captures the literal "?" (truthy),
+  // so it used to land in sourceIp/hostname, polluting IP-based correlation/enrichment/threat
+  // lookups with a bogus "?" address. Treat "?" (and empty) as absent.
+  const auditAddr = fields.addr && fields.addr !== "?" ? fields.addr : undefined;
+  const auditHost = fields.hostname && fields.hostname !== "?" ? fields.hostname : undefined;
+
+  // SYSCALL records state their outcome in success=yes|no, and it was never read:
+  // a DENIED syscall was byte-identical to a permitted one, so an EPERM on a
+  // sensitive path — the reason the audit rule exists — was indistinguishable from
+  // routine activity. res=failed/success carries the same verdict on PAM records.
+  const auditSuccess = fields.success ?? (typeof res === "string" && /^(?:success|failed)$/i.test(res) ? res : undefined);
+  const auditFailed = typeof auditSuccess === "string"
+    && /^(?:no|failed)$/i.test(auditSuccess.trim());
+  // The audit RULE key (`key="exec-watch"`) names which rule fired. Dropping it
+  // means an operator cannot tell which of their audit rules produced the record.
+  const auditKey = fields.key && fields.key !== "(null)" ? fields.key.replace(/^"|"$/g, "") : undefined;
+  // auditd writes uid=4294967295 (0xFFFFFFFF) for UNSET — a sentinel, not a user —
+  // and a bare numeric uid is not an identity either. Prefer the account name;
+  // fall back to a numeric uid only in the uid=NNN form so it is never mistaken
+  // for a username, and never emit the sentinel.
+  const UNSET = "4294967295";
+  const auditUser = fields.acct && fields.acct !== "?" ? fields.acct
+    : [fields.auid, fields.uid].find((v) => v && v !== UNSET && v !== "?")
+      ? `uid=${[fields.auid, fields.uid].find((v) => v && v !== UNSET && v !== "?")}`
+      : undefined;
+  return {
+    timestamp: auditMatch ? new Date(parseFloat(auditMatch[1]) * 1000) : new Date(),
+    source: "auditd",
+    level: /USER_ERR|ANOM|AVC|SELINUX_ERR/.test(auditType) ? "warn"
+      : auditFailed ? "warn" : "info",
+    category: isAuth ? "authentication" : isExec ? "process" : "audit",
+    message: [line,
+              auditFailed ? "[DENIED]" : "",
+              auditKey ? `key=${auditKey}` : ""].filter(Boolean).join(" "),
+    user: safeUser(auditUser),
+    sourceIp: safeIp(auditAddr || auditHost),
+    hostname: auditHost,
+    action,
+    // Populating `fields` here also stops the post-parse extractor from running
+    // on this line at all, which is what filed the command line as a user agent.
+    fields: (commandLine || processName || auditKey) ? {
+      ...(commandLine ? { commandLine: commandLine.slice(0, 500) } : {}),
+      ...(processName ? { processName: processName.slice(0, 300) } : {}),
+      ...(auditKey ? { auditRuleKey: auditKey } : {}),
+      ...(auditSuccess ? { outcome: auditFailed ? "failure" : "success" } : {}),
+    } : undefined,
+    rawLine: line,
+    parserUsed: "auditd",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 7. Windows Event Log (text + XML export with EventID mapping)
+// ══════════════════════════════════════════════════════════════════════════════
+
+export const WIN_EVENT_MAP: Record<string, { level: "error" | "warn" | "info"; category: string; desc: string }> = {
+  // ── Non-Audit / Event Log ────────────────────────────────────────────────
+  "1100": { level: "warn",  category: "system",            desc: "Event logging service shut down" },
+  "1102": { level: "error", category: "defense_evasion",   desc: "Audit log was cleared" },
+  // ── PowerShell (Microsoft-Windows-PowerShell/Operational) ────────────────
+  // Script-block logging is among the highest-value Windows telemetry there is:
+  // 4104 carries the DEOBFUSCATED script body. These IDs were absent from the map
+  // entirely, so every PowerShell event arrived as a flat info-level
+  // "Windows Event 4104" with the script text discarded.
+  "600":  { level: "info",  category: "endpoint",          desc: "PowerShell provider lifecycle" },
+  "4103": { level: "info",  category: "endpoint",          desc: "PowerShell module/pipeline execution" },
+  "4104": { level: "warn",  category: "endpoint",          desc: "PowerShell script block logging" },
+  "4105": { level: "info",  category: "endpoint",          desc: "PowerShell script start" },
+  "4106": { level: "info",  category: "endpoint",          desc: "PowerShell script stop" },
+  // ── Directory Service / SAM object access ────────────────────────────────
+  // 4662 carries the Properties GUID; 1131f6aa-…/1131f6ad-…/89e95b76-… are the
+  // DS-Replication-Get-Changes rights — the canonical DCSync signal.
+  "4661": { level: "warn",  category: "credential_access", desc: "Handle to an object was requested (SAM/DS)" },
+  "4662": { level: "warn",  category: "credential_access", desc: "Operation performed on an Active Directory object" },
+  // ── Microsoft Defender Antivirus (Windows Defender/Operational) ──────────
+  "1116": { level: "error", category: "endpoint",          desc: "Defender detected malware" },
+  "1117": { level: "warn",  category: "endpoint",          desc: "Defender took action on malware" },
+  "1118": { level: "warn",  category: "endpoint",          desc: "Defender action on malware failed" },
+  "1119": { level: "error", category: "endpoint",          desc: "Defender critically failed to act on malware" },
+  // ── System / Security State ──────────────────────────────────────────────
+  "4608": { level: "info",  category: "system",            desc: "Windows is starting up" },
+  "4609": { level: "info",  category: "system",            desc: "Windows is shutting down" },
+  "4610": { level: "info",  category: "system",            desc: "Authentication package loaded by LSA" },
+  "4611": { level: "info",  category: "system",            desc: "Trusted logon process registered with LSA" },
+  "4612": { level: "warn",  category: "system",            desc: "Audit message queue exhausted — audits lost" },
+  "4614": { level: "info",  category: "system",            desc: "Notification package loaded by SAM" },
+  "4615": { level: "warn",  category: "system",            desc: "Invalid use of LPC port" },
+  "4616": { level: "warn",  category: "system",            desc: "System time was changed" },
+  "4618": { level: "warn",  category: "system",            desc: "Monitored security event pattern occurred" },
+  "4621": { level: "warn",  category: "system",            desc: "Admin recovered system from CrashOnAuditFail" },
+  "4622": { level: "info",  category: "system",            desc: "Security package loaded by LSA" },
+  // ── Logon / Logoff ───────────────────────────────────────────────────────
+  "4624": { level: "info",  category: "authentication",    desc: "Account successfully logged on" },
+  "4625": { level: "warn",  category: "authentication",    desc: "Account failed to log on" },
+  "4626": { level: "info",  category: "authentication",    desc: "User/Device claims information" },
+  "4627": { level: "info",  category: "authentication",    desc: "Group membership information" },
+  "4634": { level: "info",  category: "authentication",    desc: "Account was logged off" },
+  "4647": { level: "info",  category: "authentication",    desc: "User initiated logoff" },
+  "4648": { level: "warn",  category: "credential_access", desc: "Logon attempted using explicit credentials" },
+  "4649": { level: "error", category: "authentication",    desc: "Replay attack was detected" },
+  "4675": { level: "info",  category: "authentication",    desc: "SIDs were filtered" },
+  "4778": { level: "info",  category: "authentication",    desc: "Session reconnected to Window Station" },
+  "4779": { level: "info",  category: "authentication",    desc: "Session disconnected from Window Station" },
+  "4800": { level: "info",  category: "authentication",    desc: "Workstation was locked" },
+  "4801": { level: "info",  category: "authentication",    desc: "Workstation was unlocked" },
+  "4802": { level: "info",  category: "authentication",    desc: "Screen saver invoked" },
+  "4803": { level: "info",  category: "authentication",    desc: "Screen saver dismissed" },
+  "4964": { level: "warn",  category: "authentication",    desc: "Special groups assigned to new logon" },
+  "5632": { level: "info",  category: "authentication",    desc: "Authentication to wireless network requested" },
+  "5633": { level: "info",  category: "authentication",    desc: "Authentication to wired network requested" },
+  "5378": { level: "warn",  category: "authentication",    desc: "Credentials delegation disallowed by policy" },
+  // ── Object Access ────────────────────────────────────────────────────────
+  "4656": { level: "info",  category: "object_access",     desc: "Handle to object requested" },
+  "4657": { level: "warn",  category: "object_access",     desc: "Registry value modified" },
+  "4658": { level: "info",  category: "object_access",     desc: "Handle to object closed" },
+  "4659": { level: "warn",  category: "object_access",     desc: "Handle requested with intent to delete" },
+  "4660": { level: "warn",  category: "object_access",     desc: "Object was deleted" },
+  "4663": { level: "info",  category: "object_access",     desc: "Attempt to access an object" },
+  "4671": { level: "warn",  category: "object_access",     desc: "Application accessed blocked ordinal via TBS" },
+  "4691": { level: "info",  category: "object_access",     desc: "Indirect access to object requested" },
+  "5140": { level: "info",  category: "file_access",       desc: "Network share object accessed" },
+  "5142": { level: "warn",  category: "file_access",       desc: "Network share object added" },
+  "5143": { level: "warn",  category: "file_access",       desc: "Network share object modified" },
+  "5144": { level: "warn",  category: "file_access",       desc: "Network share object deleted" },
+  "5145": { level: "info",  category: "file_access",       desc: "Network share access check" },
+  "5146": { level: "warn",  category: "firewall",          desc: "WFP blocked a packet" },
+  "5147": { level: "warn",  category: "firewall",          desc: "Restrictive WFP filter blocked a packet" },
+  "5148": { level: "error", category: "firewall",          desc: "WFP detected DoS attack — defensive mode" },
+  "5149": { level: "info",  category: "firewall",          desc: "DoS attack subsided — normal processing resumed" },
+  "5168": { level: "warn",  category: "file_access",       desc: "SPN check for SMB/SMB2 failed" },
+  "5888": { level: "info",  category: "system",            desc: "COM+ Catalog object modified" },
+  "5889": { level: "warn",  category: "system",            desc: "COM+ Catalog object deleted" },
+  "5890": { level: "info",  category: "system",            desc: "COM+ Catalog object added" },
+  // ── Privilege Use ────────────────────────────────────────────────────────
+  "4670": { level: "warn",  category: "policy_change",     desc: "Permissions on object changed" },
+  "4672": { level: "warn",  category: "privilege",         desc: "Special privileges assigned to new logon" },
+  "4673": { level: "warn",  category: "privilege",         desc: "Privileged service was called" },
+  "4674": { level: "warn",  category: "privilege",         desc: "Operation on privileged object" },
+  // ── Process Tracking ─────────────────────────────────────────────────────
+  "4688": { level: "info",  category: "process",           desc: "New process created" },
+  "4689": { level: "info",  category: "process",           desc: "Process exited" },
+  "4696": { level: "info",  category: "process",           desc: "Primary token assigned to process" },
+  // ── Policy Change ────────────────────────────────────────────────────────
+  "4703": { level: "info",  category: "policy_change",     desc: "Token right adjusted" },
+  "4704": { level: "warn",  category: "policy_change",     desc: "User right assigned" },
+  "4705": { level: "warn",  category: "policy_change",     desc: "User right removed" },
+  "4706": { level: "warn",  category: "policy_change",     desc: "New domain trust created" },
+  "4707": { level: "warn",  category: "policy_change",     desc: "Domain trust removed" },
+  "4713": { level: "warn",  category: "policy_change",     desc: "Kerberos policy changed" },
+  "4714": { level: "warn",  category: "policy_change",     desc: "Encrypted data recovery policy changed" },
+  "4715": { level: "info",  category: "policy_change",     desc: "Audit policy (SACL) on object changed" },
+  "4716": { level: "warn",  category: "policy_change",     desc: "Trusted domain information modified" },
+  "4717": { level: "warn",  category: "policy_change",     desc: "System security access granted" },
+  "4718": { level: "warn",  category: "policy_change",     desc: "System security access removed" },
+  "4719": { level: "warn",  category: "defense_evasion",   desc: "System audit policy changed" },
+  "4817": { level: "info",  category: "policy_change",     desc: "Auditing settings on object changed" },
+  "4819": { level: "warn",  category: "policy_change",     desc: "Central Access Policies changed" },
+  "4826": { level: "info",  category: "system",            desc: "Boot Configuration Data loaded" },
+  "4865": { level: "warn",  category: "policy_change",     desc: "Trusted forest information entry added" },
+  "4866": { level: "warn",  category: "policy_change",     desc: "Trusted forest information entry removed" },
+  "4867": { level: "warn",  category: "policy_change",     desc: "Trusted forest information entry modified" },
+  "4902": { level: "info",  category: "policy_change",     desc: "Per-user audit policy table created" },
+  "4904": { level: "info",  category: "policy_change",     desc: "Attempt to register security event source" },
+  "4905": { level: "info",  category: "policy_change",     desc: "Attempt to unregister security event source" },
+  "4906": { level: "warn",  category: "policy_change",     desc: "CrashOnAuditFail value changed" },
+  "4907": { level: "info",  category: "policy_change",     desc: "Auditing settings on object changed" },
+  "4908": { level: "warn",  category: "policy_change",     desc: "Special Groups Logon table modified" },
+  "4911": { level: "info",  category: "policy_change",     desc: "Resource attributes of object changed" },
+  "4912": { level: "warn",  category: "policy_change",     desc: "Per User Audit Policy changed" },
+  "4913": { level: "warn",  category: "policy_change",     desc: "Central Access Policy on object changed" },
+  "6144": { level: "info",  category: "policy_change",     desc: "Security policy in GPO applied successfully" },
+  "6145": { level: "warn",  category: "policy_change",     desc: "Errors processing security policy in GPO" },
+  // ── Windows Firewall ─────────────────────────────────────────────────────
+  "4944": { level: "info",  category: "firewall",          desc: "Policy active when Windows Firewall started" },
+  "4945": { level: "info",  category: "firewall",          desc: "Rule listed when Windows Firewall started" },
+  "4946": { level: "warn",  category: "firewall",          desc: "Windows Firewall exception rule added" },
+  "4947": { level: "warn",  category: "firewall",          desc: "Windows Firewall exception rule modified" },
+  "4948": { level: "warn",  category: "firewall",          desc: "Windows Firewall exception rule deleted" },
+  "4949": { level: "info",  category: "firewall",          desc: "Windows Firewall settings restored to default" },
+  "4950": { level: "info",  category: "firewall",          desc: "Windows Firewall setting changed" },
+  "4951": { level: "warn",  category: "firewall",          desc: "Windows Firewall rule ignored (major version)" },
+  "4952": { level: "warn",  category: "firewall",          desc: "Windows Firewall rule partially ignored (minor version)" },
+  "4954": { level: "warn",  category: "firewall",          desc: "Windows Firewall Group Policy settings changed" },
+  "4956": { level: "info",  category: "firewall",          desc: "Windows Firewall active profile changed" },
+  "4957": { level: "warn",  category: "firewall",          desc: "Windows Firewall rule not applied" },
+  "4958": { level: "warn",  category: "firewall",          desc: "Windows Firewall rule not applied (missing config)" },
+  "5024": { level: "info",  category: "firewall",          desc: "Windows Firewall Service started" },
+  "5025": { level: "warn",  category: "firewall",          desc: "Windows Firewall Service stopped" },
+  "5027": { level: "warn",  category: "firewall",          desc: "Windows Firewall Service cannot retrieve security policy" },
+  "5028": { level: "warn",  category: "firewall",          desc: "Windows Firewall Service cannot parse security policy" },
+  "5029": { level: "error", category: "firewall",          desc: "Windows Firewall Service failed to initialize driver" },
+  "5030": { level: "error", category: "firewall",          desc: "Windows Firewall Service failed to start" },
+  "5032": { level: "warn",  category: "firewall",          desc: "Windows Firewall unable to notify user" },
+  "5033": { level: "info",  category: "firewall",          desc: "Windows Firewall Driver started" },
+  "5034": { level: "warn",  category: "firewall",          desc: "Windows Firewall Driver stopped" },
+  "5035": { level: "error", category: "firewall",          desc: "Windows Firewall Driver failed to start" },
+  "5037": { level: "error", category: "firewall",          desc: "Windows Firewall Driver critical runtime error" },
+  "5447": { level: "warn",  category: "firewall",          desc: "Windows Filtering Platform filter changed" },
+  // ── Account Management ───────────────────────────────────────────────────
+  "4697": { level: "warn",  category: "persistence",       desc: "Service installed in the system" },
+  "4698": { level: "warn",  category: "persistence",       desc: "Scheduled task created" },
+  "4699": { level: "warn",  category: "persistence",       desc: "Scheduled task deleted" },
+  "4700": { level: "warn",  category: "persistence",       desc: "Scheduled task enabled" },
+  "4701": { level: "warn",  category: "persistence",       desc: "Scheduled task disabled" },
+  "4702": { level: "warn",  category: "persistence",       desc: "Scheduled task updated" },
+  "4720": { level: "warn",  category: "account_management", desc: "User account created" },
+  "4722": { level: "info",  category: "account_management", desc: "User account enabled" },
+  "4723": { level: "warn",  category: "account_management", desc: "Attempt to change account password" },
+  "4724": { level: "warn",  category: "account_management", desc: "Attempt to reset account password" },
+  "4725": { level: "warn",  category: "account_management", desc: "User account disabled" },
+  "4726": { level: "warn",  category: "account_management", desc: "User account deleted" },
+  "4727": { level: "warn",  category: "account_management", desc: "Security-enabled global group created" },
+  "4728": { level: "warn",  category: "account_management", desc: "Member added to security-enabled global group" },
+  "4729": { level: "warn",  category: "account_management", desc: "Member removed from security-enabled global group" },
+  "4730": { level: "warn",  category: "account_management", desc: "Security-enabled global group deleted" },
+  "4731": { level: "warn",  category: "account_management", desc: "Security-enabled local group created" },
+  "4732": { level: "warn",  category: "account_management", desc: "Member added to security-enabled local group" },
+  "4733": { level: "warn",  category: "account_management", desc: "Member removed from security-enabled local group" },
+  "4734": { level: "warn",  category: "account_management", desc: "Security-enabled local group deleted" },
+  "4735": { level: "warn",  category: "account_management", desc: "Security-enabled local group changed" },
+  "4737": { level: "warn",  category: "account_management", desc: "Security-enabled global group changed" },
+  "4738": { level: "info",  category: "account_management", desc: "User account changed" },
+  "4740": { level: "error", category: "account_management", desc: "User account locked out" },
+  "4754": { level: "warn",  category: "account_management", desc: "Security-enabled universal group created" },
+  "4755": { level: "warn",  category: "account_management", desc: "Security-enabled universal group changed" },
+  "4756": { level: "warn",  category: "account_management", desc: "Member added to security-enabled universal group" },
+  "4757": { level: "warn",  category: "account_management", desc: "Member removed from security-enabled universal group" },
+  "4758": { level: "warn",  category: "account_management", desc: "Security-enabled universal group deleted" },
+  "4764": { level: "warn",  category: "account_management", desc: "Group type changed" },
+  "4765": { level: "warn",  category: "account_management", desc: "SID History added to account" },
+  "4766": { level: "warn",  category: "account_management", desc: "Attempt to add SID History to account failed" },
+  "4767": { level: "info",  category: "account_management", desc: "User account unlocked" },
+  "4780": { level: "warn",  category: "account_management", desc: "ACL set on administrators group members" },
+  "4781": { level: "warn",  category: "account_management", desc: "Account name changed" },
+  "4783": { level: "info",  category: "account_management", desc: "Basic application group created" },
+  "4784": { level: "info",  category: "account_management", desc: "Basic application group changed" },
+  "4785": { level: "info",  category: "account_management", desc: "Member added to basic application group" },
+  "4786": { level: "info",  category: "account_management", desc: "Member removed from basic application group" },
+  "4787": { level: "info",  category: "account_management", desc: "Non-member added to basic application group" },
+  "4788": { level: "info",  category: "account_management", desc: "Non-member removed from basic application group" },
+  "4789": { level: "info",  category: "account_management", desc: "Basic application group deleted" },
+  "4790": { level: "info",  category: "account_management", desc: "LDAP query group created" },
+  "4791": { level: "info",  category: "account_management", desc: "Basic application group changed" },
+  "4792": { level: "info",  category: "account_management", desc: "LDAP query group deleted" },
+  "4794": { level: "error", category: "account_management", desc: "Attempt to set DSRM administrator password" },
+  "4797": { level: "warn",  category: "account_management", desc: "Attempt to query blank password" },
+  "4798": { level: "warn",  category: "account_management", desc: "User's local group membership enumerated" },
+  "4799": { level: "warn",  category: "account_management", desc: "Security-enabled local group membership enumerated" },
+  "4830": { level: "warn",  category: "account_management", desc: "SID History removed from account" },
+  "5376": { level: "info",  category: "credential_access", desc: "Credential Manager credentials backed up" },
+  "5377": { level: "warn",  category: "credential_access", desc: "Credential Manager credentials restored from backup" },
+  "5379": { level: "warn",  category: "credential_access", desc: "Credential Manager credentials read" },
+  "5380": { level: "info",  category: "credential_access", desc: "Vault Find Credential" },
+  "5381": { level: "warn",  category: "credential_access", desc: "Vault credentials read" },
+  "5382": { level: "warn",  category: "credential_access", desc: "Vault credentials read" },
+  // ── Account Logon / Kerberos / NTLM ──────────────────────────────────────
+  "4768": { level: "info",  category: "authentication",    desc: "Kerberos TGT was requested" },
+  "4769": { level: "info",  category: "authentication",    desc: "Kerberos service ticket was requested" },
+  "4770": { level: "info",  category: "authentication",    desc: "Kerberos service ticket was renewed" },
+  "4771": { level: "error", category: "authentication",    desc: "Kerberos pre-authentication failed" },
+  "4774": { level: "info",  category: "authentication",    desc: "Account mapped for logon" },
+  "4775": { level: "warn",  category: "authentication",    desc: "Account could not be mapped for logon" },
+  "4776": { level: "info",  category: "authentication",    desc: "DC validated credentials (NTLM)" },
+  "4777": { level: "warn",  category: "authentication",    desc: "DC failed to validate credentials (NTLM)" },
+  "4820": { level: "warn",  category: "authentication",    desc: "Kerberos TGT denied (Protected User group)" },
+  "4821": { level: "warn",  category: "authentication",    desc: "Kerberos service ticket denied (access control)" },
+  "4822": { level: "warn",  category: "authentication",    desc: "NTLM authentication failed — Protected User group" },
+  "4823": { level: "warn",  category: "authentication",    desc: "NTLM authentication failed — access control restrictions" },
+  "4824": { level: "warn",  category: "authentication",    desc: "Kerberos pre-auth failed — DES/RC4 with Protected User" },
+  "4825": { level: "warn",  category: "authentication",    desc: "User denied Remote Desktop access" },
+  // ── System Integrity / Code Integrity ────────────────────────────────────
+  "5038": { level: "error", category: "system",            desc: "Code integrity: file image hash not valid" },
+  "5056": { level: "info",  category: "system",            desc: "Cryptographic self test performed" },
+  "5058": { level: "info",  category: "system",            desc: "Key file operation" },
+  "5059": { level: "info",  category: "system",            desc: "Key migration operation" },
+  "5061": { level: "info",  category: "system",            desc: "Cryptographic operation" },
+  "5063": { level: "warn",  category: "system",            desc: "Cryptographic provider operation attempted" },
+  "5064": { level: "warn",  category: "system",            desc: "Cryptographic context operation attempted" },
+  "5065": { level: "warn",  category: "system",            desc: "Cryptographic context modification attempted" },
+  "5066": { level: "warn",  category: "system",            desc: "Cryptographic function operation attempted" },
+  "5067": { level: "warn",  category: "system",            desc: "Cryptographic function modification attempted" },
+  "5068": { level: "warn",  category: "system",            desc: "Cryptographic function provider operation attempted" },
+  "5069": { level: "warn",  category: "system",            desc: "Cryptographic function property operation attempted" },
+  "5070": { level: "warn",  category: "system",            desc: "Cryptographic function property operation attempted" },
+  "5071": { level: "warn",  category: "system",            desc: "Key access denied by Microsoft key distribution service" },
+  "5478": { level: "info",  category: "system",            desc: "IPsec Services started" },
+  "5479": { level: "info",  category: "system",            desc: "IPsec Services shut down" },
+  "5480": { level: "warn",  category: "system",            desc: "IPsec Services failed to get network interfaces" },
+  "5483": { level: "error", category: "system",            desc: "IPsec Services failed to initialize RPC server" },
+  "5484": { level: "error", category: "system",            desc: "IPsec Services critical failure" },
+  "5485": { level: "warn",  category: "system",            desc: "IPsec Services failed to process IPsec filters" },
+  "6281": { level: "error", category: "system",            desc: "Code integrity: page hashes of image file not valid" },
+  "6410": { level: "error", category: "system",            desc: "Code integrity: file does not meet security requirements" },
+  "6416": { level: "info",  category: "system",            desc: "New external device recognized by system" },
+  "6418": { level: "error", category: "system",            desc: "FIPS mode crypto selftests failed" },
+  "6419": { level: "info",  category: "system",            desc: "Request to disable device" },
+  "6420": { level: "info",  category: "system",            desc: "Device disabled" },
+  "6421": { level: "info",  category: "system",            desc: "Request to enable device" },
+  "6422": { level: "info",  category: "system",            desc: "Device enabled" },
+  "6423": { level: "warn",  category: "system",            desc: "Device installation forbidden by system policy" },
+  "6424": { level: "info",  category: "system",            desc: "Device installation allowed after prior policy block" },
+  // ── Service Control Manager (System log) ─────────────────────────────────
+  "7045": { level: "warn",  category: "persistence",       desc: "New service installed" },
+  "7040": { level: "warn",  category: "system",            desc: "Service start type changed" },
+};
+
+// Canonical action verbs for the well-known Security-log Event IDs. The
+// numeric ID *is* the action in Windows logs — normalize the common ones so
+// correlation rules can match on action instead of raw IDs.
+export const WIN_EVENT_ACTION: Record<string, string> = {
+  "4624": "logon",
+  "4625": "logon-failed",
+  "4634": "logoff",
+  "4647": "logoff",
+  "4648": "logon-explicit-credentials",
+  "4672": "privilege-assigned",
+  "4720": "account-created",
+  "4722": "account-enabled",
+  "4723": "password-change",
+  "4724": "password-reset",
+  "4725": "account-disabled",
+  "4726": "account-deleted",
+  "4740": "account-locked-out",
+  "4767": "account-unlocked",
+};
+
+// Event IDs owned by a richer, specialised parser. Dispatch is source-ordered and
+// parseWindowsEventLog sits near the top of the chain, so without this hand-off the
+// specialists below only ever ran for input that never reaches here. Values are
+// function declarations (hoisted), so referencing them ahead of their definition is
+// resolved at module evaluation, before any line is parsed.
+export const WIN_SPECIALIST: Record<string, (line: string) => NormalizedLog | null> = {
+  "600":  parseWindowsPowerShellEvent,
+  "4103": parseWindowsPowerShellEvent,
+  "4104": parseWindowsPowerShellEvent,
+  "4105": parseWindowsPowerShellEvent,
+  "4106": parseWindowsPowerShellEvent,
+  "4661": parseWindowsCredentialAccess,
+  "4662": parseWindowsCredentialAccess,
+  // 5379/5381/5382 are routine Credential Manager / Vault *reads*, not theft.
+  // WIN_EVENT_MAP already classifies them warn with event-specific descriptions,
+  // and the credential-access specialist adds no theft signal for them (its
+  // LSASS/SAM/DCSync logic keys off 10/4661/4662) — it only inflated them to
+  // error and replaced the specific text with a generic "credential access"
+  // message. They are handled by the generic parser here, exactly like 5380.
+  // Correlation may still elevate a read that is part of a chain.
+};
+
+export function parseWindowsEventLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  // `EventID` is not a Windows-exclusive field name — Trellix/McAfee ePO
+  // forwards its own numeric EventIDs over syslog. Because this parser sits
+  // near the top of the source-ordered chain, it claimed a McAfee ePO threat
+  // event (EventID 1027, ThreatName Artemis!…) and re-labelled it "Windows
+  // Event 1027", discarding the threat name, type and detection method — the
+  // record then looked like trustworthy Windows telemetry about an event
+  // Windows never emitted. Defer to the vendor's own parser when its banner is
+  // present.
+  if (/McAfee.*ePolicy|Trellix.*ePO|TrellixEPO|McAfeeEPO/i.test(line)) return null;
+  // KV format: EventID=4625 or EventID:4625 or EventID 4625
+  // Plus the "Event ID 4625" (with space) shape that Windows Event
+  // Viewer Details / EVTX-to-text conversions emit. Either Event ID 4625
+  // OR EventID=4625 OR <EventID>4625</EventID>.
+  const eventId = line.match(/\bEvent\s*ID[=:\s]+(\d+)/i)?.[1];
+  // XML format: <EventID>4625</EventID>
+  const xmlEventId = line.match(/<EventID>(\d+)<\/EventID>/)?.[1];
+  // Bare WEC / EVTX text format with no "EventID=" prefix:
+  //   "... Microsoft-Windows-Security-Auditing 4625 An account failed ..."
+  //   "... Microsoft-Windows-PowerShell 4104 ScriptBlockText: ..."
+  // The provider name is followed by the numeric event id, then the
+  // human description. This shape is what Windows Event Forwarding +
+  // a generic syslog agent produces and previously fell to raw.
+  const providerEid = line.match(/Microsoft-Windows-[\w-]+\s+(\d{1,5})\b/i)?.[1];
+  const eid = eventId || xmlEventId || providerEid;
+  if (!eid) return null;
+
+  const time = line.match(/TimeCreated[=:\s]+(\S+)/i)?.[1]
+    ?? line.match(/<TimeCreated SystemTime=['"]([^'"]+)['"]/)?.[1];
+  const computer = line.match(/\bComputer[=:\s]+(\S+)/i)?.[1]
+    ?? line.match(/<Computer>([^<]+)<\/Computer>/)?.[1]
+    // ePO-forwarded ENS events name the affected endpoint SourceHostName.
+    ?? line.match(/\bSourceHostName[=:\s]+(\S+)/i)?.[1];
+  // "Account Name:" appears multiple times in 4625 text (Subject + Account
+  // For Which Logon Failed) — prefer the second hit (the failed account)
+  // when present. Greedy `match` returns the first, so do an explicit pass.
+  // EVTX XML form: <Data Name="TargetUserName">admin</Data> needs its own
+  // pattern because '">' isn't in the [=:\s] separator class.
+  // Prefer TargetUserName when both are present — SubjectUserName is the
+  // calling process (often '-'/'SYSTEM'); TargetUserName is the user the
+  // event actually concerns.
+  let user = line.match(/<Data\s+Name=["']TargetUserName["']>([^<]+)<\/Data>/i)?.[1]
+          ?? line.match(/\bTargetUserName[=:\s]+([^\s,;]+)/i)?.[1]
+          ?? line.match(/<Data\s+Name=["']SubjectUserName["']>([^<]+)<\/Data>/i)?.[1]
+          ?? line.match(/\bSubjectUserName[=:\s]+([^\s,;]+)/i)?.[1]
+          // Defender AV ("Detection User: DOMAIN\user") and ePO forwarders
+          // ("SourceUserName: DOMAIN\user") carry the principal under
+          // product-specific labels.
+          ?? line.match(/\bDetection User[=:\s]+([^\s,;]+)/i)?.[1]
+          ?? line.match(/\bSourceUserName[=:\s]+([^\s,;]+)/i)?.[1];
+  if (user === "-") user = undefined;
+  if (!user) {
+    const allAccountNames = [...line.matchAll(/\bAccount Name[:=\s]+([^\s,;]+)/gi)].map(m => m[1]).filter(v => v && v !== "-");
+    user = allAccountNames[allAccountNames.length - 1];
+  }
+  // Separator is ONE '=' or ':' (optionally followed by whitespace) or
+  // bare whitespace. '[=:\\s]+' was eating the leading '::' of an
+  // IPv4-mapped IPv6 value, turning '::ffff:1.2.3.4' into 'ffff:1.2.3.4'.
+  const rawSrcIp = line.match(/<Data\s+Name=["'](?:IpAddress|SourceAddress|ClientAddress)["']>([^<]+)<\/Data>/i)?.[1]
+    ?? line.match(/\b(?:IpAddress|SourceAddress|ClientAddress|Source\s+Network\s+Address)(?:\s*[=:]\s*|\s+)([\d.a-fA-F:]+)/i)?.[1]
+    ?? extractIPs(line)[0];
+  // Normalise IPv4-mapped IPv6 ('::ffff:1.2.3.4') to the bare v4 address
+  // so downstream storage is consistent.
+  const srcIp = rawSrcIp?.replace(/^::ffff:/i, "");
+  const msgField = line.match(/\bMessage[=:\s]*(.*)/i)?.[1];
+
+  // Process execution fields (EventID 4688 and similar)
+  // ── XML first, then the key=value fallback ────────────────────────────────
+  //
+  // These three were extracted with TEXT-only patterns: `NewProcessName[=:\s]+`
+  // requires =, : or whitespace after the name, but native Windows event XML
+  // writes `<Data Name='NewProcessName'>C:\Windows\System32\net.exe</Data>` —
+  // an apostrophe then '>'. So for every event arriving in the EVTX / Windows
+  // Event Forwarding shape, all three silently failed to match and 4688 reduced
+  // to "[EventID 4688] New process created — user=rharris".
+  //
+  // Process creation is the primary behavioural telemetry on Windows, and the
+  // command line is where the behaviour is: this very corpus record is
+  // `net user administrator /active:yes` — enabling the built-in Administrator
+  // account — and the alert said only that a process was created. Essentially no
+  // process-based detection could fire on XML-sourced Windows events.
+  //
+  // The IpPort extraction directly below already handled both shapes; these were
+  // simply missed, which is why the gap survived: nothing about the code looked
+  // text-only.
+  const xmlData = (re: RegExp): string | undefined => {
+    const v = line.match(re)?.[1];
+    if (v == null) return undefined;
+    // Command lines routinely contain & " ' < >, which the XML escapes.
+    const dec = v.replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
+                 .replace(/&quot;/gi, '"').replace(/&apos;/gi, "'").trim();
+    return dec || undefined;
+  };
+  const newProcess = xmlData(/<Data\s+Name=["'](?:NewProcessName|ProcessName)["']\s*>([^<]*)<\/Data>/i)
+    ?? line.match(/\b(?:NewProcessName|ProcessName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const cmdLine = xmlData(/<Data\s+Name=["']CommandLine["']\s*>([^<]*)<\/Data>/i)
+    ?? line.match(/\bCommandLine[=:\s]+(.{0,1000})(?:\s+(?:SubjectUserName|ParentProcess|TokenElevationType|MandatoryLabel)=|$)/i)?.[1]?.trim();
+  const parentProcess = xmlData(/<Data\s+Name=["'](?:ParentProcessName|ParentProcessId)["']\s*>([^<]*)<\/Data>/i)
+    ?? line.match(/\b(?:ParentProcessName|ParentProcessId)[=:\s]+([^\s,;<>]+)/i)?.[1];
+
+  // Source port of the network logon (4624/4625 IpPort). '0' means the
+  // logon had no network source — drop it rather than store a fake port.
+  const ipPort = line.match(/<Data\s+Name=["']IpPort["']>(\d+)<\/Data>/i)?.[1]
+    ?? line.match(/\bIpPort[=:\s]+(\d+)/i)?.[1];
+  // Explicit remediation verb from AV products (Defender "Action: Quarantine",
+  // ENS "ThreatActionTaken: Cleaned") takes precedence; otherwise use the
+  // canonical verb for well-known Security Event IDs.
+  const action = line.match(/\bThreatActionTaken\s*[=:]\s*([\w-]+)/i)?.[1]
+    ?? line.match(/\bAction\s*[=:]\s*([\w-]+)/i)?.[1]
+    ?? WIN_EVENT_ACTION[eid];
+
+  const evt = WIN_EVENT_MAP[eid] ?? { level: "info" as const, category: "windows", desc: "" };
+  const description = evt.desc || msgField || `Windows Event ${eid}`;
+  const subject = user ? `${description} — user=${user}` : description;
+
+  // Append process execution context to message when available
+  const processParts: string[] = [];
+  if (newProcess) processParts.push(`process=${newProcess}`);
+  if (cmdLine) processParts.push(`cmdline=${cmdLine}`);
+  if (parentProcess) processParts.push(`parent=${parentProcess}`);
+  const processContext = processParts.length > 0 ? ` | ${processParts.join(" ")}` : "";
+
+  // Fields that ARE the detection for their event, and that this parser used to drop
+  // on the floor — the ID alone told you an event happened, not whether it mattered.
+  // LogonType separates an interactive console logon (2) from a network logon (3) and
+  // from the RDP (10) and cached-credential (11) cases; it is the most-used predicate
+  // in Windows detection content. TicketEncryptionType 0x17 on a 4769 is Kerberoasting.
+  // The 4662 property GUIDs are DS-Replication-Get-Changes[-All] — DCSync. The service
+  // image path on a 4697/7045 is the payload a new-service persistence rule inspects.
+  const bits: string[] = [];
+  const push = (k: string, v?: string) => { if (v && v !== "-") bits.push(`${k}=${v}`); };
+  const dataOrKv = (name: string) =>
+    line.match(new RegExp(`<Data\\s+Name=["']${name}["']>([^<]+)</Data>`, "i"))?.[1]
+    ?? line.match(new RegExp(`\\b${name}(?:\\s*[=:]\\s*|\\s+)([^\\s,;<>]+)`, "i"))?.[1];
+  if (eid === "4624" || eid === "4625" || eid === "4634" || eid === "4648") {
+    push("logonType", dataOrKv("LogonType"));
+    push("logonProcess", dataOrKv("LogonProcessName"));
+    push("authPackage", dataOrKv("AuthenticationPackageName"));
+    push("workstation", dataOrKv("WorkstationName"));
+  }
+  if (eid === "4625") {
+    // SubStatus carries the real reason (0xC0000064 no such user, 0xC000006A bad
+    // password, 0xC0000234 locked out) — Status alone is the generic 0xC000006D.
+    push("status", dataOrKv("Status"));
+    push("subStatus", dataOrKv("SubStatus"));
+  }
+  if (eid === "4768" || eid === "4769" || eid === "4771") {
+    push("ticketEncryption", dataOrKv("TicketEncryptionType"));
+    push("ticketOptions", dataOrKv("TicketOptions"));
+    push("serviceName", dataOrKv("ServiceName"));
+    push("failureCode", dataOrKv("Status") ?? dataOrKv("FailureCode"));
+  }
+  if (eid === "4697" || eid === "7045") {
+    push("serviceName", dataOrKv("ServiceName"));
+    push("serviceFile", dataOrKv("ServiceFileName") ?? dataOrKv("ImagePath"));
+    push("serviceStart", dataOrKv("ServiceStartType") ?? dataOrKv("StartType"));
+    push("serviceAccount", dataOrKv("ServiceAccountName") ?? dataOrKv("AccountName"));
+  }
+  if (eid === "5140" || eid === "5145") {
+    push("share", dataOrKv("ShareName"));
+    push("relativeTarget", dataOrKv("RelativeTargetName"));
+    push("accessMask", dataOrKv("AccessMask"));
+  }
+  if (eid === "4657" || eid === "4663" || eid === "4656" || eid === "4660") {
+    push("objectName", dataOrKv("ObjectName"));
+    push("objectType", dataOrKv("ObjectType"));
+    push("accessMask", dataOrKv("AccessMask"));
+  }
+  if (eid === "4698" || eid === "4702") {
+    push("taskName", dataOrKv("TaskName"));
+  }
+  if (eid === "4720" || eid === "4726" || eid === "4728" || eid === "4732" || eid === "4756") {
+    push("targetAccount", dataOrKv("TargetUserName"));
+    push("targetDomain", dataOrKv("TargetDomainName"));
+  }
+  // 4672 — WHICH privileges were assigned is the entire signal. Without it the
+  // event is "an admin logged on", which happens thousands of times a day on every
+  // DC, so any rule on it is pure noise; with it, SeDebugPrivilege / SeTcbPrivilege
+  // separate a notable grant from routine administration. The list was being
+  // dropped, which is why the shipped 4672 rule could only match the bare event id.
+  if (eid === "4672") {
+    // The list is multi-token ("SeDebugPrivilege SeTcbPrivilege …"), and dataOrKv
+    // stops at the first whitespace, so take the whole run of Se*Privilege names.
+    const privs = line.match(/<Data\s+Name=["']PrivilegeList["']>([^<]+)<\/Data>/i)?.[1]
+      // Single bounded quantifier over one character class, then trimmed back to
+      // the last complete token. The natural spelling —
+      // `(?:Se[A-Za-z]+Privilege[\s,]*)+` — nests a quantifier inside a
+      // quantifier, which is the catastrophic-backtracking shape the ReDoS
+      // scanner flags, and this runs on the ingest hot path where the input is
+      // attacker-influenced. Behaviour is unchanged for real 4672 records.
+      ?? (() => {
+        const run = line.match(/\bPrivileges?\s*[=:]?\s*(Se[A-Za-z\s,]{1,2000})/i)?.[1];
+        if (!run) return undefined;
+        const end = run.toLowerCase().lastIndexOf("privilege");
+        return end >= 0 ? run.slice(0, end + "privilege".length) : undefined;
+      })();
+    push("privileges", privs?.trim().replace(/[\s,]+/g, ","));
+  }
+  // 4776 — the status code is the ONLY thing distinguishing a successful NTLM
+  // validation (0x0, one of the highest-volume events a DC emits) from a failed
+  // one (0xC000006A bad password, 0xC0000064 unknown user, 0xC0000234 locked out).
+  // Dropping it made success and failure byte-identical after parsing, so no rule
+  // could tell them apart.
+  if (eid === "4776") {
+    push("status", dataOrKv("Status") ?? dataOrKv("ErrorCode") ?? dataOrKv("Error Code"));
+    push("logonAccount", dataOrKv("TargetUserName") ?? dataOrKv("Logon Account"));
+  }
+  const detail = bits.length ? ` | ${bits.join(" ")}` : "";
+  const winTs = time && !isNaN(new Date(time).getTime()) ? new Date(time) : new Date();
+
+  // Several Event IDs are owned by a SPECIALIST parser further down the file that
+  // extracts fields this generic path does not — PowerShell's ScriptBlockText, the
+  // LSASS GrantedAccess mask, the 4662 property GUID. Dispatch is source-ordered and
+  // this parser sits near the top, so for text/XML input those specialists were
+  // structurally unreachable: every 4104 arrived as a flat info-level
+  // "Windows Event 4104" with the deobfuscated script body discarded, and a DCSync
+  // 4662 arrived with the replication GUID gone. Offer the line to the specialist
+  // first and fall through when it declines, backfilling the envelope fields it does
+  // not itself parse (it would otherwise stamp new Date() over the real event time).
+  const specialist = WIN_SPECIALIST[eid];
+  if (specialist) {
+    const sp = specialist(line);
+    if (sp) {
+      return {
+        ...sp,
+        timestamp: time ? winTs : sp.timestamp,
+        sourceIp: sp.sourceIp ?? srcIp,
+        port: sp.port ?? (ipPort && ipPort !== "0" ? safePort(ipPort) : undefined),
+        hostname: sp.hostname ?? computer,
+        user: sp.user ?? user,
+        action: sp.action ?? action,
+      };
+    }
+  }
+
+  return {
+    timestamp: winTs,
+    source: computer || "windows",
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${subject}${processContext}${detail}`,
+    sourceIp: safeIp(srcIp),
+    port: ipPort && ipPort !== "0" ? safePort(ipPort) : undefined,
+    action,
+    user: safeUser(user),
+    hostname: computer,
+    rawLine: line,
+    parserUsed: "windows",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 9. Apache/Nginx Combined Log Format
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseWebAccessLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  // The response-size field is "-" whenever no body was sent — HEAD requests, 304
+  // Not Modified, 204 No Content, and any aborted request. Requiring \d+ meant
+  // those lines were not recognised as web logs at all and fell through to the raw
+  // parser, so `HEAD /admin` probes and 304-heavy traffic were invisible to every
+  // web rule. The CLF spec allows "-" here.
+  // The trailing `"referrer" "user-agent"` pair of the COMBINED format is now
+  // captured. It was not, and the cost was severe: the normalized message was
+  // `GET /api/user 200 1234` and rule conditions read log.message with no access
+  // to the raw line, so every header-borne attack was invisible to every rule.
+  // That includes Log4Shell — `${jndi:ldap://...}` in the User-Agent is THE
+  // canonical exploitation vector — along with exploit-kit, scanner and
+  // malicious-UA detection. URL-borne attacks still worked, which is why this
+  // went unnoticed: the half of web attack surface that lives in the path was
+  // covered and the half that lives in the headers was not.
+  //
+  // The group is OPTIONAL so the COMMON format (no referrer/UA) still parses
+  // exactly as before.
+  const m = line.match(/^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+|-)(?:\s+"([^"]*)"\s+"([^"]*)")?/);
+  if (!m) return null;
+
+  const status = parseInt(m[6]);
+  const referrer = m[8] && m[8] !== "-" ? m[8] : undefined;
+  const userAgent = m[9] && m[9] !== "-" ? m[9] : undefined;
+
+  // Carried UNCONDITIONALLY when present, not "only when it looks suspicious".
+  // A parser that decides which requests deserve their headers recorded has made
+  // the detection decision itself, and every rule is then limited to what the
+  // parser already suspected. Capped instead: these are the highest-volume logs
+  // in most estates, and an unbounded header would let one request dominate a
+  // batch. 300 chars comfortably holds a real UA and any injected payload's
+  // recognisable head.
+  const uaPart = userAgent ? ` ua="${userAgent.slice(0, 300)}"` : "";
+  const refPart = referrer ? ` ref="${referrer.slice(0, 200)}"` : "";
+
+  return {
+    timestamp: new Date(m[3].replace(/\//g, " ").replace(":", " ")),
+    source: "webserver",
+    level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+    category: status === 401 || status === 403 ? "authentication" : "web",
+    message: `${m[4]} ${m[5]} ${status} ${m[7]}${refPart}${uaPart}`,
+    sourceIp: safeIp(m[1]),
+    user: safeUser(m[2] !== "-" ? m[2] : undefined),
+    port: 80,
+    protocol: "http",
+    // NOTE: `action` is the HTTP METHOD here by DELIBERATE contract —
+    // parser-completeness.test.ts asserts it ("Apache combined log: action → POST").
+    // That carries the same weakness fixed in Squid (the field a rule keys on holds
+    // no verdict), but Squid had no such contract and Apache does, and the parser
+    // audit did not raise it. Changing a tested contract on a hunch is not this
+    // round's business; the status class is available on `level` and in the message.
+    action: m[4],
+    rawLine: line,
+    parserUsed: "webaccess",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 10. HAProxy HTTP log
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseHAProxyLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(/(\S+):(\d+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+(\d+)\/(\d+)\/(\d+)\/(\d+)\/(\d+)\s+(\d+)\s+(\d+)/);
+  if (!m) return null;
+
+  // m[3] is HAProxy's bracketed timestamp ("03/Jun/2026:15:30:00.123") which
+  // new Date() can't parse directly — fall back to extractTimestamp which
+  // also picks up the leading syslog timestamp on the line.
+  const status = parseInt(m[11]);
+  // The trailing quoted request ("GET /path HTTP/1.1") carries the HTTP
+  // method; the status class is the outcome when the request is absent
+  // (<BADREQ> truncation).
+  const method = line.match(/"([A-Z]+)\s+\S+/)?.[1];
+  return {
+    timestamp: new Date(extractTimestamp(line)),
+    source: "haproxy",
+    level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+    category: "web",
+    message: line,
+    sourceIp: safeIp(m[1]),
+    port: safePort(m[2]),
+    action: method ?? (Number.isFinite(status) ? (status >= 400 ? "denied" : "allowed") : undefined),
+    rawLine: line,
+    parserUsed: "haproxy",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 12. Palo Alto PAN-OS (CSV syslog format)
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parsePaloAlto(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  // PAN-OS CSV: FUTURE_USE,receive_time,serial,...type,subtype,...
+  if (!line.includes(",TRAFFIC,") && !line.includes(",THREAT,") && !line.includes(",SYSTEM,")) return null;
+
+  const fields = line.split(",");
+  // We index fields[30] below; accept lines with at least 31 fields.
+  // The previous check `< 30` permitted exactly-30-field lines through and
+  // then crashed on undefined access. Real PAN-OS logs have 50+ fields,
+  // so this gate still admits the common case while preventing the crash.
+  if (fields.length < 31) return null;
+
+  const logType = fields[3]; // TRAFFIC, THREAT, SYSTEM
+  const subType = fields[4];
+
+  return {
+    timestamp: fields[1] ? new Date(fields[1]) : new Date(),
+    source: "paloalto",
+    level: logType === "THREAT" ? "error" : logType === "SYSTEM" ? "warn" : "info",
+    category: logType === "THREAT" ? "threat" : logType === "TRAFFIC" ? "firewall" : "system",
+    message: `PAN-OS ${logType}/${subType}: ${fields[fields.length - 1] || ""}`,
+    // SYSTEM logs don't use the TRAFFIC/THREAT column layout — columns 7/8
+    // are timestamps/blanks there, and any relevant IP lives in the free-text
+    // event description ("User admin logged in via Web from 192.168.10.99").
+    sourceIp: safeIp(logType === "SYSTEM" ? extractIPs(line)[0] : fields[7]),
+    // SYSTEM logs don't use the TRAFFIC/THREAT column layout, so destinationIp/
+    // port/protocol/user must NOT be read from those fixed positions — doing so
+    // stored the Event-ID string in destinationIp and the Module name in user.
+    // For SYSTEM, leave the network columns empty and pull the user from the
+    // free-text description ("User admin logged in via Web from …").
+    destinationIp: safeIp(logType === "SYSTEM" ? undefined : fields[8]),
+    // v13 QA #8: Palo Alto port field can carry the int32-max sentinel
+    // (2147483648) which overflows the PG `integer` column and aborts the
+    // whole batch insert. safePort clamps to valid 0..65535 or returns
+    // undefined for anything outside.
+    port: safePort(logType === "SYSTEM" ? undefined : safePort(fields[25])),
+    protocol: safeProto(logType === "SYSTEM" ? undefined : fields[29]),
+    action: fields[30] || subType,
+    user: safeUser(logType === "SYSTEM" ? (line.match(/\buser\s+([A-Za-z0-9._\\@\-]+)/i)?.[1]) : fields[12]),
+    hostname: fields[2],
+    rawLine: line,
+    parserUsed: "paloalto",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 13. Cisco IOS/ASA/Firepower Syslog
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseCiscoSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  // Real format is %FACILITY-SEVERITY-MNEMONIC: ... where MNEMONIC is a
+  // text identifier (BGP, OSPF, LINK, LOGIN, NOTIFICATION, etc.) — not a
+  // digit. The old regex only matched all-digit mnemonics (%ASA-4-106023)
+  // and missed the routing/auth families entirely (%BGP-3-NOTIFICATION,
+  // %SEC-6-IPACCESSLOGP, ...). Accept word OR digits.
+  const m = line.match(/%(\w+)-(\d)-([\w_]+):\s*(.*)/);
+  if (!m) return null;
+  // ASA connection lines ("Built/Teardown … for outside:IP/port to inside:IP/port")
+  // have a DEDICATED parser (parseCiscoASASyslog) that extracts src AND dst from
+  // the directional "for …/to …" pairs. This generic facility parser claimed them
+  // first and used positional extractIPs, which picked the parenthesized repeat of
+  // the SOURCE ip as the destination (dst=src, port=src-port). Decline just that
+  // shape — AAA/WebVPN/%ASA auth lines stay here for their user extraction.
+  if (/%ASA-\d-\d{6}/.test(line) && /\bfor\s+\w+:[\d.]+\/\d+.*\bto\s+\w+:[\d.]+\/\d+/i.test(line)) return null;
+  // Same split for FTD intrusion/malware events (430001–430006): they have a
+  // DEDICATED parser (parseCiscoFTD) that reads the SourceIP=/DestinationIP=
+  // pairs and files them under "ids"/"malware". This generic parser claimed
+  // them first and filed an IPS detection under plain "network", where no
+  // intrusion dashboard or category-scoped rule ever looks.
+  if (/%FTD-\d-43000[1-6]\b/i.test(line)) return null;
+
+  const severityNum = parseInt(m[2]);
+  const facility = m[1].toUpperCase();
+  const mnemonic = m[3].toUpperCase();
+  // Category heuristics by facility/mnemonic family.
+  let category = "network";
+  if (/^(SEC|AAA|AUTH|LOGIN|SSH)/.test(facility) || /AUTH|LOGIN|PASSWORD/.test(mnemonic)) category = "authentication";
+  // ASA numbered auth/VPN messages carry no AUTH mnemonic — 611102 is
+  // "User authentication failed" and 113019 a VPN session teardown — so they were
+  // filed under generic "network" and an auth failure was levelled info.
+  else if (/\bUser authentication (?:failed|succeeded)\b/i.test(m[4])
+           || /\bAuthentication (?:failed|rejected)\b/i.test(m[4])) category = "authentication";
+  else if (/\bSession (?:disconnected|started|terminated)\b/i.test(m[4])
+           && /\bGroup\s*=|\bSession Type:/i.test(m[4])) category = "vpn";
+  else if (/^(BGP|OSPF|EIGRP|ISIS|RIP)/.test(facility)) category = "routing";
+  else if (/^(LINK|LINE|ETHER|IF|PORT)/.test(facility)) category = "network_link";
+  else if (/deny|drop|teardown/i.test(m[4])) category = "firewall";
+
+  const msg = m[4];
+  // Username shapes across the ASA/FTD/IOS families:
+  //   ASA WebVPN/AnyConnect:  User <jsmith>
+  //   IOS SEC_LOGIN:          [user: admin]
+  //   ASA AAA (113005):       user = bwhite
+  //   IOS SYS-5-CONFIG_I:     Configured from console by netadmin on vty0
+  const user = msg.match(/\bUser\s*<([^>]+)>/i)?.[1]
+    ?? msg.match(/\[user:\s*([^\]]+)\]/i)?.[1]
+    ?? msg.match(/\buser\s*=\s*([\w.@\\-]+)/i)?.[1]
+    ?? msg.match(/\bby\s+([\w.@\\-]+)\s+on\s+(?:console|vty|tty)/i)?.[1]
+    // Shapes that were missing, each of which is the ONLY identity on its line:
+    //   ASA 611102  "User authentication failed: IP address: x, Uname: jdoe"
+    //   ASA 113019  "Group = VPN-Users, Username = jdoe, IP = x"
+    //   NX-OS       "Configured from vty by netadmin on 10.0.0.99@pts/0"
+    //   IOS AAA     "Attempting AAA authentication for user jdoe from 10.0.0.99 failed"
+    // Without them a VPN disconnect, a switch config change and an AAA failure all
+    // recorded the event but not WHO did it — the one field an investigation needs.
+    ?? msg.match(/\bUname:\s*([\w.@\\-]+)/i)?.[1]
+    ?? msg.match(/\bUsername\s*=\s*([\w.@\\-]+)/i)?.[1]
+    ?? msg.match(/\bby\s+([\w.@\\-]+)\s+on\s+[\d.]+@/i)?.[1]
+    ?? msg.match(/\bfor\s+user\s+([\w.@\\-]+)/i)?.[1];
+  // ASA AnyConnect/AAA lines name the client IP explicitly ("IP <x.x.x.x>",
+  // "user IP = x.x.x.x") — prefer it over the first IP on the line, which
+  // can be the AAA server or a local interface.
+  const clientIp = msg.match(/\buser\s+IP\s*=?\s*<?(\d{1,3}(?:\.\d{1,3}){3})>?/i)?.[1]
+    ?? msg.match(/\bIP\s*<(\d{1,3}(?:\.\d{1,3}){3})>/i)?.[1];
+  // Protocol/port shapes: FTD structured "Protocol: tcp ... SrcPort: 55112",
+  // ASA "outside:1.2.3.4/443", IOS ACL "1.2.3.4(443)".
+  const protocol = msg.match(/\bProtocol:\s*(\w+)/i)?.[1]?.toLowerCase()
+    ?? msg.match(/\b(TCP|UDP|ICMP|ICMPV6|GRE|ESP|AH|SCTP)\b/i)?.[1]?.toLowerCase();
+  // DstPort BEFORE SrcPort: FTD structured lines list "SrcPort: N, DstPort: M"
+  // and the old (?:Src|Dst) alternation matched whichever came FIRST in the
+  // text — storing the ephemeral client port as the event's port instead of
+  // the service port every detection rule pivots on (445, 3389, …).
+  const port = safePort(msg.match(/\d{1,3}(?:\.\d{1,3}){3}\/(\d{1,5})/)?.[1]
+    ?? msg.match(/\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)/)?.[1]
+    ?? msg.match(/\bDstPort:\s*(\d{1,5})/i)?.[1]
+    ?? msg.match(/\bSrcPort:\s*(\d{1,5})/i)?.[1]);
+  const action = /\bden(?:y|ied)\b|\bdrop|\breject|\bblock(?:ed)?\b/i.test(msg) ? "blocked"
+    : /\bteardown\b|\bterminat/i.test(msg) ? "teardown"
+    : /\bpermit|\ballow(?:ed)?\b|\bbuilt\b|\bbuild\b|\baccept/i.test(msg) ? "allowed"
+    : /\bfail(?:ed|ure)?\b/i.test(msg) ? "failed"
+    : undefined;
+
+  return {
+    timestamp: new Date(),
+    source: `cisco-${facility.toLowerCase()}`,
+    // Cisco stamps %ASA-6-611102 ("User authentication failed") at severity 6, so
+    // the severity number alone filed a REJECTED CREDENTIAL at level "info" —
+    // below every alerting and dashboard threshold. A failed or blocked
+    // authentication is a security event whatever severity the device chose.
+    level: severityNum <= 3 ? "error"
+      : severityNum <= 5 ? "warn"
+      : (category === "authentication" && (action === "failed" || action === "blocked")) ? "warn"
+      : "info",
+    category,
+    message: msg,
+    sourceIp: safeIp(clientIp ?? extractIPs(msg)[0]),
+    destinationIp: safeIp(clientIp ? undefined : extractIPs(msg)[1]),
+    protocol: safeProto(protocol),
+    port: safePort(port),
+    user: safeUser(user),
+    action,
+    rawLine: line,
+    parserUsed: "cisco",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 14. Fortinet (ALL PRODUCTS — unified KV format)
+//     FortiGate, FortiWeb, FortiMail, FortiSandbox, FortiEDR/XDR, FortiClient,
+//     FortiAnalyzer, FortiAuthenticator, FortiNAC, FortiProxy, FortiADC,
+//     FortiDLP, FortiNDR, FortiDeceptor, FortiSwitch, FortiAP
+//
+//     All Fortinet products share the same key=value syslog format:
+//       date=YYYY-MM-DD time=HH:MM:SS devname="..." devid="..." logid="..." type="..." subtype="..."
+//     Product is identified by devid prefix, devname, or logid range.
+// ══════════════════════════════════════════════════════════════════════════════
+
+// Map Fortinet logid prefixes and type/subtype to security categories
+export const FORTINET_CATEGORIES: Record<string, string> = {
+  "traffic": "firewall", "utm": "threat", "event": "system", "anomaly": "ids",
+  "virus": "malware", "webfilter": "web_filtering", "ips": "ids", "appctrl": "application_control",
+  "dlp": "data_loss_prevention", "emailfilter": "email_security", "waf": "waf",
+  "dns": "dns_security", "ssh": "encrypted_traffic", "ssl": "encrypted_traffic",
+  "voip": "voip", "gtp": "mobile_security", "icap": "content_inspection",
+  "attack": "waf", "spam": "email_security",
+  "history": "email_security", "encrypt": "email_security",
+  "malware": "malware", "sandbox": "sandbox", "filefilter": "file_security",
+  "authentication": "authentication", "endpoint": "edr",
+  // `type=event` covers several very different subtypes, and any subtype missing
+  // from this map fell back to the TYPE — so every SSL-VPN and IPsec event, including
+  // ssl-login-fail, was filed under "system" rather than vpn/authentication and was
+  // invisible to VPN and credential-stuffing content.
+  "vpn": "vpn", "user": "authentication", "wireless": "network",
+  "ha": "system", "router": "network", "sdwan": "network", "wad": "proxy",
+  "security-rating": "compliance",
+};
+
+export function parseFortinet(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!line.includes("logid=") && !line.includes("devname=") && !line.includes("devid=")) return null;
+
+  const fields: Record<string, string> = {};
+  const kvRe = /(\w+)=(?:"([^"]*)"|(\S+))/g;
+  let kv;
+  while ((kv = kvRe.exec(line)) !== null) {
+    fields[kv[1]] = kv[2] || kv[3];
+  }
+
+  if (!fields.type && !fields.logid && !fields.devname) return null;
+
+  // Identify which Fortinet product by devid prefix or devname pattern
+  const devid = (fields.devid || "").toUpperCase();
+  const devname = (fields.devname || "").toLowerCase();
+  const type = (fields.type || "").toLowerCase();
+  const subtype = (fields.subtype || "").toLowerCase();
+
+  let product = "fortigate"; // default
+  if (devid.startsWith("FW") || devname.includes("fortiweb") || type === "attack" || subtype === "waf") product = "fortiweb";
+  else if (devid.startsWith("FE") || devname.includes("fortimail") || /spam|emailfilter|history|encrypt/.test(type)) product = "fortimail";
+  else if (devid.startsWith("FSA") || devname.includes("fortisandbox") || type === "malware" || type === "sandbox") product = "fortisandbox";
+  else if (devname.includes("fortiedr") || devname.includes("fortixdr") || type === "endpoint") product = "fortiedr";
+  else if (devname.includes("forticlient") || devid.startsWith("FCT")) product = "forticlient";
+  else if (devname.includes("fortianalyzer") || devid.startsWith("FL")) product = "fortianalyzer";
+  else if (devname.includes("fortiauth") || devid.startsWith("FAC") || type === "authentication") product = "fortiauthenticator";
+  else if (devname.includes("fortinac")) product = "fortinac";
+  else if (devname.includes("fortiproxy") || devid.startsWith("FPX")) product = "fortiproxy";
+  else if (devname.includes("fortiadc") || devid.startsWith("FAD")) product = "fortiadc";
+  else if (devname.includes("fortindr") || devname.includes("fortideceptor")) product = "fortindr";
+  else if (devname.includes("fortiswitch") || devid.startsWith("S")) product = "fortiswitch";
+  else if (devname.includes("fortiap") || devid.startsWith("FAP")) product = "fortiap";
+  else if (devname.includes("fortidlp") || type === "dlp") product = "fortidlp";
+
+  const category = FORTINET_CATEGORIES[subtype] || FORTINET_CATEGORIES[type] || "firewall";
+
+  // Severity: Fortinet uses level field or priority
+  const level = normalizeLevel(fields.level || fields.severity || fields.pri || "notice");
+
+  // Fortinet's msg= field may be unquoted and contain spaces; re-extract it greedily from the raw line
+  const fullMsg = line.match(/\bmsg=(?:"([^"]+)"|(.+?)(?=\s+\w+=|$))/)?.[1]
+    ?? line.match(/\bmsg=(?:"([^"]+)"|(.+?)(?=\s+\w+=|$))/)?.[2]
+    ?? fields.msg;
+
+  return {
+    timestamp: fields.date && fields.time ? new Date(`${fields.date} ${fields.time}`) :
+               fields.eventtime ? new Date(parseInt(fields.eventtime) / 1000000) : new Date(),
+    source: product,
+    level,
+    category,
+    // v13 QA #10: when fullMsg/msg= is empty, the previous fallback was
+    // `fields.action` alone — so a denied connection would log as just
+    // "deny" with no IP / port / policy context, scoring 0 and getting
+    // dropped. Compose a descriptive synthetic message from the structured
+    // fields so the gate has actual text to score against.
+    message: fullMsg
+      || `${type || "fortinet"}/${subtype || "log"}: ${fields.action || "log"}${
+            fields.srcip || fields.src ? ` src=${fields.srcip || fields.src}` : ""
+         }${
+            fields.dstip || fields.dst ? ` dst=${fields.dstip || fields.dst}` : ""
+         }${
+            fields.dstport ? ` port=${fields.dstport}` : ""
+         }${
+            fields.policyid ? ` policy=${fields.policyid}` : ""
+         }${
+            fields.attack || fields.virus || fields.threatname ? ` threat=${fields.attack || fields.virus || fields.threatname}` : ""
+         }`,
+    sourceIp: safeIp(fields.srcip || fields.src || fields.remip || fields.client_ip || fields.remote_ip),
+    destinationIp: safeIp(fields.dstip || fields.dst),
+    port: safePort(fields.dstport),
+    protocol: safeProto(fields.proto || fields.service),
+    action: fields.action || fields.status,
+    user: safeUser(fields.user || fields.srcuser || fields.sender || fields.recipient || fields.authuser),
+    hostname: fields.devname || fields.hostname,
+    application: fields.app || fields.appcat,
+    rawLine: line,
+    parserUsed: `fortinet-${product}`,
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 14b. McAfee / Trellix (ePO, ENS, EDR, DLP, NSM, MVISION)
+//      Formats: XML syslog, CEF, JSON (via ePO event forwarding)
+//      All McAfee/Trellix products send events through ePO which forwards via syslog.
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  // McAfee/Trellix DAM lines carry the database verdict (statement_risk=,
+  // sql_verb= on a db_host=) that this ePO-shaped parser cannot read — it
+  // rendered "McAfee event " with an empty message and level info. Defer that
+  // shape to parseMcAfeeDamSyslog.
+  if (/\bstatement_risk=/i.test(line) || (/\bdb_host=/i.test(line) && /\bsql_verb=/i.test(line))) return null;
+  // XML format from ePO syslog: <EPOEvent ...> or contains McAfee/Trellix identifiers
+  const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|ENS |Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line);
+  if (!isMcAfee) return null;
+  // Cisco ESA mail logs NAME their AV engine ("verdict using engine: McAfee")
+  // — that word made this parser claim the gateway's mail log and file a
+  // MALICIOUS verdict at info. The MID/ICID pair is ESA's own framing.
+  if (/\bMID \d+\b/.test(line) && /\bICID \d+\b/.test(line)) return null;
+
+  // Extract fields from XML-style or KV-style McAfee logs
+  // A QUOTED threat name containing spaces was truncated at the first space:
+  // the old capture was `["']?([^"'<\s;]+)`, so ThreatName="EICAR test file"
+  // yielded "EICAR". Malware names routinely contain spaces ("EICAR test file",
+  // "Generic Trojan", "Exploit CVE-2021-44228"), and the threat NAME is what a
+  // detection rule and an analyst both key on — a truncated one matches nothing
+  // and reads as a different threat. Prefer the full quoted value, and keep the
+  // unquoted behaviour unchanged for KV-style records.
+  const _tnMatch = line.match(/(?:ThreatName|threat_name|VirusName|threat)[=:>\s]+(?:"([^"]{1,120})"|'([^']{1,120})'|([^"'<\s;]+))/i);
+  const threatName = _tnMatch?.[1] ?? _tnMatch?.[2] ?? _tnMatch?.[3];
+  const threatSeverity = line.match(/(?:ThreatSeverity|Severity|severity)[=:>\s]+["']?(\w+)/i)?.[1];
+  // Only IP-labelled fields, and require a dotted-quad value. The old alternation
+  // included GMTTime (a timestamp) and *HostName fields; since String.match takes
+  // the leftmost match and ePO XML emits <GMTTime> before <SourceIPV4>, sourceIp
+  // captured the event's timestamp (e.g. "2024-01-15T09:30:00") — poisoning
+  // IOC-IP matching and correlation, and shadowing the extractIPs() fallback.
+  const sourceIp = line.match(/(?:SourceIPV4|Source IP)[=:>\s]+["']?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/i)?.[1];
+  // ePO's ENS threat template names the affected endpoint SourceHostName (the
+  // host the detection came FROM); only Target* spellings were matched, so an
+  // ENS threat event rendered as "… on unknown" with hostname NULL — the one
+  // field an analyst needs to act on the detection.
+  const targetHost = line.match(/(?:TargetHostName|TargetIPV4|target_host|ComputerName|SourceHostName)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  const targetIp = line.match(/(?:TargetIPV4|TargetIP|dest_ip)[=:>\s]+["']?(\d+\.\d+\.\d+\.\d+)/i)?.[1];
+  const user = line.match(/(?:TargetUserName|UserName|user_name|SourceUserName)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  const action = line.match(/(?:ThreatActionTaken|Action|action_taken)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  const eventId = line.match(/(?:EventID|event_id|AutoID)[=:>\s]+["']?(\d+)/i)?.[1];
+  const product = line.match(/(?:ProductName|AnalyzerName|product_name)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  const threatType = line.match(/(?:ThreatType|threat_type)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  const targetFile = line.match(/(?:TargetFileName|target_file|FileName)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  const detectMethod = line.match(/(?:AnalyzerDetectionMethod|detection_method)[=:>\s]+["']?([^"'<;]+?)(?=\s+[A-Z][A-Za-z]*\s*[=:>]|["'<]|$)/i)?.[1]?.trim();
+  const timestamp = line.match(/(?:GMTTime|ReceivedUTC|timestamp|DetectedUTC)[=:>\s]+["']?(\d{4}[-/]\d{2}[-/]\d{2}[\sT]\d{2}:\d{2}:\d{2})/i)?.[1];
+
+  // Determine product type
+  let mcProduct = "mcafee-epo";
+  const productLower = (product || line).toLowerCase();
+  if (/endpoint security|ens\b|ens_/i.test(productLower)) mcProduct = "mcafee-ens";
+  else if (/viruscan|vse\b/i.test(productLower)) mcProduct = "mcafee-vse";
+  else if (/mvision|edr\b|trellix edr/i.test(productLower)) mcProduct = "trellix-edr";
+  else if (/dlp\b|data loss/i.test(productLower)) mcProduct = "trellix-dlp";
+  else if (/network security|nsm\b|ips\b/i.test(productLower)) mcProduct = "trellix-nsm";
+  else if (/hips|host intrusion/i.test(productLower)) mcProduct = "mcafee-hips";
+  else if (/web gateway|mwg\b/i.test(productLower)) mcProduct = "mcafee-mwg";
+  else if (/application control|solidcore/i.test(productLower)) mcProduct = "mcafee-ac";
+
+  // Determine category
+  let category = "edr";
+  // ThreatType is where ePO puts the classification ("trojan"); vendor threat
+  // NAMES are frequently opaque ("Artemis!A1B2…"), so keying the category on
+  // the name alone filed real malware detections under the generic "edr".
+  if (/virus|malware|trojan|ransomware|worm|exploit/i.test(`${threatName || ""} ${threatType || ""}`)) category = "malware";
+  else if (/dlp|data loss|data protect/i.test(productLower)) category = "data_loss_prevention";
+  else if (/network security|nsm|ips/i.test(productLower)) category = "ids";
+  else if (/web gateway|mwg|proxy/i.test(productLower)) category = "web_filtering";
+  else if (/hips|host intrusion/i.test(productLower)) category = "ids";
+  else if (/application control|solidcore/i.test(productLower)) category = "application_control";
+
+  const hasThreat = !!threatName;
+  const level: "error" | "warn" | "info" = hasThreat ? "warn" :
+    /critical|emergency|error/i.test(threatSeverity || "") ? "error" :
+    /warning|high/i.test(threatSeverity || "") ? "warn" : "info";
+
+  return {
+    timestamp: timestamp ? new Date(timestamp) : new Date(),
+    source: mcProduct,
+    level,
+    category,
+    // Carry the rest of the detection: type, the file on disk, and how it was
+    // found. Those were dropped, leaving rules with only the threat name.
+    message: threatName
+      ? `${threatName}${action ? ` [${action}]` : ""} on ${targetHost || targetIp || "unknown"}`
+        + (threatType ? ` type=${threatType}` : "")
+        + (targetFile ? ` file=${targetFile}` : "")
+        + (detectMethod ? ` method=${detectMethod}` : "")
+      : `${product || "McAfee"} event ${eventId || ""}`,
+    sourceIp: safeIp(sourceIp || extractIPs(line)[0]),
+    destinationIp: safeIp(targetIp),
+    user: safeUser(user),
+    hostname: targetHost,
+    action,
+    rawLine: line,
+    parserUsed: `mcafee-${mcProduct}`,
+  };
+}
+
+// McAfee/Trellix JSON format (from ePO REST API or MVISION cloud)
+export function parseMcAfeeJSON(obj: any): NormalizedLog | null {
+  // ePO JSON events
+  if (obj.EPOEvents || obj.ThreatEventLog || obj.AutoID) {
+    const evt = obj.EPOEvents?.[0] || obj.ThreatEventLog || obj;
+    return {
+      timestamp: evt.ReceivedUTC || evt.DetectedUTC ? new Date(evt.ReceivedUTC || evt.DetectedUTC) : new Date(),
+      source: "mcafee-epo", level: evt.ThreatSeverity >= 4 ? "error" : evt.ThreatSeverity >= 2 ? "warn" : "info",
+      category: "edr",
+      message: `${evt.ThreatName || evt.EventMsg || ""} [${evt.ThreatActionTaken || ""}] on ${evt.TargetHostName || ""}`,
+      sourceIp: safeIp(evt.SourceIPV4), destinationIp: safeIp(evt.TargetIPV4),
+      user: safeUser(evt.TargetUserName), hostname: evt.TargetHostName, action: evt.ThreatActionTaken,
+      rawLine: JSON.stringify(obj), parserUsed: "mcafee-epo-json",
+    };
+  }
+
+  // Trellix EDR / MVISION JSON. Bare obj.traceId matches every OpenTelemetry
+  // span; bare obj.sha256 matches a long tail of hash-only JSON. Require
+  // a Trellix-distinctive companion (Threats array, MalwareDetected flag,
+  // or threat/malware-shaped fields).
+  if (obj.Threats || obj.MalwareDetected
+      || (obj.traceId && (obj.MalwareDetected || obj.Threats || obj.threatName || obj.firstDetected || obj.hostName))
+      || (obj.sha256 && (obj.threatName || obj.MalwareDetected || obj.Threats || obj.firstDetected))) {
+    const threat = obj.Threats?.[0] || obj;
+    // `level: "warn"` was hardcoded while the record carried its own severity, so
+    // a CRITICAL ransomware detection shared a level with a low-severity PUP —
+    // and the field that said so was sitting in the message, unread.
+    const tSev = String(threat.severity ?? obj.severity ?? "").toLowerCase();
+    const tLevel: "error" | "warn" | "info" =
+      /critical|high|4|5/.test(tSev) ? "error" : /low|informational/.test(tSev) ? "info" : "warn";
+    // What the EDR DID about it is the verdict. Quarantined and "detected but
+    // still running" are opposite operational states and produced identical rows.
+    const remediation = String(threat.remediationAction ?? threat.status ?? obj.remediationAction ?? obj.status ?? "");
+    const contained = /quarantin|block|clean|delet|remov|kill|terminat/i.test(remediation);
+    const notContained = /allow|permit|not.?remediat|detect(ed)?.only|none|failed/i.test(remediation);
+    const tExtras: Record<string, string> = {};
+    if (remediation) tExtras.remediationAction = remediation;
+    if (tSev) tExtras.threatSeverity = tSev;
+    const tHash = threat.sha256 ?? obj.sha256 ?? threat.md5 ?? obj.md5;
+    if (typeof tHash === "string") tExtras.fileHash = tHash;
+    return {
+      timestamp: obj.firstDetected || obj.detectedDate ? new Date(obj.firstDetected || obj.detectedDate) : new Date(),
+      source: "trellix-edr", level: tLevel, category: "edr",
+      message: `${threat.name || threat.type || ""} severity=${threat.severity || ""} on ${threat.hostname || obj.hostName || ""}`
+        + `${remediation ? ` action=${remediation}` : ""}`,
+      sourceIp: safeIp(threat.sourceIp || obj.sourceIpAddress),
+      user: safeUser(obj.userName || threat.userName), hostname: threat.hostname || obj.hostName,
+      action: contained ? "deny" : notContained ? "allow" : (remediation || undefined),
+      fields: Object.keys(tExtras).length ? tExtras : undefined,
+      rawLine: JSON.stringify(obj), parserUsed: "trellix-edr-json",
+    };
+  }
+
+  // Trellix DLP JSON
+  if (obj.IncidentId && (obj.ViolatedRuleName || obj.PolicyName)) {
+    return {
+      timestamp: obj.DetectionDate ? new Date(obj.DetectionDate) : new Date(),
+      source: "trellix-dlp", level: "warn", category: "data_loss_prevention",
+      // ActionTaken ("Blocked" / "Allowed") is the whole point of a DLP event and
+      // reached neither the message nor the action column, so a rule asking
+      // "did the exfiltration actually get stopped?" had nothing to read.
+      message: `DLP: ${obj.ViolatedRuleName || obj.PolicyName || ""} by ${obj.UserName || "unknown"}${obj.ActionTaken ? ` action=${obj.ActionTaken}` : ""}${obj.FileName ? ` file=${obj.FileName}` : ""}`,
+      action: obj.ActionTaken ? String(obj.ActionTaken).toLowerCase() : undefined,
+      sourceIp: safeIp(obj.SourceIP), user: safeUser(obj.UserName), hostname: obj.MachineName,
+      iocs: _hashIocs(obj),
+      rawLine: JSON.stringify(obj), parserUsed: "trellix-dlp-json",
+    };
+  }
+
+  return null;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 16. iptables / nftables / UFW
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseIptables(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/(iptables|nftables|UFW|BLOCK|DROP|ACCEPT|REJECT|IN=|OUT=)/i.test(line)) return null;
+
+  const isBlock = /DROP|BLOCK|REJECT|DENY/i.test(line);
+  const src = line.match(/SRC=(\S+)/)?.[1];
+  const dst = line.match(/DST=(\S+)/)?.[1];
+  const dpt = line.match(/DPT=(\d+)/)?.[1];
+  const proto = line.match(/PROTO=(\S+)/)?.[1];
+
+  return {
+    timestamp: new Date(),
+    source: "firewall",
+    level: isBlock ? "warn" : "info",
+    category: "firewall",
+    message: line,
+    sourceIp: safeIp(src),
+    destinationIp: safeIp(dst),
+    port: safePort(dpt ? parseInt(dpt) : undefined),
+    protocol: safeProto(proto?.toLowerCase()),
+    action: isBlock ? "blocked" : "allowed",
+    rawLine: line,
+    parserUsed: "iptables",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 17. Suricata EVE JSON
+// ══════════════════════════════════════════════════════════════════════════════
+
+// Suricata EVE's event_type vocabulary is closed — these are every record type
+// the eve.json writer emits. Membership is what distinguishes an EVE record
+// from the many other products that also carry `event_type` and an address.
+export const _SURICATA_EVENT_TYPES = new Set(["alert", "anomaly", "http", "http2", "dns", "tls",
+  "flow", "netflow", "fileinfo", "ssh", "smtp", "email", "dhcp", "stats", "drop",
+  "smb", "ftp", "ftp_data", "ikev2", "ike", "krb5", "rdp", "snmp", "sip", "tftp",
+  "rfb", "mqtt", "dcerpc", "nfs", "quic", "pgsql", "arp", "websocket", "bittorrent-dht",
+  "modbus", "dnp3", "enip", "packet", "tcp", "engine", "frame"]);
+
+export function parseSuricataEVE(obj: any): NormalizedLog | null {
+  // Require Suricata-specific fields: event_type AND (src_ip or dest_ip or alert)
+  // event_type alone is insufficient since other vendors (OneLogin, etc.) use it too
+  if (!obj.event_type) return null;
+  // `proto`, `src_ip` and `dest_ip` are universal network fields, not Suricata
+  // markers — `event_type` plus any of them is the shape of most network
+  // telemetry, and a Zeek conn record matching on that pair came out as
+  // "connection: undefined → undefined" because Suricata's own fields were
+  // absent. What IS distinctive is that Suricata's event_type vocabulary is
+  // CLOSED: EVE emits exactly these record types and nothing else. Require the
+  // value to be one of them, or one of Suricata's own structures.
+  // A HARD requirement, not an alternative: every EVE record has an event_type
+  // from the closed set, alerts included. As one alternative among others it
+  // bought nothing, since a record carrying only a generic `alert` key still
+  // qualified.
+  if (!_SURICATA_EVENT_TYPES.has(String(obj.event_type).toLowerCase())) return null;
+  if (!obj.src_ip && !obj.dest_ip && !obj.alert && obj.flow_id === undefined) return null;
+
+  const isAlert = obj.event_type === "alert";
+  const severity = obj.alert?.severity;
+
+  // For alerts, surface signature id (gid:sid:rev) into application so rules
+  // can pivot on the specific Suricata signature. For HTTP/DNS, surface the
+  // observed host/query — those are the canonical detection pivots for
+  // those event_types.
+  let application: string | undefined;
+  if (isAlert && obj.alert?.signature_id) {
+    application = `sid-${obj.alert.gid ?? 1}:${obj.alert.signature_id}:${obj.alert.rev ?? 0}`;
+  } else if (obj.event_type === "http" && obj.http?.hostname) {
+    application = obj.http.hostname;
+  } else if (obj.event_type === "dns" && obj.dns?.rrname) {
+    application = obj.dns.rrname;
+  } else if (obj.event_type === "tls" && obj.tls?.sni) {
+    application = obj.tls.sni;
+  }
+  // User attribution from HTTP basic-auth / proxy auth events (rare in EVE
+  // but happens with stream-pcap replay + decode).
+  const user = obj.http?.http_user_agent ? undefined : (obj.user ?? obj.alert?.metadata?.user);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "suricata",
+    level: isAlert ? (severity <= 1 ? "error" : severity <= 2 ? "warn" : "info") : "info",
+    category: obj.event_type === "alert" ? "ids" : obj.event_type === "dns" ? "dns" : obj.event_type === "http" ? "web" : obj.event_type,
+    // Non-alert EVE records carried ONLY "<type>: src → dst". Everything that
+    // makes them worth shipping lived in the per-type sub-object and was
+    // dropped: the TLS SNI/JA3 fingerprint (the canonical pivot for
+    // fingerprinting C2 over TLS), the HTTP method/host/URL/status, and the DNS
+    // query. A tls record naming a malicious SNI and a known-bad JA3 matched
+    // nothing at all.
+    message: obj.alert?.signature || _suricataEveSummary(obj),
+    sourceIp: safeIp(obj.src_ip),
+    destinationIp: safeIp(obj.dest_ip),
+    port: safePort(obj.dest_port),
+    protocol: safeProto(obj.proto),
+    action: obj.alert?.action || (obj.event_type === "alert" ? "alert" : obj.event_type),
+    application,
+    user: safeUser(user),
+    // On an ALERT record `application` is taken by the signature identity
+    // (sid-1:2100498:7), which is correct — that is what the detection IS. But
+    // an alert commonly carries an http/dns/tls sub-object too, and its
+    // observed host was then dropped: the corpus alert names
+    // http.hostname="www.example.com" and nothing downstream could see it.
+    // "Which internal host talked to which external name" is the question a
+    // network feed exists to answer, so the observed host is surfaced as a
+    // field rather than fighting the signature for `application`.
+    //
+    // It is NOT written to `hostname`: on a NormalizedLog that column means the
+    // device that reported the event, and filing a requested website there
+    // would poison asset correlation for every rule that joins on it.
+    // Stump Industries, LLC
+    fields: _suricataObserved(obj),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "suricata",
+  };
+}
+
+
+/**
+ * Human- and rule-readable summary of a non-alert Suricata EVE record. Each
+ * branch surfaces that event_type's DETECTION PIVOT — the field a rule would
+ * key on — rather than repeating the address tuple that already sits in typed
+ * columns.
+ */
+export function _suricataEveSummary(obj: any): string {
+  const head = `${obj.event_type}: ${obj.src_ip} \u2192 ${obj.dest_ip}`;
+  const t = obj.tls, h = obj.http, d = obj.dns, f = obj.fileinfo;
+  if (obj.event_type === "tls" && t && typeof t === "object") {
+    return head
+      + (t.sni ? ` sni=${t.sni}` : "")
+      + (t.version ? ` version=${t.version}` : "")
+      + (t.ja3?.hash ? ` ja3=${t.ja3.hash}` : "")
+      + (t.ja3s?.hash ? ` ja3s=${t.ja3s.hash}` : "")
+      + (t.subject ? ` subject="${t.subject}"` : "");
+  }
+  if (obj.event_type === "http" && h && typeof h === "object") {
+    return head
+      + (h.http_method ? ` ${h.http_method}` : "")
+      + (h.hostname ? ` ${h.hostname}` : "")
+      + (h.url ? h.url : "")
+      + (h.status !== undefined ? ` status=${h.status}` : "")
+      + (h.http_user_agent ? ` ua="${h.http_user_agent}"` : "");
+  }
+  if (obj.event_type === "dns" && d && typeof d === "object") {
+    return head
+      + (d.rrname ? ` query=${d.rrname}` : "")
+      + (d.rrtype ? ` type=${d.rrtype}` : "")
+      + (d.rcode ? ` rcode=${d.rcode}` : "");
+  }
+  if (obj.event_type === "fileinfo" && f && typeof f === "object") {
+    return head
+      + (f.filename ? ` filename=${f.filename}` : "")
+      + (f.magic ? ` magic="${f.magic}"` : "")
+      + (f.sha256 ? ` sha256=${f.sha256}` : f.md5 ? ` md5=${f.md5}` : "");
+  }
+  return head;
+}
+
+
+// ══════════════════════════════════════════════════════════════════════════════
+// AI CONTROL PLANE — model invocations, guardrails, agent tool calls
+//
+// This is the ingest half of AI-system monitoring. It exists because the
+// previous "AI platform" parsers could not fire on real telemetry: each was
+// gated on an INVENTED id prefix (`account_id=BDR-`, `resource_id=AOA-`,
+// `project_id=VAI-`, `org_id=OAI-`) that no platform emits. A genuine Bedrock
+// ModelInvocationLog fell through to the generic `json` fallback, and genuine
+// Azure OpenAI / Vertex records were claimed by the generic cloud-audit parsers,
+// which surfaced the operation name and dropped the model, the principal and
+// the token counts. The platform reported "AI platform support" and had none.
+//
+// WHAT IS NORMALIZED. Rules must not have to know a vendor's spelling — the
+// same lesson as "Endpoint Security Product Blocked Malware", where a hard-coded
+// vendor allowlist silently stopped covering products. Every branch below emits
+// the same field set, so one rule covers providers added after it was written:
+//
+//   ai_provider    aws-bedrock | azure-openai | vertex-ai | openai | anthropic | mcp | gateway
+//   ai_model       the model actually invoked (vendor's own id)
+//   ai_operation   invoke | chat | embed | fine_tune | tool_call | admin | guardrail
+//   ai_principal   the human or workload identity that made the call
+//   ai_tokens_in / ai_tokens_out
+//   ai_guardrail   intervened | passed        (a safety system's own verdict)
+//   ai_tool        tool/function name for agent tool calls
+//
+// The same values are mirrored into `message` because the correlation engine
+// matches there; `fields` is what ExQL and BLADE pivot on.
+// ══════════════════════════════════════════════════════════════════════════════
+
+export interface AiActivity {
+  provider: string;
+  model?: string;
+  operation?: string;
+  principal?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  guardrail?: string;
+  tool?: string;
+  sourceIp?: string;
+  resource?: string;
+  outcome?: string;
+  extra?: string;
+}
+
+export function _aiRecord(a: AiActivity, raw: string, level: "error" | "warn" | "info"): NormalizedLog {
+  const fields: Record<string, string | number> = { ai_provider: a.provider };
+  if (a.model) fields.ai_model = a.model.slice(0, 200);
+  if (a.operation) fields.ai_operation = a.operation;
+  if (a.principal) fields.ai_principal = a.principal.slice(0, 320);
+  if (a.tokensIn !== undefined) fields.ai_tokens_in = a.tokensIn;
+  if (a.tokensOut !== undefined) fields.ai_tokens_out = a.tokensOut;
+  if (a.guardrail) fields.ai_guardrail = a.guardrail;
+  if (a.tool) fields.ai_tool = a.tool.slice(0, 200);
+  if (a.resource) fields.ai_resource = a.resource.slice(0, 320);
+
+  const message = `[AI] provider=${a.provider}`
+    + (a.operation ? ` operation=${a.operation}` : "")
+    + (a.model ? ` model=${a.model}` : "")
+    + (a.principal ? ` principal=${a.principal}` : "")
+    + (a.tool ? ` tool=${a.tool}` : "")
+    + (a.guardrail ? ` guardrail=${a.guardrail}` : "")
+    + (a.tokensIn !== undefined ? ` tokens_in=${a.tokensIn}` : "")
+    + (a.tokensOut !== undefined ? ` tokens_out=${a.tokensOut}` : "")
+    + (a.resource ? ` resource=${a.resource}` : "")
+    + (a.outcome ? ` outcome=${a.outcome}` : "")
+    + (a.extra ? ` ${a.extra}` : "");
+
+  return {
+    timestamp: new Date(),
+    source: a.provider,
+    level,
+    category: "ai-platform",
+    message: message.slice(0, 2000),
+    sourceIp: safeIp(a.sourceIp),
+    user: safeUser(a.principal),
+    action: a.guardrail === "intervened" ? "block" : a.outcome,
+    rawLine: raw.slice(0, 2000),
+    fields,
+    parserUsed: `ai-${a.provider}`,
+  };
+}
+
+/**
+ * The AI control plane, in the shapes the platforms actually emit.
+ *
+ * Runs BEFORE the generic cloud-audit parsers. It has to: parseAzureLog and
+ * parseGCPAuditLog both claim their vendor's AI records on the strength of a
+ * `resourceId` / `protoPayload`, and reduce a Vertex `PredictionService.Predict`
+ * to the bare method name. Mis-attributed telemetry is worse than unparsed
+ * telemetry — it looks like trustworthy cloud-audit data while the model, the
+ * principal and the token counts are gone.
+ */
+export function parseAIControlPlaneJson(obj: any): NormalizedLog | null {
+  if (!obj || typeof obj !== "object") return null;
+  const raw = JSON.stringify(obj);
+
+  // ── AWS Bedrock model invocation logging ────────────────────────────────
+  // Delivered to CloudWatch Logs / S3 with an explicit schemaType.
+  if (obj.schemaType === "ModelInvocationLog" || (obj.modelId && obj.operation && obj.accountId)) {
+    const gr = obj.output?.outputBodyJson?.amazon_bedrock_guardrailAction
+            ?? obj.input?.inputBodyJson?.amazon_bedrock_guardrailAction
+            ?? obj.guardrailAction;
+    return _aiRecord({
+      provider: "aws-bedrock",
+      model: obj.modelId,
+      operation: /converse/i.test(obj.operation ?? "") ? "chat"
+               : /embed/i.test(obj.modelId ?? "") ? "embed" : "invoke",
+      principal: obj.identity?.arn ?? obj.identity?.principalId,
+      tokensIn: typeof obj.input?.inputTokenCount === "number" ? obj.input.inputTokenCount : undefined,
+      tokensOut: typeof obj.output?.outputTokenCount === "number" ? obj.output.outputTokenCount : undefined,
+      guardrail: gr ? (/interven/i.test(String(gr)) ? "intervened" : "passed") : undefined,
+      resource: obj.accountId ? `account=${obj.accountId}${obj.region ? `/${obj.region}` : ""}` : undefined,
+      outcome: obj.errorCode ? "error" : "success",
+      extra: obj.errorCode ? `errorCode=${obj.errorCode}` : undefined,
+      // A guardrail INTERVENED is the safety system reporting it stopped
+      // something. Filing that at "info" puts it in the slowest batch lane and
+      // under-ranks it everywhere severity is read — the same defect the
+      // CrowdStrike parser had.
+    }, raw, obj.errorCode || /interven/i.test(String(gr ?? "")) ? "warn" : "info");
+  }
+
+  // ── Azure OpenAI / Azure AI Foundry resource logs ───────────────────────
+  // Recognised by the Cognitive Services provider in the resourceId, so this
+  // never claims a non-AI Azure record.
+  const rid = typeof obj.resourceId === "string" ? obj.resourceId : "";
+  if (/MICROSOFT\.COGNITIVESERVICES|MICROSOFT\.MACHINELEARNINGSERVICES/i.test(rid)) {
+    const p = obj.properties ?? {};
+    const op = String(obj.operationName ?? "");
+    const status = String(obj.resultSignature ?? obj.resultType ?? "");
+    // ContentFilter / RAI annotations are Azure's guardrail verdict.
+    const filtered = p.contentFilterResults ?? p.promptFilterResults ?? obj.contentFilterResults;
+    const anyFiltered = filtered ? /"filtered"\s*:\s*true/i.test(JSON.stringify(filtered)) : false;
+    return _aiRecord({
+      provider: "azure-openai",
+      model: p.modelDeploymentName ?? p.modelName ?? p.deploymentName,
+      operation: /embedding/i.test(op) ? "embed"
+               : /chatcompletion|completion/i.test(op) ? "chat"
+               : /finetun/i.test(op) ? "fine_tune" : "invoke",
+      // Deliberately NOT falling back to callerIpAddress: an address is not an
+      // identity, and writing one into the principal field would make every
+      // "which identity called this model" answer quietly wrong. It is already
+      // carried in sourceIp.
+      principal: obj.identity?.claims?.upn ?? p.callerObjectId ?? p.userPrincipalName,
+      sourceIp: obj.callerIpAddress,
+      guardrail: filtered ? (anyFiltered ? "intervened" : "passed") : undefined,
+      resource: rid.split("/").pop(),
+      outcome: /^2\d\d$/.test(status) ? "success" : status || undefined,
+      extra: `operationName=${op}` + (obj.durationMs !== undefined ? ` durationMs=${obj.durationMs}` : ""),
+    }, raw, /^(4|5)\d\d$/.test(status) || anyFiltered ? "warn" : "info");
+  }
+
+  // ── Google Vertex AI / Gemini via Cloud Audit Logs ──────────────────────
+  const pp = obj.protoPayload;
+  const svc = typeof pp?.serviceName === "string" ? pp.serviceName : "";
+  if (/aiplatform\.googleapis\.com|generativelanguage\.googleapis\.com/i.test(svc)) {
+    const method = String(pp.methodName ?? "");
+    const resName = String(pp.resourceName ?? "");
+    return _aiRecord({
+      provider: "vertex-ai",
+      // Vertex names the model in the resource path:
+      //   projects/P/locations/L/publishers/google/models/gemini-1.5-pro
+      model: /\/models\/([^/]+)/.exec(resName)?.[1],
+      operation: /embed/i.test(method) ? "embed"
+               : /generatecontent|predict|chat/i.test(method) ? "chat"
+               : /tuning|customjob|pipeline/i.test(method) ? "fine_tune" : "invoke",
+      principal: pp.authenticationInfo?.principalEmail,
+      sourceIp: pp.requestMetadata?.callerIp,
+      resource: /projects\/([^/]+)/.exec(resName)?.[1],
+      outcome: pp.status?.code ? "error" : "success",
+      extra: `methodName=${method}` + (pp.status?.message ? ` statusMessage=${pp.status.message}` : ""),
+    }, raw, pp.status?.code ? "warn" : "info");
+  }
+
+  // ── OpenAI organization audit logs ──────────────────────────────────────
+  // Control-plane events (key created, member added, project changed) rather
+  // than per-prompt traffic. This is where an attacker's persistence in an AI
+  // tenant shows up.
+  if (typeof obj.id === "string" && /^audit_log[-_]/.test(obj.id) && typeof obj.type === "string" && obj.actor) {
+    const act = obj.actor;
+    const sensitive = /api_key|service_account|member\.(added|updated)|invite|project\.(created|archived)|scim/i.test(obj.type);
+    return _aiRecord({
+      provider: "openai",
+      operation: "admin",
+      principal: act.session?.user?.email ?? act.api_key?.user?.email ?? act.api_key?.service_account?.id ?? act.type,
+      sourceIp: act.session?.ip_address,
+      resource: obj.project?.name ?? obj.project?.id,
+      outcome: obj.type,
+      extra: `auditType=${obj.type}`,
+    }, raw, sensitive ? "warn" : "info");
+  }
+
+  // ── Anthropic / Claude admin + usage records ────────────────────────────
+  // Gated on an Anthropic-specific pair so this never claims generic JSON that
+  // happens to carry a `model` field.
+  if ((typeof obj.model === "string" && /^claude[-.]/i.test(obj.model))
+      && (obj.usage || obj.stop_reason !== undefined || obj.workspace_id || obj.api_key_id)) {
+    const u = obj.usage ?? {};
+    return _aiRecord({
+      provider: "anthropic",
+      model: obj.model,
+      operation: "chat",
+      principal: obj.actor?.email ?? obj.user_id ?? obj.api_key_id ?? obj.workspace_id,
+      tokensIn: typeof u.input_tokens === "number" ? u.input_tokens : undefined,
+      tokensOut: typeof u.output_tokens === "number" ? u.output_tokens : undefined,
+      resource: obj.workspace_id,
+      outcome: obj.stop_reason ?? undefined,
+      extra: (u.cache_read_input_tokens !== undefined ? `cacheRead=${u.cache_read_input_tokens}` : "")
+        + (obj.stop_reason ? ` stopReason=${obj.stop_reason}` : ""),
+    }, raw, obj.stop_reason === "refusal" ? "warn" : "info");
+  }
+
+  return null;
+}
+
+// Tool names that carry real-world authority. An agent calling these is taking
+// an ACTION, not answering a question, which is the line that matters when the
+// caller may itself be under someone else's control.
+export const _MCP_HIGH_AUTHORITY =
+  /^(?:.*_)?(?:exec|execute|run|shell|bash|command|spawn|eval|write_file|delete|remove|drop|deploy|provision|terminate|scale|grant|revoke|assume|sudo|chmod|chown|ssh|rdp|payment|transfer|send_email|post|publish|push|merge|approve)(?:_.*)?$/i;
+
+/**
+ * Model Context Protocol traffic (JSON-RPC 2.0).
+ *
+ * MCP is where an agent's reasoning turns into effects: `tools/call` runs code,
+ * touches files, moves money. For AI-on-AI attacks this is the most consequential
+ * telemetry there is — a prompt-injected or hijacked agent looks completely
+ * normal at the model-invocation layer and only becomes visible HERE, at the
+ * moment it reaches for a tool it has no business calling.
+ *
+ * The transport is a public, versioned protocol, so this parses the wire format
+ * rather than any one client's log spelling.
+ */
+export function parseMCPJson(obj: any): NormalizedLog | null {
+  if (obj?.jsonrpc !== "2.0") return null;
+  const method = typeof obj.method === "string" ? obj.method : "";
+  // Requests carry a method; responses carry result/error against an id. Anything
+  // else is not MCP and must not be claimed — plenty of software speaks JSON-RPC.
+  const isMcpMethod = /^(?:tools|resources|prompts|sampling|roots|completion|notifications|logging)\//.test(method)
+    || method === "initialize";
+  if (!isMcpMethod && obj.result === undefined && obj.error === undefined) return null;
+  if (!isMcpMethod && !obj._mcp && !obj.server && !obj.serverName) return null;
+
+  const p = obj.params ?? {};
+  const tool = typeof p.name === "string" ? p.name : undefined;
+  const uri = typeof p.uri === "string" ? p.uri : undefined;
+  const client = p.clientInfo?.name ?? obj.clientInfo?.name ?? obj.client;
+  const server = obj.server ?? obj.serverName ?? p.serverName;
+  const isError = obj.error !== undefined || obj.result?.isError === true;
+
+  // Arguments are the payload of the action. They are also the most sensitive
+  // thing in the record, so only the argument KEYS and short scalar values are
+  // surfaced — enough for a rule to see `path=/etc/shadow` or `command=curl …`
+  // without copying an entire document into the log store.
+  const args = p.arguments && typeof p.arguments === "object" ? p.arguments : undefined;
+  const argSummary = args
+    ? Object.entries(args).slice(0, 8)
+        .map(([k, v]) => {
+          if (v == null || typeof v === "object") return `${k}=<${v == null ? "null" : Array.isArray(v) ? "array" : "object"}>`;
+          const sv = String(v);
+          return `${k}=${sv.length > 160 ? sv.slice(0, 160) + "…" : sv}`;
+        })
+        .join(" ")
+    : "";
+
+  const operation = method === "initialize" ? "session_init"
+    : method.startsWith("tools/call") ? "tool_call"
+    : method.startsWith("tools/") ? "tool_discovery"
+    : method.startsWith("resources/") ? "resource_read"
+    : method.startsWith("prompts/") ? "prompt_fetch"
+    : method.startsWith("sampling/") ? "sampling_request"
+    : method || "response";
+
+  const highAuthority = !!tool && _MCP_HIGH_AUTHORITY.test(tool);
+
+  return _aiRecord({
+    provider: "mcp",
+    operation,
+    tool,
+    principal: typeof client === "string" ? client : undefined,
+    resource: typeof server === "string" ? server : uri,
+    outcome: isError ? "error" : obj.result !== undefined ? "success" : undefined,
+    extra: [
+      method ? `method=${method}` : "",
+      uri ? `uri=${uri}` : "",
+      highAuthority ? "authority=high" : "",
+      argSummary ? `args{${argSummary}}` : "",
+      // sampling/createMessage is the server asking the CLIENT's model to think.
+      // It is the one MCP call that lets a server steer the agent, so it is
+      // called out explicitly rather than left inside the method string.
+      method.startsWith("sampling/") ? "serverInitiatedInference=true" : "",
+    ].filter(Boolean).join(" "),
+  }, JSON.stringify(obj), isError ? "warn" : highAuthority ? "warn" : "info");
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 18. Zeek/Bro TSV logs (conn.log, dns.log, http.log)
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseZeek(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (line.startsWith("#")) return null; // Skip header lines
+  const fields = line.split("\t");
+  if (fields.length < 8) return null;
+
+  // v13 QA #11: Zeek logs forwarded via syslog often carry a log-type marker
+  // ("dns", "ssl", "conn", "http") in field 1, shifting all subsequent
+  // fields by one. The previous code assumed plain conn.log positions, so
+  // dns/ssl logs ended up with the wrong timestamp/IPs and scored 0.
+  // Detect the marker via the next field's float-parseability: in raw
+  // conn.log fields[0] is the timestamp (float seconds), but in
+  // forwarded-via-syslog dns.log fields[0] is "dns" and fields[1] is the
+  // ts float. Adjust the offset accordingly.
+  const ZEEK_LOG_TYPES = new Set(["conn", "dns", "ssl", "http", "x509", "files", "weird", "notice"]);
+  let off = 0;
+  if (ZEEK_LOG_TYPES.has(fields[0])) {
+    off = 1;
+  }
+  const logType = off === 1 ? fields[0] : "conn";
+
+  const ts = parseFloat(fields[off]);
+  if (isNaN(ts)) return null;
+
+  // Zeek's TSV logs do NOT share one column layout. conn/dns/ssl/http put
+  // (orig_h, orig_p, resp_h, resp_p) at off+2..off+5, but dhcp.log is
+  // (client_addr, server_addr, mac, host_name) and files.log is
+  // (fuid, tx_hosts, rx_hosts, conn_uids) — so a positional read of an
+  // UNMARKED record wrote a MAC ("00:0c:29:aa:bb:cc") and a Zeek UID
+  // ("Cxyz789") into destinationIp, and a hostname into protocol. Verify the
+  // record actually has conn shape (IP, numeric port, IP, numeric port) before
+  // trusting those positions; otherwise recover the addresses by scanning and
+  // emit no port/protocol rather than inventing them from the wrong columns.
+  const _v4 = (v?: string) => !!v && /^\d{1,3}(\.\d{1,3}){3}$/.test(v) && v.split(".").every(o => Number(o) <= 255);
+  const _num = (v?: string) => !!v && /^\d{1,5}$/.test(v);
+  const connShaped = _v4(fields[off + 2]) && _num(fields[off + 3]) && _v4(fields[off + 4]) && _num(fields[off + 5]);
+  const _scan = connShaped ? [] : fields.filter((f) => _v4(f));
+  const srcIp   = connShaped ? fields[off + 2] : _scan[0];
+  const srcPort = connShaped ? fields[off + 3] : undefined;
+  const dstIp   = connShaped ? fields[off + 4] : _scan[1];
+  const dstPort = connShaped ? fields[off + 5] : undefined;
+  // Same shape caveat as the tuple above: off+6 is `proto` only in a
+  // conn-shaped record. In dhcp.log it is the client HOSTNAME, which was being
+  // written into the protocol field.
+  // off+6 is a transport only in conn/dns/ssl-shaped records. weird.log is
+  // conn-shaped through off+5 but puts the WEIRD NAME at off+6
+  // ("unknown_HTTP_method"), which was being stored as the protocol. Zeek only
+  // ever emits a short transport token here, so anything else is not a protocol.
+  const proto   = connShaped ? fields[off + 6] : undefined;
+  // off+6 is a transport only in conn/dns/ssl-shaped records. weird.log is
+  // conn-shaped through off+5 but puts the WEIRD NAME there
+  // ("unknown_HTTP_method"), and http.log puts trans_depth ("1"). The RAW value
+  // is still needed below to tell http.log from conn.log, so the transport
+  // allowlist is applied at emission, not here.
+  const protoToken = proto && /^(?:tcp|udp|icmp|icmp6|ipv6-icmp|gre|esp|ah|sctp|unknown_transport)$/i.test(proto)
+    ? proto : undefined;
+
+  // Unmarked http.log TSV is column-compatible with conn.log up to the
+  // resp_p field, but carries trans_depth (a small integer) where conn.log
+  // has the proto token, followed by the HTTP method. Detect that shape so
+  // http.log doesn't get mis-read as a connection record.
+  let logTypeResolved = logType;
+  const httpMethod = fields[off + 7];
+  if (logTypeResolved === "conn" && /^\d+$/.test(proto ?? "")
+      && /^(?:GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH|CONNECT|TRACE)$/i.test(httpMethod ?? "")) {
+    logTypeResolved = "http";
+  }
+
+  // files.log is NOT conn-shaped: it is (ts, fuid, tx_hosts, rx_hosts,
+  // conn_uids, source, depth, analyzers, mime_type, filename, …, md5, sha1,
+  // sha256). An UNMARKED files record fell through to the conn branch, which
+  // read mime_type as a duration and filename as a byte count — emitting
+  // "zeek conn: … undefined duration=NaNs bytes=NaN" and silently dropping the
+  // filename, MIME type and every file hash. Those hashes are the whole point
+  // of files.log: a malware download over the wire matched nothing.
+  const filesShaped = /^F[A-Za-z0-9]{4,}$/.test(fields[off + 1] ?? "")
+    && _v4(fields[off + 2]) && _v4(fields[off + 3])
+    && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(fields[off + 8] ?? "");
+  if (logTypeResolved === "conn" && filesShaped) logTypeResolved = "files";
+
+  // v13 QA #12: ssl.log carries the SNI server_name at column 9 (post-offset)
+  // and the TLS version at column 7. Those columns hold the malicious-domain
+  // signal — without surfacing them, ssl.log was getting scored as a bare
+  // network connection. Extract for ssl, dns answers for dns, and a default
+  // conn-shaped message otherwise.
+  // Ports only exist on conn-shaped records; interpolating them unconditionally
+  // printed the literal string "undefined" into the message for every other
+  // Zeek log type.
+  const ep = (ip?: string, port?: string) => `${ip ?? "?"}${port ? `:${port}` : ""}`;
+  let zeekMsg = "";
+  if (logTypeResolved === "ssl") {
+    const tlsVer = fields[off + 6];
+    const sni    = fields[off + 9] || "";  // server_name field
+    zeekMsg = `zeek ssl: ${ep(srcIp, srcPort)} -> ${ep(dstIp, dstPort)} ${tlsVer}${sni ? ` sni=${sni}` : ""}`;
+  } else if (logTypeResolved === "dns") {
+    // dns.log has an extra trans_id column (off+7) that conn/ssl/http lack, so
+    // the payload is shifted one further right: query name is at off+9 (off+8 is
+    // rtt) and the human-readable type qtype_name at off+13 (off+11 is
+    // qclass_name). The old off+8/off+11 surfaced the RTT float and DNS class
+    // instead of the queried domain — defeating the malicious-domain signal.
+    const query  = fields[off + 9]  || "";
+    const qtype  = fields[off + 13] || "";
+    zeekMsg = `zeek dns: ${ep(srcIp)} -> ${ep(dstIp)}${query ? ` query=${query}` : ""}${qtype ? ` type=${qtype}` : ""}`;
+  } else if (logTypeResolved === "http") {
+    const host = fields[off + 8] || "";
+    const uri  = fields[off + 9] || "";
+    zeekMsg = `zeek http: ${ep(srcIp, srcPort)} -> ${ep(dstIp, dstPort)} ${httpMethod} ${host}${uri}`;
+  } else if (logTypeResolved === "files") {
+    const clean = (v?: string) => (v && v !== "-" ? v : "");
+    const carrier = clean(fields[off + 5]);
+    const mime    = clean(fields[off + 8]);
+    const fname   = clean(fields[off + 9]);
+    const seen    = parseInt(fields[off + 13] ?? "");
+    const hashes  = [fields[off + 19], fields[off + 20], fields[off + 21]]
+      .filter((h): h is string => !!h && /^[a-f0-9]{32}$|^[a-f0-9]{40}$|^[a-f0-9]{64}$/i.test(h));
+    zeekMsg = `zeek files: ${ep(srcIp)} -> ${ep(dstIp)}`
+      + (carrier ? ` via=${carrier}` : "")
+      + (fname ? ` filename=${fname}` : "")
+      + (mime ? ` mime=${mime}` : "")
+      + (Number.isFinite(seen) ? ` bytes=${seen}` : "")
+      + (hashes.length ? ` hash=${hashes.join(" hash=")}` : "");
+  } else {
+    // Only surface duration/bytes when the columns actually hold numbers —
+    // a non-conn record that reaches here used to emit "duration=NaNs bytes=NaN",
+    // which is a fabricated measurement, not a missing one.
+    const duration  = parseFloat(fields[off + 8] ?? "");
+    const origBytes = parseInt(fields[off + 9] ?? "");
+    zeekMsg = `zeek ${logTypeResolved}: ${ep(srcIp, srcPort)} -> ${ep(dstIp, dstPort)}${protoToken ? ` ${protoToken}` : ""}${Number.isFinite(duration) ? ` duration=${duration}s` : ""}${Number.isFinite(origBytes) ? ` bytes=${origBytes}` : ""}`;
+  }
+
+  // conn.log's conn_state (col 11 after src/dst tuple: SF/REJ/S0/RSTO…) is
+  // the connection outcome — the closest thing conn records have to an
+  // action. http.log's method IS the request action.
+  const connState = fields[off + 11];
+  const zeekAction = logTypeResolved === "http" ? httpMethod
+    : logTypeResolved === "conn" && connState && connState !== "-" && /^[A-Za-z0-9]{1,8}$/.test(connState)
+      ? connState
+      : undefined;
+
+  return {
+    timestamp: new Date(ts * 1000),
+    source: "zeek",
+    level: "info",
+    category: logTypeResolved === "dns" ? "dns" : logTypeResolved === "ssl" ? "encrypted" : "network",
+    message: zeekMsg,
+    sourceIp: safeIp(srcIp),
+    destinationIp: safeIp(dstIp),
+    port: safePort(dstPort),
+    // For ssl records, fields[off+6] is the TLS VERSION (e.g. "TLSv12"), not a
+    // transport — SSL/TLS is always over TCP. Writing the version into `protocol`
+    // corrupted protocol analytics; the version stays in the message.
+    protocol: safeProto(logTypeResolved === "http" ? "http" : logTypeResolved === "ssl" ? "tcp" : protoToken),
+    action: zeekAction,
+    rawLine: line,
+    parserUsed: `zeek-${logTypeResolved}`,
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 20. AWS CloudTrail
+// ══════════════════════════════════════════════════════════════════════════════
+
+// A few CloudTrail detection rules key off values that live in requestParameters, not
+// the operation name — e.g. the opened port for AuthorizeSecurityGroupIngress (rule
+// cloud-aws-009 needs "22") or the "restore"/"all" attribute of a public RDS snapshot
+// (cloud-aws-012 needs "restore"). The correlation engine only sees normalized fields,
+// so parseCloudTrail must surface those requestParameters into `message` or the rules
+// can never fire. Scoped to the events that need it (mirrors the GCP marker enrichment)
+// to avoid bloating every CloudTrail message. Collects a bounded set of scalar leaves.
+export const REQ_MARKER_EVENTS = new Set([
+  "AuthorizeSecurityGroupIngress", "RevokeSecurityGroupIngress",
+  "ModifyDBSnapshotAttribute", "ModifyDBClusterSnapshotAttribute",
+]);
+
+// WHICH resource was touched. "GetSecretValue by jmalik" without the secret's
+// name is the Azure Key Vault defect on the AWS side: the one fact an
+// investigation needs — prod/payments/db-password vs a test secret, which
+// instance an SSM session opened, which trail StopLogging silenced — sat in
+// requestParameters and never surfaced. A fixed key list, never a broad dump,
+// so nothing secret-VALUED can ride along (these keys all name resources).
+export function cloudTrailResourceMarker(obj: any): string {
+  const rp = obj?.requestParameters;
+  if (!rp || typeof rp !== "object") return "";
+  const v = rp.secretId ?? rp.parameterName ?? rp.keyId ?? rp.target ?? rp.trailName
+    ?? rp.functionName ?? rp.tableName ?? rp.queueUrl ?? rp.roleArn ?? rp.instanceId
+    ?? (rp.bucketName && rp.key ? `${rp.bucketName}/${rp.key}` : rp.bucketName) ?? rp.name;
+  return typeof v === "string" && v ? ` resource=${v.slice(0, 120)}` : "";
+}
+
+// Defense-evasion and audit-tampering verbs — the CloudTrail events an
+// attacker performs precisely so that LATER events are not seen. They carry no
+// errorCode (they succeed), so the isError path filed them at "info": a
+// StopLogging or LeaveOrganization sat below every alerting threshold.
+// …and the guardrail removals belong to the same class. Deleting a permissions
+// boundary takes the cap off what a role may do; stopping Config or deleting a
+// log group removes the record of what it then does. All succeed, all carry no
+// errorCode, and all sat at "info" — the quietest possible entry for the step
+// that makes the next step invisible.
+export const CT_EVASION = /^(StopLogging|DeleteTrail|UpdateTrail|PutEventSelectors|DeleteFlowLogs|LeaveOrganization|DeactivateMFADevice|DeleteAlarms|DisableAlarmActions|DeleteDetector|DisassociateFromMasterAccount|DisassociateFromAdministratorAccount|StopMonitoringMembers|DeleteMembers|DisableEbsEncryptionByDefault|DeleteRolePermissionsBoundary|DeleteUserPermissionsBoundary|DeleteAccountPublicAccessBlock|StopConfigurationRecorder|DeleteConfigurationRecorder|DeleteDeliveryChannel|DeleteConfigRule|DisableSecurityHub|DeleteLogGroup|DeleteLogStream|ScheduleKeyDeletion|DisableKey)$/;
+export function cloudTrailReqMarkers(obj: any): string {
+  if (!obj?.requestParameters || !REQ_MARKER_EVENTS.has(obj.eventName)) return "";
+  const vals: string[] = [];
+  // The walk used to emit bare LEAF VALUES and throw every key away. For the two
+  // events in this set that is not a cosmetic loss — it erases the direction of
+  // the change. ModifyDBSnapshotAttribute carries the grant in `valuesToAdd` and
+  // the revoke in `valuesToRemove` under one eventName, so
+  //   {attributeName:"restore", valuesToAdd:["all"]}       → req:[… restore all]
+  //   {attributeName:"restore", valuesToRemove:["all"]}    → req:[… restore all]
+  // came out byte-for-byte identical. Making a snapshot public and putting it
+  // back private were the same event to every rule downstream, and so was
+  // sharing it with one named partner account. Keeping `key=value` restores the
+  // only discriminator there is. `contains` matches on the bare token still hit
+  // (`restore` matches `attributeName=restore`, `22` matches `fromPort=22`), so
+  // no existing rule loses its match.
+  const walk = (v: any, key: string, depth: number): void => {
+    if (depth > 6 || vals.length > 24 || v == null) return;
+    if (Array.isArray(v)) { for (const e of v) walk(e, key, depth + 1); return; }
+    if (typeof v === "object") { for (const k of Object.keys(v)) walk(v[k], k, depth + 1); return; }
+    const s = String(v);
+    // `items` is AWS's array wrapper, not a field name — it would label every
+    // nested scalar `items=…` and say nothing.
+    if (s && s.length <= 40) vals.push(key && key !== "items" ? `${key}=${s}` : s);
+  };
+  walk(obj.requestParameters, "", 0);
+  return vals.length ? ` req:[${vals.join(" ")}]`.slice(0, 240) : "";
+}
+
+// Compact SEMANTIC markers for the specific discriminating token that shipped
+// out-of-box CloudTrail rules AND on. The generic value-dump above can't surface
+// these — the token often lives deeper than the 40-char scalar cap (a policy ARN)
+// or is an object KEY (createVolumePermission.add), never a value. Each marker is
+// gated on the exact eventName + a precise requestParameters check, so it only
+// fires when the malicious condition is truly present (no rule over-broadening).
+// The TARGET principal of an identity mutation, and the cross-account hop of a role
+// assumption. `user` carries the ACTOR; without the target, CreateAccessKey for a
+// backdoor service account looks the same as a user rotating their own key, and a
+// cross-account AssumeRole into a DIFFERENT account — a lateral-movement primitive —
+// shows only the caller.
+export function cloudTrailTargetMarkers(obj: any): string {
+  const rp = obj?.requestParameters;
+  if (!rp) return "";
+  const bits: string[] = [];
+  const actor = String(obj?.userIdentity?.userName ?? "");
+  if (typeof rp.userName === "string" && rp.userName && rp.userName !== actor) bits.push(`target=${rp.userName}`);
+  if (typeof rp.roleName === "string" && rp.roleName) bits.push(`targetRole=${rp.roleName}`);
+  if (typeof rp.policyArn === "string" && rp.policyArn) bits.push(`policy=${rp.policyArn}`);
+  if (typeof rp.roleArn === "string" && rp.roleArn) {
+    bits.push(`assumedRole=${rp.roleArn}`);
+    // arn:aws:iam::<account>:role/<name> — a different account is the hop worth seeing.
+    const target = rp.roleArn.split(":")[4];
+    const caller = obj?.userIdentity?.accountId ?? obj?.recipientAccountId;
+    if (target && caller && target !== caller) bits.push(`crossAccount=${caller}->${target}`);
+  }
+  if (typeof rp.roleSessionName === "string" && rp.roleSessionName) bits.push(`session=${rp.roleSessionName}`);
+  // S3 data events are the primary telemetry for cloud data exfiltration (T1530),
+  // and the bucket and object key appeared in no normalized field: no rule or hunt
+  // could scope to a sensitive bucket, no per-bucket threshold was possible, and
+  // "AWS S3 Bucket Made Public" fired without naming the bucket it had exposed.
+  if (typeof rp.bucketName === "string" && rp.bucketName) bits.push(`bucket=${rp.bucketName}`);
+  if (typeof rp.key === "string" && rp.key) bits.push(`objectKey=${rp.key.slice(0, 200)}`);
+  // PutBucketAcl / PutBucketPolicy carry the grant that makes a bucket public.
+  if (typeof rp["x-amz-acl"] === "string" && rp["x-amz-acl"]) bits.push(`acl=${rp["x-amz-acl"]}`);
+  return bits.length ? " " + bits.join(" ") : "";
+}
+
+export function cloudTrailSemanticMarkers(obj: any): string {
+  const ev = obj?.eventName;
+  const rp = obj?.requestParameters;
+  if (!ev || !rp) return "";
+  const rpStr = (() => { try { return JSON.stringify(rp); } catch { return ""; } })();
+  if (!rpStr) return "";
+  const m: string[] = [];
+  // IAM privilege escalation — attaching/putting an admin policy or a wildcard-Allow doc.
+  if (ev === "AttachUserPolicy" || ev === "AttachRolePolicy" || ev === "PutUserPolicy"
+      || ev === "PutRolePolicy" || ev === "CreatePolicyVersion" || ev === "SetDefaultPolicyVersion") {
+    if (/AdministratorAccess/.test(rpStr)
+        || /"Action"\s*:\s*"\*"/.test(rpStr)
+        || /arn:aws:iam::aws:policy\/AdministratorAccess/.test(rpStr)) m.push("AdministratorAccess");
+  }
+  // S3 bucket made public — AllUsers/AuthenticatedUsers grantee or a wildcard Principal.
+  if (ev === "PutBucketAcl" || ev === "PutBucketPolicy") {
+    if (/AllUsers/.test(rpStr)) m.push("AllUsers");
+    else if (/AuthenticatedUsers/.test(rpStr)) m.push("AuthenticatedUsers");
+    else if (/"Principal"\s*:\s*(?:"\*"|\{[^}]*"AWS"\s*:\s*"\*")/.test(rpStr)) m.push("Principal:*");
+  }
+  // Lambda backdoor — AddPermission grants invoke; surface "lambda" (+ wildcard principal).
+  if (ev === "AddPermission") {
+    m.push("lambda");
+    if (/"[Pp]rincipal"\s*:\s*"\*"/.test(rpStr)) m.push("Principal:*");
+  }
+  // EBS snapshot shared with an external account — createVolumePermission.add[].userId.
+  if (ev === "ModifySnapshotAttribute" && /"add"/.test(rpStr) && /userId/.test(rpStr)) {
+    m.push("add"); m.push("userId");
+  }
+  // Organizations SCP guardrail removed — detach/delete of a service-control policy.
+  if ((ev === "DetachPolicy" || ev === "DeletePolicy")
+      && /SERVICE_CONTROL_POLICY|"policyId"\s*:\s*"p-|organizations/.test(rpStr)) {
+    m.push("SCP"); m.push("organizations");
+  }
+  return m.length ? " " + m.join(" ") : "";
+}
+
+export function parseCloudTrail(obj: any): NormalizedLog | null {
+  // Require BOTH a CloudTrail event name AND at least one CloudTrail-
+  // distinctive sibling (eventSource ending in amazonaws.com, the
+  // CloudTrail-shaped userIdentity wrapper, an eventVersion, or
+  // requestParameters). Bare {eventName, sourceIPAddress} matches many
+  // generic webhook payloads.
+  if (!obj.eventName) return null;
+  const looksAws = (typeof obj.eventSource === "string" && obj.eventSource.endsWith("amazonaws.com"))
+    || obj.eventVersion
+    || (typeof obj.userIdentity === "object" && (obj.userIdentity?.arn || obj.userIdentity?.type))
+    || obj.requestParameters
+    || obj.recipientAccountId
+    // CloudTrail always emits eventTime+sourceIPAddress alongside a userIdentity wrapper.
+    // The combo of all three + an eventName is distinctive enough to claim the record
+    // even when arn/type are absent (e.g. ConsoleLogin events with bare userName).
+    || (obj.eventTime && obj.sourceIPAddress && typeof obj.userIdentity === "object");
+  if (!looksAws) return null;
+
+  // A ConsoleLogin FAILURE is signalled by responseElements.ConsoleLogin==="Failure",
+  // NOT errorCode — so key isError on both, or failed console logins carried no FAILED
+  // marker and the login-failure/brute-force rules could never fire. MFAUsed==="No"
+  // (additionalEventData) is surfaced as a compact ` MFA:No` token, gated on SUCCESS so
+  // the "login without MFA" rule doesn't also fire on failed logins. Optional chaining
+  // means missing nested objects yield undefined → false (no throw).
+  const consoleLoginFailed = typeof obj.responseElements?.ConsoleLogin === "string"
+    && obj.responseElements.ConsoleLogin.toLowerCase() === "failure";
+  const noMfa = typeof obj.additionalEventData?.MFAUsed === "string"
+    && obj.additionalEventData.MFAUsed.toLowerCase() === "no";
+  const isError = !!obj.errorCode || consoleLoginFailed;
+  const isSecurity = /IAM|STS|Auth|Login|Console|Access|Key|Policy|Security/i.test(
+    `${obj.eventSource} ${obj.eventName} ${obj.errorCode || ""}`
+  );
+
+  return {
+    timestamp: obj.eventTime ? new Date(obj.eventTime) : new Date(),
+    source: obj.eventSource || "cloudtrail",
+    level: isError ? "warn" : CT_EVASION.test(String(obj.eventName)) ? "warn" : "info",
+    category: isSecurity ? "authentication" : "cloud",
+    // FAILED marker is decoupled from errorCode (a ConsoleLogin failure has none, and
+    // this avoids "FAILED: undefined"); ` MFA:No` appended only on a successful no-MFA login.
+    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailResourceMarker(obj)}${cloudTrailReqMarkers(obj)}${cloudTrailSemanticMarkers(obj)}${cloudTrailTargetMarkers(obj)}`,
+    // Alibaba ActionTrail is CloudTrail-shaped and lands here, but it spells the
+    // field `sourceIpAddress` (lowercase p). Reading only AWS's casing dropped the
+    // caller IP from the entire Alibaba stream — including RAM CreateAccessKey
+    // (persistence via a new long-lived credential) and DeleteTrail (audit-log
+    // tampering) — so no geo/ASN enrichment, no threat-intel match, no
+    // impossible-travel or per-IP correlation, and no way to pivot from an alert
+    // to everything else that IP touched.
+    sourceIp: safeIp(obj.sourceIPAddress ?? obj.sourceIpAddress),
+    // `user` is the ACTOR. The TARGET of an identity mutation — who the access key
+    // was created for, which role was assumed, whose policy was attached — lives in
+    // requestParameters and was dropped, so CreateAccessKey for a backdoor principal
+    // was indistinguishable from a user rotating their own key. Surfaced in the
+    // message (see targetMarkers) rather than overwriting the actor.
+    user: safeUser(obj.userIdentity?.userName || obj.userIdentity?.arn),
+    application: obj.eventSource,
+    // The AWS API operation is the canonical detection pivot — ConsoleLogin,
+    // AssumeRole, AttachUserPolicy, etc. — so detection rules can match on
+    // action=ConsoleLogin instead of a substring scan over message.
+    // `action` is this schema's VERDICT field — the CSV synonym map spells it
+    // out (`outcome: "action"`) and 225 rule predicates read it that way. Putting
+    // the API name here made a DENIED call byte-identical to a successful one on
+    // the only field a rule can ask "was this allowed?", and CloudTrail's denial
+    // is not recoverable from `fields.outcome` either: it lives in `errorCode`,
+    // which the generic extractor never looks at. An AccessDenied on
+    // sts:AssumeRole is one of the highest-signal events AWS emits — it is a
+    // privilege-escalation attempt — and it was indistinguishable from a routine
+    // role assumption. Report the verdict on failure; keep the API name on
+    // success, where the operation-name rules expect it. Either way the API name
+    // stays in `message` and in `fields.operation`.
+    action: obj.errorCode
+      ? (/AccessDenied|Unauthorized|Forbidden|NotAuthorized/i.test(String(obj.errorCode)) ? "block" : "fail")
+      : obj.eventName,
+    fields: { operation: String(obj.eventName ?? ""), outcome: obj.errorCode ? "failure" : "success" },
+    // CloudTrail's recipientAccountId is the target AWS account; promote it
+    // to hostname so cross-account abuse is visible in the standard field.
+    hostname: obj.recipientAccountId,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cloudtrail",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 21. AWS VPC Flow Logs
+//    version account-id interface-id srcaddr dstaddr srcport dstport protocol packets bytes start end action log-status
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseVPCFlowLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const fields = line.split(/\s+/);
+  if (fields.length < 14 || fields[0] === "version") return null;
+
+  const action = fields[12]; // ACCEPT or REJECT
+
+  return {
+    timestamp: fields[10] ? new Date(parseInt(fields[10]) * 1000) : new Date(),
+    source: "vpc-flow",
+    level: action === "REJECT" ? "warn" : "info",
+    category: "firewall",
+    message: `${action} ${fields[7]} ${fields[3]}:${fields[5]} → ${fields[4]}:${fields[6]} (${fields[8]} packets, ${fields[9]} bytes)`,
+    sourceIp: safeIp(fields[3]),
+    destinationIp: safeIp(fields[4]),
+    port: safePort(fields[6]),
+    protocol: safeProto(fields[7] === "6" ? "tcp" : fields[7] === "17" ? "udp" : fields[7]),
+    action: action === "REJECT" ? "blocked" : "allowed",
+    rawLine: line,
+    parserUsed: "vpcflow",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 21b. AWS Route 53 public DNS query logs (CloudWatch Logs export)
+//    log-format-version query-timestamp hosted-zone-id query-name query-type
+//    response-code protocol edge-location resolver-ip edns-client-subnet
+//    e.g. 1.0 2026-08-08T14:22:31Z Z9F3C1B2D8E7A4 c2.example. A NOERROR UDP fra53-c2 203.0.113.99 -
+// DNS query telemetry is prime detection material (C2 domains, DGA bursts,
+// NXDOMAIN floods) and had NO parser — every line fell to raw.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseRoute53QueryLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  const m = line.match(
+    /^(1\.\d)\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\s+(Z[A-Z0-9]{4,})\s+(\S+)\s+(A|AAAA|CNAME|MX|TXT|NS|PTR|SRV|SOA|CAA|DS|DNSKEY|ANY|HTTPS|SVCB)\s+(NOERROR|NXDOMAIN|SERVFAIL|REFUSED|FORMERR|NOTIMP)\s+(UDP|TCP)\s+(\S+)\s+(\S+)/i,
+  );
+  if (!m) return null;
+  const [, , ts, zone, qname, qtype, rcode, proto, edge, resolverIp] = m;
+  return {
+    timestamp: new Date(ts),
+    source: "route53",
+    // SERVFAIL is an infrastructure fault; NXDOMAIN is only interesting in
+    // aggregate (DGA detection is a rule's job, not a per-line verdict).
+    level: rcode.toUpperCase() === "SERVFAIL" ? "warn" : "info",
+    category: "dns",
+    message: `${qtype.toUpperCase()} ${qname.replace(/\.$/, "")} ${rcode.toUpperCase()} zone=${zone} edge=${edge}`,
+    sourceIp: safeIp(resolverIp),
+    protocol: safeProto(proto.toLowerCase()),
+    rawLine: line,
+    parserUsed: "route53-query",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 22. Azure Activity / Diagnostic Logs
+// ══════════════════════════════════════════════════════════════════════════════
+
+// Azure Monitor diagnostic categories that carry a SIGN-IN record. Each has its
+// own shape but all are handled by parseAzureADSignIn.
+export function _azureFailed(obj: any): boolean {
+  const rt = obj?.resultType;
+  if (typeof rt === "number") return rt !== 0;
+  if (typeof rt === "string") {
+    const t = rt.trim();
+    if (/^\d+$/.test(t)) return t !== "0";
+    if (/^(?:fail|failure|error|denied)/i.test(t)) return true;
+  }
+  const ec = obj?.properties?.status?.errorCode;
+  if (typeof ec === "number") return ec !== 0;
+  if (typeof ec === "string" && /^\d+$/.test(ec)) return ec !== "0";
+  return String(obj?.properties?.result ?? "").toLowerCase() === "failure";
+}
+
+// The principals an Azure AD audit event was performed ON. `initiatedBy` names
+// the admin who acted; targetResources names the account it happened to, and
+// that is the half that identifies the event. Only User/ServicePrincipal/Group
+// targets are taken — an audit record also lists the directory objects and
+// policies touched, and folding those in would bury the principal.
+export function _aadTargets(obj: any): string[] {
+  const trs = Array.isArray(obj?.properties?.targetResources) ? obj.properties.targetResources
+    : Array.isArray(obj?.targetResources) ? obj.targetResources : [];
+  const out: string[] = [];
+  for (const tr of trs) {
+    const t = String(tr?.type ?? "");
+    if (t && !/^(User|ServicePrincipal|Group|Application|Device)$/i.test(t)) continue;
+    const name = tr?.userPrincipalName ?? tr?.displayName;
+    if (typeof name === "string" && name && !out.includes(name)) out.push(name);
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+export const _AAD_SIGNIN_CATEGORIES = new Set([
+  "SignInLogs",
+  "NonInteractiveUserSignInLogs",
+  "ServicePrincipalSignInLogs",
+  "ManagedIdentitySignInLogs",
+  "ADFSSignInLogs",
+]);
+
+export function parseAzureLog(obj: any): NormalizedLog | null {
+  // A Key Vault diagnostic record has a DEDICATED parser that reads the
+  // failure semantics this generic view flattens: resultType "Unauthorized"
+  // on a SecretGet rendered here as level info / action SecretGet — an
+  // access-denied on secret material, filed as routine. Defer that shape.
+  if (typeof obj?.resourceId === "string" && /MICROSOFT\.KEYVAULT/i.test(obj.resourceId)
+      && obj?.operationName && obj?.resultType) return null;
+  // resourceId / tenantId alone are too generic (every IaaS tool uses
+  // them). Require an Azure-distinctive shape: the '/subscriptions/'
+  // resource-id prefix, callerIpAddress, identity.claims, an Azure
+  // properties wrapper, or operationName + a result token.
+  const isAzureResourceId = typeof obj.resourceId === "string"
+    && /^\/subscriptions\/[\w-]+/i.test(obj.resourceId);
+  if (
+    !isAzureResourceId
+    && !obj.callerIpAddress
+    && !obj.identity?.claims
+    && !(obj.properties && (obj.properties.clientIpAddress || obj.properties.callerIpAddress || obj.properties.requestUri || obj.properties.tenantId))
+    && !(obj.operationName && (obj.resultType || obj.resultDescription))
+    && !(obj.tenantId && obj.correlationId)
+    // Azure AD audit-log export: operationName + properties.initiatedBy
+    // ({user:safeUser({userPrincipalName, ipAddress})}) — the AuditLogs diagnostic
+    // stream carries neither resourceId nor resultType at top level.
+    && !(obj.operationName && obj.properties?.initiatedBy)
+  ) {
+    return null;
+  }
+
+  // EVERY Azure Monitor diagnostic record carries a `/subscriptions/...`
+  // resourceId, so this generic parser's own gate matches all of them — and it
+  // is dispatched roughly 2,000 lines ahead of every resource-specific Azure
+  // parser. The result was that AKS kube-audit, Azure Firewall, Storage/Blob
+  // and Key Vault records were all flattened to a bare operation name by the
+  // generic handler, and the parsers written to read their actual contents were
+  // unreachable. Each of those keys on `category`, which is the correct
+  // discriminator and is narrow, so defer to them here — the same shape as the
+  // batch-stub deferrals. Falls through to the generic handling when none
+  // claims, so nothing that previously parsed stops parsing.
+  {
+    const specific = parseAzureAKSAuditJson(obj)
+      ?? parseAzureFirewallJson(obj)
+      ?? parseAzureBlobJson(obj);
+    if (specific) return specific;
+  }
+
+  const initiator = obj.properties?.initiatedBy?.user || obj.properties?.initiatedBy?.app;
+  // identity.claims keys are full claim URIs (…/identity/claims/name,
+  // …/claims/upn) — look the principal up by URI suffix, not bare key.
+  const claims = obj.identity?.claims;
+  const claimUser = claims && typeof claims === "object"
+    ? claims.name ?? claims.upn
+      ?? (Object.entries(claims).find(([k]) => /\/(?:upn|name|email)$/i.test(k))?.[1] as string | undefined)
+    : undefined;
+
+  // Sign-in diagnostics have a dedicated parser that reads the sign-in semantics
+  // properly — but it is defined LATER in the file, and parseJSON dispatches in
+  // source order, so this parser claimed every SignInLogs record first and the
+  // specialist never ran. The cost was severe and silent: a FAILED Azure AD
+  // sign-in came out `info`/`SignInLogs` with action "Sign-in activity" — byte
+  // for byte the same shape as a SUCCESS — so password-spray and brute-force
+  // content had nothing to key on. Hand sign-in categories over; fall through if
+  // the specialist declines.
+  if (_AAD_SIGNIN_CATEGORIES.has(String(obj.category ?? ""))) {
+    const signIn = parseAzureADSignIn(obj);
+    if (signIn) return signIn;
+  }
+  // Same shadowing shape: an NSG flow record carries resourceId + category, so this
+  // parser claimed it and emitted an EMPTY message with no addresses, no ports and
+  // no ALLOW/DENY decision — the entire content of a flow log. parseAzureNSGFlowJson
+  // decodes the flowTuples CSV properly but sits later in the file.
+  if (String(obj.category ?? "") === "NetworkSecurityGroupFlowEvent" || obj.nsgName || obj.nsg_name) {
+    const nsg = parseAzureNSGFlowJson(obj);
+    if (nsg) return nsg;
+  }
+
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    // `source` is a low-cardinality origin label and a groupBy dimension on the
+    // analytics endpoints (routes.ts ?groupBy=source). Putting the full ARM
+    // resource path here — a ~120-char per-VM/per-vault/per-tenant string —
+    // meant every Azure resource became its own group, so "top sources"
+    // degenerated into a list of one-event resources and the aggregate "azure
+    // produced N events" was unreachable. Every other parser emits a short
+    // vendor token; Azure now does too. The resource itself is not lost: the
+    // name lands on `hostname` (below) and the full id stays in rawLine.
+    source: "azure",
+    // Precedence: === binds tighter than ||, and || tighter than ?:. The parens
+    // are load-bearing — without them the expression was
+    //   normalizeLevel( (obj.level || resultType==="Failure" || result==="failure") ? "warn" : "info" )
+    // so obj.level was only a truthiness GATE and normalizeLevel never saw the real
+    // Azure severity string. Azure Activity entries always carry level
+    // ("Critical"/"Error"/"Warning"/"Informational"/…), so every event collapsed to
+    // "warn" — a Critical VM/Key-Vault delete was downgraded out of the HIGH lane and
+    // benign Informational events were inflated. Pass obj.level INTO normalizeLevel,
+    // with the result-based value only as a fallback when level is absent (some
+    // diagnostic exports omit it).
+    // resultType is NOT always the word "Failure": Azure writes a numeric error
+    // code string for sign-in-shaped records ("0" success, "50126" bad password)
+    // and a word for Activity records. Comparing only against "Failure" meant
+    // every numeric failure read as a success. `properties.status.errorCode` is
+    // the same trap in numeric form — and 0 being falsy makes a naive truthiness
+    // check call a SUCCESS a failure, so it is compared explicitly.
+    level: normalizeLevel(obj.level || (_azureFailed(obj) ? "warn" : "info")),
+    category: obj.category || "cloud",
+    // Surface AAD audit `modifiedProperties` (the changed values — consent scopes,
+    // conditional-access state, role names, etc.) into the message. They carry the
+    // actual security signal (e.g. which OAuth permissions were granted, whether a CA
+    // policy was disabled), and detection rules regex the message; without them the
+    // operationName alone ("Consent to application success") can't distinguish a
+    // high-risk Mail.Read grant from a benign one, leaving those rules inert.
+    // …and the OBJECT of the action, which was never read. `initiatedBy` gave the
+    // admin; `targetResources[].userPrincipalName` gives the account it was done
+    // TO, and without it every "Add user success" in the tenant is the identical
+    // string — you cannot answer "which accounts were created last week" from
+    // these records at all. Worse for role grants: the modifiedProperties fix
+    // already surfaced `Role.DisplayName="Global Administrator"`, so the record
+    // said someone had become Global Administrator without saying who. Same
+    // reasoning the Okta parser already applies to its own `target` array.
+    message: `${obj.operationName || ""} ${obj.resultDescription || obj.resultType || obj.properties?.result || ""} ${
+      _aadTargets(obj).length ? `target=${_aadTargets(obj).join(",")} ` : ""
+    }${
+      (Array.isArray(obj.properties?.targetResources) ? obj.properties.targetResources : [])
+        .flatMap((tr: any) => Array.isArray(tr?.modifiedProperties) ? tr.modifiedProperties : [])
+        .map((mp: any) => `${mp?.displayName ?? ""}=${mp?.newValue ?? mp?.oldValue ?? ""}`)
+        .join(" ")
+    }`.replace(/\s+/g, " ").trim(),
+    // SignInLogs / AuditLogs diagnostic exports carry the client address in
+    // properties.ipAddress rather than callerIpAddress.
+    sourceIp: safeIp(obj.callerIpAddress || obj.properties?.clientIpAddress || obj.properties?.callerIpAddress)
+        || obj.properties?.ipAddress || initiator?.ipAddress,
+    user: safeUser(obj.caller || claimUser || obj.identity?.claim?.email || obj.identity?.claim?.upn || obj.identity?.claim?.name)
+        || obj.properties?.userPrincipalName || obj.properties?.userDisplayName
+        || initiator?.userPrincipalName || initiator?.displayName,
+    // operationName is the canonical Azure verb (Add user / Delete role /
+    // Microsoft.Compute/virtualMachines/write) — surface it for rules.
+    action: obj.operationName || obj.properties?.activityDisplayName || undefined,
+    // The affected resource — the trailing segment of the ARM id (…/VIRTUALMACHINES/WEB01
+    // → WEB01). Skipped when the id ends at a provider namespace
+    // (/tenants/<id>/providers/Microsoft.aadiam), which names a service, not a resource.
+    hostname: (() => {
+      const segs = String(obj.resourceId ?? "").split("/").filter(Boolean);
+      const last = segs[segs.length - 1];
+      if (!last || segs.length < 2 || /^microsoft\./i.test(last)) return undefined;
+      return segs[segs.length - 2]?.toLowerCase() === "providers" ? undefined : last;
+    })(),
+    // `targetUser` is the established key for the object of an action — the
+    // detection-field extractor already populates it from text logs, and the
+    // Okta parser sets it from its own target array. Setting it here lets a rule
+    // group by "whose account was changed" rather than only by who did it.
+    fields: (() => {
+      const tgts = _aadTargets(obj);
+      return tgts.length ? { targetUser: tgts.join(",") } : undefined;
+    })(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "azure",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 23. GCP Cloud Audit Logs
+// ══════════════════════════════════════════════════════════════════════════════
+
+// Cloud Armor and Firewall Rules Logging state their verdict outside protoPayload.
+// Without reading it, a WAF block and a firewall DENY are indistinguishable from
+// the allowed traffic beside them — the single thing those logs exist to record.
+export function _gcpVerdict(obj: any): string | undefined {
+  const disp = obj?.jsonPayload?.disposition;                       // firewall rules logging
+  if (typeof disp === "string") {
+    if (/^denied$/i.test(disp)) return "block";
+    if (/^allowed$/i.test(disp)) return "allow";
+  }
+  const armor = obj?.jsonPayload?.enforcedSecurityPolicy?.outcome;  // cloud armor
+  if (typeof armor === "string") {
+    if (/^(?:deny|denied)$/i.test(armor)) return "block";
+    if (/^(?:accept|allow|allowed)$/i.test(armor)) return "allow";
+  }
+  return undefined;
+}
+
+export function parseGCPAuditLog(obj: any): NormalizedLog | null {
+  if (!obj.protoPayload?.methodName && !obj.logName) return null;
+
+  // GCP ships every service's telemetry through one Cloud Logging envelope, so
+  // this generic audit reader matches essentially all of it — and it sits ~44k
+  // lines ahead of the service-specific parsers written for the same records.
+  // Every one of those parsers was therefore dead for its own vendor's traffic.
+  // Same structural shadowing already fixed in parseAzureLog; the same fix
+  // applies. These gates are narrow (a service name in methodName, or a Cloud
+  // IDS threat finding), so deferring adds fidelity and can never steal a
+  // record the generic reader should have kept.
+  {
+    const specific = parseGoogleCloudIDSJson(obj)
+      ?? parseGCPArtifactRegistryJson(obj)
+      ?? parseGCPBeyondCorpJson(obj);
+    if (specific) return specific;
+  }
+
+  const payload = obj.protoPayload || {};
+  const isError = payload.status?.code !== 0 && payload.status?.code !== undefined;
+
+  // GCP Cloud Logging maps Stackdriver severities to a fixed scale. Honor
+  // the explicit obj.severity when present — it's the canonical Logging
+  // signal and was previously ignored, so every Cloud Audit Log entry
+  // (even ERROR / CRITICAL ones) scored as `info` because payload.status
+  // is rarely set on audit events.
+  const sev = String(obj.severity ?? "").toLowerCase();
+  const levelFromSev: "error" | "warn" | "info" =
+      sev === "error" || sev === "critical" || sev === "alert" || sev === "emergency" ? "error"
+    : sev === "warning" ? "warn"
+    : "info";
+  const gcpDenied = _gcpVerdict(obj) === "block";
+  const level: "error" | "warn" | "info" =
+      gcpDenied ? "warn"
+    : levelFromSev === "error" ? "error"
+    : isError ? "warn"
+    : levelFromSev;
+
+  // Surface the request-body markers the GCP detection rules pivot on. message
+  // otherwise carries only methodName + status, so rules matching
+  // `message contains allUsers` (public GCS bucket / BigQuery dataset exposure) or
+  // `auditLogConfigs` (audit logging disabled) could never fire — those tokens live in
+  // protoPayload.request, which was captured only in rawLine (not evaluated by the
+  // correlation engine). Emit compact markers so the AND-ed rule condition matches.
+  const reqStr = payload.request ? JSON.stringify(payload.request) : "";
+  const method = String(payload.methodName || "");
+  const reqMarkers: string[] = [];
+  if (/"(?:allUsers|allAuthenticatedUsers)"/.test(reqStr)) reqMarkers.push("allUsers");
+  if (/auditLogConfigs|auditConfigs/.test(reqStr)) reqMarkers.push("auditLogConfigs");
+  // Primitive IAM role grant (owner/editor) — the role string lives in
+  // request.policy.bindings[].role, never in methodName, so the SetIamPolicy
+  // privilege-escalation rule could not fire without this marker.
+  if (/SetIamPolicy/i.test(method)) {
+    if (/"roles\/owner"/.test(reqStr)) reqMarkers.push("roles/owner");
+    if (/"roles\/editor"/.test(reqStr)) reqMarkers.push("roles/editor");
+  }
+  // Firewall opened to the internet — sourceRanges 0.0.0.0/0 (or ::/0) on an
+  // ingress allow rule. Surface the CIDR + "allowed" so the firewall rule matches.
+  if (/firewalls\.(insert|patch)/i.test(method)) {
+    if (/"0\.0\.0\.0\/0"/.test(reqStr)) reqMarkers.push("0.0.0.0/0");
+    if (/"::\/0"/.test(reqStr)) reqMarkers.push("::/0");
+    if (/"allowed"|"INGRESS"/.test(reqStr)) reqMarkers.push("allowed");
+  }
+  // Service-account impersonation — the iamcredentials token-mint methods ARE the
+  // signal; surface a "service-account" token so the impersonation rule fires.
+  if (/generateAccessToken|generateIdToken|signBlob|signJwt/i.test(method)) {
+    reqMarkers.push("service-account");
+  }
+
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: payload.serviceName || "gcp",
+    level,
+    category: /iam|login|auth|policy/i.test(payload.methodName || "") ? "authentication" : "cloud",
+    // A VPC FLOW log has no protoPayload at all, so the audit template above
+    // rendered an empty string — an event with no message is unsearchable and
+    // unreadable in the UI. Fall back to the flow tuple, then to the log name.
+    message: ((): string => {
+      // A Cloud Armor / LB request log has no methodName, so the message collapsed
+      // to the bare log id ("requests") — no verdict, no policy, no URL, nothing to
+      // read or match on.
+      const v = _gcpVerdict(obj);
+      const pol = obj?.jsonPayload?.enforcedSecurityPolicy?.name
+               || obj?.jsonPayload?.rule_details?.reference;
+      if (v && (obj?.httpRequest || obj?.jsonPayload?.enforcedSecurityPolicy || obj?.jsonPayload?.disposition)) {
+        return [v.toUpperCase(),
+                obj?.httpRequest?.requestMethod || "",
+                obj?.httpRequest?.requestUrl || "",
+                obj?.httpRequest?.status ? `status=${obj.httpRequest.status}` : "",
+                pol ? `policy=${pol}` : "",
+               ].filter(Boolean).join(" ").trim();
+      }
+      return (`${payload.methodName || ""} ${isError ? `FAILED: ${payload.status?.message || ""}` : ""}${reqMarkers.length ? " " + reqMarkers.join(" ") : ""}`.trim())
+      || (obj.jsonPayload?.connection
+            ? `vpc-flow ${obj.jsonPayload.connection.src_ip ?? "?"}:${obj.jsonPayload.connection.src_port ?? "?"}`
+              + ` -> ${obj.jsonPayload.connection.dest_ip ?? "?"}:${obj.jsonPayload.connection.dest_port ?? "?"}`
+              + `${obj.jsonPayload.connection.protocol != null ? ` proto=${obj.jsonPayload.connection.protocol}` : ""}`
+            : "")
+      || (String(obj.logName ?? "gcp event").split("/").pop() ?? "gcp event");
+    })(),
+    // VPC Flow Logs (compute.googleapis.com/vpc_flows) carry the tuple in
+    // jsonPayload.connection instead of protoPayload.
+    // Load-balancer / Cloud Armor request logs put the client on httpRequest.remoteIp,
+    // not requestMetadata.callerIp — so a WAF block arrived with no source IP at all
+    // and could not be pivoted to the attacking host.
+    sourceIp: safeIp(payload.requestMetadata?.callerIp
+      || obj.jsonPayload?.connection?.src_ip
+      || obj.httpRequest?.remoteIp),
+    destinationIp: safeIp(obj.jsonPayload?.connection?.dest_ip),
+    port: safePort(obj.jsonPayload?.connection?.dest_port),
+    user: safeUser(payload.authenticationInfo?.principalEmail),
+    // Surface methodName so detection rules can pivot on the canonical
+    // GCP operation (SetIamPolicy / DeleteKey / TestIamPermissions /
+    // etc.) instead of grepping the message column.
+    // Two GCP log types state a DENY/ALLOW verdict outside protoPayload, and both
+    // were ignored — so a Cloud Armor WAF block and a firewall DENY came out
+    // byte-identical to the allowed request beside them, with nothing on `action`
+    // or `level` to tell them apart. Firewall Rules Logging puts it in
+    // jsonPayload.disposition (ALLOWED/DENIED); Cloud Armor puts it in
+    // jsonPayload.enforcedSecurityPolicy.outcome (ACCEPT/DENY) on the load-balancer
+    // request log.
+    action: _gcpVerdict(obj) ?? payload.methodName,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "gcp",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 24. Cloudflare WAF / Firewall Events
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseCloudflare(obj: any): NormalizedLog | null {
+  // Require Cloudflare-specific fields: uppercase Action/ClientIP plus at least one
+  // Cloudflare-exclusive field to avoid false-positive matches on Zscaler/O365 logs
+  if (!obj.ClientIP && !obj.Action) return null;
+  if (!obj.EdgeStartTimestamp && !obj.ClientRequestMethod && !obj.ClientRequestHost &&
+      !obj.EdgeResponseStatus && !obj.RayID && !obj.CacheCacheStatus) return null;
+
+  return {
+    // `EdgeStartTimestamp` comes in TWO formats depending on how Logpush is
+    // configured: nanoseconds since epoch, or an RFC3339 string. Only the
+    // nanosecond form was handled, and `"2026-06-30T18:00:00Z" / 1000000` is
+    // NaN — so every RFC3339-configured Cloudflare deployment produced an
+    // Invalid Date, which the post-parse clamp then replaced with INGEST time.
+    // The event's own time was sitting in the record and was silently swapped
+    // for the moment it happened to arrive, which moves it into a different
+    // correlation window and a different retention bucket.
+    timestamp: (() => {
+      const e = obj.EdgeStartTimestamp;
+      if (typeof e === "number") return new Date(e / 1000000);
+      if (typeof e === "string") {
+        const d = /^\d+$/.test(e) ? new Date(Number(e) / 1000000) : new Date(e);
+        if (!isNaN(d.getTime())) return d;
+      }
+      return obj.Datetime ? new Date(obj.Datetime) : new Date();
+    })(),
+    source: "cloudflare",
+    level: obj.Action === "block" || obj.Action === "challenge" ? "warn" : "info",
+    category: obj.Source === "waf" ? "waf" : "cdn",
+    // ClientRequestURI carries the path AND the query string; only
+    // ClientRequestPath was read, so the query — where SQLi / XSS / traversal
+    // actually appear, and the reason the WAF fired — was discarded. With a
+    // URI-only field selection (a common Logpush config) the request was lost
+    // entirely. Prefer the URI and fall back to the path.
+    message: `${obj.Action || ""} ${obj.ClientRequestMethod || ""} ${obj.ClientRequestHost || ""}${
+      obj.ClientRequestURI || obj.ClientRequestPath || ""} from ${obj.ClientIP || ""}${
+      obj.RuleID ? ` rule=${obj.RuleID}` : ""}${
+      obj.EdgeResponseStatus ? ` status=${obj.EdgeResponseStatus}` : ""}`,
+    sourceIp: safeIp(obj.ClientIP),
+    // HTTP-request datasets carry no Action field: use the WAF verdict when
+    // meaningful ("unknown" = WAF not engaged), else the request method.
+    action: obj.Action
+      ?? (obj.WAFAction && obj.WAFAction !== "unknown" ? obj.WAFAction : undefined)
+      ?? obj.ClientRequestMethod,
+    protocol: "http",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cloudflare",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 25-26. CrowdStrike Falcon / Microsoft Defender JSON
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseEDRJson(obj: any): NormalizedLog | null {
+  // CrowdStrike
+  if (obj.metadata?.eventType || obj.event?.DetectName) {
+    // parseCrowdStrikeFalconJson understands the Streaming API's own fields —
+    // PatternDispositionDescription (the PREVENTION VERDICT) and Tactic/Technique.
+    // This generic branch sits ~46,000 lines earlier in source order and claimed
+    // every DetectionSummaryEvent first, emitting no `action` at all: nothing
+    // distinguished "Prevention, process killed." from a detect-only alert on an
+    // unmitigated host, so every triage rule and SOAR playbook that branches on
+    // blocked-vs-not could not fire.
+    const fal = parseCrowdStrikeFalconJson(obj);
+    if (fal) return fal;
+    const evt = obj.event || obj;
+    const csIocs: string[] = [];
+    if (typeof evt.SHA256String === "string" && /^[0-9a-f]{64}$/i.test(evt.SHA256String)) csIocs.push(`sha256:${evt.SHA256String.toLowerCase()}`);
+    if (typeof evt.SHA1String === "string" && /^[0-9a-f]{40}$/i.test(evt.SHA1String)) csIocs.push(`sha1:${evt.SHA1String.toLowerCase()}`);
+    if (typeof evt.MD5String === "string" && /^[0-9a-f]{32}$/i.test(evt.MD5String)) csIocs.push(`md5:${evt.MD5String.toLowerCase()}`);
+    return {
+      // metadata.eventCreationTime is EPOCH MILLISECONDS in the Streaming API
+      // (ProcessStartTime is seconds); multiplying ms by 1000 filed events in
+      // the year ~58000. Scale by magnitude.
+      timestamp: evt.ProcessStartTime ? new Date(evt.ProcessStartTime * 1000) :
+                 obj.metadata?.eventCreationTime
+                   ? new Date(obj.metadata.eventCreationTime > 1e12 ? obj.metadata.eventCreationTime : obj.metadata.eventCreationTime * 1000)
+                   : new Date(),
+      source: "crowdstrike",
+      level: evt.Severity >= 4 ? "error" : evt.Severity >= 2 ? "warn" : "info",
+      category: "edr",
+      message: evt.DetectName || evt.DetectDescription || JSON.stringify(evt).substring(0, 300),
+      sourceIp: safeIp(evt.LocalIP || evt.ExternalIP),
+      user: safeUser(evt.UserName),
+      hostname: evt.ComputerName || evt.MachineName,
+      iocs: csIocs.length > 0 ? csIocs : undefined,
+      rawLine: JSON.stringify(obj),
+      parserUsed: "crowdstrike",
+    };
+  }
+
+  // Microsoft Defender / M365
+  // Bare obj.Severity matched every alerting JSON. Demand a Defender-
+  // distinctive field (AlertId, AzureTenantId, MachineId/DeviceId,
+  // alertProductName, IncidentId). Also accept the MDE Advanced Hunting
+  // telemetry shape (DeviceName + ActionType — DeviceNetworkEvents /
+  // DeviceProcessEvents / DeviceFileEvents exports all carry both).
+  // A bare `IncidentId` is not a Defender marker — Microsoft 365 DLP
+  // (Operation=DlpRuleMatch) carries one too, and this parser sits earlier, so
+  // every DLP rule match was claimed as an EDR alert: policy name, matched rule,
+  // sensitive-information type and count, sender, recipient and subject all
+  // discarded to a raw JSON dump. Require it alongside an actual Defender field,
+  // and never claim a record that names a Purview/DLP operation.
+  const isDlpRecord = typeof obj.Operation === "string" && /^Dlp/i.test(obj.Operation);
+  // …and a bare `DeviceId` is not a Defender marker either: every MDM, EDR and
+  // device-control product emits one. It claimed a Matrix42 Empirum UEM record
+  // and a CrowdStrike Falcon Device Control USB event — a competitor's blocked
+  // USB insertion reported as a Microsoft Defender alert. Pair it, as `IncidentId`
+  // already is.
+  if (!isDlpRecord && (obj.AlertId || obj.AzureTenantId || obj.MachineId
+      || (obj.DeviceId && (obj.AzureTenantId || obj.ActionType || obj.alertProductName
+                           || obj.ThreatFamilyName || obj.DetectionSource || obj.MachineGroup))
+      || obj.alertProductName
+      // `IncidentId + (ViolatedRuleName|PolicyName)` is a LITERAL SUPERSET of
+      // the Trellix DLP gate, and this parser runs first — so every Trellix DLP
+      // incident was reported as a Microsoft Defender alert and the Trellix
+      // branch was dead. Defender's own DLP records name a Microsoft workload;
+      // Trellix's name their own detection date and user.
+      || (obj.IncidentId && !obj.DetectionDate
+          && (obj.ViolatedRuleName || obj.PolicyName || obj.MachineName || obj.DeviceName || obj.Severity))
+      || (obj.Category === "Malware" && (obj.MachineName || obj.DeviceName))
+      || (obj.DeviceName && obj.ActionType))) {
+    // Defender/MDE Severity is the enum Informational|Low|Medium|High — NOT a syslog
+    // severity. normalizeLevel only special-cases "high" (→warn) and lets Medium/Low fall
+    // through to "info", so a Medium EDR alert was tagged identically to a routine info log
+    // (under-triage). Map the enum explicitly, like the sibling SentinelOne path.
+    const dsev = String(obj.Severity ?? "").toLowerCase();
+    const defenderLevel: "error" | "warn" | "info" | "debug" =
+        dsev === "high" ? "error"
+      : dsev === "medium" ? "warn"
+      : dsev === "low" || dsev === "informational" || dsev === "info" ? "info"
+      : normalizeLevel(obj.Severity || "medium");
+    return {
+      timestamp: obj.CreatedDateTime || obj.Timestamp ? new Date(obj.CreatedDateTime || obj.Timestamp) : new Date(),
+      source: "defender",
+      level: defenderLevel,
+      category: "edr",
+      // Advanced-hunting rows carry the process that actually RAN in FileName +
+      // ProcessCommandLine; the old message used InitiatingProcessFileName (the
+      // parent) and never mentioned the command line at all — so the single most
+      // valuable EDR field, and the one nearly every process-execution rule matches
+      // on, was absent from the searchable text.
+      message: obj.Title || obj.Description || obj.AlertName
+        || (obj.ActionType
+            ? [obj.ActionType,
+               obj.FileName || obj.InitiatingProcessFileName || "",
+               obj.ProcessCommandLine || obj.InitiatingProcessCommandLine || "",
+               obj.InitiatingProcessFileName && obj.FileName ? `parent=${obj.InitiatingProcessFileName}` : "",
+               obj.RemoteIP ? `→ ${obj.RemoteIP}:${obj.RemotePort ?? ""}` : "",
+              ].filter(Boolean).join(" ").trim()
+            : "")
+        || JSON.stringify(obj).substring(0, 300),
+      sourceIp: safeIp(obj.MachineIp || obj.DeviceIp || obj.SourceIP || obj.sourceIPAddress || obj.LocalIP),
+      destinationIp: safeIp(obj.RemoteIP),
+      port: safePort(obj.RemotePort),
+      protocol: safeProto(obj.Protocol),
+      user: safeUser(obj.UserName || obj.UserPrincipalName || obj.InitiatingProcessAccountName || obj.AccountName),
+      hostname: obj.MachineName || obj.DeviceName || obj.computerDnsName,
+      action: obj.ActionType,
+      iocs: extractHashIocs(JSON.stringify(obj)),
+      rawLine: JSON.stringify(obj),
+      parserUsed: "defender",
+    };
+  }
+
+  return null;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 27. Docker / Kubernetes container logs
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseContainerLog(obj: any): NormalizedLog | null {
+  // Docker JSON log driver: {"log":"message\n","stream":"stdout","time":"2026-..."}
+  if (obj.log && obj.stream) {
+    const logBody = (obj.log || "").trim();
+    return {
+      timestamp: obj.time ? new Date(obj.time) : new Date(),
+      source: "docker",
+      level: obj.stream === "stderr" ? "warn" : "info",
+      category: "container",
+      message: logBody,
+      sourceIp: safeIp(extractIPs(logBody)[0]),
+      hostname: obj.attrs?.tag || obj.container_name,
+      rawLine: JSON.stringify(obj),
+      parserUsed: "docker",
+    };
+  }
+
+  // Kubernetes structured: {"ts":"...","level":"info","msg":"...","pod":"..."}
+  // Require a k8s marker (pod/container/node) AND a logging shape
+  // (msg/message/log/ts/timestamp) — bare {node:{id:x}} matches Rancher
+  // / OpenShift / generic infra JSON.
+  const hasK8sMarker = obj.pod || obj.container || obj.node;
+  const hasLogShape = obj.msg || obj.message || obj.log || obj.ts || obj.timestamp || obj.level;
+  if (hasK8sMarker && hasLogShape) {
+    return {
+      timestamp: obj.ts || obj.timestamp ? new Date(obj.ts || obj.timestamp) : new Date(),
+      source: `k8s/${obj.namespace || "default"}`,
+      level: normalizeLevel(obj.level || "info"),
+      category: "container",
+      message: obj.msg || obj.message || JSON.stringify(obj).substring(0, 300),
+      hostname: obj.pod || obj.node,
+      application: obj.container,
+      rawLine: JSON.stringify(obj),
+      parserUsed: "kubernetes",
+    };
+  }
+
+  return null;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 28. DNS server logs (BIND / Unbound)
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseDNSLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  // BIND query log: client @0x... 10.0.0.1#12345 (evil.com): query: evil.com IN A
+  const bind = line.match(/client.*?(\d+\.\d+\.\d+\.\d+)#(\d+)\s+\(([^)]+)\):\s+query:\s+(\S+)\s+IN\s+(\S+)/);
+  if (bind) {
+    // "09-Aug-2026 14:22:31.847" — BIND's own stamp; events filed at ingest
+    // time before, which breaks DNS-tunnel timeline reconstruction.
+    const bts = line.match(/^(\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{4})\s+(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?/);
+    const btsMs = bts ? Date.UTC(+bts[3], "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(bts[2]) / 3, +bts[1], +bts[4], +bts[5], +bts[6], +(bts[7] ?? 0)) : NaN;
+    return {
+      timestamp: isNaN(btsMs) ? new Date() : new Date(btsMs),
+      source: "dns-bind",
+      level: "info",
+      category: "dns",
+      message: `DNS query: ${bind[4]} ${bind[5]} from ${bind[1]}`,
+      sourceIp: safeIp(bind[1]),
+      port: safePort(parseInt(bind[2])),
+      protocol: "dns",
+      rawLine: line,
+      parserUsed: "dns",
+    };
+  }
+
+  // dnsmasq: "dnsmasq[812]: query[A] evil.example from 10.0.0.1"
+  const dm = line.match(/dnsmasq(?:-dhcp)?\[\d+\]:\s+(query|reply|cached|forwarded|config)\[?(\w+)?\]?\s+(\S+)\s+(?:from|to|is)\s+(\S+)/);
+  if (dm) {
+    const bsdTs = line.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s/);
+    const clientIp = dm[1] === "query" ? dm[4] : undefined;
+    return {
+      timestamp: (bsdTs ? _parseRfc3164Utc(bsdTs[1]) : null) ?? new Date(),
+      source: "dnsmasq",
+      level: "info",
+      category: "dns",
+      message: `DNS ${dm[1]}${dm[2] ? `[${dm[2]}]` : ""}: ${dm[3]}${dm[1] === "query" ? ` from ${dm[4]}` : ` -> ${dm[4]}`}`,
+      sourceIp: safeIp(clientIp),
+      hostname: bsdTs ? line.split(/\s+/)[3] : undefined,
+      protocol: "dns",
+      rawLine: line,
+      parserUsed: "dnsmasq",
+    };
+  }
+
+  // Unbound: [timestamp] unbound[pid]: info: 10.0.0.1 evil.com. A IN
+  const unbound = line.match(/(\d+\.\d+\.\d+\.\d+)\s+(\S+\.)\s+(A|AAAA|MX|TXT|CNAME|NS|SOA|SRV|PTR)\s+IN/);
+  if (unbound) {
+    return {
+      timestamp: new Date(),
+      source: "dns-unbound",
+      level: "info",
+      category: "dns",
+      message: `DNS query: ${unbound[2]} ${unbound[3]} from ${unbound[1]}`,
+      sourceIp: safeIp(unbound[1]),
+      protocol: "dns",
+      rawLine: line,
+      parserUsed: "dns",
+    };
+  }
+
+  return null;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 29. DHCP server logs
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseDHCPLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  // ISC DHCPD: DHCPACK on 10.0.0.1 to 00:11:22:33:44:55 (hostname) via eth0
+  const m = line.match(/DHCP(ACK|OFFER|REQUEST|DISCOVER|RELEASE|NAK)\s+(?:on|for|from)?\s*(\S+)(?:\s+to\s+(\S+))?/i);
+  if (!m) return null;
+
+  // The CLIENT MAC is the only stable identity in a DHCP transaction — the IP is
+  // what is being negotiated, so it is absent or meaningless on DISCOVER. It is
+  // also the entity a starvation detector must count: the attack is "hundreds of
+  // DISTINCT spoofed MACs draining the pool", and with no MAC extracted a
+  // uniqueField:"src_mac" rule resolved every candidate to "" and could never
+  // fire. Both wire shapes carry it — "DISCOVER from <mac>" and "ACK on <ip> to
+  // <mac>" — so read it positionally from either.
+  const MAC_RE = /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i;
+  const clientMac = [m[2], m[3]].find((t) => t && MAC_RE.test(t))
+    ?? line.match(/\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b/i)?.[0];
+
+  // Only a HOST address may become sourceIp. The old fallback scanned the whole
+  // line for any IP, which on a starvation line ("network 10.0.0.0/24: no free
+  // leases") returned the NETWORK address — every client then collapsed into one
+  // bogus source, and the field was plainly wrong data besides. Keep the
+  // whole-line fallback (RELEASE/other verbs put the address elsewhere) but mask
+  // the subnet clauses first so a network/CIDR can never be mistaken for a host.
+  const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+  const hostScope = line
+    .replace(/\bnetwork\s+\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?/gi, " ")
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}\b/g, " ");
+  const leasedIp = IPV4_RE.test(m[2]) ? m[2] : extractIPs(hostScope)[0];
+
+  return {
+    timestamp: new Date(),
+    source: "dhcp",
+    level: m[1] === "NAK" ? "warn" : "info",
+    category: "dhcp",
+    message: line,
+    sourceIp: safeIp(leasedIp),
+    action: m[1].toLowerCase(),
+    rawLine: line,
+    parserUsed: "dhcp",
+    ...(clientMac ? { fields: { src_mac: clientMac.toLowerCase() } } : {}),
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 30. PostgreSQL / MySQL audit/slow query logs
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseDatabaseLog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  // PostgreSQL: 2026-03-20 08:15:22.123 UTC [1234] [user@db] LOG: statement: SELECT ...
+  // The "user@db" token is optional — connection-establishment messages
+  // ('connection received: host=…') are logged BEFORE the session
+  // authenticates, so there is no role yet.
+  const pg = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[\.\d]*\s+\S+)\s+\[(\d+)\]\s+(?:(\S+)\s+)?(LOG|ERROR|WARNING|FATAL|PANIC):\s+(.*)/);
+  if (pg) {
+    const msg = pg[5];
+    // PG logs the client IP in messages like "host=192.168.1.100 port=54321"
+    // — promote it to sourceIp so the gate sees it.
+    const ipFromMsg = msg.match(/\bhost=(\d{1,3}(?:\.\d{1,3}){3})/)?.[1] ?? extractIPs(msg)[0];
+    // Connection messages name the role as 'user=appuser'; auth failures
+    // quote it: 'password authentication failed for user "admin"'.
+    const userFromMsg = msg.match(/\buser=([^\s,;]+)/)?.[1]
+      ?? msg.match(/\buser\s+"([^"]+)"/)?.[1];
+    // The leading verb of the log message is the canonical PG operation.
+    const pgAction = /\bstatement:/.test(msg) ? "statement"
+      : /^connection (?:authorized|received)/.test(msg) ? "connect"
+      : /^disconnection/.test(msg) ? "disconnect"
+      : /authentication failed/.test(msg) ? "auth_failed"
+      : undefined;
+    // pg[1] ends with a tz abbreviation. V8's Date only understands a few US ones
+    // (UTC/GMT/EST/PST/…); CET/IST/JST/MSK/AEST/… yield Invalid Date, and the
+    // wrapper then silently replaces the real event time with ingest time (which
+    // breaks correlation windows). Guard: try as-is, else strip the trailing tz
+    // token and parse the wall-clock time, else fall back to now.
+    const pgTs = (() => {
+      let d = new Date(pg[1]);
+      if (isNaN(d.getTime())) d = new Date(pg[1].replace(/\s+[A-Za-z]+$/, ""));
+      return isNaN(d.getTime()) ? new Date() : d;
+    })();
+    return {
+      timestamp: pgTs,
+      source: "postgresql",
+      level: /ERROR|FATAL|PANIC/.test(pg[4]) ? "error" : /WARNING/.test(pg[4]) ? "warn" : "info",
+      category: "database",
+      message: msg,
+      // PG can wrap the user@db tag in '[…]' (audit-only builds). Strip
+      // any leading bracket so 'pgAudit:[admin@prod]' becomes 'admin'.
+      user: safeUser((pg[3] && pg[3].includes("@") ? pg[3].split("@")[0] : pg[3])?.replace(/^[\[\(]+/, "") || userFromMsg || undefined),
+      sourceIp: safeIp(ipFromMsg),
+      port: safePort(msg.match(/\bport=(\d+)/)?.[1]),
+      action: pgAction,
+      rawLine: line,
+      parserUsed: "postgresql",
+    };
+  }
+
+  // MySQL general query log: '<ISO-ts>Z\t   <thread-id> <Command>\t<argument>'
+  //   2026-03-20T08:15:22.998877Z	   45 Connect	app_user@10.0.3.14 on appdb using SSL/TLS
+  // Command is from MySQL's fixed set — anchoring on it keeps this from
+  // claiming k8s event dumps, which share the '<ts> <count> <Word>' prefix.
+  const mysqlGen = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+(\d+)\s+(Connect|Quit|Query|Init DB|Change user|Ping|Shutdown|Statistics|Refresh|Field List|Kill|Prepare|Execute|Close stmt|Reset stmt|Fetch|Daemon|Binlog Dump|Sleep)\b\s*(.*)/);
+  if (mysqlGen) {
+    const [, ts, threadId, command, arg] = mysqlGen;
+    // Connect lines carry 'user@host on db' — surface both for auth rules.
+    const connM = arg.match(/^(\S+?)@(\d{1,3}(?:\.\d{1,3}){3}|[\w.-]+)\s/);
+    return {
+      timestamp: new Date(ts),
+      source: "mysql",
+      level: /Kill|Shutdown/i.test(command) ? "warn" : "info",
+      category: "database",
+      message: `[thread ${threadId}] ${command} ${arg}`.trim(),
+      user: safeUser(connM?.[1]),
+      sourceIp: safeIp(connM && /^\d/.test(connM[2]) ? connM[2] : extractIPs(arg)[0]),
+      action: command.toLowerCase().replace(/\s+/g, "_"),
+      rawLine: line,
+      parserUsed: "mysql",
+    };
+  }
+
+  // MySQL slow query: # Time: 2026-03-20T08:15:22.123456Z  # User@Host: user[user] @ host []
+  if (line.startsWith("# Time:") || line.startsWith("# User@Host:")) {
+    // '# User@Host: report_user[report_user] @ dbhost [10.0.3.20]' — the
+    // authenticated account plus the client host/IP of the slow session.
+    const uh = line.match(/#\s*User@Host:\s*(\S+?)\[[^\]]*\]\s*@\s*([\w.-]*)\s*\[([\d.]*)\]/);
+    return {
+      timestamp: new Date(),
+      source: "mysql",
+      level: "warn",
+      category: "database",
+      message: line,
+      user: safeUser(uh?.[1]),
+      sourceIp: safeIp(uh?.[3] || (uh?.[2] && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(uh[2]) ? uh[2] : undefined)),
+      rawLine: line,
+      parserUsed: "mysql",
+    };
+  }
+
+  // v13 QA bug #4: standard MySQL error log format:
+  //   2026-06-01T12:34:56.789012Z 12 [ERROR] [MY-001045] Access denied for user 'foo'@'1.2.3.4'
+  //   2026-06-01T12:34:56.789012Z 0  [Warning] Aborted connection 5 to db: '...'
+  // Previously parseDatabaseLog only matched PostgreSQL + MySQL slow query
+  // — the actual auth/error path returned null, fell through to generic
+  // raw, scored 0, got dropped. Match the standard error format here.
+  // Accept both the modern T+fractional+Z timestamp (MySQL 8) and the
+  // older space-separated 'YYYY-MM-DD HH:MM:SS' form (MariaDB / MySQL 5.x).
+  // Timestamp accepts both 'HH' and MariaDB's space-padded single-digit
+  // hour ('2023-10-15  3:22:41').
+  const mysqlErr = line.match(/^(\d{4}-\d{2}-\d{2}[T\s]\s?\d{1,2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+\d+\s+\[(ERROR|Warning|Note|System|INFO)\](?:\s+\[[^\]]+\])?\s+(.*)/);
+  if (mysqlErr) {
+    const lvl = mysqlErr[2].toLowerCase();
+    const body = mysqlErr[3];
+    // Three observed shapes for the client identity in MySQL error logs:
+    //   "for user 'admin'@'1.2.3.4'"
+    //   "user: admin host: 1.2.3.4"
+    //   "from 1.2.3.4"
+    let ip: string | undefined = (body.match(/'([^']+)'@'(\d{1,3}(?:\.\d{1,3}){3})'/) || [])[2];
+    let usr: string | undefined = (body.match(/'([^']+)'@'\d/) || [])[1];
+    // MariaDB quotes the identity tokens: "user: 'appuser' host: '10.0.3.55'"
+    if (!ip) ip = body.match(/\bhost:\s*'?(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+    if (!usr) usr = body.match(/\buser:\s*'?([^\s,;']+)/i)?.[1];
+    if (!ip) ip = extractIPs(body)[0];
+    return {
+      timestamp: new Date(mysqlErr[1]),
+      source: "mysql",
+      level: lvl === "error" ? "error" : lvl === "warning" ? "warn" : "info",
+      category: "database",
+      message: body,
+      sourceIp: safeIp(ip),
+      user: safeUser(usr),
+      rawLine: line,
+      parserUsed: "mysql-error",
+    };
+  }
+
+  return null;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 31. Juniper SRX / Netscreen / JUNOS
+// ══════════════════════════════════════════════════════════════════════════════
+
+export function parseJuniper(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  // RT_FLOW - RT_FLOW_SESSION_DENY 10.0.0.1/12345->192.168.1.1/80
+  const rtFlow = line.match(/RT_FLOW[_-](\w+).*?(\d+\.\d+\.\d+\.\d+)\/(\d+)->(\d+\.\d+\.\d+\.\d+)\/(\d+)/);
+  if (rtFlow) {
+    // The RT_FLOW session format carries the IP protocol id as the first
+    // standalone small integer after the address pair(s): CREATE/CLOSE have
+    // "... <nat-src-rule> <nat-dst-rule> 6 <policy> ..." while DENY has
+    // "... <service> 6(0) <policy> ...".
+    const protoNum = line.match(/->\S+\s.*?(?<=\s)(\d{1,3})(?:\(\d+\))?(?=\s)/)?.[1];
+    const protocol = protoNum === "6" ? "tcp" : protoNum === "17" ? "udp" : protoNum === "1" ? "icmp" : protoNum;
+    return {
+      timestamp: new Date(), source: "juniper", level: /DENY|CLOSE/.test(rtFlow[1]) ? "warn" : "info",
+      category: "firewall", message: line, sourceIp: safeIp(rtFlow[2]), destinationIp: safeIp(rtFlow[4]),
+      port: safePort(rtFlow[5]), protocol, action: /DENY/.test(rtFlow[1]) ? "blocked" : "allowed",
+      rawLine: line, parserUsed: "juniper",
+    };
+  }
+  // JUNOS mgd UI audit events:
+  //   mgd[4410]: UI_LOGIN_EVENT: User 'netops' login, class 'super-user'
+  //   [12345], ssh-connection '10.20.30.40 51234 10.20.30.1 22', ...
+  const ui = line.match(/UI_(LOGIN|LOGOUT|AUTH|CMDLINE_READ|COMMIT)\w*:\s*(.*)/);
+  if (ui) {
+    const evt = ui[1];
+    const user = ui[2].match(/[Uu]ser\s+'([^']+)'/)?.[1] ?? ui[2].match(/\buser\s+(\S+)/i)?.[1];
+    const isFail = /fail|denied|error/i.test(ui[2]);
+    return {
+      timestamp: new Date(), source: "juniper",
+      level: isFail ? "warn" : "info",
+      category: "authentication",
+      message: ui[2].substring(0, 400) || line,
+      sourceIp: safeIp(extractIPs(ui[2])[0]),
+      user: safeUser(user),
+      action: evt === "LOGIN" ? (isFail ? "login_failed" : "login") : evt === "LOGOUT" ? "logout" : evt.toLowerCase(),
+      rawLine: line, parserUsed: "juniper",
+    };
+  }
+  // JUNOS syslog: hostname RT_IDS: ...
+  if (/\b(RT_FLOW|RT_IDS|RT_UTM|KERN|UI_|CHASSISD|SNMPD)\b/.test(line)) {
+    return {
+      timestamp: new Date(), source: "juniper", level: /RT_IDS|ATTACK|DENY/.test(line) ? "warn" : "info",
+      category: /RT_IDS/.test(line) ? "ids" : "firewall", message: line,
+      sourceIp: safeIp(extractIPs(line)[0]), destinationIp: safeIp(extractIPs(line)[1]),
+      rawLine: line, parserUsed: "juniper",
+    };
+  }
+  return null;
+}

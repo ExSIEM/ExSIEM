@@ -85,7 +85,9 @@ const T = "t1";
     "…and reported as a warning, so an inert URL/Email feed is not mistaken for coverage");
 
   // The log side really does carry hashes — that is what makes the gap reachable.
-  ok(/function extractHashIocs\(/.test(strip(read("server/logParsers.ts"))),
+  // extractHashIocs is a shared parser helper — since the mechanical split of
+  // logParsers.ts it lives in server/parsers/common.ts.
+  ok(/function extractHashIocs\(/.test(strip(read("server/parsers/common.ts"))),
     "parsers really do extract file hashes into the persisted iocs column");
 }
 

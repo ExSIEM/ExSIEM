@@ -16,7 +16,7 @@
 if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.0.0.1:5432/ci_novalue";
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-novalue";
 
-import { readFileSync } from "fs";
+import { readFileSync, readdirSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 
@@ -30,9 +30,15 @@ function ok(cond: boolean, msg: string) {
 }
 
 // Ground truth: count the parser-implementation functions in the source.
-const parsersSrc = read("server/logParsers.ts");
+// The parser library is the dispatch barrel (server/logParsers.ts) plus the
+// mechanically-split pack modules under server/parsers/ — a parseXxx
+// implementation may live in either, so both are scanned.
+const parserFiles = ["server/logParsers.ts",
+  ...readdirSync(join(__dirname, "..", "server", "parsers"))
+    .filter((f) => f.endsWith(".ts")).sort().map((f) => join("server", "parsers", f))];
+const parsersSrc = parserFiles.map(read).join("\n");
 const actualParsers = (parsersSrc.match(/^(?:export )?function parse[A-Z]/gm) || []).length;
-console.log(`\n(actual parseXxx implementations in server/logParsers.ts: ${actualParsers})`);
+console.log(`\n(actual parseXxx implementations across ${parserFiles.length} parser source files: ${actualParsers})`);
 
 // The README headline number, e.g. "3,869 Log Parsers".
 const readme = read("README.md");
