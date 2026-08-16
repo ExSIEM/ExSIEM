@@ -19493,8 +19493,18 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       // Gate each log (noise filter → parser → security score → AI for unknowns).
       // Fire-and-forget: gate resolves async; caller gets accepted count immediately.
+      // B36 audit P3-01: the two rejection classes are tracked SEPARATELY, the
+      // same split processIngestedLogs already exposes. A policy drop (gate
+      // noise-filter/suppression) means the event was evaluated and judged not
+      // worth storing — retrying resends noise. A backpressure drop (writer
+      // lane saturated, durable spool off) means the event was NOT held and is
+      // lost unless the caller re-sends. Aggregating them forced every sender
+      // to guess which retry contract applied; `rejected` stays as the sum for
+      // back-compat and the response now names both parts.
       let gateAccepted = 0;
       let gateDropped  = 0;
+      let policyDropped = 0;
+      let backpressureDropped = 0;
       const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
       const queueRows: any[] = [];
       // Event-loop fairness (perf): parsing the whole batch in one Promise.all
@@ -19509,7 +19519,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const INGEST_CHUNK = Math.max(1, parseInt(process.env.INGEST_PARSE_CHUNK ?? "50", 10) || 50);
       const processOne = async (log: (typeof logs)[number]) => {
         const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId as string);
-        if (gate.action === 'drop') { gateDropped++; return; }
+        if (gate.action === 'drop') { gateDropped++; policyDropped++; return; }
         gateAccepted++;
         const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
         // Stable UUID shared by the stored row and its AI-enrichment target.
@@ -19541,7 +19551,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         } else if (!batchLogWriter.enqueue(entry as any)) {
           // Lane saturated + spool off → event NOT held. Report as rejected so
           // the client retries (idempotent by id). See processIngestedLogs.
-          gateAccepted--; gateDropped++;
+          gateAccepted--; gateDropped++; backpressureDropped++;
           return;
         }
         // Publish to Kafka for Go processor → ClickHouse high-throughput path
@@ -19575,7 +19585,13 @@ Be specific, actionable, and concise. Use security terminology.`;
         kafka.publishRawLogBatch(kafkaBatch).catch((e) => reportKafkaPublishDrop(e, kafkaBatch.length));
       }
 
-      res.json({ accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length });
+      // `rejected` remains the aggregate for existing senders; the two named
+      // classes carry the retry contract: re-send `backpressureDropped` events
+      // (they were lost), never re-send `policyDropped` ones (they were judged).
+      res.json({
+        accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length,
+        policyDropped, backpressureDropped,
+      });
     } catch (error: any) {
       routeLog.error(`[Ingest] HTTP log ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Log ingestion failed" });
