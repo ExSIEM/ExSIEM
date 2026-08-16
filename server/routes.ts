@@ -81,7 +81,7 @@ import { getPipelineStats, normalizeAiThreat } from './realtimePipeline';
 import { parseLogFile } from './logParsers';
 import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
-import { executeExQL } from './exqlEngine';
+import { executeExQL, validateExQL, detectUnknownSqlSource } from './exqlEngine';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
 import { triageAnomaly, recordAnomalyFeedback, suggestDetectorTuning, ensureBladeAITable, type AnomalyInput } from './bladeAI';
 import { listUserModelAccess, setUserModelAccess } from './aiModelAcl';
@@ -9204,6 +9204,44 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       if (query.length > 2000) {
         return res.status(400).json({ message: "Search query too long (max 2000 characters)" });
+      }
+
+      // EXQL-005: SQL-style `SELECT … FROM <source>` with an unknown source.
+      // Without this the query fell through to the natural-language path and
+      // silently executed as a keyword search for the source word. Strictly
+      // SQL-shaped queries only — prose like "select all failed logins from
+      // last week" does not match and still routes to the NL translator.
+      const sqlSourceError = detectUnknownSqlSource(query);
+      if (sqlSourceError) {
+        return res.status(400).json({
+          error: `Unknown ExQL source "${sqlSourceError.unknownSource}" in SELECT … FROM. Supported sources: ${sqlSourceError.supportedSources.join(", ")}.`,
+          unknownSource: sqlSourceError.unknownSource,
+          supportedSources: sqlSourceError.supportedSources,
+        });
+      }
+
+      // EXQL-001/EXQL-002: a query typed as DIRECT structured ExQL must fail
+      // fast on unknown pipe commands or invalid head/tail/top/rare arguments —
+      // returning a machine-readable 400 — instead of executing the base query
+      // as if the bad pipe weren't there (unknown where-fields already fail
+      // closed in the engine and stay warnings). AI-generated/translated
+      // queries are validated and self-corrected in their own path, so this
+      // guard applies only to direct ExQL input (the same looksLikeExQL branch
+      // performAiLogSearch executes verbatim).
+      if (looksLikeExQL(query)) {
+        const v = validateExQL(query);
+        if (v.unknownCommands.length > 0 || v.argErrors.length > 0) {
+          const firstSuggestion = v.unknownCommands.map((c: string) => v.suggestions[c]).find(Boolean);
+          return res.status(400).json({
+            error: v.unknownCommands.length > 0
+              ? `Unknown ExQL command${v.unknownCommands.length > 1 ? "s" : ""}: ${v.unknownCommands.join(", ")}`
+              : `Invalid ExQL pipe argument${v.argErrors.length > 1 ? "s" : ""}: ${v.argErrors.join("; ")}`,
+            unknownCommands: v.unknownCommands,
+            argErrors: v.argErrors,
+            ...(firstSuggestion ? { suggestion: `Did you mean "${firstSuggestion}"?` } : {}),
+            warnings: v.warnings,
+          });
+        }
       }
 
       // Validate date strings if provided

@@ -196,15 +196,25 @@ async function main() {
     const noAuth = await fetch(`${BASE}/api/tenants`);
     check(noAuth.status === 401, "GET /api/tenants without auth → 401", `got ${noAuth.status}`);
 
-    // 8. AI log search returns the query-resolution metadata the UI renders,
-    //    and surfaces validation warnings for an unknown command (did-you-mean).
-    const aiSearch = await api("/api/logs/ai-search", {
+    // 8. Direct structured ExQL with an unknown command now FAILS FAST (EXQL-001):
+    //    machine-readable 400 with unknownCommands + did-you-mean, instead of
+    //    silently executing the base query with only a warning attached.
+    const aiSearchBad = await api("/api/logs/ai-search", {
       method: "POST", auth: true, body: { query: "firewall | tabel source" },
     });
-    check(aiSearch.status === 200, "POST /api/logs/ai-search → 200", `got ${aiSearch.status}`);
+    check(aiSearchBad.status === 400, "POST /api/logs/ai-search direct ExQL w/ unknown cmd → 400", `got ${aiSearchBad.status}`);
+    check(Array.isArray(aiSearchBad.json?.unknownCommands) && aiSearchBad.json.unknownCommands.includes("tabel"),
+      "400 body lists unknownCommands=[tabel]", JSON.stringify(aiSearchBad.json));
+    check(/table/.test(String(aiSearchBad.json?.suggestion ?? "")) ||
+      (Array.isArray(aiSearchBad.json?.warnings) && aiSearchBad.json.warnings.some((w: string) => /tabel/.test(w) && /table/.test(w))),
+      "400 body carries the did-you-mean 'table' suggestion", JSON.stringify(aiSearchBad.json));
+    //    A VALID direct query still returns the query-resolution metadata the UI renders.
+    const aiSearch = await api("/api/logs/ai-search", {
+      method: "POST", auth: true, body: { query: "firewall last 24h | head 5" },
+    });
+    check(aiSearch.status === 200, "POST /api/logs/ai-search (valid ExQL) → 200", `got ${aiSearch.status}`);
     check(typeof aiSearch.json?.queryOrigin === "string", "ai-search response has queryOrigin", `got ${aiSearch.json?.queryOrigin}`);
-    check(Array.isArray(aiSearch.json?.warnings) && aiSearch.json.warnings.some((w: string) => /tabel/.test(w) && /table/.test(w)),
-      "ai-search surfaces 'tabel' → did-you-mean 'table' warning", JSON.stringify(aiSearch.json?.warnings));
+    check(Array.isArray(aiSearch.json?.warnings), "ai-search response has warnings array", JSON.stringify(aiSearch.json?.warnings));
 
     // 9. Learned-query management endpoints are registered and tenant-scoped.
     const learned = await api("/api/exql/learned", { auth: true });
