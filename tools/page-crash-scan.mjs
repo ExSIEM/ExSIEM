@@ -2,13 +2,21 @@
  * Page crash scanner — logs in, visits every route in a headless browser, and
  * records uncaught exceptions (white-screen crashes) and console errors per page.
  * Usage: node tools/page-crash-scan.mjs <email> <password> <baseUrl>
+ *        (baseUrl may also be supplied via the EXSIEM_BASE env var)
  */
 import puppeteer from "puppeteer";
 import { readFileSync } from "node:fs";
 
 const EMAIL = process.argv[2] ?? "ui@test.com";
 const PASSWORD = process.argv[3] ?? "Sup3r!Pass23";
-const BASE = process.argv[4] ?? "http://localhost:5060";
+const BASE = process.argv[4] ?? process.env.EXSIEM_BASE ?? "http://localhost:5060";
+
+// ExSIEM's default port 5060 is on Chromium's restricted-ports list (it is the
+// SIP port), so a bare `fetch`/navigation to it dies with ERR_UNSAFE_PORT and
+// the scan can't even reach the login page. Explicitly allow whatever port the
+// target URL uses — harmless for already-safe ports — so the tool works against
+// a default install without the operator needing to know this browser quirk.
+const BASE_PORT = (() => { try { return new URL(BASE).port; } catch { return ""; } })();
 
 // Derive the route list straight from App.tsx so the scan can NEVER drift behind
 // the app: a page added without updating a hardcoded list would otherwise go
@@ -58,7 +66,10 @@ const results = [];
 async function main() {
   const browser = await puppeteer.launch({
     headless: "new",
-    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+    args: [
+      "--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage",
+      ...(BASE_PORT ? [`--explicitly-allowed-ports=${BASE_PORT}`] : []),
+    ],
   });
   const page = await browser.newPage();
   await page.setViewport({ width: 1440, height: 900 });

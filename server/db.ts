@@ -403,6 +403,15 @@ if (isNeon) {
 // startup; this catches any pool (e.g. the Neon driver) that does not forward
 // it, at the cost of one statement per NEW physical connection.
 function _pinSessionUtc(p: any, label: string) {
+  // pg-branch pools already pin UTC race-free via their `options` connection
+  // string ('-c timezone=UTC' applied during connection startup). Re-issuing
+  // SET TIME ZONE from the connect event races whatever query the pool's
+  // waiting caller fires on that same client — pg queues it but logs the
+  // "client already executing a query" deprecation, one noisy line per worker
+  // during the startup burst (B34: keep pristine cold-start logs clean). The
+  // event-pin is therefore only for drivers that did NOT get the options
+  // string (Neon serverless).
+  if (typeof p?.options?.options === "string" && p.options.options.includes("timezone=UTC")) return;
   try {
     p?.on?.("connect", (client: any) => {
       client?.query?.("SET TIME ZONE 'UTC'")?.catch?.((e: any) =>
@@ -524,7 +533,7 @@ if (REPLICA_URL) {
   } else {
     const { Pool: PgPool } = await import('pg');
     const { drizzle: pgDrizzle } = await import('drizzle-orm/node-postgres');
-    replicaPool = new PgPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS, application_name: APP_NAME("replica") });
+    replicaPool = new PgPool({ connectionString: REPLICA_URL, options: UTC_POOL_OPTION, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS, application_name: APP_NAME("replica") });
     replicaDb = pgDrizzle({ client: replicaPool, schema });
   }
   replicaPool.on?.("error", (err: any) => {
@@ -606,6 +615,45 @@ _pinSessionUtc(interactivePool, "interactive");
 _pinSessionUtc(replicaPool, "replica");
 
 export { pool, db, copyPool, replicaPool, interactivePool, interactiveDb };
+
+/**
+ * Serialize cross-process startup DDL with a Postgres advisory lock.
+ *
+ * `CREATE TABLE IF NOT EXISTS` is NOT concurrency-safe at the catalog level:
+ * two sessions can both pass the "not exists" check and one then fails with
+ * "duplicate key value violates unique constraint pg_type_typname_nsp_index".
+ * On a PRISTINE database, N cluster workers (or N nodes sharing one Postgres)
+ * racing through their startup migrations emitted exactly that error on first
+ * boot (B34 audit P2). The advisory lock makes whichever process arrives first
+ * run the idempotent DDL alone; everyone else waits, then finds the tables
+ * already present.
+ *
+ * The lock is held on a DEDICATED client (advisory locks are session-scoped;
+ * the pool would otherwise hand the lock's session to another query). If the
+ * lock cannot be acquired — exotic driver, restricted role — the callback runs
+ * unserialized rather than failing startup: the DDL itself is idempotent, the
+ * lock only exists to make pristine-DB cold starts deterministic and quiet.
+ */
+const STARTUP_DDL_LOCK_NAME = "exsiem:startup-ddl";
+export async function withStartupDdlLock<T>(fn: () => Promise<T>): Promise<T> {
+  let client: any = null;
+  try {
+    client = await pool.connect();
+    await client.query("SELECT pg_advisory_lock(hashtext($1))", [STARTUP_DDL_LOCK_NAME]);
+  } catch (e: any) {
+    dbConnLog.warn(`[DB] startup-DDL advisory lock unavailable (${e?.message ?? String(e)}) — running unserialized`);
+    try { client?.release?.(); } catch { /* ignore */ }
+    client = null;
+  }
+  try {
+    return await fn();
+  } finally {
+    if (client) {
+      try { await client.query("SELECT pg_advisory_unlock(hashtext($1))", [STARTUP_DDL_LOCK_NAME]); } catch { /* ignore */ }
+      try { client.release(); } catch { /* ignore */ }
+    }
+  }
+}
 
 /**
  * Warm up the connection pool by establishing POOL_MIN connections immediately

@@ -239,10 +239,39 @@ export function startCluster(startServer: () => Promise<void>): void {
       workerSlots.set(w.id, slot);
       workerSpawnedAt.set(w.id, Date.now());
     };
-    for (let i = 0; i < WORKER_COUNT; i++) {
-      const slot = i + 1;
-      spawnWorker(slot);
-      clusterLog.info(`[Cluster] Spawned slot ${slot}`);
+    // Cold-start stagger (B34 P2): fork slot 1 ALONE and hold the rest until it
+    // is listening. A worker only listens after its awaited startup-DDL block
+    // (index.ts) has completed, so on a PRISTINE database slot 1 creates every
+    // dynamic table by itself and slots 2..N boot into a fully-initialized
+    // schema — no more concurrent CREATE TABLE IF NOT EXISTS catalog races
+    // spraying duplicate-key errors on first boot. (The DDL is also advisory-
+    // locked in-database for the multi-NODE case; this stagger keeps a single
+    // node's logs clean and its cold start deterministic.) If slot 1 dies or
+    // stalls before listening, the rest fork anyway after a bounded wait — a
+    // broken first worker must never hold the whole fleet at zero capacity.
+    spawnWorker(1);
+    clusterLog.info(`[Cluster] Spawned slot 1${WORKER_COUNT > 1 ? " — holding remaining workers until it is listening (startup DDL serialization)" : ""}`);
+    if (WORKER_COUNT > 1) {
+      let remainingForked = false;
+      const forkRemaining = (why: string) => {
+        if (remainingForked) return;
+        remainingForked = true;
+        clearTimeout(staggerFallback);
+        clusterLog.info(`[Cluster] ${why} — forking slots 2..${WORKER_COUNT}`);
+        for (let i = 1; i < WORKER_COUNT; i++) {
+          const slot = i + 1;
+          spawnWorker(slot);
+          clusterLog.info(`[Cluster] Spawned slot ${slot}`);
+        }
+      };
+      const staggerFallback = setTimeout(
+        () => forkRemaining("Slot 1 not listening after 60s — proceeding anyway"),
+        60_000,
+      );
+      staggerFallback.unref?.();
+      cluster.once("listening", () => forkRemaining("Slot 1 listening"));
+      // The crash-loop guard below respawns slot 1; the fleet must not wait on it.
+      cluster.once("exit", () => forkRemaining("Slot 1 exited before listening"));
     }
 
     // Track restart attempts per SLOT for exponential back-off. Keying by slot

@@ -52,13 +52,49 @@ async function seed() {
   }
 }
 
+/**
+ * Self-isolation (B34 audit P2): this suite runs against a LIVE shared
+ * database, so it must (a) leave nothing behind — the mock ai_models rows it
+ * seeds previously survived a failed run and made the separate no-model
+ * investigation workflow look broken — and (b) assume nothing about ambient
+ * state: the "no configured model" assertion is only meaningful if no OTHER
+ * suite's platform-wide (tenant_id IS NULL) model is visible to T_NOMODEL.
+ * Ambient global models are disabled for the duration of the run and restored
+ * afterwards; every row this suite created is deleted in a finally block that
+ * runs even when assertions or the harness itself fail.
+ */
+let ambientGlobalModelIds: string[] = [];
+async function disableAmbientGlobalModels(): Promise<void> {
+  const r: any = await db.execute(
+    sql`UPDATE ai_models SET is_enabled = false WHERE tenant_id IS NULL AND is_enabled = true RETURNING id`,
+  ).catch(() => null);
+  ambientGlobalModelIds = (r?.rows ?? []).map((row: any) => String(row.id));
+}
+async function cleanupAll(mock: http.Server | null): Promise<void> {
+  for (const t of [T1, T2, T_NOMODEL]) {
+    await clearLearnedQueries(t).catch(() => {});
+    await db.execute(sql`DELETE FROM ai_models WHERE tenant_id = ${t}`).catch(() => {});
+    await db.execute(sql`DELETE FROM tenants WHERE id = ${t}`).catch(() => {});
+  }
+  for (const id of ambientGlobalModelIds) {
+    await db.execute(sql`UPDATE ai_models SET is_enabled = true WHERE id = ${id}`).catch(() => {});
+  }
+  delete process.env.EXSIEM_LEARNED_QUERIES_CAP;
+  try { mock?.close(); } catch {}
+}
+
 async function main() {
   if (!process.env.DATABASE_URL) { console.error("DATABASE_URL required"); process.exit(2); }
   process.env.EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS = "true";
   // Ensure no ambient cloud keys make the "no model" path call a real API.
   delete process.env.ANTHROPIC_API_KEY; delete process.env.OPENAI_API_KEY; delete process.env.CLAUDE_MODEL;
   const mock = startMock();
+  // Everything after this point runs inside try/finally: cleanupAll() must
+  // execute even when an assertion path or the DB itself throws, so a failed
+  // run can never leave mock models/tenants behind for other suites to trip on.
+  try {
   await ensureExqlLearningTable();
+  await disableAmbientGlobalModels();
   await seed();
 
   // ── A. validateExQL pathological inputs — must never throw, classify right ──
@@ -248,9 +284,9 @@ async function main() {
   // where on a field the engine does NOT map for anomalies is correctly flagged
   check(!validateExQL("blade:anomalies | where mitreTactic = Discovery").valid, "BLADE: unmapped where-field still flagged (engine ignores it)");
 
-  // cleanup
-  for (const t of [T1, T2, T_NOMODEL]) await clearLearnedQueries(t).catch(() => {});
-  try { mock.close(); } catch {}
+  } finally {
+    await cleanupAll(mock);
+  }
 
   console.log(`\n═══════════════════════════════════════════════════`);
   console.log(`  ExQL-AI stress: ${pass} passed, ${fail} failed`);

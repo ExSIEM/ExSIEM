@@ -88,6 +88,50 @@ export async function assertBackupDirWritable(dir: string): Promise<void> {
 }
 
 /**
+ * Boot-time backup-directory checklist for manual/source deployments (B34
+ * audit P2). The per-backup preflight above already fails fast at CREATION
+ * time, but on a manual install the operator typically discovers the root-
+ * owned default directory only when the FIRST scheduled backup fails — days
+ * after go-live. This runs the same checks once at startup and returns
+ * human-readable problems for the caller to log LOUDLY: exists (created if
+ * possible), writable by the service user (probe file), not world-accessible,
+ * and owned by the uid ExSIEM runs as. Non-fatal by design — an install that
+ * never takes backups must still boot — and best-effort on platforms without
+ * POSIX uids.
+ */
+export async function backupDirStartupPreflight(): Promise<string[]> {
+  const dir = resolveBackupDir();
+  const problems: string[] = [];
+  try {
+    await assertBackupDirWritable(dir); // creates if missing + write-probes
+  } catch (e: any) {
+    problems.push(e?.message ?? String(e));
+    return problems; // unwritable/uncreatable — ownership/mode checks are moot
+  }
+  try {
+    const st = await fs.stat(dir);
+    const mode = st.mode & 0o777;
+    if (mode & 0o007) {
+      problems.push(
+        `Backup directory '${dir}' is world-accessible (mode ${mode.toString(8)}). ` +
+        `Backups contain the full tenant dataset — run: chmod o-rwx '${dir}'`,
+      );
+    }
+    const uid = typeof process.getuid === "function" ? process.getuid() : null;
+    if (uid !== null && uid !== 0 && st.uid !== uid) {
+      problems.push(
+        `Backup directory '${dir}' is owned by uid ${st.uid} but ExSIEM runs as uid ${uid}. ` +
+        `Writes work today via group/world permissions, but a permissions change can silently break backups — ` +
+        `run: chown ${uid} '${dir}' (or set BACKUP_DIR to a directory the service user owns).`,
+      );
+    }
+  } catch {
+    /* stat on an operator-managed mount may fail — the write probe above already passed */
+  }
+  return problems;
+}
+
+/**
  * Create the directory backups are written into, and make sure it is not
  * world-accessible. Never widens permissions, and never narrows an operator's
  * group grant — only the world bits are stripped.

@@ -1,0 +1,28 @@
+# pnpm settings (npm ignores this file).
+#
+# These overrides MIRROR the "overrides" block in package.json. npm and pnpm
+# each ignore the other's mechanism, and pnpm >= 10 additionally ignores the
+# legacy "pnpm" field in package.json — so without this file a pnpm install
+# resolves the UNPATCHED transitive versions and `pnpm audit --prod` reports
+# advisories that an npm install does not have (B34 audit P1: d3-color < 3.1.0
+# ReDoS via react-simple-maps>d3-zoom, uuid < 11.1.1 via @google-cloud/storage's
+# gaxios/teeny-request). The package.json "pnpm" field is kept for pnpm <= 9.
+#
+# Selector notes vs the npm block: pnpm's "parent>child" form only matches a
+# DIRECT dependency of the parent, so the uuid pin uses a version-range
+# selector ("uuid@<11.1.1") instead of npm's subtree-scoped form — the
+# vulnerable uuid sits two levels below @google-cloud/storage.
+#
+# If you change a version here, change it in package.json "overrides" AND
+# "pnpm.overrides" too, and re-verify BOTH: `npm audit --omit=dev` and
+# `pnpm audit --prod` must each report zero findings.
+overrides:
+  d3-color: ^3.1.0
+  form-data: ^4.0.6
+  "@types/request>form-data": ^2.5.6
+  "uuid@<11.1.1": ^11.1.1
+  "tsx>esbuild": ^0.28.1
+  ip-address: ^10.4.0
+  "postcss>nanoid": ^3.3.18
+  axios: ^1.18.1
+  body-parser: ^1.20.6
