@@ -12,7 +12,15 @@
 //
 // Run: tsx --env-file=.env tests/rule-library-collision.test.ts
 
-import { readFileSync } from "fs";
+import { readFileSync, readdirSync } from "fs";
+
+// The out-of-box rule definitions were mechanically split from
+// server/outOfBoxRules.ts into server/rules/packNN-*.ts (concatenated in order
+// by the barrel). Name scans must cover the barrel plus every pack.
+const OOB_SOURCES = [
+  "server/outOfBoxRules.ts",
+  ...readdirSync("server/rules").filter((f) => /^pack\d+.*\.ts$/.test(f)).sort().map((f) => `server/rules/${f}`),
+];
 
 let passed = 0, failed = 0;
 const fails: string[] = [];
@@ -21,8 +29,8 @@ function ok(cond: boolean, name: string) {
   else { failed++; fails.push(name); console.log(`  ✗ ${name}`); }
 }
 
-function namesIn(file: string): string[] {
-  const src = readFileSync(file, "utf8");
+function namesIn(file: string | string[]): string[] {
+  const src = (Array.isArray(file) ? file : [file]).map((f) => readFileSync(f, "utf8")).join("\n");
   const out: string[] = [];
   const re = /\n\s*name: "((?:[^"\\]|\\.)*)"/g;
   let m: RegExpExecArray | null;
@@ -34,7 +42,7 @@ function namesIn(file: string): string[] {
 
 console.log("\n── no rule name may exist in two seeded libraries ──");
 {
-  const oob = namesIn("server/outOfBoxRules.ts");
+  const oob = namesIn(OOB_SOURCES);
   const cloud = namesIn("server/cloudDetectionRules.ts");
   const oobSet = new Set(oob);
   const collisions = [...new Set(cloud)].filter((n) => oobSet.has(n));
@@ -93,7 +101,7 @@ console.log("\n── renaming a built-in rule must not orphan the old definitio
     "…and when the tenant already holds the new name, the old row is withdrawn rather than left behind");
   // Every declared retirement must actually be gone from the shipped library,
   // otherwise the map would rename a rule the seeder immediately re-inserts.
-  const names = new Set(namesIn("server/outOfBoxRules.ts"));
+  const names = new Set(namesIn(OOB_SOURCES));
   const m = src.match(/RETIRED_RULE_NAMES: Record<string, string \| null> = \{([\s\S]*?)\n\};/);
   const retired = [...(m?.[1] ?? "").matchAll(/^\s*"((?:[^"\\]|\\.)*)":/gm)].map((x) => x[1]);
   ok(retired.length > 0, `the retirement map is non-empty and parseable (${retired.length} entr(y|ies))`);

@@ -28,7 +28,12 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-const SOURCES = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts"];
+// The out-of-box rule definitions were mechanically split into server/rules/packNN-*.ts.
+const SOURCES = [
+  "server/outOfBoxRules.ts",
+  ...readdirSync("server/rules").filter((f) => /^pack\d+.*\.ts$/.test(f)).sort().map((f) => `server/rules/${f}`),
+  "server/cloudDetectionRules.ts",
+];
 const src = SOURCES.map((f) => readFileSync(f, "utf8")).join("\n");
 
 // A TS double-quoted literal, unescaped WITHOUT JSON.parse (which rejects the

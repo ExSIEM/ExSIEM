@@ -2595,7 +2595,11 @@ const covered = new Set<string>();
 // NONE of the five biggest EDR products: its category list had been written
 // from an assumption about what the parsers emit that was never checked.
 {
-  const rulesSrc = fs.readFileSync(path.join(process.cwd(), "server/outOfBoxRules.ts"), "utf8");
+  // Rule definitions live in the server/rules/packNN-*.ts split of outOfBoxRules.ts.
+  const rulesSrc = [path.join(process.cwd(), "server/outOfBoxRules.ts"),
+    ...fs.readdirSync(path.join(process.cwd(), "server/rules")).filter((f: string) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f: string) => path.join(process.cwd(), "server/rules", f))]
+    .map((p: string) => fs.readFileSync(p, "utf8")).join("\n");
   const blk = rulesSrc.slice(rulesSrc.indexOf('name: "Endpoint Security Product Blocked Malware"'));
   const catSrc = /field: "category", operator: "regex", value: "\(\?i\)([^"]+)"/.exec(blk)?.[1] ?? "";
   const actSrc = /field: "action", operator: "regex", value: "\(\?i\)([^"]+)"/.exec(blk)?.[1] ?? "";

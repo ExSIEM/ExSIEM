@@ -1,5 +1,9 @@
 import fs from "fs";
-const src = fs.readFileSync("server/outOfBoxRules.ts", "utf8");
+// The rule definitions were mechanically split out of server/outOfBoxRules.ts
+// into server/rules/packNN-*.ts; scan the barrel plus every pack.
+const src = ["server/outOfBoxRules.ts",
+  ...fs.readdirSync("server/rules").filter((f) => /^pack\d+.*\.ts$/.test(f)).sort().map((f) => `server/rules/${f}`)]
+  .map((f) => fs.readFileSync(f, "utf8")).join("\n");
 const chunks = src.split(/\n  \{\n    name: "/).slice(1);
 const rules = chunks.map(c => {
   const name = c.slice(0, c.indexOf('"'));

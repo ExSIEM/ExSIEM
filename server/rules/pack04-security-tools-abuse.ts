@@ -1,0 +1,1910 @@
+/**
+ * ExSIEM Out-of-Box Rules — pack 04 of 14.
+ *
+ * MECHANICALLY SPLIT from server/outOfBoxRules.ts: every entry below is
+ * byte-verbatim from the original OUT_OF_BOX_RULES array. Order is
+ * load-bearing — resolveRuleLibrary merges duplicate names by FIRST-SEEN
+ * order across the concatenated packs — so do not reorder entries or packs.
+ * The packs are concatenated, in numeric order, in server/outOfBoxRules.ts.
+ */
+import type { SeedRule } from "./types";
+
+export const RULES_PACK04: SeedRule[] = [
+  // ── Security Tools Abuse ───────────────────────────────────────────────────
+  {
+    name: "Legitimate Security Tool Abused for Recon",
+    description: "Detects legitimate security tools (Sysinternals, Process Hacker, Wireshark) being used by unexpected processes or users for reconnaissance.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(procdump\\.exe|ProcExp\\.exe|procmon\\.exe|Wireshark\\.exe|tcpdump.*suspicious.*user|NetworkMiner|Process.*Hacker.*unusual)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Reconnaissance",
+    alertTitle: "Security Tool Executed by Suspicious User",
+    mitreTactics: ["TA0007"],
+    mitreTechniqueIds: ["T1057"],
+  },
+  {
+    name: "Password Cracking Tool Detected",
+    description: "Detects execution of password cracking tools including Hashcat, John the Ripper, and Hydra on endpoints.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(hashcat|john.*the.*ripper|hydra.*password|medusa.*brute|THC-Hydra|ophcrack|fcrackzip|crack.*password.*tool)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Credential Access",
+    alertTitle: "Password Cracking Tool Executed",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1110.002"],
+  },
+  {
+    name: "Network Sniffer or Packet Capture Running",
+    description: "Detects unauthorized network sniffers or packet capture tools running on endpoints.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(tcpdump.*promiscuous|tshark.*capture.*interface|wireshark.*live.*capture.*unauthorized|packet.*sniffer.*detected|interface.*promiscuous.*mode)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Credential Access",
+    alertTitle: "Unauthorized Network Sniffer Running",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1040"],
+  },
+
+  // ── Healthcare IT Specific ─────────────────────────────────────────────────
+  {
+    name: "Medical Device Network Anomaly",
+    description: "Detects anomalous network behavior from connected medical devices such as imaging systems, infusion pumps, or patient monitors.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(medical.*device.*anomaly|DICOM.*unauthorized|infusion.*pump.*network.*unexpected|pacemaker.*network.*anomaly|HL7.*unexpected.*source))|(?:(medical.*device.*anomaly.*network|infusion.*pump.*network.*unusual|connected.*medical.*device.*scan|MRI.*scanner.*network.*anomaly|medical.*IoT.*unexpected.*traffic))" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Intrusion",
+    alertTitle: "Medical Device Network Anomaly Detected",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1498"],
+  },
+  {
+    name: "HL7 / FHIR API Unauthorized Access",
+    description: "Detects unauthorized access to healthcare interoperability APIs (HL7, FHIR) which expose patient health records.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(FHIR.*unauthorized|HL7.*access.*denied|patient.*record.*api.*unauthorized|FHIR.*bulk.*export.*unauthorized|EHR.*api.*anomal)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Intrusion",
+    alertTitle: "Healthcare API Unauthorized Access",
+    mitreTactics: ["TA0009"],
+    mitreTechniqueIds: ["T1530"],
+  },
+
+  // ── Geopolitical / Nation State Indicators ────────────────────────────────
+  {
+    name: "LOTL Attack Pattern - High Confidence",
+    description: "Detects high-confidence Living-off-the-Land (LOTL) attack chains combining multiple native tools in a suspicious sequence.",
+    ruleType: "sequence",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(wmic|mshta|regsvr32|certutil|bitsadmin|msiexec|odbcconf|pcalua)" },
+      { field: "message", operator: "regex", value: "(?i)(http.*download|base64.*decode|encoded.*command|IEX|Invoke-Expression|download.*execute)" },
+    ],
+    ruleLogic: { threshold: 1, sequenceMaxGapMinutes: 5 },
+    timeWindowMinutes: 15,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "High-Confidence LOTL Attack Chain",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1218"],
+    // DISABLED: this rule's selectivity lives in a ruleLogic key the flat-AND
+    // correlator does not implement (sequenceMaxGapMinutes / deviation /
+    // baselineDays), so it was evaluating ONLY its flat conditions at
+    // threshold 1 — firing a multi-stage-attack alert from a single event that
+    // matched just the first stage. Per the SeedRule contract above, rules whose
+    // narrowing logic has no reader ship disabled rather than assert a chain
+    // nobody observed. Re-enable when sequence/baseline support lands.
+    isEnabled: false,
+  },
+  {
+    name: "Nation-State Actor Infrastructure Contact",
+    description: "Detects communication with IP ranges and domains attributed to nation-state threat actors by government and commercial threat intelligence.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(nation.*state.*ip|attributed.*APT.*infrastructure|government.*threat.*intel.*match|CISA.*known.*bad.*ip|NSA.*advisory.*IOC)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Command and Control",
+    alertTitle: "Nation-State Infrastructure Contact Detected",
+    mitreTactics: ["TA0011"],
+    mitreTechniqueIds: ["T1071"],
+  },
+
+  // ── SOC Workflow & Triage ──────────────────────────────────────────────────
+  {
+    name: "Multiple Failed Incident Escalations",
+    description: "Detects when the same incident is repeatedly escalated without resolution, indicating analyst fatigue or unclear escalation paths.",
+    ruleType: "threshold",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(incident.*escalat.*again|re-escalat|escalation.*no.*response|ticket.*reassign.*unresolved)" },
+    ],
+    ruleLogic: { threshold: 3, groupBy: "user" },
+    timeWindowMinutes: 240,
+    outputSeverity: "medium",
+    outputCategory: "Policy Violation",
+    alertTitle: "Repeated Incident Escalation Without Resolution",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1499"],
+  },
+  {
+    name: "SLA Breach - P1 Incident Unacknowledged",
+    description: "Detects when a P1 (critical) incident has not been acknowledged within the required SLA timeframe.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(P1.*incident.*unacknowledged|critical.*incident.*SLA.*breach|priority.*1.*no.*response.*15.*min|sla.*breach.*critical)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 20,
+    outputSeverity: "high",
+    outputCategory: "Policy Violation",
+    alertTitle: "P1 Incident SLA Breach",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1499"],
+  },
+
+  // ── Cloud Identity & Access Management ────────────────────────────────────
+  {
+    name: "AWS Access Key Used from New Geographic Location",
+    description: "Detects AWS API calls using access keys from a new country or region not previously associated with the key.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "source", operator: "contains", value: "amazonaws.com" },
+      { field: "message", operator: "regex", value: "(?i)(access.*key.*new.*country|API.*key.*new.*region|aws.*credential.*new.*location|access.*key.*geo.*anomaly)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Credential Access",
+    alertTitle: "AWS Access Key Used from New Location",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1552.005"],
+  },
+  {
+    name: "Cloud Service Account Key Created with Excessive Permissions",
+    description: "Detects creation of service account keys with overly broad permissions in GCP, Azure, or AWS.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(service.*account.*key.*owner|service.*account.*admin.*key.*created|CreateAccessKey.*admin|new.*service.*principal.*contributor|sa.*key.*excessive)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Persistence",
+    alertTitle: "Service Account Key with Excessive Permissions Created",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1098.001"],
+  },
+  {
+    name: "MFA Bypass Using Legacy Authentication Protocol",
+    description: "Detects authentication using legacy protocols (IMAP, SMTP AUTH, POP3, Basic Auth) that bypass MFA requirements.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(legacy.*auth.*success|basic.*auth.*bypass.*mfa|IMAP.*auth.*mfa.*bypass|smtp.*auth.*no.*mfa|POP3.*auth.*success.*no.*mfa|ActiveSync.*basic.*auth)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Credential Access",
+    alertTitle: "MFA Bypassed via Legacy Authentication",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1556.007"],
+  },
+
+  // ── Incident Response & Forensics Triggers ────────────────────────────────
+  {
+    name: "Memory Forensics Tool Executed",
+    description: "Detects execution of memory forensics and acquisition tools which may be used by attackers to dump credentials or by defenders for investigation.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(volatility|winpmem|DumpIt\\.exe|RAMMap|MemDump|avml|lime.*module|memory.*acquisition.*tool)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Credential Access",
+    alertTitle: "Memory Forensics Tool Executed",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1003"],
+  },
+  {
+    name: "Anti-Forensics Tool Detected",
+    description: "Detects use of anti-forensics tools designed to securely delete files, wipe artifacts, and hinder investigation.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(sdelete|secure.*delete|cipher.*wipe|Eraser.*secure|BleachBit|anti-forensic|artifact.*wipe|evidence.*destroy|CCleaner.*automated)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Anti-Forensics Tool Detected",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1070.004"],
+  },
+
+  // ── Windows COM / DCOM Abuse ───────────────────────────────────────────────
+  {
+    name: "DCOM Lateral Movement Detected",
+    description: "Detects use of Distributed COM (DCOM) objects for remote command execution as a lateral movement technique.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Three COM objects and a tool. The old pattern required the word "remote"
+      // beside each of them, which Sysmon never writes — it writes the ProgID.
+      // mmc.exe spawning a shell is the same technique seen from the other end.
+      { field: "message", operator: "regex", value: "(?i)(dcomexec|Invoke-DCOM|MMC20\\.Application|ShellWindows|ShellBrowserWindow|Excel\\.Application[^\\n]{0,40}(DDEInitiate|RegisterXLL)|Outlook\\.Application[^\\n]{0,40}CreateObject|ParentImage:[^\\n]{0,60}mmc\\.exe[^\\n]{0,200}(cmd\\.exe|powershell|wscript)|DCOM[^\\n]{0,20}(lateral|remote exec))" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Lateral Movement",
+    alertTitle: "DCOM Lateral Movement Detected",
+    mitreTactics: ["TA0008"],
+    mitreTechniqueIds: ["T1021.003"],
+  },
+
+  // ── Windows UAC Bypass ─────────────────────────────────────────────────────
+  {
+    name: "UAC Bypass via EventViewer / fodhelper",
+    description: "Detects common UAC bypass techniques using Event Viewer, fodhelper.exe, or sdclt.exe registry key hijacking.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(eventvwr.*uac.*bypass|fodhelper.*uac|sdclt\\.exe.*bypass|HKCU.*Software.*Classes.*mscfile|HKCU.*Software.*Classes.*ms-settings|uac.*bypass.*eventvwr)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "UAC Bypass via Registry Hijacking",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1548.002"],
+  },
+  {
+    name: "UAC Bypass via DLL Hijacking in System Directory",
+    description: "Detects UAC bypass by dropping DLLs in directories searched by auto-elevated processes.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(sysprep.*uac.*dll|cmstp.*uac.*bypass|winpeas.*uac|auto-elevate.*dll.*hijack|SystemRoot.*System32.*dll.*drop.*unsigned)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "UAC Bypass via DLL Hijacking",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1548.002"],
+  },
+
+  // ── Windows Print Spooler & Driver Exploits ────────────────────────────────
+  {
+    name: "PrintNightmare Exploitation Attempt",
+    description: "Detects exploitation of the Windows Print Spooler vulnerability (CVE-2021-34527) for privilege escalation and RCE.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(PrintNightmare|CVE-2021-34527|CVE-2021-1675|AddPrinterDriver.*UNC|spoolsv.*dll.*remote|print.*spooler.*rce|cube0x0.*nightmare)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "PrintNightmare Exploitation Attempt",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1068"],
+  },
+  {
+    name: "Windows Driver Exploitation - Bring Your Own Vulnerable Driver",
+    description: "Detects loading of known-vulnerable signed drivers (BYOVD) used to disable security software or escalate privileges.",
+    ruleType: "pattern_match",
+    conditions: [
+            // The known-driver list is necessary and not sufficient: BYOVD works with
+      // whatever vulnerable driver is signed this month, and a name list is always
+      // behind. `Driver loaded … Signed: false` is the generic observable and it
+      // is what Sysmon actually writes. Signed Microsoft and NVIDIA drivers — which
+      // is nearly every driver load on a real machine — stay quiet.
+      { field: "message", operator: "regex", value: "(?i)(BYOVD|vulnerable[^\\n]{0,20}driver[^\\n]{0,20}load|gdrv\\.sys|rtcore64\\.sys|mhyprot2\\.sys|AsrDrv|iqvw64e\\.sys|dbutil_2_3\\.sys|Driver loaded[^\\n]{0,200}Signed:\\s*false|(loaded|install)[^\\n]{0,40}unsigned[^\\n]{0,20}driver)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Bring Your Own Vulnerable Driver (BYOVD) Attack",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1068"],
+  },
+
+  // ── Active Directory Certificate Services (ADCS) ──────────────────────────
+  {
+    name: "ESC1 - ADCS Template Privilege Escalation",
+    description: "Detects abuse of misconfigured Active Directory Certificate Services templates (ESC1) to obtain certificates for high-privilege accounts.",
+    ruleType: "pattern_match",
+    conditions: [
+      // The observable is the CA's OWN request record: event 4886/4887 carrying a
+      // `san:` attribute, i.e. the requester supplied the subject. The old pattern
+      // needed "certificate SAN UPN domain admin" in that fixed order, or the
+      // attacker's tool to be named in the DC's log. Measured SILENT on a real
+      // 4886 requesting `san:upn=administrator@corp.local` — the actual ESC1.
+      // A routine machine or user enrolment carries no `san:` attribute at all,
+      // which is what makes this precise rather than merely broader.
+      { field: "message", operator: "regex", value: "(?i)(\\bESC1\\b|Certify\\.exe|certipy[^\\n]{0,20}(req|auth|shadow|template)|ForgeCert|(?:^|\\D)(4886|4887)\\b[^\\n]{0,200}\\bsan:|CertificateTemplate:[^\\n]{0,60}\\bsan:(upn|dns)=|SubjectAltName[^\\n]{0,40}(upn|userPrincipalName)=)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "ADCS ESC1 Certificate Template Abuse",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1649"],
+  },
+  {
+    name: "ESC8 - ADCS Web Enrollment NTLM Relay",
+    description: "Detects NTLM relay attacks against ADCS web enrollment endpoints (ESC8) to obtain domain controller certificates.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(ESC8|ntlm.*relay.*certsrv|petitpotam.*adcs|certipy.*relay|ntlmrelayx.*adcs|certenroll.*ntlm.*relay)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Credential Access",
+    alertTitle: "ADCS ESC8 NTLM Relay Attack",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1649"],
+  },
+  {
+    name: "Unauthorized Certificate Enrollment",
+    description: "Detects anomalous certificate enrollment activity from accounts not normally requesting certificates.",
+    ruleType: "threshold",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(certificate.*enrolled|New.*Certificate.*Issued|CertificateServices.*request.*approved)" },
+    ],
+    ruleLogic: { threshold: 5, groupBy: "user" },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Credential Access",
+    alertTitle: "Anomalous Certificate Enrollment Activity",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1649"],
+  },
+
+  // ── Persistence via Startup Items ──────────────────────────────────────────
+  {
+    name: "Startup Folder Persistence Item Added",
+    description: "Detects addition of executable files to Windows startup folders for user or all-users persistence.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(Startup.*folder.*new.*file|AppData.*Roaming.*Microsoft.*Windows.*Start.*Menu.*Programs.*Startup|ProgramData.*Microsoft.*Windows.*Start.*Menu.*Programs.*Startup.*\\.exe)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Persistence",
+    alertTitle: "Executable Added to Startup Folder",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1547.001"],
+  },
+  {
+    name: "Screensaver Hijacked for Persistence",
+    description: "Detects modification of screensaver registry settings to point to malicious executables for persistence.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(SCRNSAVE\\.EXE.*modified|screensaver.*malicious|Control Panel.*Desktop.*SCRNSAVE|screensaver.*\\.scr.*suspicious|screen.*saver.*hijack)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Persistence",
+    alertTitle: "Screensaver Hijacked for Persistence",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1546.002"],
+  },
+  {
+    name: "Office Application Startup Add-in",
+    description: "Detects registration of malicious Office add-ins or templates for persistence executed when Office applications start.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(HKCU.*Software.*Microsoft.*Office.*Excel.*Addins|office.*addin.*suspicious|xlstart.*malicious|\\.xlam.*new.*file|word.*startup.*new.*dotm|outlook.*addin.*new)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Persistence",
+    alertTitle: "Malicious Office Add-in Registered",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1137.006"],
+  },
+
+  // ── Defense Evasion Advanced ───────────────────────────────────────────────
+  {
+    name: "Indicator Removal via File Deletion",
+    description: "Detects bulk deletion of files in tool staging directories immediately after execution, a common cleanup technique.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(del.*\\.(exe|dll|ps1|vbs|bat|cmd|py).*/q|rm.*-rf.*(Temp|AppData|Downloads).*\\.exe|file.*deleted.*immediately.*after.*execution)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Tool Artifacts Deleted After Execution",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1070.004"],
+  },
+  {
+    name: "Binary Padding / File Inflation",
+    description: "Detects abnormally large executable files which may have been padded to evade size-based AV scanning limits.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(binary.*padding|file.*inflat|executable.*oversized.*MB|pe.*file.*>50MB|binary.*null.*bytes.*padding|inflate.*pe.*size)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Binary Padding / File Inflation Detected",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1027.001"],
+  },
+  {
+    name: "Masquerading - Executable with Double Extension",
+    description: "Detects files using double extensions (e.g., invoice.pdf.exe, photo.jpg.scr) to disguise malicious executables as benign files.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(\\.(pdf|doc|xls|jpg|png|mp4|zip)\\.(exe|scr|bat|cmd|vbs|js|ps1)|double.*extension.*malware|file.*extension.*masquerade)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Double Extension Masquerading Detected",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1036.007"],
+  },
+  {
+    name: "Process Masquerading as System Process",
+    description: "Detects processes using names identical to Windows system processes but running from non-system directories.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message",       // "lsass\.exe.*Temp" matched "procdump.exe -ma lsass.exe C:\Windows\Temp\l.dmp"
+      // — lsass is the TARGET and Temp is the dump OUTPUT path. Nothing is
+      // masquerading. Masquerading means the system-process NAME is the IMAGE
+      // being run, from a user-writable directory, so both halves must line up.
+      //
+      // That fix left a worse hole behind it. The first branch had NO path test
+      // at all — it matched any line ending in `Image: …\explorer.exe`, which is
+      // every explorer start on every machine, at CRITICAL severity. It went
+      // unmeasured until a benign System32 DLL-load line existed to catch it,
+      // then hit 100/100. Every branch now carries the location, because the
+      // location is the whole claim.
+operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|ProgramData|PerfLogs|Intel|Recycle[^\\\\/\\n]{0,8})[\\\\/][^\\n]{0,60}(svchost|lsass|csrss|winlogon|explorer|services|spoolsv|taskhostw|dllhost|conhost|smss|wininit)\\.exe|[A-Za-z]:[\\\\/](svchost|lsass|csrss|winlogon|services|spoolsv|smss|wininit)\\.exe|process[^\\n]{0,20}masquerad[^\\n]{0,20}system)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Process Masquerading as System Process",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1036.005"],
+  },
+  {
+    name: "Signed Binary Proxy Execution via msiexec",
+    description: "Detects abuse of msiexec.exe to execute malicious MSI packages from remote locations.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(msiexec.*/i.*(http|ftp|\\\\\\\\)|msiexec.*\\.msi.*(AppData|Temp)|msiexec.*quiet.*hidden.*http|msiexec.*remote.*msi)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "msiexec Proxy Execution from Remote Source",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1218.007"],
+  },
+  {
+    name: "Packing or Obfuscation Tool Detected",
+    description: "Detects use of executable packers, crypters, or obfuscation tools commonly used to evade antivirus detection.",
+    ruleType: "pattern_match",
+    conditions: [
+      // MPRESS is a real PE packer, and it was listed unanchored — so it matched
+      // inside "co(mpress)ion". Cisco ASA logs an AnyConnect session as
+      // "%ASA-6-722022: … TCP SVC connection established without compression",
+      // which meant every VPN login raised "Packing or Obfuscation Tool Detected".
+      // Anchored on the left only: a packer name never starts mid-word, but
+      // "MPRESSv2" and "mpress.exe" are the same tool and must still match.
+      { field: "message", operator: "regex", value: "(?i)(UPX.*packed|PE.*packer.*detected|crypter.*applied|Themida|VMProtect.*packer|\\bMPRESS|Enigma.*protector|packer.*entropy.*high)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Executable Packer or Crypter Detected",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1027.002"],
+  },
+
+  // ── Data Staging & Collection ──────────────────────────────────────────────
+  {
+    name: "Archive File Created with Unusual Password",
+    description: "Detects creation of password-protected archives (ZIP, RAR, 7z) in staging locations commonly used before data exfiltration.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(7z.*-p.*\\.(zip|rar|7z)|winrar.*-hp.*Temp|zip.*password.*AppData|archive.*encrypted.*Temp|rar.*-hp.*public)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Exfiltration",
+    alertTitle: "Encrypted Archive Created in Staging Directory",
+    mitreTactics: ["TA0009"],
+    mitreTechniqueIds: ["T1560.001"],
+  },
+  {
+    name: "Screen Capture Tool Executed",
+    description: "Detects execution of screen capture tools that may be used to collect sensitive information displayed on screen.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(screenshot.*tool.*exec|BitBlt.*screen.*capture|screen.*capture.*automated|GDI.*screenshot.*bulk|screencapture.*remote.*exec|keylogger.*screen)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Reconnaissance",
+    alertTitle: "Screen Capture Tool Executed",
+    mitreTactics: ["TA0009"],
+    mitreTechniqueIds: ["T1113"],
+  },
+  {
+    name: "Keylogger Behavior Detected",
+    description: "Detects keylogger installation or activity through SetWindowsHookEx API calls, kernel drivers, or known keylogger signatures.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(SetWindowsHookEx.*WH_KEYBOARD|keylogger.*install|keystroke.*capture|hook.*keyboard.*API|GetAsyncKeyState.*bulk|keylog.*file.*created)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Credential Access",
+    alertTitle: "Keylogger Activity Detected",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1056.001"],
+  },
+  {
+    name: "Clipboard Data Harvesting",
+    description: "Detects automated clipboard monitoring and harvesting used to steal copied passwords, keys, or sensitive data.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(OpenClipboard.*automated|GetClipboardData.*loop|clipboard.*monitor.*process|clipboard.*stealer|clipboard.*hijack.*crypto))|(?:(clipboard.*harvest.*detect|GetClipboardData.*malicious|clipboard.*password.*capture|ClipboardLogger.*exec|clipboard.*data.*steal))" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Credential Access",
+    alertTitle: "Clipboard Data Harvesting Detected",
+    mitreTactics: ["TA0009"],
+    mitreTechniqueIds: ["T1115"],
+  },
+  {
+    name: "Email Client Data Collected",
+    description: "Detects access to local email client data stores (Outlook PST/OST, Thunderbird profiles) for bulk email harvesting.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(outlook\\.pst.*copy|outlook\\.ost.*exfil|\\.pst.*archive.*collect|thunderbird.*profiles.*bulk|email.*store.*unauthorized.*copy|mapi.*bulk.*export)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Exfiltration",
+    alertTitle: "Local Email Store Accessed for Bulk Collection",
+    mitreTactics: ["TA0009"],
+    mitreTechniqueIds: ["T1114.001"],
+  },
+
+  // ── Windows WMI & Task Scheduler ──────────────────────────────────────────
+  {
+    name: "Scheduled Task Created via API (No schtasks.exe)",
+    description: "Detects scheduled task creation directly via COM API (Task Scheduler API) without using schtasks.exe, evading command-line monitoring.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(ITaskService.*RegisterTask|Schedule\\.Service.*CreateTask|task.*created.*no.*schtasks|StealthTask|scheduled.*task.*API.*direct)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Persistence",
+    alertTitle: "Scheduled Task Created via API Without schtasks.exe",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1053.005"],
+  },
+
+  // ── Cloud Workload Security ────────────────────────────────────────────────
+  {
+    name: "AWS EC2 Snapshot Exfiltration",
+    description: "Detects attacker-controlled snapshot sharing or cross-account copying of EC2 EBS snapshots for data exfiltration.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "source", operator: "contains", value: "amazonaws.com" },
+      { field: "message", operator: "regex", value: "(?i)(ModifySnapshotAttribute.*add.*userId|CopySnapshot.*different.*account|snapshot.*shared.*external|EBS.*snapshot.*exfil)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Exfiltration",
+    alertTitle: "AWS EBS Snapshot Shared with External Account",
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1537"],
+  },
+  {
+    name: "AWS Elastic IP Reassigned to Unknown Instance",
+    description: "Detects reassignment of Elastic IPs to new or unknown EC2 instances, potentially redirecting traffic to attacker-controlled infrastructure.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "source", operator: "contains", value: "amazonaws.com" },
+      { field: "message", operator: "regex", value: "(?i)(AssociateAddress.*new.*instance|elastic.*ip.*reassign.*unknown|eip.*associated.*unexpected.*instance)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Persistence",
+    alertTitle: "Elastic IP Reassigned to Unknown Instance",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1578"],
+  },
+  {
+    name: "Azure Subscription Hijacking Attempt",
+    description: "Detects attempts to transfer or modify ownership of Azure subscriptions which would give full control over all resources.",
+    ruleType: "pattern_match",
+    conditions: [
+      // parseAzureLog sets source = obj.resourceId (/subscriptions/…), which does NOT contain
+      // the literal "Azure" — so `source contains "Azure"` was DEAD for real Azure Activity Log
+      // events. Gate on the real resourceId shape (or the "azure" fallback source) instead.
+      { field: "source", operator: "regex", value: "(?i)(azure|/subscriptions/)" },
+      { field: "message", operator: "regex", value: "(?i)(subscription.*transfer|subscription.*owner.*changed|billing.*account.*transfer|azure.*subscription.*hijack|change.*subscription.*directory|Microsoft\\.Subscription/changeDirectory|billingSubscriptions/transfer)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Azure Subscription Ownership Change Detected",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1098"],
+  },
+  {
+    name: "Cloud Billing Anomaly - Unexpected Cost Spike",
+    description: "Detects unexpected cloud spending spikes that may indicate cryptomining, data transfer exfiltration, or compromised credentials spinning up resources.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(billing.*anomaly|cost.*spike.*unexpected|cloud.*spend.*exceed.*threshold|budget.*alert.*critical|aws.*cost.*anomaly.*detection|azure.*cost.*alert)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 60,
+    outputSeverity: "high",
+    outputCategory: "Impact",
+    alertTitle: "Cloud Billing Anomaly Detected",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1496"],
+  },
+  {
+    name: "Serverless Function Deployed with Public URL and No Auth",
+    description: "Detects deployment of serverless functions with public HTTP endpoints configured without authentication.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(lambda.*function.*url.*auth.*none|cloud.*function.*public.*no.*auth|azure.*function.*anonymous.*http|function.*app.*no.*auth.*public)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Policy Violation",
+    alertTitle: "Serverless Function Deployed Without Authentication",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1190"],
+  },
+
+  // ── Threat Hunting - Behavioral Anomalies ──────────────────────────────────
+  {
+    name: "Unusual Outbound Traffic Volume by Workstation",
+    description: "Detects workstations generating unusually high outbound network traffic compared to their 30-day baseline.",
+    ruleType: "aggregation",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(outbound.*traffic|bytes.*sent|egress.*bytes)" },
+    ],
+    ruleLogic: { threshold: 1, deviation: "3_sigma", groupBy: "hostname", baselineDays: 30 },
+    timeWindowMinutes: 60,
+    outputSeverity: "medium",
+    outputCategory: "Exfiltration",
+    alertTitle: "Workstation Outbound Traffic Baseline Deviation",
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1048"],
+    // DISABLED: this rule's selectivity lives in a ruleLogic key the flat-AND
+    // correlator does not implement (sequenceMaxGapMinutes / deviation /
+    // baselineDays), so it was evaluating ONLY its flat conditions at
+    // threshold 1 — firing a multi-stage-attack alert from a single event that
+    // matched just the first stage. Per the SeedRule contract above, rules whose
+    // narrowing logic has no reader ship disabled rather than assert a chain
+    // nobody observed. Re-enable when sequence/baseline support lands.
+    isEnabled: false,
+  },
+  {
+    name: "First-Time Country Login for Organization",
+    description: "Detects authentication from a country that has never been a source of logins for the organization, indicating potential compromise or traveler.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(login.*new.*country.*first.*time|authentication.*never.*seen.*country|geolocation.*first.*access.*country|org.*first.*login.*from)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "First Login from New Country for Organization",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1078"],
+  },
+  {
+    name: "Account Dormancy Violation - Long Inactive Account Active",
+    description: "Detects activity from accounts that have been dormant for 90+ days, indicating account takeover or misuse of stale credentials.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(dormant.*account.*active|inactive.*account.*login|account.*unused.*90.*days.*login|stale.*credential.*used|account.*reactivated.*unexpectedly)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "Dormant Account Suddenly Active",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1078"],
+  },
+  {
+    name: "User Agent String Anomaly - Known Malware Tool",
+    description: "Detects HTTP requests using user agent strings associated with attack tools, scripts, or known malware families.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(user.agent.*(sqlmap|nikto|nmap|masscan|python-requests.*scanner|Go-http-client.*attack|curl.*exploit|wget.*malicious|hydra|metasploit))" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Reconnaissance",
+    alertTitle: "Malicious Tool User Agent Detected",
+    mitreTactics: ["TA0043"],
+    mitreTechniqueIds: ["T1595.002"],
+  },
+  {
+    name: "Abnormal Process Network Connection",
+    description: "Detects processes that normally never make network connections suddenly initiating outbound connections, indicating injection or hollowing.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)((notepad|calc|mspaint|wordpad|wmiprvse)\\.exe.*outbound.*connect|process.*unexpected.*network.*connection|non-network.*process.*connect.*external)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Command and Control",
+    alertTitle: "Non-Networked Process Making Outbound Connection",
+    mitreTactics: ["TA0011"],
+    mitreTechniqueIds: ["T1055"],
+  },
+
+  // ── Compliance & Audit ─────────────────────────────────────────────────────
+  {
+    name: "Privileged Account Without MFA",
+    description: "Detects privileged accounts (admin, service accounts with broad access) authenticating successfully without MFA.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(admin.*login.*no.*mfa|privileged.*user.*single.*factor|mfa.*bypass.*admin.*account|admin.*auth.*without.*second.*factor)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Policy Violation",
+    alertTitle: "Privileged Account Login Without MFA",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1078"],
+  },
+  {
+    name: "Segregation of Duties Violation",
+    description: "Detects when a single user performs actions that should be separated across multiple roles (e.g., creating and approving the same financial transaction).",
+    ruleType: "pattern_match",
+    conditions: [
+      // Materialised: 2 definitions shipped under this one name and
+      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
+      // machine-made OR that no one had read and the source described a rule
+      // that did not run. This IS that union, written out -- same pattern, same
+      // highest-of severity, same unioned technique ids -- so behaviour is
+      // unchanged and the rule is finally reviewable.
+      { field: "message", operator: "regex", value: "(?i)(?:(SoD.*violation|segregation.*duties.*breach|same.*user.*create.*approve|conflict.*of.*interest.*action|dual.*control.*violation))|(?:(SoD.*violation.*detect|segregation.*duties.*conflict|IGA.*SoD.*conflict.*critical|create.*approve.*same.*user.*SoD|financial.*SoD.*policy.*violation))" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 30,
+    outputSeverity: "high",
+    outputCategory: "Policy Violation",
+    alertTitle: "Segregation of Duties Violation",
+    mitreTactics: ["TA0009","TA0004"],
+    mitreTechniqueIds: ["T1078"],
+  },
+  {
+    name: "Audit Log Forwarding Stopped",
+    description: "Detects when syslog forwarding, log shipping, or SIEM connector stops sending events, blinding security monitoring.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(syslog.*forward.*stopped|log.*shipping.*failed|SIEM.*connector.*down|NXLog.*stopped|Filebeat.*stopped|log.*collection.*agent.*offline)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 15,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Log Forwarding Agent Stopped or Offline",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562.006"],
+  },
+  {
+    name: "Password Policy Violation - Password Reuse",
+    description: "Detects use of previously used passwords which violates password policy and increases credential compromise risk.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(password.*history.*violation|password.*reuse.*detected|previous.*password.*rejected|4723.*password.*history|password.*change.*failed.*history)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "low",
+    outputCategory: "Policy Violation",
+    alertTitle: "Password Reuse Policy Violation",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1110"],
+  },
+
+  // ── Operational Technology (OT) Extended ──────────────────────────────────
+  {
+    name: "Safety System Tampering Detected",
+    description: "Detects unauthorized access or modification of Safety Instrumented Systems (SIS) which prevent equipment damage and worker injuries.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(safety.*instrumented.*system.*tamper|SIS.*unauthorized.*access|triconex.*anomaly|safety.*plc.*modify|IEC61511.*violation|SIS.*bypass|TRITON.*malware)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "Safety Instrumented System Tampering Detected",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T0881"],
+  },
+  {
+    name: "OT Device Firmware Update Outside Maintenance",
+    description: "Detects firmware updates applied to OT devices outside of scheduled maintenance windows, which could introduce malicious code.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(firmware.*update.*outside.*maintenance|OT.*device.*firmware.*unauthorized.*update|plc.*firmware.*download.*unscheduled|HMI.*firmware.*unexpected.*update)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Persistence",
+    alertTitle: "OT Device Firmware Updated Outside Maintenance Window",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T0839"],
+  },
+  {
+    name: "Process Control Setpoint Changed",
+    description: "Detects unauthorized changes to industrial process control setpoints that could cause physical damage or safety hazards.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(setpoint.*changed.*unauthorized|process.*parameter.*modified.*unexpected|control.*loop.*setpoint.*anomaly|temperature.*setpoint.*override|pressure.*setpoint.*unauthorized)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "Industrial Process Control Setpoint Unauthorized Change",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T0855"],
+  },
+  {
+    name: "OT Remote Access Session from IT Network",
+    description: "Detects remote access sessions to OT systems originating from corporate IT network segments, violating network segmentation policies.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(ot.*rdp.*from.*corporate|vnc.*ot.*it.*network|jump.*server.*bypass.*ot|ot.*ssh.*corporate.*ip|ics.*access.*it.*vlan)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "OT System Remote Access from IT Network",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T0822"],
+  },
+
+  // ── API Security Advanced ──────────────────────────────────────────────────
+  {
+    name: "Broken Object Level Authorization (BOLA) Attack",
+    description: "Detects API requests attempting to access other users' resources by manipulating object IDs in API endpoints.",
+    ruleType: "threshold",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(IDOR.*detected|object.*level.*authorization.*fail|api.*access.*other.*user.*resource|BOLA.*attempt|horizontal.*privilege.*escalation.*api)" },
+    ],
+    ruleLogic: { threshold: 5, groupBy: "user" },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Intrusion",
+    alertTitle: "BOLA/IDOR API Authorization Bypass Attempt",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1190"],
+  },
+  {
+    name: "API Key Leaked and Used from Unexpected Source",
+    description: "Detects API key usage from IP addresses or user agents inconsistent with the key's normal usage pattern.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(api.*key.*new.*ip|api.*key.*anomalous.*source|leaked.*api.*key.*used|api.*credential.*unexpected.*origin|api.*token.*geo.*anomaly)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Credential Access",
+    alertTitle: "API Key Used from Anomalous Source",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1552.001"],
+  },
+  {
+    name: "Mass Assignment Vulnerability Exploitation",
+    description: "Detects mass assignment attacks where attackers inject unauthorized fields into API requests to escalate privileges.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(mass.*assignment.*exploit|isAdmin.*inject.*api|role.*inject.*request.*body|privilege.*field.*inject.*api|unexpected.*field.*accepted.*api)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Mass Assignment Attack Detected",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1190"],
+  },
+
+  // ── Blockchain / Web3 Security ─────────────────────────────────────────────
+  {
+    name: "Crypto Wallet Draining Transaction",
+    description: "Detects anomalous transactions from corporate or custodial cryptocurrency wallets indicating unauthorized fund transfers.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(wallet.*drain.*transaction|crypto.*theft.*transfer|unauthorized.*crypto.*send|hot.*wallet.*empty|private.*key.*stolen.*transaction|rug.*pull.*detected)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "Cryptocurrency Wallet Drain Detected",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1657"],
+  },
+  {
+    name: "Smart Contract Exploit Attempt",
+    description: "Detects attempted exploitation of smart contract vulnerabilities such as reentrancy attacks and integer overflow.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(reentrancy.*attack|smart.*contract.*exploit|flash.*loan.*attack|oracle.*manipulation|integer.*overflow.*contract|price.*manipulation.*defi)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "Smart Contract Exploit Attempt Detected",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1657"],
+  },
+
+  // ── Satellite / Telecommunications Security ────────────────────────────────
+  {
+    name: "Unauthorized SIM Swap / SIM Cloning Detected",
+    description: "Detects SIM swap fraud attempts where attackers transfer a victim's phone number to an attacker-controlled SIM.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(SIM.*swap.*detected|SIM.*port.*out.*unauthorized|mobile.*number.*transfer.*suspicious|SIM.*clone.*detected|phone.*number.*hijack)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Initial Access",
+    alertTitle: "SIM Swap Fraud Detected",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1078"],
+  },
+  {
+    name: "SS7 Protocol Attack Detected",
+    description: "Detects SS7 network protocol attacks used to intercept SMS messages, enabling MFA bypass and account takeover.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(SS7.*attack|ss7.*intercept|sendRoutingInfo.*abuse|provideSubscriberInfo.*unauthorized|ss7.*track.*subscriber|ss7.*sms.*intercept)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Credential Access",
+    alertTitle: "SS7 Protocol Attack Detected",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1557"],
+  },
+
+  // ── Advanced Persistence Mechanisms ───────────────────────────────────────
+  {
+    name: "Boot or Pre-OS Malware (Bootkit)",
+    description: "Detects bootkit-level malware indicators including MBR/VBR infection and pre-OS rootkits.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(bootkit.*detected|MBR.*infected|VBR.*modified.*malicious|pre-OS.*malware|TDL.*rootkit|Necurs.*bootkit|BlackMatter.*boot)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Persistence",
+    alertTitle: "Bootkit / Boot-Level Malware Detected",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1542.003"],
+  },
+  {
+    name: "Active Directory Backdoor via SIDHistory",
+    description: "Detects manipulation of SIDHistory attribute in Active Directory to grant hidden privileged access.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(sid.?history|\\b476[56]\\b.{0,80}sid|mimikatz.{0,20}(misc.{0,4}addsid|sid::))" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Persistence",
+    alertTitle: "AD SIDHistory Backdoor Detected",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1134.005"],
+  },
+  {
+    name: "Accessibility Feature Hijacking (Sticky Keys)",
+    description: "Detects replacement of accessibility executables (sethc.exe, utilman.exe) with cmd.exe for backdoor access at the logon screen.",
+    ruleType: "pattern_match",
+    conditions: [
+            // Needed the word "replaced". Sysmon logs the replacement as a FileCreate on
+      // C:\\Windows\\System32\\sethc.exe with an Image of cmd.exe — no adjective
+      // anywhere. This is the backdoor that gives a SYSTEM shell from the LOCK
+      // SCREEN of an un-logged-in machine, so it mattering and being unmatchable
+      // is the worst combination. The IFEO-debugger variant is folded in here too,
+      // and an ordinary sethc.exe LAUNCH (someone pressed shift five times) stays
+      // quiet, as does TrustedInstaller servicing System32.
+      { field: "message", operator: "regex", value: "(?i)((sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\\.exe[^\\n]{0,120}(replac|backdoor|hijack|overwrit|[\\\\/]Debugger)|(File created|FileCreate|CreateFile|TargetFilename|writ|overwrit)[^\\n]{0,200}(System32|SysWOW64|Execution Options)[\\\\/](sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\\.exe|copy[^\\n]{0,40}cmd\\.exe[^\\n]{0,40}(sethc|utilman)\\.exe|sticky[^\\n]{0,10}keys[^\\n]{0,20}backdoor)" },
+      // The twin also carried this exclusion, and it is the reason the twin
+      // existed: Windows servicing legitimately rewrites these binaries.
+      { field: "message", operator: "not_regex", value: "(?i)(winsxs|servicing[\\\\/]packages|trustedinstaller|\\\\windows\\\\softwaredistribution)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Persistence",
+    alertTitle: "Accessibility Feature Backdoor (Sticky Keys)",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1546.008"],
+  },
+
+  // ── Identity Governance ────────────────────────────────────────────────────
+  {
+    name: "Orphaned Account With Active Sessions",
+    description: "Detects active sessions or API calls from accounts flagged as orphaned (no owner, no active employee linked).",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(orphaned.*account.*active|no.*owner.*account.*login|unmanaged.*account.*session|IGA.*orphan.*alert.*active)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "Orphaned Account With Active Session Detected",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1078"],
+  },
+  {
+    name: "Access Certification Violation - Uncertified Access",
+    description: "Detects resource access using entitlements that failed the last access certification review and should have been revoked.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(access.*certification.*failed.*used|uncertified.*access.*used|IGA.*revoke.*still.*active|access.*review.*rejected.*still.*active)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Policy Violation",
+    alertTitle: "Access Used After Certification Failure",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1078"],
+  },
+  {
+    name: "Privileged Role Assigned Outside IAM Workflow",
+    description: "Detects privileged role assignments made directly in the system bypassing the standard IAM request and approval workflow.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(role.*assigned.*bypass.*workflow|privilege.*granted.*no.*ticket|admin.*role.*direct.*assign.*no.*IGA|privileged.*access.*out.*of.*band)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Privileged Role Assigned Outside IAM Workflow",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1098"],
+  },
+
+  // ── Incident Detection Enrichment ─────────────────────────────────────────
+  {
+    name: "Known Malware Hash Executed",
+    description: "Detects execution of files matching known malware hashes from threat intelligence or EDR telemetry.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(known.*malware.*hash.*executed|file.*hash.*match.*threat.*intel|IOC.*hash.*match.*execution|malware.*hash.*database.*match)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Malware",
+    alertTitle: "Known Malware Hash Executed",
+    mitreTactics: ["TA0002"],
+    mitreTechniqueIds: ["T1204"],
+  },
+  {
+    name: "Malicious IP Contacted During Business Hours Only",
+    description: "Detects C2 beaconing that only occurs during business hours, a technique to blend in with normal traffic and avoid anomaly detection.",
+    ruleType: "pattern_match",
+    conditions: [
+            // Required the log to say "c2 business hours only" — a sentence no device
+      // emits. The observable is the firewall's own threat-intel verdict:
+      // `threat_intel_match=true`, an IOC hit, a reputation lookup returning
+      // malicious. Measured SILENT on a real ASA line carrying exactly that, which
+      // meant a firewall feeding threat intelligence raised NOTHING.
+      { field: "message", operator: "regex", value: "(?i)(threat[_ -]?intel(ligence)?[_ -]?(match|hit)|\\bIOC[_ -]?(match|hit)\\b|reputation[^\\n]{0,20}(malicious|known[_ -]?bad)|blocklist[^\\n]{0,10}(match|hit)|known[_ -]?(bad|malicious)[^\\n]{0,10}(ip|host|domain)|c2[^\\n]{0,20}business[^\\n]{0,10}hours)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 60,
+    outputSeverity: "high",
+    outputCategory: "Command and Control",
+    alertTitle: "C2 Communication Limited to Business Hours",
+    mitreTactics: ["TA0011"],
+    mitreTechniqueIds: ["T1071"],
+  },
+  {
+    name: "Dynamic DNS Domain Used for C2",
+    description: "Detects communication with dynamic DNS domains (no-ip.com, dyndns.com, freedns.org) commonly used to host C2 infrastructure.",
+    ruleType: "pattern_match",
+    conditions: [
+      // The provider list was good and then asked for the letters "c2" next to
+      // ddns.net, which no resolver writes. It also predated the two services now
+      // most used for this — duckdns and ngrok — and had no entry for either.
+      { field: "message", operator: "regex", value: "(?i)((no-ip\\.(com|org)|noip\\.me|ddns\\.net|duckdns\\.org|dyndns\\.(org|biz)|freedns\\.afraid\\.org|changeip\\.com|dynu\\.(com|net)|hopto\\.org|zapto\\.org|serveo\\.net|myftp\\.(biz|org)|sytes\\.net|redirectme\\.net|ngrok\\.(io|app)|trycloudflare\\.com|loca\\.lt)\\b|dynamic[\\s_]?dns[^\\n]{0,20}(c2|beacon|tunnel))" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Command and Control",
+    alertTitle: "Dynamic DNS Domain Used for C2",
+    mitreTactics: ["TA0011"],
+    mitreTechniqueIds: ["T1568.001"],
+  },
+  {
+    name: "Fast Flux DNS Detected",
+    description: "Detects fast flux DNS techniques where C2 domains rapidly cycle through many IP addresses to evade IP-based blocking.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(fast.*flux.*dns|dns.*a.*record.*rapid.*change|domain.*ip.*cycling|multiple.*ips.*single.*domain.*rapid|flux.*network.*detected)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Command and Control",
+    alertTitle: "Fast Flux DNS C2 Technique Detected",
+    mitreTactics: ["TA0011"],
+    mitreTechniqueIds: ["T1568.001"],
+  },
+
+  // ── Active Directory Domain Dominance ──────────────────────────────────────
+  {
+    name: "Domain Controller Replication Anomaly",
+    description: "Detects anomalous replication activity between domain controllers that does not follow expected AD replication topology.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(replication.*unexpected.*partner|IDL_DRSGetNCChanges.*unauthorized|AD.*replication.*anomaly|domain.*controller.*replicate.*unknown|DRSUAPI.*unexpected)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Lateral Movement",
+    alertTitle: "Domain Controller Replication Anomaly",
+    mitreTactics: ["TA0008"],
+    mitreTechniqueIds: ["T1003.006"],
+  },
+  {
+    name: "Skeleton Key Attack on Domain Controller",
+    description: "Detects the Skeleton Key attack that patches LSASS on a domain controller to allow any user to authenticate with a single master password.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(skeleton.*key|mimikatz.*misc.*skeleton|LSASS.*patched.*domain.*controller|dc.*lsass.*unusual.*modification|NetLogon.*anomaly.*every.*user)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Persistence",
+    alertTitle: "Skeleton Key Attack on Domain Controller",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1556.001"],
+  },
+  {
+    name: "Rogue Domain Controller Detected",
+    description: "Detects unauthorized machines attempting to register as domain controllers in the Active Directory environment.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(rogue.*domain.*controller|unauthorized.*dc.*register|new.*dc.*not.*approved|DCShadow|IDL_DRSAddEntry.*unauthorized|dcpromo.*unapproved)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Persistence",
+    alertTitle: "Rogue Domain Controller Detected (DCShadow)",
+    mitreTactics: ["TA0003"],
+    mitreTechniqueIds: ["T1207"],
+  },
+  {
+    name: "MS-NRPC Zerologon Exploitation",
+    description: "Detects exploitation of the Zerologon vulnerability (CVE-2020-1472) against the MS-NRPC protocol to reset domain controller machine accounts.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(Zerologon|CVE-2020-1472|NetrServerPasswordSet2.*anomaly|netlogon.*zero.*iv.*bytes|computer.*account.*password.*reset.*dc|zerologon.*exploit)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Zerologon (CVE-2020-1472) Exploitation Attempt",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1068"],
+  },
+  {
+    name: "Active Directory Forest Trust Enumeration",
+    description: "Detects enumeration of Active Directory forest and domain trusts, a precursor to cross-forest lateral movement attacks.",
+    ruleType: "threshold",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(Get-ADTrust|nltest.*/domain_trusts|nltest.*/trusted_domains|DsEnumerateDomainTrusts|trust.*enum.*forest|netdom.*query.*trust)" },
+    ],
+    ruleLogic: { threshold: 3, groupBy: "source_ip" },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Reconnaissance",
+    alertTitle: "AD Forest Trust Enumeration",
+    mitreTactics: ["TA0007"],
+    mitreTechniqueIds: ["T1482"],
+  },
+
+  // ── Exploitation via Office / Macro ───────────────────────────────────────
+  {
+    name: "Malicious Office Macro Execution",
+    description: "Detects execution of VBA macros in Office documents that spawn child processes, download content, or modify the registry.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(VBA.*macro.*suspicious.*child|office.*macro.*spawn.*cmd|macro.*download.*http|AutoOpen.*suspicious|Document_Open.*exec|excel4.*macro.*call)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Execution",
+    alertTitle: "Malicious Office Macro Execution",
+    mitreTactics: ["TA0002"],
+    mitreTechniqueIds: ["T1137.001"],
+  },
+  {
+    name: "Excel 4.0 (XLM) Macro Abuse",
+    description: "Detects use of Excel 4.0 XLM macros to execute code, as these legacy macros bypass many modern defenses.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(Excel.*4\\.0.*macro|XLM.*macro.*exec|EXEC.*XLM|xlm.*call.*http|excel4macro|FORMULA.*EXEC|CALL.*kernel32)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Execution",
+    alertTitle: "Excel 4.0 XLM Macro Abuse Detected",
+    mitreTactics: ["TA0002"],
+    mitreTechniqueIds: ["T1059.013"],
+  },
+  {
+    name: "OneNote Embedded Attachment Execution",
+    description: "Detects malicious OneNote files with embedded executables or scripts, a popular phishing delivery mechanism.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(onenote.*attachment.*exec|OneNote.*spawn.*cmd|OneNote.*spawn.*powershell|\\.one.*malicious.*embed|\\.onepkg.*suspicious|OneNote.*hta.*exec)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Execution",
+    alertTitle: "Malicious OneNote Embedded Attachment Executed",
+    mitreTactics: ["TA0002"],
+    mitreTechniqueIds: ["T1566.001"],
+  },
+
+  // ── Web Server Specific Attacks ────────────────────────────────────────────
+  {
+    name: "Apache Log4j JNDI Callback Detected",
+    description: "Detects outbound JNDI callbacks from web servers, confirming successful Log4Shell exploitation (not just the probe).",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(outbound.*ldap.*log4j|jndi.*callback.*observed|log4j.*dns.*beacon|ldap.*callback.*log4shell|CVE-2021-44228.*confirmed)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Intrusion",
+    alertTitle: "Log4Shell JNDI Callback Confirmed",
+    mitreTactics: ["TA0002"],
+    mitreTechniqueIds: ["T1190"],
+  },
+  {
+    name: "Nginx / Apache Config File Modified",
+    description: "Detects unauthorized modifications to web server configuration files which could enable malicious redirects or expose sensitive paths.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(nginx\\.conf.*modified|apache.*httpd\\.conf.*changed|\\.htaccess.*suspicious.*write|vhost.*config.*unauthorized.*change|web.*server.*config.*tampered)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Web Server Configuration Modified",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1505.004"],
+  },
+  {
+    name: "IIS Short File Name Enumeration",
+    description: "Detects exploitation of the IIS 8.3 short filename enumeration vulnerability to discover hidden files and directories.",
+    ruleType: "threshold",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(iis.*tilde.*enum|~1.*iis.*exploit|8\\.3.*filename.*scan|IIS.*short.*filename.*fuzz)" },
+    ],
+    ruleLogic: { threshold: 10, groupBy: "source_ip" },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Reconnaissance",
+    alertTitle: "IIS Short Filename Enumeration",
+    mitreTactics: ["TA0043"],
+    mitreTechniqueIds: ["T1083"],
+  },
+  {
+    name: "Open Redirect Exploitation",
+    description: "Detects exploitation of open redirect vulnerabilities to redirect users to phishing or malware sites.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Survivor of three definitions under three different tactics. The
+      // observable is a redirect parameter carrying an ABSOLUTE off-site URL —
+      // `?next=/dashboard` is the normal case and stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(open[\\s_-]?redirect|unvalidated[\\s_-]?redirect|[?&](redirect(_?uri|_?url|_?to)?|return(_?url|_?to)?|next|dest(ination)?|continue|url|u|goto|target)=(https?(%3A|:)|//)[^\\n\\s\"]{0,120}|redirect[\\s_-]?(uri|url)[^\\n]{0,40}(external|off[\\s_-]?site|attacker))" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Phishing",
+    alertTitle: "Open Redirect Exploitation Detected",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1566.002"],
+  },
+  {
+    name: "Slowloris / Slow HTTP DoS Attack",
+    description: "Detects slow HTTP denial-of-service attacks that hold connections open with partial requests to exhaust server resources.",
+    ruleType: "threshold",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(slowloris|slow.*http.*dos|incomplete.*http.*request.*accumulate|connection.*timeout.*flood|partial.*headers.*held.*open)" },
+    ],
+    ruleLogic: { threshold: 100, groupBy: "source_ip" },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Denial of Service",
+    alertTitle: "Slow HTTP DoS Attack Detected",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1499.002"],
+  },
+
+  // ── Database Advanced Attacks ──────────────────────────────────────────────
+  {
+    name: "NoSQL Injection Attack (MongoDB / CouchDB)",
+    description: "Detects NoSQL injection attacks targeting document databases using operator injection patterns.",
+    ruleType: "pattern_match",
+    conditions: [
+            // Survivor of three NoSQL rules. Union of all three operator forms and
+      // phrasings; an ordinary Mongo query with no injection operator stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(\\$where.{0,20}(javascript|function|inject)|\\$ne.{0,10}null.{0,10}(bypass|inject)|\\$gt.{0,20}(\\$lt.{0,10}inject|nosql.{0,10}bypass|\"\".{0,10}inject)|\\{\\s*\\$gt\\s*:\\s*\"\"\\s*\\}|\\{.{0,20}\\$regex.{0,30}injection|nosql.{0,20}(inject|authentication.{0,10}bypass|operator.{0,10}injection)|mongo(db|ose).{0,20}inject|couchdb.{0,10}view.{0,10}inject)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Intrusion",
+    alertTitle: "NoSQL Injection Attack Detected",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1190"],
+  },
+  {
+    name: "Redis Unauthorized Access and RCE",
+    description: "Detects unauthenticated Redis access and remote code execution via CONFIG SET dir and SLAVEOF commands.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(redis.*no.*auth.*command|CONFIG.*SET.*dir.*redis|SLAVEOF.*redis.*rce|redis.*unauthorized.*config|redis.*crontab.*inject|redis-cli.*no.*password)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Intrusion",
+    alertTitle: "Redis Unauthorized Access and Possible RCE",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1190"],
+  },
+  {
+    name: "Cassandra / Elasticsearch Unauthenticated Access",
+    description: "Detects access to unprotected Cassandra or Elasticsearch instances, a common misconfiguration leading to data exposure.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(elasticsearch.*no.*auth.*access|cassandra.*no.*auth|kibana.*anonymous.*access|elastic.*unauthenticated.*index|_cat.*indices.*unauthorized)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Intrusion",
+    alertTitle: "Unprotected Database Instance Accessed",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1190"],
+  },
+  {
+    name: "Database Linked Server Abuse",
+    description: "Detects use of SQL Server linked server connections for lateral movement to other database servers.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(EXEC[^\\n]{0,80}AT[^\\n]{0,80}linked[^\\n]{0,80}server|sp_executesql[^\\n]{0,80}linked|OPENQUERY[^\\n]{0,80}lateral|linked[^\\n]{0,80}server[^\\n]{0,80}xp_cmdshell|EXEC[^\\n]{0,80}\\[[^\\]]*\\]\\.[^\\n]{0,80}\\.dbo)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Lateral Movement",
+    alertTitle: "SQL Linked Server Lateral Movement",
+    mitreTactics: ["TA0008"],
+    mitreTechniqueIds: ["T1210"],
+  },
+
+  // ── Endpoint Behavioral Anomalies ──────────────────────────────────────────
+  {
+    name: "Child Process Spawned from Unusual Parent",
+    description: "Detects suspicious parent-child process relationships like browsers spawning PowerShell or Adobe Reader spawning cmd.exe.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)((AcroRd32|FoxitReader|SumatraPDF|libreoffice).*(cmd\\.exe|powershell|wscript|cscript|mshta)|pdf.*spawn.*shell|reader.*spawn.*script)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Execution",
+    alertTitle: "PDF Reader Spawning Shell Process",
+    mitreTactics: ["TA0002"],
+    mitreTechniqueIds: ["T1059"],
+  },
+  {
+    name: "Executable Dropped and Immediately Executed from Download Folder",
+    description: "Detects executables downloaded and run from the Downloads folder within seconds, a common malware delivery pattern.",
+    ruleType: "sequence",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(file.*created.*Downloads.*\\.exe|file.*written.*Downloads.*\\.exe)" },
+      { field: "message", operator: "regex", value: "(?i)(process.*start.*Downloads.*\\.exe|execution.*Downloads.*\\.exe)" },
+    ],
+    ruleLogic: { threshold: 1, sequenceMaxGapMinutes: 2 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Execution",
+    alertTitle: "Executable Downloaded and Immediately Run",
+    mitreTactics: ["TA0002"],
+    mitreTechniqueIds: ["T1204.002"],
+    // DISABLED: this rule's selectivity lives in a ruleLogic key the flat-AND
+    // correlator does not implement (sequenceMaxGapMinutes / deviation /
+    // baselineDays), so it was evaluating ONLY its flat conditions at
+    // threshold 1 — firing a multi-stage-attack alert from a single event that
+    // matched just the first stage. Per the SeedRule contract above, rules whose
+    // narrowing logic has no reader ship disabled rather than assert a chain
+    // nobody observed. Re-enable when sequence/baseline support lands.
+    isEnabled: false,
+  },
+  {
+    name: "System Binary Replaced by Malicious Copy",
+    description: "Detects when core system binaries (cmd.exe, powershell.exe, notepad.exe) are replaced or overwritten by non-Microsoft signed files.",
+    ruleType: "pattern_match",
+    conditions: [
+      // On Linux the host's own integrity monitor says this first and says WHICH
+      // file — aide, tripwire, wazuh and osquery all report a path and a hash that
+      // no longer matches. The rule read none of them; it covered Windows only,
+      // and only if something wrote the word "overwritten".
+      //
+      // Scoped deliberately to the binaries an attacker backdoors — the shells,
+      // sshd, sudo, su, login, passwd — and NOT to every file the monitor watches.
+      // A package update rewrites libraries constantly; alerting on those would
+      // bury the one case that matters under every patch Tuesday.
+      { field: "message", operator: "regex", value: "(?i)((aide|tripwire|ossec|wazuh|osquery|samhain|integrity[^\\n]{0,16}check)[^\\n]{0,200}/[a-z/]{0,5}bin/(sshd?|sudo|su|login|passwd|bash|dash|zsh)\\b|/[a-z/]{0,5}bin/(sshd?|sudo|su|login|passwd|bash)\\b[^\\n]{0,120}(SHA256|sha1|md5|checksum|hash)[^\\n]{0,40}(was|changed|mismatch|differs)|(cmd|powershell|notepad|calc|regedit|sethc|utilman)\\.exe[^\\n]{0,60}(overwritten|replaced)|system32[^\\n]{0,40}\\.exe[^\\n]{0,60}not[^\\n]{0,20}(microsoft|trusted)[^\\n]{0,20}signed)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Defense Evasion",
+    alertTitle: "System Binary Replaced with Malicious Copy",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1036.003"],
+  },
+  {
+    name: "Hollow Process - Memory Region Permissions Changed",
+    description: "Detects process hollowing through VirtualProtect calls changing memory regions from RW to RX, a hallmark of shellcode injection.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(VirtualProtect.*PAGE_EXECUTE_READ|memory.*region.*RW.*to.*RX|NtProtectVirtualMemory.*exec.*permission|shellcode.*injection.*memory.*protect)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Memory Injection via VirtualProtect Detected",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1055.012"],
+  },
+
+  // ── Network Detection ──────────────────────────────────────────────────────
+  {
+    name: "Internal Network Port Scan",
+    description: "Detects SYN or connect scans from internal hosts against multiple internal IP addresses, indicating lateral movement preparation.",
+    ruleType: "threshold",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(SYN.*scan.*internal|port.*scan.*internal.*host|nmap.*internal.*network|connect.*scan.*multiple.*hosts)" },
+    ],
+    ruleLogic: { threshold: 3, groupBy: "source_ip", uniqueField: "destination_ip" },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Reconnaissance",
+    alertTitle: "Internal Network Port Scan Detected",
+    mitreTactics: ["TA0007"],
+    mitreTechniqueIds: ["T1046"],
+  },
+  {
+    name: "Outbound Connection to Bulletproof Hosting",
+    description: "Detects connections to IP ranges associated with bulletproof hosting providers commonly used to host malware and C2 infrastructure.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(bulletproof.*hosting|BPH.*ip|AS.*bulletproof|hosting.*provider.*abuse.*score|known.*bad.*hosting.*connect)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Command and Control",
+    alertTitle: "Connection to Bulletproof Hosting Detected",
+    mitreTactics: ["TA0011"],
+    mitreTechniqueIds: ["T1583.003"],
+  },
+  {
+    name: "Protocol on Non-Standard Port (Protocol Anomaly)",
+    description: "Detects well-known protocols running on unexpected ports, commonly used for C2 communication to evade port-based firewall rules.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Three of the five branches were broken beyond tuning. `SSH.*port.*[^2][^2].?$`
+      // tried to express "port is not 22" as two non-'2' characters, which matches
+      // almost any sshd line — and worse, the port in "Accepted publickey … port
+      // 54321" is the CLIENT'S EPHEMERAL SOURCE PORT, which is random by design, so
+      // the rule was reading the wrong number entirely (72/100 benign key logons
+      // alerted). `DNS.*port.*(?!53)` is a negative lookahead that can always
+      // succeed one character later, so it never excluded anything. Now the rule
+      // keys only on explicit DESTINATION-port phrasing against an enumerated set
+      // of suspicious ports — no attempt to infer "non-standard" from free text.
+      // Only EXPLICIT destination-port phrasing. An earlier attempt also allowed a
+      // bare `:` or `->` before the port, which re-introduced the same class of
+      // bug: an ephemeral SOURCE port of 1080 in "10.0.0.5:1080" matched. If the
+      // log does not say which side the port belongs to, this rule must not guess.
+      { field: "message", operator: "regex", value: "(?i)(dport|dpt|dst[\\s_-]?port|destination[\\s_-]?port)\\s*[=:]?\\s*(4444|1337|31337|9090|8443|4443|9443|6667|1080)\\b" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Command and Control",
+    alertTitle: "Protocol Running on Non-Standard Port",
+    mitreTactics: ["TA0011"],
+    mitreTechniqueIds: ["T1571"],
+  },
+  {
+    name: "Multicast DNS (mDNS) Poisoning",
+    description: "Detects mDNS poisoning attacks used to intercept local network traffic and capture credentials.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(mDNS.*poison|Bonjour.*spoof|avahi.*attack|mdns.*hijack|Responder.*mDNS|mDNS.*fake.*response)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Credential Access",
+    alertTitle: "mDNS Poisoning Attack Detected",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1557"],
+  },
+  {
+    name: "Large Number of Half-Open TCP Connections",
+    description: "Detects SYN flood attacks characterized by a large number of half-open TCP connections exhausting server resources.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(SYN.*flood|half.*open.*tcp.*connection.*exceed|tcp.*SYN_RECV.*state.*flood|connection.*table.*exhausted)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 2,
+    outputSeverity: "high",
+    outputCategory: "Denial of Service",
+    alertTitle: "SYN Flood Attack Detected",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1498.001"],
+  },
+
+  // ── Ransomware Advanced ────────────────────────────────────────────────────
+  {
+    name: "Ransomware Network Drive Enumeration",
+    description: "Detects enumeration of mapped network drives and shares, used by ransomware to identify additional encryption targets.",
+    ruleType: "threshold",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(net.*use|WNetOpenEnum.*RESOURCE_CONNECTED|GetLogicalDriveStrings.*REMOTE|mapped.*drive.*enum|network.*share.*enumerate.*ransomware)" },
+    ],
+    ruleLogic: { threshold: 10, groupBy: "host" },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Impact",
+    alertTitle: "Mass Network Drive Enumeration (Ransomware Prep)",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1135"],
+  },
+
+  // ── Cryptographic Attacks ──────────────────────────────────────────────────
+  {
+    name: "TLS Certificate Transparency Log Anomaly",
+    description: "Detects newly issued certificates for corporate domains that were not requested through official channels, possibly for phishing or MITM.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(certificate.*transparency.*new.*domain|CT.*log.*unexpected.*cert|new.*certificate.*corporate.*domain.*unauthorized|cert.*issued.*not.*in.*system)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 60,
+    outputSeverity: "high",
+    outputCategory: "Intrusion",
+    alertTitle: "Unauthorized Certificate Issued for Corporate Domain",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1553.004"],
+  },
+  {
+    name: "Weak Cryptographic Algorithm in Use",
+    description: "Detects use of cryptographically weak algorithms (MD5, SHA1 for signatures, DES, 3DES, RC4) in security-sensitive contexts.",
+    ruleType: "pattern_match",
+    conditions: [
+      // Survivor of the pair. Keys on the negotiated cipher suite and the
+      // certificate's signature algorithm, both of which are named constants —
+      // so running `md5sum` on a package no longer reports weak crypto in use.
+      { field: "message", operator: "regex", value: "(?i)((TLS|SSL)_[A-Z0-9_]{0,40}(RC4|DES_CBC|NULL|EXPORT|MD5)[A-Z0-9_]{0,30}|signature[\\s_-]?algorithm[^\\n]{0,30}(md5|sha1)(WithRSA|withRSA|RSA)?|(cipher|negotiated)[^\\n]{0,40}(RC4|3?DES|EXPORT|NULL)\\b|\\b(SSLv2|SSLv3|TLSv?1\\.0|TLSv?1\\.1)\\b[^\\n]{0,60}(negotiat|accept|enabl|handshake)|RSA[^\\n]{0,12}(512|1024)[^\\n]{0,20}bit|weak[\\s_-]?(cipher|crypto|algorithm)[^\\n]{0,20}(negotiat|detect|in use))" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Policy Violation",
+    alertTitle: "Weak Cryptographic Algorithm Detected",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1600"],
+  },
+
+  // ── Container & Image Security ─────────────────────────────────────────────
+  {
+    name: "Docker Socket Exposed or Mounted in Container",
+    description: "Detects containers with the Docker socket mounted, allowing full control of the Docker host and enabling container escape.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(/var/run/docker\\.sock.*mount|docker.*socket.*container.*exposed|volume.*docker\\.sock|container.*docker.*socket.*escape)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Docker Socket Mounted in Container",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1611"],
+  },
+  {
+    name: "Container Image Pulled from Untrusted Registry",
+    description: "Detects container image pulls from registries not in the organization's approved list, potentially pulling malicious images.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(docker.*pull.*untrusted|image.*pull.*unapproved.*registry|container.*image.*unknown.*source|registry.*not.*approved.*pull)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "Container Image Pulled from Untrusted Registry",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1195.002"],
+  },
+  {
+    name: "Writable Host Path Mounted in Container",
+    description: "Detects containers with sensitive host paths mounted as writable volumes, enabling host filesystem modification.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(hostPath.*(\\/(etc|bin|usr|sbin|boot|sys|proc)).*readWrite|volume.*host.*path.*/etc.*rw|container.*host.*volume.*sensitive.*write)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "Sensitive Host Path Writable in Container",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1611"],
+  },
+
+  // ── SCADA / ICS Communication ──────────────────────────────────────────────
+  {
+    name: "Modbus Coil / Register Write from Unexpected Host",
+    description: "Detects write operations to Modbus coils or holding registers from hosts outside the approved operator workstations.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(Modbus.*FC05.*unauthorized|Modbus.*FC06.*unauthorized|Modbus.*write.*coil.*unexpected.*host|Modbus.*write.*register.*unapproved|modbus.*force.*single.*coil.*anomaly)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "Modbus Write from Unauthorized Host",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T0855"],
+  },
+  {
+    name: "DNP3 Unsolicited Response Attack",
+    description: "Detects spoofed DNP3 unsolicited responses injected into SCADA communications to falsify sensor data.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(DNP3.*unsolicited.*spoof|DNP3.*fake.*response|DNP3.*replay.*attack|DNP3.*authentication.*bypass|DNP3.*data.*integrity.*fail)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "DNP3 Data Injection / Spoofing Attack",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T0815"],
+  },
+  {
+    name: "ICS Network Reconnaissance Scan",
+    description: "Detects active scanning of the OT/ICS network using tools like Redpoint, s7scan, or PLCScan targeting industrial protocols.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(redpoint.*ics|s7scan|PLCScan|ICS.*network.*scan|EtherScan.*OT|Nmap.*ICS.*script|ot-scan.*detected)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Reconnaissance",
+    alertTitle: "ICS Network Reconnaissance Scan Detected",
+    mitreTactics: ["TA0043"],
+    mitreTechniqueIds: ["T0846"],
+  },
+
+  // ── Threat Intelligence Advanced ──────────────────────────────────────────
+  {
+    name: "Darkweb Mention of Company Assets",
+    description: "Detects threat intelligence alerts indicating corporate credentials, data, or infrastructure mentioned on darkweb forums or markets.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(darkweb.*company.*credentials|dark.*web.*corporate.*data|threat.*intel.*darknet.*mention|credential.*leak.*dark.*forum|company.*data.*sale.*darkweb)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 60,
+    outputSeverity: "critical",
+    outputCategory: "Reconnaissance",
+    alertTitle: "Company Assets Mentioned on Darkweb",
+    mitreTactics: ["TA0043"],
+    mitreTechniqueIds: ["T1597"],
+  },
+  {
+    name: "Credential Stuffing List Match",
+    description: "Detects logins using credentials found in known public breach databases, indicating credential stuffing attacks.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(credential.*stuffing.*breach.*match|HIBP.*match.*login|haveibeenpwned.*credential.*used|breached.*credential.*attempt|leaked.*password.*used)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Initial Access",
+    alertTitle: "Breached Credential Used for Login",
+    mitreTactics: ["TA0001"],
+    mitreTechniqueIds: ["T1110.004"],
+  },
+  {
+    name: "Ransomware Group Leak Site Activity",
+    description: "Detects intelligence indicating company data has appeared or been threatened to be posted on ransomware group leak sites.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(leak.*site.*company.*data|ransomware.*blog.*victim|LockBit.*victim.*page|Cl0p.*leak.*company|ALPHV.*company.*listed|double.*extortion.*company)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 60,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "Company Listed on Ransomware Leak Site",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1657"],
+  },
+
+  // ── Incident Response & Forensic Artifacts ────────────────────────────────
+  {
+    name: "Suspicious PowerShell History File Access",
+    description: "Detects access or modification of PowerShell ConsoleHost_history.txt file to read or clear command history.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(ConsoleHost_history\\.txt.*read|PSReadLine.*history.*access|PowerShell.*history.*clear|AppData.*PSReadLine.*history.*copy)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Defense Evasion",
+    alertTitle: "PowerShell Command History Accessed or Cleared",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1070.003"],
+  },
+  {
+    name: "Bash History Cleared or Disabled",
+    description: "Detects clearing or disabling of bash command history to hide attacker activity on Linux/Unix systems.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(history.*-c|unset.*HISTFILE|HISTSIZE=0|HISTFILESIZE=0|export HISTFILE=/dev/null|cat /dev/null > ~/.bash_history|rm.*\\.bash_history)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Bash History Cleared or Disabled",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1070.003"],
+  },
+  {
+    name: "Recycle Bin Used to Stage Files Before Deletion",
+    description: "Detects large numbers of files moved to the Recycle Bin in bulk, potentially as part of data destruction or evidence elimination.",
+    ruleType: "threshold",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(\\$Recycle\\.Bin.*bulk.*move|RECYCLER.*mass.*delete|recycle.*bin.*large.*count|SHFileOperation.*DELETE.*bulk)" },
+    ],
+    ruleLogic: { threshold: 50, groupBy: "user" },
+    timeWindowMinutes: 10,
+    outputSeverity: "medium",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Bulk Files Moved to Recycle Bin",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1070.004"],
+  },
+];

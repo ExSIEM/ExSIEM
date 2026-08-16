@@ -26,6 +26,14 @@ let _parserSrcCache: string | null = null;
 const readParserSource = () => (_parserSrcCache ??= ["server/logParsers.ts",
   ...readdirSync(join(ROOT, "server", "parsers")).filter(f => f.endsWith(".ts")).sort()
     .map(f => "server/parsers/" + f)].map(read).join("\n"));
+// server/outOfBoxRules.ts got the same mechanical split (§6.2): the rule
+// definitions live in server/rules/packNN-*.ts, concatenated in order by the
+// barrel. Source-text assertions against the rule library must see the whole
+// corpus — barrel (retirement map, resolver, seeder) plus every pack.
+let _ruleSrcCache: string | null = null;
+const readRuleSource = () => (_ruleSrcCache ??= ["server/outOfBoxRules.ts",
+  ...readdirSync(join(ROOT, "server", "rules")).filter(f => /^pack\d+.*\.ts$/.test(f)).sort()
+    .map(f => "server/rules/" + f)].map(read).join("\n"));
 const stripComments = (s: string) =>
   s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1"); // block + line comments (keep http://)
 
@@ -1449,7 +1457,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 98. Seeded su/EXEC correlation rules must not use bracket-stacked `\\[.*\\].*` ─
 {
-  const ob = read("server/outOfBoxRules.ts"); // raw: matching inside JSON string values
+  const ob = readRuleSource(); // raw: matching inside JSON string values
   ok(!/su\\\\\[\.\*\\\\\]\.\*Successful/.test(ob) && !/EXEC\.\*\\\\\[\.\*\\\\\]/.test(ob),
     "outOfBoxRules.ts: the su/EXEC correlation rules must use bounded spans, not the O(n²) `\\[.*\\].*` shape");
 }
@@ -2730,7 +2738,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 193. Boot seeders must hold DISTINCT advisory-lock keys (no needless serialize) ─
 {
-  const rules = stripComments(read("server/outOfBoxRules.ts"));
+  const rules = stripComments(readRuleSource());
   const agent = stripComments(read("server/outOfBoxAgentRules.ts"));
   const pb = stripComments(read("server/outOfBoxPlaybooks.ts"));
   // The three independent boot seeders (correlation rules / agent rules / playbooks)
@@ -3135,7 +3143,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 224. The "Phishing Link Clicked" rule must not gate on the inert category "phishing" ─
 {
-  const ob = read("server/outOfBoxRules.ts");
+  const ob = readRuleSource();
   // No parser emits category "phishing" (web/proxy→"web"/"proxy", email→"email"),
   // and correlation conditions are AND-ed with no message fallback, so an
   // `equals category "phishing"` condition made the rule un-fireable. It must be gone.
@@ -3281,7 +3289,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 235. Out-of-box cloud/k8s rules must gate on parser-emitted source tokens, not dead ones ─
 {
-  const ob = read("server/outOfBoxRules.ts");
+  const ob = readRuleSource();
   // 27 rules AND-ed a `source contains "<VendorToken>"` guard whose value no parser
   // emits (CloudTrail/AzureAD/GCP/Kubernetes), so the whole rule was inert (e.g. AWS
   // root-console-login never alerted). Parsers emit source = eventSource
@@ -3677,7 +3685,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 256. GuardDuty high-severity rule must gate on level, not a "severity" message regex ─
 {
-  const ob = read("server/outOfBoxRules.ts");
+  const ob = readRuleSource();
   // All three GuardDuty parsers emit `sev=8.0` and encode high/critical into the level
   // field (sev>=7 → "error"), never the word "severity", so the rule's
   // `message ~ severity.*7-10` was permanently inert. It must gate on level="error".
@@ -4669,7 +4677,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 331. Off-hours/geo correlation rules must ship disabled (unimplemented ruleLogic keys) ─
 {
-  const ob = read("server/outOfBoxRules.ts");
+  const ob = readRuleSource();
   // These rules' real selectivity lives in ruleLogic.timeCondition/geoFilter, which
   // have no reader; with threshold:1 they fired on every benign login/RDP session.
   ok(/isEnabled: rule\.isEnabled \?\? true/.test(ob),
@@ -5507,7 +5515,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 395. Windows Event Log Cleared rule must not fire on EventID 4104 (FIND-03) ─
 {
-  const ob = read("server/outOfBoxRules.ts");
+  const ob = readRuleSource();
   // The rule must match 104/1102 with a digit boundary (EventID\D*(?:1102|104)\b) so a
   // normal PowerShell ScriptBlock event (EventID 4104) does NOT trigger a high-severity
   // anti-forensic "log cleared" false positive. The unbounded EventID.*104 substring-matched 4104.
@@ -8572,7 +8580,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // `category contains "AuditLogs"`, which the parser emits for consent AND
   // conditional-access events across both export shapes. Runtime-proven: both rules
   // fire on a resourceId-bearing consent/CA log.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   ok(/name: "Azure Suspicious OAuth Application Consent"[\s\S]{0,700}field: "category", operator: "contains", value: "AuditLogs" \}/.test(ob),
     "outOfBoxRules.ts: OAuth-consent rule must gate on category 'AuditLogs' (not the broken source 'azure')");
   ok(/name: "Azure AD Conditional Access Policy Disabled"[\s\S]{0,700}field: "category", operator: "contains", value: "AuditLogs" \}/.test(ob),
@@ -11465,7 +11473,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // And it must actually be exercised by the seeder — a resolver nothing calls is
   // a resolver that will rot. Both the refresh map and the insert loop must read
   // the resolved list, not the raw array.
-  const oob = read("server/outOfBoxRules.ts");
+  const oob = readRuleSource();
   ok(/getResolvedRules\(\)/.test(oob) && /RESOLVED_RULES\.map\(r => \[r\.name/.test(oob) && /for \(const rule of RESOLVED_RULES\)/.test(oob),
     "outOfBoxRules: the seeder's refresh map AND insert loop must use RESOLVED_RULES, not raw OUT_OF_BOX_RULES");
 
@@ -11991,7 +11999,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // broken definition (now unreachable by the refresh, forever) and the repaired
   // one. Observed live while fixing "SSH Brute Force Attack", a threshold-1 rule
   // that paged HIGH on one mistyped password.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   ok(/export const RETIRED_RULE_NAMES: Record<string, string \| null>/.test(ob),
     "outOfBoxRules: renames/withdrawals are declared (a rename cannot be inferred from a diff)");
   const idxRetire = ob.indexOf("const retirements = Object.entries(RETIRED_RULE_NAMES)");
@@ -12064,13 +12072,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Cobalt Strike fired three Cobalt Strike rules. Event-level response dedup
   // already collapses the automated RESPONSE, but the analyst still saw N
   // identical criticals in the queue.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   const gone = [
     "APT41 Dual-Use Tool Activity", "APT41 Double Dragon - POISONPLUG Malware",
     "APT29 Cozy Bear TTP Cluster", "Midnight Blizzard (Russian APT) Tactics",
     "Cobalt Strike Beacon Activity", "Cobalt Strike Beacon Detected",
   ];
-  const obRaw = read("server/outOfBoxRules.ts");
+  const obRaw = readRuleSource();
   for (const n of gone) {
     ok(!ob.includes(`name: "${n}"`), `outOfBoxRules: alias-duplicate "${n}" is no longer shipped`);
     // Substring, not regex: these names carry (), - and other metacharacters.
@@ -12237,7 +12245,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Dual-use tooling is not an actor indicator. The Scattered Spider rule listed
   // anydesk/teamviewer/screenconnect/rclone as bare literals, so every sanctioned
   // helpdesk session and nightly backup raised a CRITICAL — 300/300 measured.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   const ss = ob.slice(ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"'),
                       ob.indexOf("\n  },", ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"')));
   ok(!/anydesk|teamviewer|screenconnect/i.test(ss),
@@ -12506,7 +12514,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // MFA denial raised two CRITICALs naming two unrelated actors: a small business
   // told that Russian APT29 AND Scattered Spider were in their network because
   // someone tapped "Deny" on their phone.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   ok(!/500121/.test(ob.slice(ob.indexOf('name: "Midnight Blizzard Russia-Nexus Credential Attack"'),
        ob.indexOf("\n  },", ob.indexOf('name: "Midnight Blizzard Russia-Nexus Credential Attack"')))),
     "outOfBoxRules: the Midnight Blizzard rule no longer attributes a generic MFA-denial code");
@@ -12532,7 +12540,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
                    "DNS Tunneling or Exfiltration Detected", "Directory Traversal Attack Detected",
                    "MFA Fatigue Attack (Push Bombing)"]) {
     ok(!ob.includes(`name: "${n}",`), `outOfBoxRules: duplicate "${n}" is no longer shipped`);
-    ok(read("server/outOfBoxRules.ts").includes(`"${n}":`),
+    ok(readRuleSource().includes(`"${n}":`),
       `…and "${n}" is declared in RETIRED_RULE_NAMES`);
   }
 
@@ -12671,7 +12679,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 706. A rule must not claim an attack it has no evidence for ────────────
 {
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
 
   // "Local File Inclusion (LFI) Attempt" listed /etc/shadow and /proc/self as
   // BARE literals, so an auditd type=PATH record and a monitoring agent reading
@@ -12697,7 +12705,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
                    "BITS Job Used for Download/Persistence", "BITS Job Used for Download and Persistence",
                    "LOLBin - Certutil Download", "CertUtil Used for Download or Decode"]) {
     ok(!ob.includes(`name: "${n}",`), `outOfBoxRules: duplicate "${n}" is no longer shipped`);
-    ok(read("server/outOfBoxRules.ts").includes(`"${n}":`), `…and "${n}" is declared in RETIRED_RULE_NAMES`);
+    ok(readRuleSource().includes(`"${n}":`), `…and "${n}" is declared in RETIRED_RULE_NAMES`);
   }
   ok(ob.includes("CreatePolicyVersion|SetDefaultPolicyVersion"),
     "…the surviving IAM rule covers every privesc API, not just AttachUserPolicy");
@@ -12762,7 +12770,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 712. A malware-family name must be anchored, and remediation is not attack ─
 {
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
 
   // UNANCHORED "emotet" is a substring of "CreateRemoteThread" —
   // Creat-eRemoteT-hread. Every process-injection event on every Windows host,
@@ -12823,7 +12831,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
                    "Process Hollowing or Injection Detected", "Remote Thread Creation in Sensitive Process",
                    "AWS Root Account Login", "AWS Root Account Login Detected"]) {
     ok(!ob.includes(`name: "${n}",`), `outOfBoxRules: duplicate "${n}" is no longer shipped`);
-    ok(read("server/outOfBoxRules.ts").includes(`"${n}":`), `…and "${n}" is declared in RETIRED_RULE_NAMES`);
+    ok(readRuleSource().includes(`"${n}":`), `…and "${n}" is declared in RETIRED_RULE_NAMES`);
   }
   ok(ob.includes("NtCreateThreadEx") && ob.includes("QueueUserAPC"),
     "…the surviving injection rule covers APIs none of its family matched");
@@ -12853,7 +12861,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // and 7 of the remaining 9 were stemming doing its job (a FIM alert on
   // /etc/passwd, an EDR "Webshell_Dropper", "Volatility3"). Two were real, and
   // both are pinned here.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   const ts = ob.slice(ob.indexOf('name: "Typosquatted Package Installed"'),
                       ob.indexOf("\n  },", ob.indexOf('name: "Typosquatted Package Installed"')));
   // Unanchored, "boto" matched boto3 — the actual AWS SDK, one of the most
@@ -12976,7 +12984,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // INVERTED, counting distinct source IPs against one account at threshold 3,
   // so an ordinary person mistyping a password on laptop, phone and VPN raised a
   // HIGH "Password Spraying".
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   const lns = ob.slice(ob.indexOf('name: "Low-and-Slow Password Spraying"'),
                        ob.indexOf("\n  },", ob.indexOf('name: "Low-and-Slow Password Spraying"')));
   ok(/groupBy: "sourceIp", uniqueField: "user"/.test(lns),
@@ -13115,7 +13123,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/Interior characters\s*\n\s*\/\/ are never touched/.test(readParserSource()),
     "…and only the EDGES, so CORP\\\\bob and bob@corp.com survive intact");
 
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   // Reading an admin share is what every Windows backup product, SCCM push and
   // remote admin tool does. 100/100 on the benign corpus, at HIGH, threshold 1.
   const smb = ob.slice(ob.indexOf('name: "SMB Lateral Movement with Admin Shares"'),
@@ -13387,7 +13395,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // emits. Real sshd says "Local forwarding listening on 127.0.0.1 port 5432",
   // or logs the channel type "direct-tcpip"; "-L" appears only in a captured
   // command line, and even there "port" and "forward" do not follow it.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   const t = ob.slice(ob.indexOf('name: "SSH Tunneling for Internal Pivoting"'),
                      ob.indexOf("\n  },", ob.indexOf('name: "SSH Tunneling for Internal Pivoting"')));
   ok(/local forwarding listening/i.test(t) && /direct-tcpip/.test(t),
@@ -13943,7 +13951,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // added) and 4740 (locked out) were all covered; DELETION was not — the event
   // an intruder generates removing the account they burned, and a disgruntled
   // insider generates disrupting the business.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   const r = ob.slice(ob.indexOf('name: "Service Account Removal - Identity Disruption"'),
                      ob.indexOf("\n  },", ob.indexOf('name: "Service Account Removal - Identity Disruption"')));
   ok(/4726\|4743/.test(r),
@@ -14151,7 +14159,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 {
   const raw = readParserSource();
   const lp = stripComments(raw);
-  const rules = read("server/outOfBoxRules.ts");
+  const rules = readRuleSource();
   // "Endpoint Security Product Blocked Malware" was written to read the
   // platform's own normalization rather than a vendor allowlist — the right
   // design — but its category list came from an assumption about what the
@@ -14990,7 +14998,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 780. jsonb key order made "is this rule current?" always answer no ────────
 {
-  const oob = read("server/outOfBoxRules.ts");
+  const oob = readRuleSource();
   const eff = read("tests/detection-efficacy.test.ts");
 
   // `conditions` is jsonb. Postgres stores jsonb in its OWN canonical key order
@@ -15839,7 +15847,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 {
   const lp = readParserSource();
   const cdr = read("server/cloudDetectionRules.ts");
-  const oob = read("server/outOfBoxRules.ts");
+  const oob = readRuleSource();
 
   // cloudTrailReqMarkers walked requestParameters and emitted bare LEAF VALUES,
   // discarding every key. ModifyDBSnapshotAttribute carries the grant in
@@ -15900,7 +15908,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 818b. A rule condition must be satisfiable by TELEMETRY, not by prose ───
 {
   const lp = readParserSource();
-  const oob = read("server/outOfBoxRules.ts");
+  const oob = readRuleSource();
   // The cap is READ FROM SOURCE rather than imported: importing
   // customParserEngine pulls in server/db.ts, and this gate must run with no
   // database. Reading it also means lowering the cap in source is reflected here
@@ -16170,7 +16178,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 824. An alert must name the file that was actually touched ───────────────
 {
-  const oob = read("server/outOfBoxRules.ts");
+  const oob = readRuleSource();
   const ruleBody = (name: string) => {
     const i = oob.indexOf(`name: "${name}"`);
     return i < 0 ? "" : oob.slice(i, oob.indexOf("alertTitle", i));

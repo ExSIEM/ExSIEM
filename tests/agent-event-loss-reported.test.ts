@@ -33,7 +33,7 @@
  * EXSIEM_URL), so its internals cannot be imported.
  *   npx tsx tests/agent-event-loss-reported.test.ts
  */
-import { readFileSync } from "fs";
+import { readFileSync, readdirSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 
@@ -117,7 +117,11 @@ console.log("══════════════════════�
 
 // ── A rule exists, and it is the ONLY route for this category ───────────────
 {
-  const rules = readFileSync(join(ROOT, "server", "outOfBoxRules.ts"), "utf8");
+  // Rule definitions live in the server/rules/packNN-*.ts split of outOfBoxRules.ts.
+  const rules = [join(ROOT, "server", "outOfBoxRules.ts"),
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => join(ROOT, "server", "rules", f))]
+    .map((p) => readFileSync(p, "utf8")).join("\n");
   const i = rules.indexOf('name: "Endpoint Agent Discarded Security Events"');
   ok(i > 0, "a shipped rule reacts to it");
   const rule = rules.slice(i, rules.indexOf("\n  },", i));

@@ -116,11 +116,15 @@ ok(compile([FIX_SOURCE, FIX_MESSAGE])(benign, buildLowerCache(benign)) === false
    "POST-FIX rule does NOT fire on a benign non-PACS event (source-scoped, not over-broad)");
 
 // ── Assert the shipped source-of-truth actually carries the fixed conditions ──
-import { readFileSync } from "fs";
+import { readFileSync, readdirSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 const here = dirname(fileURLToPath(import.meta.url));
-const src = readFileSync(join(here, "..", "server", "outOfBoxRules.ts"), "utf8");
+// Rule definitions live in the server/rules/packNN-*.ts split of outOfBoxRules.ts.
+const src = [join(here, "..", "server", "outOfBoxRules.ts"),
+  ...readdirSync(join(here, "..", "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+    .map((f) => join(here, "..", "server", "rules", f))]
+  .map((p) => readFileSync(p, "utf8")).join("\n");
 const ruleBlock = src.slice(src.indexOf('name: "Badge Access After Logical Security Alert"'));
 const ruleDef = ruleBlock.slice(0, ruleBlock.indexOf("},\n  {"));
 ok(!/operator: "equals", value: "intrusion"/.test(ruleDef),

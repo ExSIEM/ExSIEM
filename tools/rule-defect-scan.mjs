@@ -3,7 +3,11 @@
 // something upstream already made the detection — it looks like coverage in the
 // UI and the rule count, but detects nothing.
 import fs from "fs";
-const src = fs.readFileSync("server/outOfBoxRules.ts", "utf8");
+// The rule definitions were mechanically split out of server/outOfBoxRules.ts
+// into server/rules/packNN-*.ts; scan the barrel plus every pack.
+const src = ["server/outOfBoxRules.ts",
+  ...fs.readdirSync("server/rules").filter((f) => /^pack\d+.*\.ts$/.test(f)).sort().map((f) => `server/rules/${f}`)]
+  .map((f) => fs.readFileSync(f, "utf8")).join("\n");
 
 // Split rule objects on the `name:` anchor.
 const chunks = src.split(/\n  \{\n    name: "/).slice(1);
