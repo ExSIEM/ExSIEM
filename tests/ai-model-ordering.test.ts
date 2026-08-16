@@ -22,7 +22,7 @@
  */
 import { db } from "../server/db";
 import { aiModels } from "@shared/schema";
-import { like } from "drizzle-orm";
+import { like, sql } from "drizzle-orm";
 import { storage, AI_MODEL_FETCH_CAP } from "../server/storage";
 import { aiModelProvider } from "../server/aiModelProvider";
 
@@ -30,11 +30,35 @@ let passed = 0;
 const fails: string[] = [];
 const ok = (cond: boolean, msg: string) => { if (cond) passed++; else fails.push(msg); };
 
-// A real tenant: ai_models.tenant_id is a foreign key, so an invented id is
-// rejected before the ordering under test is ever exercised. Every row this file
-// creates is name-prefixed `ordtest-` and deleted in a finally block, so it shares
-// the tenant without disturbing it.
-const TENANT = process.env.BENCH_TENANT ?? "default";
+// Self-isolation (same class as the B34 harness-isolation fix): this suite
+// asserts on POSITIONS in the returned list, so any foreign model visible to
+// its tenant corrupts the assertions. It used to share tenant "default", where
+// other suites' leftover models (encrypted under other runs' keys, arbitrary
+// priorities) accumulated and made this test order-of-execution dependent.
+// Now it creates a DEDICATED tenant (ai_models.tenant_id is a real FK, so the
+// tenant row must exist) and removes it — models included — in the finally.
+// Platform-wide (tenant_id IS NULL) models are still visible to every tenant
+// by design; any ENABLED ambient ones are parked for the duration of the run
+// and restored afterwards so getModelsForTask cannot pick them up.
+const TENANT = process.env.BENCH_TENANT ?? "ordtest-tenant";
+let parkedAmbient: string[] = [];
+async function isolate() {
+  await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${TENANT}, 'ordtest', 'ordtest@test.local') ON CONFLICT (id) DO NOTHING`);
+  await db.execute(sql`DELETE FROM ai_models WHERE tenant_id = ${TENANT}`).catch(() => {});
+  const r: any = await db.execute(
+    sql`UPDATE ai_models SET is_enabled = false WHERE tenant_id IS NULL AND is_enabled = true RETURNING id`,
+  ).catch(() => null);
+  parkedAmbient = (r?.rows ?? []).map((x: any) => String(x.id));
+}
+async function deisolate() {
+  await db.execute(sql`DELETE FROM ai_models WHERE tenant_id = ${TENANT}`).catch(() => {});
+  for (const id of parkedAmbient) {
+    await db.execute(sql`UPDATE ai_models SET is_enabled = true WHERE id = ${id}`).catch(() => {});
+  }
+  if (!process.env.BENCH_TENANT) {
+    await db.execute(sql`DELETE FROM tenants WHERE id = ${TENANT}`).catch(() => {});
+  }
+}
 const row = (name: string, priority: number, tier = "gpu_medium") => ({
   name, tenantId: TENANT, displayName: name, modelType: "ollama" as const,
   endpoint: "http://127.0.0.1:11434/api/generate", isEnabled: true, priority,
@@ -44,6 +68,7 @@ const row = (name: string, priority: number, tier = "gpu_medium") => ({
 async function clean() { await db.delete(aiModels).where(like(aiModels.name, "ordtest-%")); }
 
 try {
+  await isolate();
   // ── 1. The cap must drop the WORST models, not an arbitrary slice ──────────
   await clean();
   const over = AI_MODEL_FETCH_CAP + 20;
@@ -95,6 +120,7 @@ try {
     `a smaller tier still wins over a better priority (got '${tiered[0]?.name}') — the tie-break refines the policy rather than replacing it`);
 } finally {
   await clean();
+  await deisolate();
 }
 
 console.log("\n═══════════════════════════════════════════════════");
