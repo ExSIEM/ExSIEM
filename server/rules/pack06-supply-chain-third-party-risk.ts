@@ -985,13 +985,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized modifications to /etc/passwd for account manipulation.",
     ruleType: "pattern_match",
     conditions: [
-      // /etc/sudoers was in this gate, so a sudoers write raised an alert titled
-      // "Linux /etc/passwd Modification" — a mislabelled true positive. A responder following the title
-      // inspects /etc/passwd and finds nothing changed. Sudoers is its own
-      // technique with its own response, and "Sudo Rule Modified for Privilege
-      // Escalation" now actually fires on it, so coverage is corrected rather than dropped.
-      { field: "message", operator: "regex", value: "(?i)(/etc/passwd|/etc/shadow|useradd|usermod)" },
-      { field: "message", operator: "regex", value: "(?i)(modif|chang|written|creat|chmod|chown|uid[= ]*0\\b|-u\\s*0\\b|\\bvim?\\b|nano|sed\\s|tee\\s|>>)" },
+      // The TWIN of "/etc/passwd or /etc/shadow Modified", which was rewritten last
+      // pass while this one was not -- the same defect, in the same shape, two
+      // rules apart. The path or a user tool ANYWHERE, ANDed with any of
+      // `modif|chang|creat|>>` ANYWHERE; a selectivity sweep measured that second
+      // condition matching 9.5% of the clean corpus on its own. Reading
+      // /etc/shadow as root is a password audit, not a modification.
+      { field: "message", operator: "regex", value: "(?i)((usermod|useradd|userdel|chpasswd|vipw|adduser)[^\\n]{0,120}/etc/(passwd|shadow|group)|/etc/(passwd|shadow|group|gshadow)[^\\n]{0,120}(nametype=(CREATE|DELETE)|syscall=(rename|unlink|truncate)|O_WRONLY|O_RDWR|O_TRUNC|O_APPEND)|exe=\"?/usr/bin/(vim?|nano|sed|tee|dd)\"?[^\\n]{0,160}/etc/(passwd|shadow)|(>|>>)\\s{0,2}/etc/(passwd|shadow|group)|(useradd|usermod)\\s{1,3}[^\\n]{0,60}(-u\\s*0\\b|uid=0\\b|-G\\s*(root|sudo|wheel))|/etc/(passwd|shadow)[^\\n]{0,60}(modified|backdoor))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

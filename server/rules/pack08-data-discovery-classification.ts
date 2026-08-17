@@ -1431,21 +1431,6 @@ export const RULES_PACK08: SeedRule[] = [
 
   // ── Shadow IT & Unauthorized Assets ──────────────────────────────────────
   {
-    name: "Rogue Access Point on Corporate Network",
-    description: "Detects unauthorized WiFi access points connected to the corporate network.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rogue.*AP.*corporate.*network|unauthorized.*access.*point.*detect|NAC.*rogue.*device.*wireless|rogue.*wifi.*corporate.*LAN|unauthorized.*SSID.*corporate.*port)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Rogue WiFi Access Point Detected on Corporate Network",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1200"],
-  },
-  {
     name: "Shadow IT - Unapproved SaaS Application Usage",
     description: "Detects corporate users accessing unapproved SaaS applications.",
     ruleType: "threshold",

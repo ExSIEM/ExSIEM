@@ -347,7 +347,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects exploitation framework activity (Metasploit, SQLmap, etc.) on systems without authorized pentest change window.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(metasploit.*unauthorized|sqlmap.*production.*unauthorized|burpsuite.*active.*scan.*unauthorized|pentest.*tool.*unauthorized.*env|exploitation.*framework.*no.*change.*window|red.*team.*tool.*unauthorized)" },
+      // Every branch required the word "unauthorized", which no tool writes about
+      // itself. The observable is the TOOL: meterpreter, sqlmap, crackmapexec,
+      // impacket, the C2 framework artefacts. Whether it was authorised is a
+      // question for the change record, not for a regex -- and a rule that waits
+      // for the answer detects nothing in the meantime.
+      { field: "message", operator: "regex", value: "(?i)((meterpreter|metasploit|msfconsole|msfvenom|\\bmsf\\d?\\b)|sqlmap|\\bnikto\\b|\\bwpscan\\b|(burp|zap)[\\s_-]?(suite|proxy)?[^\\n]{0,20}(active[\\s_-]?scan|intruder)|(cobaltstrike|beacon\\.dll|artifact\\.exe|teamserver)|\\bempire\\b[^\\n]{0,20}(agent|stager)|\\bsliver\\b[^\\n]{0,20}(implant|beacon)|\\bhavoc\\b[^\\n]{0,20}(demon|teamserver)|(brute\\s?ratel|badger\\.exe)|\\bmimikatz\\b|\\bimpacket\\b|\\bcrackmapexec\\b|\\bnetexec\\b|\\bresponder\\.py\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

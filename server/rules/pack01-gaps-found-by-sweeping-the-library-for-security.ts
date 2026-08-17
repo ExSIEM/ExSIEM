@@ -476,8 +476,17 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Antivirus, EDR, or firewall was disabled or stopped",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(antivirus|\\bav\\b|\\bedr\\b|defender|windefend|msmpeng|sense\\b|firewall|endpoint.{0,3}protect|sophos|crowdstrike|falcon|sentinelone|carbonblack|cylance|mcafee|symantec|\\beset\\b|bitdefender|auditd|sysmon)" },
-      { field: "message", operator: "regex", value: "(?i)(\\bstop\\b|\\bdisabl|\\bkill\\b|uninstall|tamper|unload|\\bremove\\b|deactivat|turned?.{0,3}off|set.{0,3}off|\\bhalt\\b)" },
+      // A product word ANYWHERE and a stop word ANYWHERE. "firewall" appears in
+      // ordinary network records and "remove" in ordinary package records, so
+      // `apt: Removing linux-firmware-image` and `admin removed firewall rule`
+      // both satisfied it. The thing being stopped now has to BE the agent: a
+      // service or driver name, a Defender preference, or a filter unload.
+      // Narrowing it the first time dropped two real detections the efficacy
+      // suite caught immediately -- `net stop "Sophos Endpoint Defense Service"`
+      // and `sc config VeeamBackupSvc start= disabled`, both ransomware
+      // preparation. A service-stop verb naming a security or BACKUP product is
+      // its own branch now; `net stop spooler` still stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((stop|disabl|kill|uninstall|unload|remov|terminat)\\w{0,4}[^\\n]{0,40}\\b(windefend|msmpeng|csfalcon|cbdefense|sentinelagent|xagt|cylancesvc|amsi|wdfilter|sysmon)|(net(\\.exe)?\\s{1,3}stop|sc(\\.exe)?\\s{1,3}(stop|config)|Stop-Service|Set-Service)[^\\n]{0,70}(defender|sophos|symantec|mcafee|kaspersky|\\beset\\b|bitdefender|carbonblack|crowdstrike|falcon|sentinelone|cylance|veeam|acronis|backup|commvault)|Disable(Realtime|AntiSpy|Behavior)\\w{0,12}|TamperProtection[^\\n]{0,20}\\b0\\b|fltmc[^\\n]{0,20}unload)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -1873,21 +1882,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     alertTitle: "Process Injection / Fileless Malware Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1055"],
-  },
-  {
-    name: "Antivirus Real-Time Protection Disabled",
-    description: "Antivirus or EDR real-time protection turned off",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Real-time.*protection.*disabled|Windows Defender.*turned.off|antivirus.*disabled|Set-MpPreference.*-DisableRealtimeMonitoring.*true|tamper.protection.*disabled)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Antivirus Protection Disabled",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
   },
   {
     name: "Firewall Disabled or Rules Flushed",

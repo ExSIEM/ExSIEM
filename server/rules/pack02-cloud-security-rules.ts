@@ -413,8 +413,21 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects access to sensitive or classified documents outside normal business hours (9pm-6am), which may indicate insider threat activity.",
     ruleType: "threshold",
     conditions: [
+      // The rule is named "After Business Hours" and NOT ONE condition looked at
+      // the time. It matched sensitive-file access at 11am and titled the alert
+      // after-hours, so a responder reading the title checked the clock and found
+      // the story did not fit. A mislabelled true positive costs the same triage
+      // time as a false one and teaches the responder to distrust the title.
+      // Every syslog line carries an hour; the third condition reads it. Outside
+      // 07:00-18:59 local, which is the window the name implies.
+      //
+      // The file-access condition also could not see an SMB open: the smbd
+      // parser renders the record as `SMB access user=... ip=...` and drops the
+      // path entirely, so `file.*access` never matched the one source most
+      // likely to carry this event. `opened /path` and `SMB access` are read now.
       { field: "message", operator: "regex", value: "(?i)(confidential|classified|sensitive|restricted|secret|financial.*report|hr.*data|pii|customer.*data)" },
-      { field: "message", operator: "regex", value: "(?i)(file.*access|read.*file|document.*open|sharepoint.*download)" },
+      { field: "message", operator: "regex", value: "(?i)(file[\\s_-]{0,3}(access|open|read)|read[^\\n]{0,20}file|document[^\\n]{0,20}open|sharepoint[^\\n]{0,20}download|\\bopened\\b[^\\n]{0,20}[/\\\\]|smb[^\\n]{0,20}access|object[^\\n]{0,20}access)" },
+      { field: "message", operator: "regex", value: "(?i)\\b(19|2[0-3]|0[0-6]):[0-5]\\d:[0-5]\\d\\b" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 60,
@@ -1332,7 +1345,12 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects unauthorized wireless access points connected to the wired network, which could be used for network intrusion.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rogue.*AP|rogue.*access.*point|unauthorized.*SSID|evil.*twin|honeypot.*SSID|wireless.*IDS.*rogue|wIDS.*rogue)" },
+      // Survivor of THREE rogue-AP rules that all fired on one controller event.
+      // Reviving the third of them -- its every branch had waited for the
+      // analyst's verdict, so it could never fire -- is what made the duplication
+      // visible. A dead rule cannot co-fire, which is the quiet way a library
+      // accumulates three rules for one signal without any bench noticing.
+      { field: "message", operator: "regex", value: "(?i)((rogue|unauthori[sz]ed|unknown|fake|honeypot)[\\s_-]{0,3}(ap\\b|bssid|access[\\s_-]?point|ssid|wireless[\\s_-]?(ap|device))|(ap\\b|access[\\s_-]?point|ssid|bssid)[^\\n]{0,30}(classified|marked|flagged|detected)[^\\n]{0,20}(rogue|unauthori[sz]ed)|evil[\\s_-]?twin|karma[\\s_-]?attack|airbase-ng|(wips|wids|air(marshal|magnet|defense))[^\\n]{0,40}(rogue|containment|contained)|wireless[\\s_-]?(impersonation|ids[^\\n]{0,10}rogue)|wifi[^\\n]{0,10}deauth[^\\n]{0,10}(attack|flood))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1868,13 +1886,12 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects disabling of Windows Defender real-time protection via PowerShell, registry, or Group Policy.",
     ruleType: "pattern_match",
     conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(Set-MpPreference.*DisableRealtimeMonitoring.*true|DisableAntiSpyware.*1|DisableAntiVirus.*1|Windows.*Defender.*disabled|MpCmdRun.*removed))|(?:(Set-MpPreference.*DisableRealtimeMonitoring.*true|Defender.*realtime.*protection.*disabled|HKLM.*DisableAntiSpyware.*1|tamper.*protection.*disabled.*defender|Windows.*Defender.*disabled.*registry))" },
+      // Survivor of the antivirus pair. `Security Tool Disabled` owns the general
+      // service-stop case; this rule owns the Defender/AV preference itself, and
+      // absorbs the vendor-neutral phrasing (`real-time protection disabled`) that
+      // only the retired twin covered -- which matters, because a Sophos or
+      // Bitdefender estate never writes the word Defender.
+      { field: "message", operator: "regex", value: "(?i)(Set-MpPreference[^\\n]{0,60}Disable\\w{0,24}[^\\n]{0,10}(true|\\$true)|Disable(Realtime\\w{0,10}|AntiSpyware|AntiVirus|Behavior\\w{0,10}|IOAVProtection)[^\\n]{0,10}[:= ]{0,3}(1|true)|(real[\\s_-]?time|on[\\s_-]?access)[\\s_-]?(protection|scanning)[^\\n]{0,30}(disabled|turned[\\s_-]?off|stopped)|(antivirus|anti[\\s_-]?malware|defender)[^\\n]{0,30}(disabled|turned[\\s_-]?off|deactivated)|tamper[\\s_-]?protection[^\\n]{0,20}(disabled|off|\\b0\\b)|MpCmdRun[^\\n]{0,30}(RemoveDefinitions|-Remove))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -108,7 +108,11 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects adversarial input attacks designed to fool ML classifiers, including security controls that use ML.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(adversarial.*example.*ML.*bypass|adversarial.*input.*classifier.*fool|ML.*model.*evasion.*attack|adversarial.*perturbation.*detect|ML.*bypass.*adversarial.*sample|AI.*classifier.*adversarial.*evade)" },
+      // Every branch needed "attack", "bypass", "fool" or "evade". The observables
+      // are the named methods (FGSM, PGD, Carlini-Wagner, DeepFool), the
+      // perturbation itself, model extraction/inversion, and the confidence
+      // collapse that accompanies them.
+      { field: "message", operator: "regex", value: "(?i)(adversarial[\\s_-]{0,3}(example|input|sample|perturbation|patch|noise)|(fast[\\s_-]?gradient|\\bFGSM\\b|\\bPGD\\b|carlini[\\s_-]?wagner|deepfool|\\bC&W\\b)[^\\n]{0,30}(attack|perturb|craft)|model[\\s_-]?(evasion|extraction|inversion|stealing)|(confidence|softmax|logit)[^\\n]{0,30}(drop|collaps|flip)[^\\n]{0,30}(perturb|adversarial)|query[\\s_-]?budget[^\\n]{0,30}(exhaust|exceed)[^\\n]{0,30}(model|classifier))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
