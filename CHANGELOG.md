@@ -3,6 +3,29 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1004.0] - 2026-08-17
+
+### Fixed — the exhaustive Build 38 file-by-file review (five confirmed findings)
+
+A full-repository read (1,565 files inventoried, all 1,556 text/source files reviewed) verified the two carried Build 37 findings closed and turned up five new defects in the layers a static grep rarely reaches.
+
+- **CI security-gate is now a required status check (B38-F01, P2).** The `security-gate` job (authz / SSRF / ReDoS / injection / cluster / forward-spool / transport-policy regressions) was defined and blocking in the workflow but absent from `.github/rulesets/main-ci-gate.json`, so a PR could go red on those suites and still merge. It is added to `required_status_checks`, and `tests/b38-deep-review.test.ts` asserts every release-blocking CI job is required by the ruleset.
+- **Production Postgres defaults to durable commits (B38-F02, P2).** The root "Full Production Stack" compose set `synchronous_commit=off`, which acknowledges a commit before its WAL is durable — the SIEM reports an event accepted and then loses it on a crash, contradicting the ingest accounting's zero-unexplained-loss contract. The default is now `on`; high-rate operators who accept a bounded loss window opt in explicitly with `POSTGRES_SYNCHRONOUS_COMMIT=off`. (The application pools already asserted durability per-connection — `tests/commit-durability.test.ts` — this closes the container-level default that contradicted them.)
+- **ClickHouse drop protection restored (B38-F03, P3).** `docker/clickhouse/config.xml` set `max_table_size_to_drop` and `max_partition_size_to_drop` to `0`, disabling the guard against a `DROP`/`TRUNCATE` deleting the whole high-volume event tier. Both are capped at 50 GB, with the documented `flags/force_drop_table` override for deliberate large drops. App-side retention never issues DROP/TRUNCATE against ClickHouse (TTL merges handle expiry), so no automated path hits the limit.
+- **Atomic Red Team runner preserves the crontab (B38-F04, P3).** `art-runner/linux-atomics.sh` ran an unconditional `crontab -r` that permanently deleted a real user's cron jobs if executed on a host. The cron technique now snapshots the crontab and restores it on RETURN/INT/TERM, and the script refuses host execution unless `ART_ALLOW_HOST_EXECUTION=yes` is set (container detected via `/.dockerenv`).
+- **HA benchmark honors CH_SERVICE (B38-F05, P4).** `bench/pb-harness/measure.sh` hardcoded the `clickhouse` service while `docker-compose.ha.yml` documented a `CH_SERVICE=clickhouse-1` override; the script now defaults and consumes `CH_SERVICE`.
+
+### Fixed — advisories from the same review
+
+- The admin-gated `/api/_debug/parse-log` endpoint returns a generic error (raw exception stays in the server log).
+- The standalone `deploy/entrypoint.sh` now fails closed: it runs the same `tools/db-push.cjs --force` applier the supported Compose migrate service uses and aborts the boot on a migration error, instead of swallowing it with `|| echo "completed"` and starting against a possibly-unmigrated database.
+
+### Verified
+
+- New `tests/b38-deep-review.test.ts` pins all five findings and the entrypoint advisory (14/0).
+- Full suite 603/603 files, 0 failures; security gate 2,981/0; commit-durability 6/0; deploy-migration-lifecycle 25/0.
+- The review independently confirmed tenant isolation, parameterized DB access, SSRF guards, mTLS fingerprint handling, and parser/rule regression coverage as sound; no P1 RCE, authz-bypass, SQL-injection, path-traversal, or cross-tenant-read defect was found.
+
 ## [2.1003.0] - 2026-08-17
 
 ### Fixed — eight external audit rounds (Builds 34–38), every finding closed

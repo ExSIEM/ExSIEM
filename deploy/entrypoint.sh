@@ -29,14 +29,26 @@ if [ -n "$CLICKHOUSE_URL" ]; then
   fi
 fi
 
-# Run schema migration (drizzle-kit push)
-# This is idempotent — safe to run on every startup.
-if [ -f "node_modules/.bin/drizzle-kit" ]; then
-  echo "Running database schema migration..."
-  npx drizzle-kit push --force 2>/dev/null || echo "Schema push completed (or already up to date)."
+# Run schema migration. Idempotent — safe to run on every startup.
+# B38 advisory: fail CLOSED. The supported Compose stacks run tools/db-push.cjs
+# in a mandatory one-shot migrate service that blocks app startup on failure;
+# this standalone entrypoint must match that contract rather than swallow the
+# error with `|| echo "completed"` and boot the app against an unmigrated (or
+# partially migrated) database — the exact empty-schema class the migrate
+# service was added to close. Prefer the same applier the Compose path uses;
+# fall back to drizzle-kit only if it is absent. Either way, a real failure
+# aborts the boot.
+echo "Running database schema migration..."
+if [ -f "tools/db-push.cjs" ]; then
+  node tools/db-push.cjs --force
+elif [ -f "node_modules/.bin/drizzle-kit" ]; then
+  npx drizzle-kit push --force
 else
-  echo "Schema migration skipped (drizzle-kit not available — schema assumed up to date)."
+  echo "FATAL: no migration tool available (tools/db-push.cjs and drizzle-kit both missing)." >&2
+  echo "Refusing to start against a possibly-unmigrated database." >&2
+  exit 1
 fi
+echo "Schema migration complete."
 
 # Start the application
 echo "Starting ExSIEM server..."

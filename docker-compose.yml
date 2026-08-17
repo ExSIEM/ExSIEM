@@ -53,6 +53,13 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-exsiem_db}
       POSTGRES_USER: ${POSTGRES_USER:-exsiem_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    # synchronous_commit defaults to ON (B38-F02): with it off, Postgres acks a
+    # commit before its WAL is durable, so a crash can silently lose events the
+    # SIEM already reported as accepted — which contradicts the ingest
+    # accounting's zero-unexplained-loss contract. High-rate deployments that
+    # accept a bounded loss window (~3× wal_writer_delay) may opt in explicitly
+    # with POSTGRES_SYNCHRONOUS_COMMIT=off in .env; zero-loss claims do not
+    # hold while it is off.
     command: >
       postgres
         -c shared_buffers=512MB
@@ -61,7 +68,7 @@ services:
         -c maintenance_work_mem=256MB
         -c checkpoint_completion_target=0.9
         -c wal_buffers=32MB
-        -c synchronous_commit=off
+        -c synchronous_commit=${POSTGRES_SYNCHRONOUS_COMMIT:-on}
         -c max_connections=400
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-exsiem_user}"]

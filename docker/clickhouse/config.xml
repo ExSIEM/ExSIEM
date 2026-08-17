@@ -4,8 +4,15 @@
   <max_concurrent_queries>200</max_concurrent_queries>
   <uncompressed_cache_size>8589934592</uncompressed_cache_size>  <!-- 8 GB -->
   <mark_cache_size>5368709120</mark_cache_size>  <!-- 5 GB -->
-  <max_table_size_to_drop>0</max_table_size_to_drop>
-  <max_partition_size_to_drop>0</max_partition_size_to_drop>
+  <!-- Drop protection (B38-F03): 0 disables ClickHouse's guard entirely, letting
+       one accidental privileged DROP/TRUNCATE delete the whole event tier. 50 GB
+       keeps day-to-day admin unrestricted while a big destructive statement
+       requires the documented override: touch /var/lib/clickhouse/flags/force_drop_table
+       inside the container, then re-run the DROP. App-side retention never issues
+       DROP/TRUNCATE against ClickHouse (TTL merges handle expiry), so no
+       legitimate automated path hits this limit. -->
+  <max_table_size_to_drop>50000000000</max_table_size_to_drop>
+  <max_partition_size_to_drop>50000000000</max_partition_size_to_drop>
   <merge_tree>
     <max_bytes_to_merge_at_max_space_in_pool>161061273600</max_bytes_to_merge_at_max_space_in_pool>
   </merge_tree>
