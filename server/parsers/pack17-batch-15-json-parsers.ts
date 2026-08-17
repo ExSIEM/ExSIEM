@@ -527,7 +527,14 @@ export function parseTrellixEPO(line: string): NormalizedLog | null {
   const threat = fld("ThreatName");
   const threatType = fld("ThreatType");
   const method = fld("AnalyzerDetectionMethod", "[^\\s]+(?:\\s[A-Z][^\\s]*)*");
-  const computer = fld("ComputerName") ?? fld("SourceHostName") ?? fld("TargetHostName");
+  // NXLog's im_msvistalog — the most common Windows log shipper — emits
+  // `Hostname`, not `Computer`. Reading only the latter left `hostname` NULL on
+  // every Sysmon, logon, process-create, service-install and scheduled-task
+  // event from an NXLog-shipped estate. `hostname` is a GROUPING entity: a
+  // threshold rule counting per host cannot fill a window whose group key is
+  // null, so those rules were enabled and could not fire. The PowerShell 4104
+  // parser was given this spelling already; its siblings were not.
+  const computer = fld("ComputerName") ?? fld("SourceHostName") ?? fld("TargetHostName") ?? fld("Hostname");
   const user = fld("SourceUserName") ?? fld("TargetUserName");
   const targetFile = fld("TargetFileName");
   const srcIp = fld("SourceIPV4", "[0-9.]+") ?? fld("SourceIP", "[0-9.]+");
@@ -1168,7 +1175,8 @@ export function parseSymantecSEP(line: string): NormalizedLog | null {
   if (!/symantec.endpoint|Symantec Endpoint|SEP\b|norton.*endpoint/i.test(line)) return null;
   const risk = line.match(/Risk name:\s*([^,\n]+)/)?.[1]?.trim();
   const file = line.match(/File:\s*([^,\n]+)/)?.[1]?.trim();
-  const computer = line.match(/Computer:\s*([^\s,\n]+)/)?.[1];
+  // NXLog writes `Hostname:` where the native channel writes `Computer:`.
+  const computer = line.match(/(?:Computer|Hostname):\s*([^\s,\n]+)/)?.[1];
   const action = line.match(/\bAction:\s*(\S+)/)?.[1] || line.match(/\baction=(\S+)/i)?.[1];
   const isBlock = /block|quarantine|delete/i.test(action || "");
   return {

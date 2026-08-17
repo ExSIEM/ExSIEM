@@ -4217,6 +4217,121 @@ const covered = new Set<string>();
 }
 
 
+// ── 3au. A record that carries a canonical field must not leave it empty ───
+// Sweep every corpus record for values sitting under an unambiguous key —
+// src_ip, dst_ip, dest_port, protocol, hostname — and check the parser actually
+// put them in the matching NormalizedLog slot. These are the pivot and grouping
+// entities: a threshold rule counting per host cannot fill a window whose group
+// key is null, and an IDS alert with no destination cannot be joined to the
+// firewall record for the same flow.
+//
+// The sweep found 27. The largest cluster was five Windows parsers — Sysmon,
+// logon, process-create, service-install, scheduled-task — that read `Computer`
+// but not `Hostname`. NXLog's im_msvistalog, the most common Windows shipper,
+// emits the latter, so an entire NXLog-shipped estate arrived with hostname NULL
+// and `source` collapsed to a literal, putting the whole fleet in one bucket.
+// The PowerShell 4104 parser had already been given that spelling; its siblings
+// had not.
+//
+// A RATCHET, not a zero: 16 of the 27 are adjudicated false positives that the
+// scan cannot distinguish structurally — `accountName` holding a tenant
+// ("Contoso Ltd"), `actor` holding a threat actor ("Mirai"), `username` holding
+// the literal "N/A", `ip` naming a SCAN TARGET (Nuclei, Censys) which belongs in
+// destinationIp, `http.hostname` naming the requested site rather than the
+// sensor, and guard-derived fixtures whose values are "x"/"v1". The ceiling
+// stops the number growing; it does not claim the remainder are bugs.
+{
+  const dir = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+  const corpus: string[] = [];
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith(".json")) continue;
+    let j: any; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+    const arr = Array.isArray(j) ? j : (j.cases || j.lines || []);
+    for (const c of arr) {
+      const l = typeof c === "string" ? c : c?.line;
+      if (typeof l === "string" && l.trim().startsWith("{")) corpus.push(l);
+    }
+  }
+  const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)$/;
+  const isIp = (v: any) => typeof v === "string" && (IPV4.test(v) || (v.includes(":") && /^[0-9a-fA-F:.]+$/.test(v) && v.length > 3));
+  const GUIDISH = /^[0-9a-f]{8}-[0-9a-f]{4}-|^[0-9a-f]{24,}$|^\d+$/i;
+  const SLOTS: Array<{ slot: string; key: RegExp; usable: (v: any) => boolean }> = [
+    { slot: "sourceIp", key: /^(src_?ip|source_?ip|client_?ip|caller_?ip|callerIpAddress|remote_?addr|srcaddr|sourceIPAddress|ipAddress|ip)$/i, usable: isIp },
+    { slot: "destinationIp", key: /^(dst_?ip|dest_?ip|destination_?ip|target_?ip|server_?ip|dstaddr|destinationIp)$/i, usable: isIp },
+    { slot: "user", key: /^(user|username|user_?name|userPrincipalName|upn|account_?name|actor|login|principal)$/i,
+      usable: (v) => typeof v === "string" && v.length > 1 && v.length < 128 && !GUIDISH.test(v) },
+    { slot: "port", key: /^(dst_?port|dest_?port|destination_?port|server_?port|dport)$/i,
+      usable: (v) => (typeof v === "number" || /^\d+$/.test(String(v))) && Number(v) > 0 && Number(v) <= 65535 },
+    { slot: "hostname", key: /^(hostname|host_?name|computer|computer_?name|device_?name|machine_?name|endpoint_?hostname)$/i,
+      usable: (v) => typeof v === "string" && v.length > 1 && v.length < 200 },
+    { slot: "protocol", key: /^(protocol|proto|transport)$/i,
+      usable: (v) => typeof v === "string" && /^(tcp|udp|icmp|tcp6|udp6)$/i.test(v) },
+  ];
+  const leaves = (obj: any, prefix: string, out: Array<[string, any]>, depth = 0): void => {
+    if (!obj || typeof obj !== "object" || depth > 4) return;
+    for (const k of Object.keys(obj)) {
+      const p = prefix ? prefix + "." + k : k;
+      const v = obj[k];
+      if (v !== null && typeof v === "object") { if (!Array.isArray(v)) leaves(v, p, out, depth + 1); }
+      else out.push([p, v]);
+    }
+  };
+
+  const gaps: string[] = [];
+  const seen = new Set<string>();
+  let candidates = 0;
+  for (const line of corpus) {
+    let base: any; try { base = JSON.parse(line); } catch { continue; }
+    let r: any; try { r = parseLogLine(line); } catch { continue; }
+    const pu = String(r?.parserUsed ?? "");
+    if (!pu || pu === "raw" || pu === "error" || pu === "json") continue;
+    const flat: Array<[string, any]> = []; leaves(base, "", flat);
+    for (const s of SLOTS) {
+      for (const [p, v] of flat) {
+        const leaf = p.split(".").pop() || "";
+        if (!s.key.test(leaf) || !s.usable(v)) continue;
+        candidates++;
+        const got = (r as any)[s.slot];
+        if (got !== undefined && got !== null && String(got) !== "") break;
+        const id = pu + "|" + s.slot;
+        if (seen.has(id)) break;
+        seen.add(id);
+        gaps.push(`${pu}.${s.slot} <- ${p}`);
+        break;
+      }
+    }
+  }
+  ok(candidates > 300,
+    `3au: the sweep found slot candidates to check (${candidates}) — a sweep over nothing passes vacuously`);
+  const SLOT_GAP_CEILING = 16;   // may only shrink; see the adjudication above
+  ok(gaps.length <= SLOT_GAP_CEILING,
+    `3au: parsers leaving a canonical slot empty ${gaps.length} <= ceiling ${SLOT_GAP_CEILING} ` +
+    `(new: ${gaps.slice(0, 4).join(", ")})`);
+  if (gaps.length < SLOT_GAP_CEILING) {
+    fails.push(`3au: LOWER THE RATCHET — slot gaps are ${gaps.length}, ceiling still ${SLOT_GAP_CEILING}`);
+    failed++;
+  }
+  console.log(`\n  canonical slots: ${candidates} candidates, ${gaps.length} left empty`);
+
+  // The Windows cluster, behaviourally: NXLog's spelling must reach hostname.
+  const nx = (over: any) => JSON.stringify({
+    EventTime: "2026-08-10T09:00:00Z", Hostname: "FIN-DC-01", Channel: "Security",
+    SourceName: "Microsoft-Windows-Security-Auditing", AccountName: "jrivera", Domain: "ACME", ...over,
+  });
+  for (const [what, rec] of [
+    ["process-create", nx({ EventID: 4688, NewProcessName: "C:\\Windows\\System32\\cmd.exe", CommandLine: "cmd.exe /c whoami", SubjectUserName: "jrivera" })],
+    ["logon", nx({ EventID: 4624, TargetUserName: "svc_backup", LogonType: "3", IpAddress: "10.4.2.19" })],
+    ["service-install", nx({ EventID: 7045, Channel: "System", param1: "UpdateSvc", param2: "C:\\Users\\Public\\svc.exe", SubjectUserName: "SYSTEM" })],
+    ["scheduled-task", nx({ EventID: 4698, TaskName: "\\Microsoft\\Windows\\EvilTask", SubjectUserName: "jrivera" })],
+    ["sysmon", nx({ EventID: 1, Channel: "Microsoft-Windows-Sysmon/Operational", Image: "C:\\Windows\\System32\\cmd.exe", CommandLine: "cmd /c whoami", User: "ACME\\jrivera" })],
+  ] as const) {
+    const r: any = parseLogLine(rec);
+    ok(r?.hostname === "FIN-DC-01",
+      `3au: an NXLog-shipped ${what} names its host (got ${JSON.stringify(r?.hostname)})`);
+  }
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -4251,7 +4366,7 @@ const covered = new Set<string>();
     "3t: every defect carries exactly one of the three statuses");
 
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 54;    // may only grow
+  const FIXED_FLOOR = 56;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

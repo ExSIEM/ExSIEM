@@ -1251,7 +1251,15 @@ export function parseStamusNetworksJson(obj: any): NormalizedLog | null {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "stamus-networks", level, category: "network",
     message: `StamusNDR: sig=${sig ?? "?"} proto=${proto ?? "?"} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}`,
-    sourceIp: safeIp(srcIp), rawLine: JSON.stringify(obj), parserUsed: "parseStamusNetworksJson",
+    // `dstIp` and `proto` were computed, rendered into the message, and then
+    // dropped — so an IDS alert named only one end of the flow in the fields a
+    // rule or a pivot can use. An NDR alert is about a conversation; half of one
+    // cannot be correlated against the firewall record for the same flow.
+    sourceIp: safeIp(srcIp),
+    destinationIp: safeIp(dstIp),
+    port: safePort(obj.dest_port ?? obj.dst_port ?? obj.destPort),
+    protocol: typeof proto === "string" && proto ? proto.toLowerCase() : undefined,
+    rawLine: JSON.stringify(obj), parserUsed: "parseStamusNetworksJson",
   };
 }
 
