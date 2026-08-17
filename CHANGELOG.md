@@ -3,6 +3,118 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1006.0] - 2026-08-12
+
+### Fixed — sixteen rules read two unrelated facts as one phrase
+
+An unbounded `.*` in a rule pattern crosses field boundaries. That is not a
+theoretical worry — twice in the previous release an **epoch timestamp** in the
+next field satisfied a nine-digit byte-count pattern. So this pass built two
+audits that ask the question empirically instead of counting dots.
+
+**The reorder audit** parses every benign corpus record and permutes its field
+order the way a different vendor legitimately would. A rule that fires on a
+*reordered* benign record but not on the original is not detecting anything.
+Two rules did:
+
+- **Windows Registry Run Key Persistence** matched *any* mention of the Run key
+  and leaned entirely on a negation to exclude reads — so the rule was only
+  correct for the field order the negation happened to anticipate. Permute a
+  benign `Registry value queried … Image: reg.exe` record and it becomes
+  `query "…\Run" reg.exe`, where `reg\.exe\s+query` no longer matches the
+  negation but the bare positive still fires. The **write** is in the positive
+  now; the negation is a second line of defence rather than the first.
+- **Shared Account Password Retrieval** bridged `password.*retrieved`, so
+  "password" in one field and "retrieved" in another read as one phrase.
+
+**The splice audit** is stronger. It concatenates two *benign* records —
+exactly what a richer vendor line, a log with more fields enabled, or a
+forwarder appending host metadata produces — and reports the rules that fire on
+the pair when neither half fires alone. It found **thirty**, and the matched
+text showed most were not `.*` bridges at all but something worse: rules built
+from **two separate whole-record conditions**. Conditions are ANDed, but each
+one searches the entire message, so *any two facts anywhere in the record*
+satisfy them.
+
+- **Browser Zero-Day Exploitation Attempt** was a browser name ANYWHERE and a
+  shell name ANYWHERE, at **critical**. A 404 for a favicon with a Chrome
+  user-agent, logged beside a WinRM shell, was a zero-day. The T1203 observable
+  is a browser process *spawning* a shell — a parent/child relationship, and a
+  relationship has a direction.
+- **/etc/passwd or /etc/shadow Modified** was the path ANYWHERE and any of
+  `modif|chang|creat|chmod|>>|truncat` ANYWHERE. `cat /etc/shadow` in a record
+  that also mentioned a switch port that "changed state to up" was a **critical
+  modification** alert.
+- **Server-Side Request Forgery** read `(localhost|file://).{0,200}(url|uri)` —
+  in practice, the letters "uri" within 200 characters of "localhost". An agent
+  reading `uri=file:///srv/docs/handbook.md` matched it.
+- **PCI DSS Cardholder Data Detected** read `PAN.*in.*log`, and the letters
+  p-a-n sit inside **"participant_joined"**. A Zoom standup raised a critical
+  cardholder-data alert.
+- **Ransomware Network Drive Enumeration** read `net.*use` — "net" followed by
+  "use" anywhere: "network … user=", "internet … used", "GigabitEthernet …
+  user". Thirty-three spliced pairs fired it, more than any other rule.
+- **Web Shell Upload or Access Detected** read `POST.*command=`, and `COMMAND=`
+  is a field in **every sudo record on every Linux host**.
+- **User Added to Admin Group** read the word "added" and, two hundred
+  characters later, the word "root". A Windows Hello key enrolment logged
+  beside `USER=root` was a critical privilege escalation.
+- **Password Spray** and **Service Account Password Spray** both let a failure
+  in one record bind to an account in another; the spray rules also carried a
+  bare `4625`, and `inside:10.0.0.7/4625` is a **source port** a firewall
+  writes thousands of times an hour.
+
+Both audits now report **zero** reorder findings, and the splice audit is down
+from 30 rules to 19 — the remainder are recorded below as the next sweep.
+
+### Fixed — `sudo.*USER=root` matched every sudo command ever run
+
+Which is what sudo is *for*. `Sudo Escalation to Root Shell Detected` fired at
+**high** on `sudo systemctl restart nginx`, on `sudo apt-get update`, on
+`sudo tail -f /var/log/syslog`. It stayed invisible because the three sudo
+records in the clean corpus are filed under the **policy** bucket, which the
+false-positive rate excludes by convention — a new decoy in the *clean* bucket
+made it measurable in one run. The rule is named for a root **shell**, so a
+shell is what it reads now: an interpreter or `su` as the command, `sudo -i`,
+`sudo -s`, or an interpreter one-liner.
+
+### Fixed — three more pairs, exposed by the fixes themselves
+
+Rewriting the bridges made these rules fire on the same events, and firing on
+the same events showed they were the same rule: **PII in Log Output** absorbed
+*PII Data Pattern in Unencrypted Channel* (identical card prefixes and SSN
+shape, two technique ids, two HIGH alerts per card number); **AWS EC2 Instance
+Metadata Service Abuse** absorbed *EC2 Instance Profile Credential Theft* (one
+curl to the metadata service, two alerts at two severities); and **Web Shell
+Upload or Access Detected** absorbed *Webshell Upload Attempt*.
+
+### Changed — one more regression invariant asserts behaviour
+
+The passwd/shadow invariant pinned the literal substrings `/etc/passwd` and
+`/etc/shadow`. `/etc/(passwd|shadow|group|gshadow)` covers both files without
+spelling either path out, so the invariant failed a rule that works — it was
+grading the regex's *syntax*. It now compiles the rule's own conditions and runs
+a real `useradd` write and a real write-mode open through them.
+
+### Measured
+
+Detection efficacy **389/389** scenarios (floor raised 378 → 389; eleven new
+scenarios, one per rewritten rule, so a narrowing that switched a rule off
+would fail loudly); false positives **0.00%** against a **274**-template benign
+corpus (eight new decoys, one of which caught the sudo rule within a single
+run); single-event alert multiplicity **1.51** mean over **346** detected
+techniques, up from 336 — more coverage at the same multiplicity — with no
+co-firing pair above the 80% threshold. Shipped rules 1,694 → **1,691**. PROVEN
+**384**, DEAD **0**, NOISY **0**; UNTESTED 1,307 → **1,305**.
+Security-regression gate **2,976** invariants, 0 failed; integer-collision audit
+0 defects; repo-integrity 11/11; `tsc` clean.
+
+Next: the splice audit's remaining **19**, led by *Slack/Teams Data
+Exfiltration via Webhook*, *Bulk File Download / Data Staging* (which matched
+`staging:5432 C:\Program Files` across the boundary), *Alternate Data Streams
+Abuse* and *LDAP Reconnaissance Against Active Directory*.
+
+
 ## [2.1001.0] - 2026-08-12
 
 ### Fixed — the source described 38 rules that did not run

@@ -310,7 +310,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Single source attempting to authenticate to multiple different accounts (password spray technique)",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(fail\\w*.{0,30}(log\\s?on|log\\s?in|auth\\w*|password|credential)|(log\\s?on|log\\s?in|auth\\w*)\\s+(failure|failed|denied)|invalid\\s+(credential|password|user))" },
+      // `fail\\w*.{0,30}(logon|password|credential)` -- "0 failed disks" in a SAN
+      // health line, followed within thirty characters by a password mentioned in
+      // an unrelated record, read as one phrase. The failure and the thing that
+      // failed must now be adjacent. The bare `4625` is anchored the way the
+      // integer-collision audit requires, because `inside:10.0.0.7/4625` is a PORT
+      // and a firewall writes thousands of them an hour.
+      { field: "message", operator: "regex", value: "(?i)((authentication|logon|login|sign[\\s_-]?in|bind|password|credential)[\\s_-]{0,3}(failure|failed|denied|rejected|incorrect|invalid)|(failed|failure|invalid|incorrect|bad|denied|rejected)[\\s_-]{0,3}(authentication|logon|login|sign[\\s_-]?in|password|credential|username|user\\s?name)|\\bauth\\w{0,10}[\\s_-]{0,3}fail|(?:^|Event\\s?ID\\D{0,4})4625\\b|err=49|\\bAccess[\\s_-]denied\\b[^\\n]{0,40}(logon|login|auth)|incorrect password attempt)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "sourceIp", uniqueField: "user" },
     timeWindowMinutes: 15,
@@ -357,17 +363,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "A user was added to an administrative group (admin, sudo, wheel, root, Domain Admins)",
     ruleType: "pattern_match",
     conditions: [
-      // `add` was unanchored, and every CloudTrail record carries the field
-      // `sourceIPAddress` — so "add" matched inside "Address", and any AWS event
-      // naming root or admin within 200 characters raised this rule at CRITICAL.
-      // An AssumeRole by an external root principal reported "User Added to Admin
-      // Group" as its evidence, which is not what happened. Word-anchored.
-      // Absorbs "Windows Event 4728/4732 - Privileged Group Membership Added" and
-      // "User Added to Privileged Group": three rules on one 4732, all saying the
-      // same sentence. This is the survivor because it is the only one that also
-      // reaches Linux (sudo/wheel/root, usermod -aG) and cloud group adds; the
-      // event IDs the other two carried are folded in so nothing is lost.
-      { field: "message", operator: "regex", value: "(?i)((?:\\badd(?:ed|s)?\\b|\\bmember\\s+added\\b)[^\\n]{0,200}(domain\\s+admin|enterprise\\s+admin|schema\\s+admin|administrators|\\badmin\\b|\\bsudo\\b|\\bwheel\\b|\\broot\\b)|(usermod\\s+-aG|gpasswd\\s+-a)[^\\n]{0,60}(sudo|wheel|admin)|(?:^|Event\\s?ID\\D{0,4})(4728|4732|4756)\\b|EventID=(4728|4732|4756)|GroupName=Administrators|MemberName[^\\n]{0,80}Administrators)" },
+      // `\\badd(ed|s)?\\b[^\\n]{0,200}(...|\\broot\\b)` -- the word "added" and, two
+      // hundred characters later, the word "root". A Windows Hello key enrolment
+      // logged beside `USER=root` in a sudo line was a CRITICAL privilege
+      // escalation. Group membership is the observable: the Windows events that
+      // mean it, or a command that names a group and a member.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4728|4732|4756)\\b|(member[\\s_-]?added|added[\\s_-]?to[\\s_-]?group|add[\\s_-]?member)[^\\n]{0,80}(domain\\s?admin|enterprise\\s?admin|administrators|\\bsudo\\b|\\bwheel\\b|\\badm\\b)|(usermod\\s{1,3}-a?G|gpasswd\\s{1,3}-a|dsmod\\s{1,3}group)[^\\n]{0,60}(sudo|wheel|admin|root)|Add-(ADGroupMember|LocalGroupMember)[^\\n]{0,80}(admin|sudo|wheel)|net\\w{0,4}\\s{1,3}\\w{0,5}group[^\\n]{0,40}/add)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -1463,7 +1464,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Potential SSRF attack attempting to access internal services via the application",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(169\\.254\\.169\\.254|localhost|127\\.0\\.0\\.1|\\[::1\\]|file://|dict://|gopher://).{0,200}(http|request|fetch|url|uri)" },
+      // `(localhost|127.0.0.1|file://).{0,200}(http|request|fetch|url|uri)` -- in
+      // practice, the letters "uri" within 200 characters of "localhost". An MCP
+      // agent reading `uri=file:///srv/docs/handbook.md` matched it. The
+      // observable is a request PARAMETER whose VALUE points at the cloud
+      // metadata service, at loopback, or at a non-HTTP scheme -- and a health
+      // check FROM 127.0.0.1 is not a request TO it.
+      { field: "message", operator: "regex", value: "(?i)([?&][a-z_]{0,20}(url|uri|target|dest|redirect|path|file|src|feed|proxy|callback|next|host)\\s{0,2}=\\s{0,2}[^\\n\"&\\s]{0,20}(169\\.254\\.169\\.254|metadata\\.google\\.internal|127\\.0\\.0\\.1|localhost|\\[::1\\]|0\\.0\\.0\\.0|file:|dict:|gopher:|ldap:)|(169\\.254\\.169\\.254|metadata\\.google\\.internal)[^\\n]{0,60}(latest/meta-data|computeMetadata|instance/service-accounts)|\\bSSRF\\b|server[\\s_-]side[\\s_-]request[\\s_-]forger)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1776,11 +1783,15 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Multiple service accounts experiencing authentication failures from the same source",
     ruleType: "threshold",
     conditions: [
-      // `sa[-_]` was unanchored, so it matched the "SA-" inside "%ASA-6-302013" —
-      // i.e. EVERY Cisco ASA line. Paired with a bare `4625`, a firewall flow to
-      // destination port 4625 counted as a service-account auth failure and fed the
-      // spray window. Both ends are now anchored.
-      { field: "message", operator: "regex", value: "(?i)(?=[^\\n]*(?:\\bsvc[-_]|service[ _-]?account|\\bsa[-_]))(?=[^\\n]*(?:login[^\\n]{0,20}fail|auth[^\\n]{0,20}fail|bad[ _-]?password|account failed to log on|(?:^|Event\\s?ID\\D{0,4})4625\\b))" },
+      // Two lookaheads over the whole record: a service-account-looking token
+      // ANYWHERE and an auth failure ANYWHERE. An LDAP bind SUCCESS for svc-app
+      // logged beside an unrelated VPN failure satisfied both. The account and
+      // the failure must now be in the same clause, and an explicit SUCCESS
+      // marker in the record settles it -- `err=0`, `4624`, `Result Code: 0x0`.
+      // The bare `4625` is anchored too: a firewall writes `inside:10.0.0.7/4625`
+      // as a source PORT thousands of times an hour.
+      { field: "message", operator: "regex", value: "(?i)((account|user|logon|principal|\\bdn\\b|upn)[^\\n]{0,20}(svc[-_.]|service[-_]?account|\\bsa[-_])[^\\n]{0,120}(login[\\s_-]{0,3}fail|auth\\w{0,10}[\\s_-]{0,3}fail|bad[\\s_-]?password|failed to log on|logon failure|invalid credential|(?:^|Event\\s?ID\\D{0,4})4625\\b|err=49)|(bad[\\s_-]?password|failed to log on|logon failure|(?:^|Event\\s?ID\\D{0,4})4625\\b|err=49)[^\\n]{0,120}(account|user|upn)[^\\n]{0,20}(svc[-_.]|service[-_]?account|\\bsa[-_]))" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\berr=0\\b|Result Code: 0x0|\\b4624\\b|success=yes|\"?result\"?\\s*[:=]\\s*\"?(success|ok)\\b)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "sourceIp" },
     timeWindowMinutes: 10,
@@ -1850,7 +1861,11 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Social security numbers, credit card numbers, or passport numbers appearing in log data",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?:\\b[0-9]{3}-[0-9]{2}-[0-9]{4}\\b|\\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13})\\b)" },
+      // Survivor of the PII pair: both twins read the same three card prefixes and
+      // the same SSN shape, so every card number raised two HIGH alerts under two
+      // different technique ids. Gains the Discover prefix, the IBAN shape and the
+      // named SSN/passport forms, which neither twin had.
+      { field: "message", operator: "regex", value: "(?i)(\\b\\d{3}-\\d{2}-\\d{4}\\b|\\b4\\d{12}(\\d{3})?\\b|\\b5[1-5]\\d{14}\\b|\\b3[47]\\d{13}\\b|\\b6(011|5\\d{2})\\d{12}\\b|\\b[A-Z]{2}\\d{2}[A-Z0-9]{11,26}\\b(?=[^\\n]{0,30}(IBAN|iban))|(social[\\s_-]?security[\\s_-]?number|\\bSSN\\b)[^\\n]{0,20}[:=][^\\n]{0,4}\\d|(passport|national[\\s_-]?insurance)[\\s_-]?(number|no)[^\\n]{0,10}[:=])" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2425,7 +2440,11 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Detects web shell uploads or access patterns including PHP/ASPX/JSP shells commonly used for persistent access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((shell|cmd|exec|eval|webshell)\\.(php|aspx|asp|jsp|cfm)|c99\\.php|r57\\.php|b374k|weevely|chopper|POST.*(cmd=|exec=|command=|shell=))" },
+      // Survivor of the webshell pair. Both were rewritten off unbounded bridges in
+      // this same pass, and that is when it became visible that they are ONE
+      // detection wearing two names -- the upload and the access are two halves of
+      // the same rule, and they fired together on four of five webshell events.
+      { field: "message", operator: "regex", value: "(?i)((shell|cmd|exec|eval|webshell|hack)\\.(php|aspx|asp|jsp|jspx|cfm)\\b|c99\\.php|r57\\.php|b374k|weevely|china\\s?chopper|(GET|POST)\\s[^\\n\\s]{0,120}\\.(php|aspx|asp|jsp)\\?[^\\n\\s]{0,40}\\b(cmd|exec|command|shell|c|whoami)=|[?&](cmd|exec|command|shell)=[^\\n\\s&]{0,60}(whoami|ipconfig|/c\\s|cmd\\.exe|powershell|/bin/(sh|bash)|cat\\s)|\\bPUT\\b[^\\n]{0,80}\\.(aspx|asp|php|jsp|jspx|cfm|war)\\b|(webshell|web[\\s_-]shell)[^\\n]{0,30}(upload|drop|plant|writ)|filename\\s*=\\s*\"?[^\"\\n]{0,60}\\.(aspx|asp|php|jsp|cfm)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -3072,21 +3091,6 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
 
   // ── Data Governance & Compliance ──────────────────────────────────────────
   {
-    name: "PII Data Pattern in Unencrypted Channel",
-    description: "Detects transmission of personally identifiable information (SSNs, credit card numbers, dates of birth) over unencrypted or unexpected channels.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\b\\d{3}-\\d{2}-\\d{4}\\b|\\b4[0-9]{12}(?:[0-9]{3})?\\b|\\b5[1-5][0-9]{14}\\b|\\b3[47][0-9]{13}\\b|social.*security.*number|credit.*card.*plaintext)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "PII Transmitted in Unencrypted Channel",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1048"],
-  },
-  {
     name: "GDPR Data Subject Request System Access",
     description: "Detects unauthorized access to systems containing GDPR-regulated personal data outside of approved data access workflows.",
     ruleType: "threshold",
@@ -3311,8 +3315,15 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects when the same shared/service account credentials are retrieved by multiple different users in a short timeframe.",
     ruleType: "threshold",
     conditions: [
-      { field: "source", operator: "regex", value: "(?i)(cyberark|beyondtrust|thycotic|delinea|hashicorp[^\\n]{0,20}vault|privileged[^\\n]{0,10}access[^\\n]{0,10}management)" },
-      { field: "message", operator: "regex", value: "(?i)(password.*retrieved|credential.*checked.*out|account.*password.*requested)" },
+      // `password.*retrieved` bridged an unbounded gap, so on a reordered record the
+      // word "password" in one field and "retrieved" in another read as one
+      // phrase. Bound to adjacency, in both word orders, because vaults write it
+      // both ways: "Retrieved password for account X" and "password retrieved".
+      // The vendor SOURCE condition that scoped this rule is dropped -- the
+      // phrasing above is specific enough on its own, and a source guard that
+      // does not hold silently switches a rule off, which is the defect the
+      // googleapis.com guards turned out to be.
+      { field: "message", operator: "regex", value: "(?i)(password[\\s_-]{0,3}(retriev|checked?[\\s_-]{0,3}out|request)|(retriev|checked?[\\s_-]{0,3}out|request)\\w{0,3}[\\s_-]{0,3}(the[\\s_-]{0,3})?(password|credential|secret)|credential[\\s_-]{0,3}(checked?[\\s_-]{0,3}out|retriev)|account[\\s_-]{0,3}password[\\s_-]{0,3}request)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "account_name" },
     timeWindowMinutes: 30,
@@ -3663,13 +3674,14 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects direct modifications to /etc/passwd or /etc/shadow which could indicate account backdooring or privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      // /etc/sudoers was in this gate, so a sudoers write raised an alert titled
-      // "/etc/passwd or /etc/shadow Modified" — a mislabelled true positive. A responder following the title
-      // inspects /etc/passwd and finds nothing changed. Sudoers is its own
-      // technique with its own response, and "Sudo Rule Modified for Privilege
-      // Escalation" now actually fires on it, so coverage is corrected rather than dropped.
-      { field: "message", operator: "regex", value: "(?i)(/etc/passwd|/etc/shadow)" },
-      { field: "message", operator: "regex", value: "(?i)(modif|chang|written|\\bwrite\\b|\\bw\\b.{0,6}open|creat|chmod|chown|usermod|useradd|\\bvim?\\b|nano|sed\\s|tee\\s|>>|truncat)" },
+      // Two whole-record conditions: the path ANYWHERE and any of
+      // `modif|chang|creat|chmod|>>|truncat` ANYWHERE. `cat /etc/shadow` in a
+      // record that also happened to contain the word "created" -- or, as the
+      // splice audit showed, a switch port that "changed state to up" logged
+      // beside it -- was a CRITICAL modification alert. A modification is a write
+      // syscall, a write-mode open, a shell redirect, or a tool whose entire job
+      // is to change the file. Reading /etc/shadow as root is a password audit.
+      { field: "message", operator: "regex", value: "(?i)((usermod|useradd|userdel|groupadd|chpasswd|vipw|vigr|adduser)[^\\n]{0,120}/etc/(passwd|shadow|group|gshadow)|/etc/(passwd|shadow|group|gshadow)[^\\n]{0,120}(nametype=(CREATE|DELETE)|syscall=(rename|unlink|truncate)|O_WRONLY|O_RDWR|O_TRUNC|O_APPEND)|exe=\"?/usr/bin/(vim?|nano|sed|tee|dd)\"?[^\\n]{0,160}/etc/(passwd|shadow)|(>|>>)\\s{0,2}/etc/(passwd|shadow|group)|/etc/(passwd|shadow)[^\\n]{0,60}(modified|overwritten|backdoor|rewritten))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -3953,7 +3965,12 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects attempts to access EC2 instance metadata service (IMDS) for credential theft from within instances.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(169\\.254\\.169\\.254/latest/meta-data/iam|curl.*169\\.254\\.169\\.254.*credentials|wget.*169\\.254\\.169\\.254.*security|imds.*credential.*access)" },
+      // Survivor of the metadata pair: both read 169.254.169.254 plus IAM, one at
+      // critical and one at high, so one curl to the metadata service raised two
+      // alerts at two severities and an analyst had to decide which was true. The
+      // credential path is the finding; an instance reading its own instance-id
+      // is what cloud-init does on every boot.
+      { field: "message", operator: "regex", value: "(?i)(169\\.254\\.169\\.254[^\\n]{0,60}(latest/meta-data/iam|security-credentials|latest/api/token)|(curl|wget|Invoke-WebRequest|python-requests|Go-http|powershell)[^\\n]{0,80}169\\.254\\.169\\.254|169\\.254\\.169\\.254[^\\n]{0,80}(curl|wget|python-requests|Go-http|powershell)|metadata\\.google\\.internal[^\\n]{0,60}(service-accounts|token)|\\bIMDSv1\\b[^\\n]{0,40}(credential|token|steal)|(instance[\\s_-]?profile|EC2[\\s_-]?role)[^\\n]{0,30}credential[^\\n]{0,30}(theft|stolen|exfil))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -7423,7 +7440,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects enumeration of mapped network drives and shares, used by ransomware to identify additional encryption targets.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(net.*use|WNetOpenEnum.*RESOURCE_CONNECTED|GetLogicalDriveStrings.*REMOTE|mapped.*drive.*enum|network.*share.*enumerate.*ransomware)" },
+      // `net.*use` matches the letters "net" followed by "use" ANYWHERE -- "network
+      // ... user=", "internet ... used", "GigabitEthernet ... user". Thirty-three
+      // spliced pairs of BENIGN records fired it, more than any other rule in the
+      // library. `net use` is a command with a space in it, and the enumeration
+      // APIs have names.
+      { field: "message", operator: "regex", value: "(?i)(\\bnet(\\.exe)?\\s{1,3}use\\b|\\bnet(\\.exe)?\\s{1,3}view\\b[^\\n]{0,40}(\\\\\\\\|/domain)|WNetOpenEnum|WNetEnumResource|GetLogicalDriveStrings|NetShareEnum|\\bfsutil\\s{1,3}fsinfo\\s{1,3}drives|Get-PSDrive[^\\n]{0,40}FileSystem|Get-SmbMapping|(mapped|network)[\\s_-]drive[^\\n]{0,20}(enumerat|discover))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "host" },
     timeWindowMinutes: 5,
@@ -9697,12 +9719,18 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (li
     description: "Detects exploitation of browser engines through unusual child process creation patterns.",
     ruleType: "sequence",
     conditions: [
-      // Was parent_process/process_name — fields the engine can't read on the flat
-      // log, so this never fired. Both conditions now match the `message` (ANDed by
-      // the engine): a process-creation log line carries both parent and child, so
-      // this fires when a browser engine is seen spawning a shell/LOLBin child.
-      { field: "message", operator: "regex", value: "(?i)\\b(chrome|firefox|msedge|iexplore|safari)\\b" },
-      { field: "message", operator: "regex", value: "(?i)\\b(cmd\\.exe|powershell|wscript\\.exe|mshta\\.exe|rundll32\\.exe)\\b" },
+      // Was TWO separate whole-record conditions -- a browser name ANYWHERE and a
+      // shell name ANYWHERE. Conditions are ANDed but each searches the entire
+      // message, so any record mentioning both was a CRITICAL zero-day: a proxy
+      // log with a Chrome user-agent beside a PowerShell one, an EDR summary
+      // line, a 404 for a favicon logged next to a WinRM shell. Found by a
+      // field-splice audit that concatenates two BENIGN records and asks which
+      // rules fire on the pair when neither half fires alone.
+      //
+      // The T1203 observable is a browser process SPAWNING a shell. That is a
+      // parent/child relationship, and a relationship has a direction -- both
+      // orders are read, because Sysmon writes Image before ParentImage.
+      { field: "message", operator: "regex", value: "(?i)((cmd\\.exe|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|certutil)[^\\n]{0,300}(Parent\\w{0,14}|ppid_name)[^\\n]{0,80}(chrome|firefox|msedge|iexplore|safari|brave)|(Parent\\w{0,14}|ppid_name)[^\\n]{0,80}(chrome|firefox|msedge|iexplore|safari|brave)[^\\n]{0,300}(cmd\\.exe|powershell|wscript|mshta|rundll32|regsvr32)|(browser|renderer)[^\\n]{0,20}sandbox[^\\n]{0,10}escape|CVE-\\d{4}-\\d{4,5}[^\\n]{0,60}(chrome|firefox|msedge|webkit|\\bv8\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -10671,21 +10699,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
   },
 
   // ── Cloud-Native Privilege Escalation ────────────────────────────────────
-  {
-    name: "AWS EC2 Instance Profile Credential Theft",
-    description: "Detects theft of AWS EC2 instance profile credentials via metadata service.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(169\\.254\\.169\\.254.*iam.*security-credentials|EC2.*instance.*profile.*stolen|metadata.*IAM.*cred.*external.*use|EC2.*role.*credential.*theft|IMDSv1.*credential.*steal)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "AWS EC2 Instance Profile Credentials Stolen via IMDS",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.005"],
-  },
   {
     name: "Azure VM Run Command Abuse",
     description: "Detects use of Azure VM Run Command feature to execute code inside VMs.",
@@ -13918,7 +13931,15 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects sudo command execution that elevates to root user (USER=root in sudo logs), especially to interactive shells.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(USER=root.*COMMAND|sudo.*USER=root|user=root.*command=.*(bash|sh|zsh|csh|ksh|fish|dash)|sudo.*-i.*root|sudo.*su.*root)" },
+      // `sudo.*USER=root` matched EVERY sudo command ever run, which is what sudo
+      // is FOR. Three of the clean corpus's sudo records were filed under the
+      // POLICY bucket -- excluded from the false-positive rate by convention --
+      // which is how a HIGH alert on `sudo systemctl restart nginx` stayed
+      // invisible for so long. The rule is named for a root SHELL, so a shell is
+      // what it reads: an interpreter or `su` as the command, `sudo -i`/`-s`, or
+      // an interpreter one-liner. Restarting a service, running apt and tailing a
+      // log are all quiet now.
+      { field: "message", operator: "regex", value: "(?i)((USER|TARGET_USER)=root[^\\n]{0,90}COMMAND=[^\\n]{0,50}(/(bin|sbin|usr/bin)/(bash|sh|zsh|ksh|csh|dash|fish|su|screen|tmux|nc|ncat|socat|perl|python[\\d.]{0,4}|ruby|env)\\b|-i\\b|-s\\b)|COMMAND=[^\\n]{0,50}/(bin|usr/bin)/(bash|sh|zsh|dash|su)\\b[^\\n]{0,90}(USER|TARGET_USER)=root|sudo\\s{1,3}-[is]\\b|sudo\\s{1,3}su\\b|sudo[^\\n]{0,30}\\b(bash|sh|zsh)\\s{1,3}-[ic]\\b|sudo[^\\n]{0,40}(nsenter|unshare)[^\\n]{0,30}(bash|sh)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -18955,7 +18976,11 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects presence of cardholder data (PANs) in log files, which violates PCI DSS requirements.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\b4[0-9]{12}(?:[0-9]{3})?\\b|\\b5[1-5][0-9]{14}\\b|\\b3[47][0-9]{13}\\b|PAN.*in.*log|credit.*card.*number.*log.*detect|cardholder.*data.*log.*PCI)" },
+      // `PAN.*in.*log` matched the letters p-a-n inside "participant_joined", then
+      // any later "in", then any later "log". A Zoom standup raised a CRITICAL
+      // cardholder-data alert. `\\bPAN\\b` now, and the card-number branches keep
+      // the issuer prefixes that make a PAN a PAN.
+      { field: "message", operator: "regex", value: "(?i)(\\b4\\d{12}(\\d{3})?\\b|\\b5[1-5]\\d{14}\\b|\\b3[47]\\d{13}\\b|\\b6(?:011|5\\d{2})\\d{12}\\b|\\bPAN\\b[^\\n]{0,40}(exposed|in[\\s_-]clear|plaintext|logged|unmask)|(cardholder|card[\\s_-]?holder)[\\s_-]data[^\\n]{0,40}(exposed|logged|in[\\s_-]clear|plaintext)|(credit|payment)[\\s_-]card[\\s_-]number[^\\n]{0,30}(logged|exposed|plaintext))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -26220,19 +26245,18 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
       "Detects MODIFICATIONS to Windows Run/RunOnce registry keys for persistence. Reading those keys is excluded: enumerating autoruns is what inventory tooling, support scripts and every EDR baseline scan do continuously, and the description always said 'modifications' while the condition matched any mention of the key. That gap was invisible until Carbon Black's `ioc_hit` field started reaching the message and a benign `reg query ...\\CurrentVersion\\Run` began matching — making a field visible turns a latent over-broad rule into a live false positive.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4657\\b|CurrentVersion\\\\Run|TargetObject.*Run|SOFTWARE.*Windows.*CurrentVersion.*Run|HKLM.*CurrentVersion.*Run|Sysmon.*Run.*registry)" },
-      // Narrowing only — none of these verbs write anything. Deliberately
-      // limited to REGISTRY reads: `Get-ChildItem` was in an earlier draft and
-      // removed, because it lists filesystem paths far more often than registry
-      // ones, so a single command line doing both recon and persistence would
-      // have been excluded — trading a false positive for a false negative on
-      // the more dangerous half.
-      // A third read form, found the same way the comment above describes: a
-      // benign template for Sysmon's own `Registry value queried:` put this rule
-      // at 100/100 on clean traffic. `reg query` and Get-ItemProperty were
-      // excluded; Sysmon's wording for the identical act was not, and reading
-      // the Run key is what every installer and inventory sweep does.
-      { field: "message", operator: "not_regex", value: "(?i)(\\b(?:reg(?:\\.exe)?\\s+(?:query|export)|get-itemproperty)\\b|Registry value queried|RegistryEvent[^\\n]{0,40}(QueryValue|EnumerateKey))" },
+      // The positive matched ANY mention of the Run key and leaned entirely on the
+      // negation to exclude reads -- so the rule was only correct for the field
+      // ORDER the negation happened to anticipate. A cross-field bridge audit
+      // caught it: permute a benign `Registry value queried ... Image: reg.exe`
+      // record and it becomes `query "...\\Run" reg.exe`, where `reg\.exe\s+query`
+      // no longer matches the negation but the bare `CurrentVersion\\Run` positive
+      // still fires. The WRITE is in the positive now -- 4657 is itself "a registry
+      // value was modified", and Sysmon says "Registry value set" -- so a read no
+      // longer depends on being excluded. The negation is kept and made
+      // order-independent as a second line of defence, not the first.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4657\\b|(Registry value set|Registry object added|Registry key created|SetValue|value written|New-ItemProperty|Set-ItemProperty|reg(\\.exe)?\\s{1,3}add)[^\\n]{0,200}CurrentVersion[\\\\/]{1,2}Run|CurrentVersion[\\\\/]{1,2}Run[^\\n]{0,200}(Registry value set|SetValue|Details:|New-ItemProperty|Set-ItemProperty|reg(\\.exe)?\\s{1,3}add)|Run(Once)?[\\\\/]{1,2}[^\\n]{0,60}(\\.exe|\\.dll|\\.bat|\\.ps1|\\.vbs|powershell|cmd\\.exe)[^\\n]{0,40}(set|added|written|created))" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\b(reg(\\.exe)?\\s{1,3}(query|export)|query|export|get-itemproperty|enumerate)\\b|Registry value queried|RegistryEvent[^\\n]{0,40}(QueryValue|EnumerateKey))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -26906,21 +26930,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "Web Application Login Brute Force",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1110.004"],
-  },
-  {
-    name: "Webshell Upload Attempt",
-    description: "Detects HTTP PUT or POST requests uploading .aspx, .php or .jsp files to web servers.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PUT.*\\.aspx|PUT.*\\.php|PUT.*\\.jsp|webshell.*upload|webshell.*aspx.*upload|shell\\.aspx.*PUT|\\.aspx.*upload.*PUT)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Webshell Upload Attempt",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1505.003"],
   },
   {
     name: "Database Privilege Escalation",
@@ -27810,6 +27819,12 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // Surfaced by the new scenarios: with nothing exercising kubectl exec, the
   // multiplicity bench could not see that two rules owned it.
   "Kubernetes Pod Exec Suspicious": "Kubernetes Pod Exec into Running Container",
+  // Three pairs the conjunction sweep exposed: rewriting the bridges is what
+  // made them fire on the same events, and firing on the same events is what
+  // showed they were the same rule.
+  "PII Data Pattern in Unencrypted Channel": "PII in Log Output",
+  "AWS EC2 Instance Profile Credential Theft": "AWS EC2 Instance Metadata Service Abuse",
+  "Webshell Upload Attempt": "Web Shell Upload or Access Detected",
   // Declared so the suffix sweep above reaches the rows the SEEDER named. Both
   // of these ran in every existing install under a name that appears nowhere in
   // source, so no future seed could ever have corrected them.

@@ -632,4 +632,19 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1505.003", desc: "Webshell uploaded as a multipart file", line: '<14>Aug  3 12:00:00 web01 nginx: 203.0.113.9 - - "POST /upload HTTP/1.1" 201 12 content-type="multipart/form-data; boundary=x" filename="human2.aspx" size=41209 ua="python-requests/2.32.3"' },
   { technique: "T1190", desc: "SQL injection in a query string — UNION SELECT against information_schema", line: '<14>Aug  3 12:00:00 web01 nginx: 203.0.113.9 - - "GET /product?id=41%20UNION%20SELECT%20table_name%20FROM%20information_schema.tables-- HTTP/1.1" 200 8120 "-" "sqlmap/1.8"' },
   { technique: "T1608", desc: "WebDAV PUT of a script into the web root", line: '<14>Aug  3 12:00:00 web01 nginx: 203.0.113.9 - - "PUT /wwwroot/cmd.aspx HTTP/1.1" 201 0 "-" "curl/8.5.0"' },
+  // ── Nineteenth pass: the rules the conjunction sweep rewrote ───────────────
+  // Each of these was a whole-record conjunction -- two facts anywhere in the
+  // line -- and each now reads a phrase. The scenarios prove the narrowing did
+  // not silently switch the rule off.
+  { technique: "T1203", desc: "Browser spawning a shell — Chrome to PowerShell", line: '<13>Aug  3 12:00:00 WS01 Sysmon: EventID=1 Process Create: Image: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe CommandLine: powershell -w hidden -enc SQBFAFgA ParentImage: C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe User: CORP\\alice' },
+  { technique: "T1190", desc: "SSRF against the cloud metadata service", line: '<14>Aug  3 12:00:00 web01 nginx: 203.0.113.9 - - "GET /fetch?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/ HTTP/1.1" 200 812 "-" "curl/8.5.0"' },
+  { technique: "T1098", desc: "useradd writing to /etc/passwd", line: '<85>Aug  3 12:00:00 lnx01 auditd: type=SYSCALL exe="/usr/sbin/useradd" comm="useradd" name="/etc/passwd" uid=0 auid=1001 key="identity"' },
+  { technique: "T1098", desc: "Append redirect into /etc/passwd", line: '<85>Aug  3 12:00:00 lnx01 bash: echo "bd:x:0:0::/root:/bin/bash" >> /etc/passwd' },
+  { technique: "T1213", desc: "A card number written into an application log", line: '<14>Aug  3 12:00:00 app01 payments: refund processed for card 4111111111111111 amount=41.20 user=alice' },
+  { technique: "T1110.003", desc: "Password spray against a service account", line: '<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: EventID=4625 An account failed to log on. Account Name: svc_sql Failure Reason: Unknown user name or bad password. Source Network Address: 10.0.0.44' },
+  { technique: "T1135", desc: "Network drive enumeration with net use", line: '<13>Aug  3 12:00:00 WS01 Sysmon: EventID=1 Process Create: CommandLine: net use Z: \\\\FS01\\finance /user:CORP\\svc_backup Image: C:\\Windows\\System32\\net.exe' },
+  { technique: "T1505.003", desc: "Webshell reached through a command parameter", line: '<14>Aug  3 12:00:00 web01 nginx: 203.0.113.9 - - "GET /uploads/x.php?cmd=whoami HTTP/1.1" 200 41 "-" "curl/8.5.0"' },
+  { technique: "T1098", desc: "Account added to the Administrators group", line: '<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: EventID=4732 A member was added to a security-enabled local group. Group Name: Administrators Member Name: CORP\\attacker Subject Account Name: helpdesk' },
+  { technique: "T1098", desc: "usermod adding an account to sudo", line: '<85>Aug  3 12:00:00 lnx01 bash: usermod -aG sudo attacker' },
+  { technique: "T1548.003", desc: "Interactive root shell obtained through sudo", line: '<85>Aug  3 12:00:00 lnx01 sudo: contractor : TTY=pts/2 ; PWD=/tmp ; USER=root ; COMMAND=/bin/bash -i' },
 ];

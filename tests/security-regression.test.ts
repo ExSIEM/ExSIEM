@@ -16171,8 +16171,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ok(vals.length > 0, `${name}: its conditions were located`);
     ok(!/\/etc\/sudoers/.test(vals),
       `${name} no longer fires on a sudoers write — the alert title has to name the file that changed`);
-    ok(/\/etc\/passwd/.test(vals) && /\/etc\/shadow/.test(vals),
-      `…while still covering the files it IS named for`);
+    // Pinned by BEHAVIOUR. The literal-substring form failed a rule that works:
+    // `/etc/(passwd|shadow|group|gshadow)` covers both files without spelling
+    // either path out, and asserting on the spelling grades the regex's syntax
+    // rather than what it matches.
+    const PASSWD_WRITE = 'auditd: type=SYSCALL exe="/usr/sbin/useradd" comm="useradd" name="/etc/passwd" uid=0 auid=1001';
+    const SHADOW_WRITE = 'auditd: type=SYSCALL syscall=257 a1="/etc/shadow" flags=O_WRONLY exe="/usr/bin/tee" uid=0';
+    const pos = condVals(ruleBody(name)).filter((v) => { try { new RegExp(v, "i"); return true; } catch { return false; } });
+    ok(pos.some((v) => new RegExp(v, "i").test(PASSWD_WRITE)) && pos.some((v) => new RegExp(v, "i").test(SHADOW_WRITE)),
+      `…while still covering the files it IS named for — a real useradd write to /etc/passwd and a real write-mode open of /etc/shadow both fire it`);
   }
 
   // …and the rule that SHOULD own that event can now actually fire on it. Every
