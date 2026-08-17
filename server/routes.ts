@@ -1851,9 +1851,28 @@ export function authorizeIngestApiKey(key: any, req: any): { tenantId: string } 
   return { tenantId: key.tenantId };
 }
 
-async function resolveIngestTenant(req: any): Promise<string | null> {
+/** Machine-ingest auth outcome: a tenant, an HTTP verdict to send, or null
+ *  (no presented credential matched → the caller's generic 401). */
+type IngestAuthVerdict = { tenantId: string } | { status: number; message: string } | null;
+
+/**
+ * Resolve machine-ingest credentials (agent Bearer token / X-API-Key) to a
+ * tenant, or to the HTTP verdict the sender must see.
+ *
+ * A DB failure during the lookup is a 503, NEVER a 401. The old shape caught
+ * the error and fell through to "Valid API key required", so a sender with a
+ * PERFECTLY VALID key was told its credential was bad whenever the main pool's
+ * 5s acquisition timeout tripped under sustained ingest — and an unattended
+ * sender's correct reaction to 401 is to stop and alarm about its credential,
+ * not retry. Found live: tests/multinode-connection-exhaustion measured 10 of
+ * 80 batches answered 401 under two-node load with zero bad credentials.
+ * Policy verdicts (inactive/expired 401, IP/scope 403, per-key rate 429) pass
+ * through from authorizeIngestApiKey with their real statuses.
+ */
+async function resolveIngestAuth(req: any): Promise<IngestAuthVerdict> {
   const authHeader = req.headers?.authorization as string | undefined;
   const apiKeyHeader = req.headers?.["x-api-key"] as string | undefined;
+  const unavailable = { status: 503, message: "Credential verification temporarily unavailable — retry with the same credentials." };
   if (authHeader?.startsWith("Bearer ")) {
     const hash = createHash("sha256").update(authHeader.substring(7)).digest("hex");
     try {
@@ -1862,18 +1881,23 @@ async function resolveIngestTenant(req: any): Promise<string | null> {
       // does not exist, so the optional-chain silently returned undefined and
       // Bearer-token machine ingest never resolved a tenant (silent 401).
       const agentCfg = await storage.getAgentByTokenHash?.(hash);
-      if (agentCfg?.tenantId) return agentCfg.tenantId;
-    } catch { /* ignore */ }
+      if (agentCfg?.tenantId) return { tenantId: agentCfg.tenantId };
+    } catch { return unavailable; }
   }
   if (apiKeyHeader) {
     const hash = createHash("sha256").update(apiKeyHeader).digest("hex");
-    try {
-      const key = await (storage as any).getApiKeyByHash?.(hash);
-      const verdict = authorizeIngestApiKey(key, req);
-      if ("tenantId" in verdict) return verdict.tenantId;
-    } catch { /* ignore */ }
+    let key: any;
+    try { key = await (storage as any).getApiKeyByHash?.(hash); } catch { return unavailable; }
+    if (key) return authorizeIngestApiKey(key, req);
   }
   return null;
+}
+
+/** Tenant-or-null view of resolveIngestAuth for callers whose transport cannot
+ *  carry an HTTP verdict (the OTLP gRPC server). */
+async function resolveIngestTenant(req: any): Promise<string | null> {
+  const r = await resolveIngestAuth(req);
+  return r && "tenantId" in r ? r.tenantId : null;
 }
 
 export interface IngestableLog {
@@ -19343,39 +19367,17 @@ Be specific, actionable, and concise. Use security terminology.`;
   // isAuthenticated must NOT gate this or remote agents (no cookie) get 401.
   app.post("/api/logs/ingest", apiLimiter, async (req: any, res) => {
     try {
-      const authHeader = req.headers.authorization as string | undefined;
-      const apiKeyHeader = req.headers["x-api-key"] as string | undefined;
-
-      let tenantId: string | undefined;
-
-      if (authHeader?.startsWith("Bearer ")) {
-        const token = authHeader.substring(7);
-        const hash = createHash("sha256").update(token).digest("hex");
-        try {
-          // getAgentByTokenHash returns a single LogAgentConfig; the old
-          // getLogAgentConfigsByTokenHash array method never existed (silent
-          // undefined → Bearer OTLP/agent ingest failed to resolve a tenant).
-          const agentCfg = await storage.getAgentByTokenHash?.(hash);
-          if (agentCfg?.tenantId) {
-            tenantId = agentCfg.tenantId;
-          }
-        } catch { /* ignore */ }
+      // Shared resolver (Bearer agent token → X-API-Key with the full per-key
+      // policy: IP allowlist, write:logs scope, per-key rate limit, usage
+      // recording). Policy failures answer with their REAL status (401/403/429),
+      // and a DB failure during lookup answers 503 + Retry-After — never the
+      // generic 401 that told a healthy sender its credential was bad.
+      const auth = await resolveIngestAuth(req);
+      if (auth && "status" in auth) {
+        if (auth.status === 503) res.set("Retry-After", "2");
+        return res.status(auth.status).json({ message: auth.message });
       }
-
-      if (!tenantId && apiKeyHeader) {
-        const hash = createHash("sha256").update(apiKeyHeader).digest("hex");
-        let key: any;
-        try { key = await (storage as any).getApiKeyByHash?.(hash); } catch { /* ignore */ }
-        if (key) {
-          // Enforce the full per-key policy (IP allowlist, write scope, per-key
-          // rate limit, usage recording) — same as the central middleware.
-          const verdict = authorizeIngestApiKey(key, req);
-          if ("status" in verdict) {
-            return res.status(verdict.status).json({ message: verdict.message });
-          }
-          tenantId = verdict.tenantId;
-        }
-      }
+      const tenantId: string | undefined = auth?.tenantId;
 
       if (!tenantId) {
         return res.status(401).json({ message: "Valid agent token or API key required. Create one in ExSIEM Settings → Log Sources." });
@@ -19638,7 +19640,14 @@ Be specific, actionable, and concise. Use security terminology.`;
           try { body = decodeOtlpLogs(body); }
           catch (e: any) { return res.status(400).json({ message: `Malformed OTLP protobuf logs payload: ${e?.message ?? String(e)}` }); }
         }
-        const tenantId = await resolveIngestTenant(req);
+        // Verdict-aware auth: policy failures carry their real status and a DB
+        // failure during lookup is 503 — see resolveIngestAuth.
+        const otlpAuth = await resolveIngestAuth(req);
+        if (otlpAuth && "status" in otlpAuth) {
+          if (otlpAuth.status === 503) res.set("Retry-After", "2");
+          return res.status(otlpAuth.status).json({ message: otlpAuth.message });
+        }
+        const tenantId = otlpAuth?.tenantId;
         if (!tenantId) {
           return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
         }
@@ -19701,7 +19710,14 @@ Be specific, actionable, and concise. Use security terminology.`;
           try { body = decodeOtlpMetrics(body); }
           catch (e: any) { return res.status(400).json({ message: `Malformed OTLP protobuf metrics payload: ${e?.message ?? String(e)}` }); }
         }
-        const tenantId = await resolveIngestTenant(req);
+        // Verdict-aware auth: policy failures carry their real status and a DB
+        // failure during lookup is 503 — see resolveIngestAuth.
+        const otlpAuth = await resolveIngestAuth(req);
+        if (otlpAuth && "status" in otlpAuth) {
+          if (otlpAuth.status === 503) res.set("Retry-After", "2");
+          return res.status(otlpAuth.status).json({ message: otlpAuth.message });
+        }
+        const tenantId = otlpAuth?.tenantId;
         if (!tenantId) {
           return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
         }
@@ -19749,7 +19765,14 @@ Be specific, actionable, and concise. Use security terminology.`;
           try { body = decodeOtlpTraces(body); }
           catch (e: any) { return res.status(400).json({ message: `Malformed OTLP protobuf traces payload: ${e?.message ?? String(e)}` }); }
         }
-        const tenantId = await resolveIngestTenant(req);
+        // Verdict-aware auth: policy failures carry their real status and a DB
+        // failure during lookup is 503 — see resolveIngestAuth.
+        const otlpAuth = await resolveIngestAuth(req);
+        if (otlpAuth && "status" in otlpAuth) {
+          if (otlpAuth.status === 503) res.set("Retry-After", "2");
+          return res.status(otlpAuth.status).json({ message: otlpAuth.message });
+        }
+        const tenantId = otlpAuth?.tenantId;
         if (!tenantId) {
           return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
         }

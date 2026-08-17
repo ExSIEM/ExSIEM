@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1009.0] - 2026-08-17
+
+### Added — the B39 required re-test, live and green
+
+`tests/multinode-connection-exhaustion.test.ts` implements the Build 39 remediation's final requirement: two real node masters (2+1 workers, `DB_CLUSTER_NODE_COUNT=2`) against a 97-usable-slot PostgreSQL under sustained round-robin HTTP ingest. Measured: 80/80 batches classified, 8,000/8,000 events accounted (accepted + policy + backpressure closes exactly), PostgreSQL connection high-water 61 of 97, zero exhaustion errors in either node's logs — against the 19 unclassifiable 5xx batches and `sorry, too many clients already` floods the auditors measured on the unfixed build.
+
+### Fixed — a busy credential lookup is not a bad credential
+
+Running that test surfaced a defect no static pass had: 10 of 80 batches carrying a valid API key were answered `401 — valid API key required`. The main pool's 5-second acquisition timeout tripped during `getApiKeyByHash`, the error was swallowed by a bare `catch`, and a transient server condition was reported as an authentication failure — the one status that tells an unattended sender to stop and alarm about its credential instead of retrying.
+
+- Machine-ingest auth (direct `/api/logs/ingest` + all three OTLP HTTP surfaces) now shares one resolver, `resolveIngestAuth()`, with three distinct outcomes: policy verdicts pass through with their real statuses (inactive/expired 401, IP-allowlist/scope 403, per-key rate-limit 429 — previously computed by `authorizeIngestApiKey` and then **discarded** on the shared path, collapsing everything to a generic 401); an unknown credential stays 401; and a **lookup failure is 503 with `Retry-After`** — same credentials, retry.
+- The OTLP gRPC surface keeps its tenant-or-null contract via a thin delegate.
+- The live test's sender follows the corrected contract (retries 503s with backoff) and asserts zero 401s under load, every batch eventually 200, and exact accounting.
+
+Security gate 2,986/0 · strict tsc clean · ingest-rejection-classification 17/0 · agent-token-lifecycle 14/0 · multinode-connection-exhaustion 10/0.
+
 ## [2.1008.0] - 2026-08-17
 
 ### Fixed — B39-P1-01: the connection budget is deployment-global (`DB_CLUSTER_NODE_COUNT`)
