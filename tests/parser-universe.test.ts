@@ -4124,6 +4124,99 @@ const covered = new Set<string>();
 }
 
 
+// ── 3at. A level must never RISE as severity falls ────────────────────────
+// Walk a severity ladder — critical, high, medium, low, informational — through
+// every parser the corpus reaches, and flag any parser whose level goes UP as the
+// severity goes down. The scan found 16, in two shapes:
+//
+//   critical scored BELOW high (8 parsers). `critical` simply had no arm, so the
+//   vendor's HIGHEST severity fell past `high` into the default. A CRITICAL
+//   Microsoft Graph security alert, a CRITICAL Azure Sentinel incident and a
+//   CRITICAL Defender for Identity alert each scored `info` while a HIGH one
+//   scored `error` — the worst records filed as the least important. This is the
+//   same shape normalizeLevel's own comment already describes for "emergency".
+//
+//   informational scored ABOVE low (8 more). Those maps default unknown
+//   severities to `warn`, and `informational` was not a key — so the least
+//   important finding outranked the second-least.
+//
+// Kept as a live ladder rather than fixed cases: the next parser added with a
+// gap in its severity map is caught without anyone remembering to check.
+{
+  const dir = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+  const jsonLines: string[] = [];
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith(".json")) continue;
+    let j: any; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+    const arr = Array.isArray(j) ? j : (j.cases || j.lines || []);
+    for (const c of arr) {
+      const l = typeof c === "string" ? c : c?.line;
+      if (typeof l === "string" && l.trim().startsWith("{")) jsonLines.push(l);
+    }
+  }
+  const RANK: Record<string, number> = { debug: 0, info: 1, warn: 2, error: 3 };
+  const LADDER = ["critical", "high", "medium", "low", "informational"];
+  const SEVKEY = /^(severity|Severity|priority|Priority|riskLevel|risk_level|sev|level|Level|threatLevel|criticality)$/;
+  const sevPaths = (obj: any, prefix: string, out: string[]): void => {
+    if (!obj || typeof obj !== "object") return;
+    for (const k of Object.keys(obj)) {
+      const p = prefix ? prefix + "." + k : k;
+      const v = obj[k];
+      if (SEVKEY.test(k) && (typeof v === "string" || typeof v === "number")) out.push(p);
+      if (v && typeof v === "object" && !Array.isArray(v)) sevPaths(v, p, out);
+    }
+  };
+  const setAt = (obj: any, p: string, val: any): void => {
+    const parts = p.split("."); let cur = obj;
+    for (let i = 0; i < parts.length - 1; i++) cur = cur?.[parts[i]];
+    if (cur) cur[parts[parts.length - 1]] = val;
+  };
+
+  const inversions: string[] = [];
+  let ladders = 0;
+  for (const line of jsonLines) {
+    let base: any; try { base = JSON.parse(line); } catch { continue; }
+    let r0: any; try { r0 = parseLogLine(line); } catch { continue; }
+    const pu = String(r0?.parserUsed ?? "");
+    if (!pu || pu === "raw" || pu === "error" || pu === "json") continue;
+    const paths: string[] = []; sevPaths(base, "", paths);
+    for (const kp of paths.slice(0, 4)) {
+      const seen: Array<[string, string]> = [];
+      let claimed = true;
+      for (const w of LADDER) {
+        const clone = JSON.parse(line); setAt(clone, kp, w);
+        let r: any;
+        try { r = parseLogLine(JSON.stringify(clone)); } catch { claimed = false; break; }
+        // Only compare within ONE parser: a severity change that hands the record
+        // to a different parser is a routing question, not a grading one.
+        if (String(r?.parserUsed) !== pu) { claimed = false; break; }
+        seen.push([w, String(r?.level)]);
+      }
+      if (!claimed || seen.length !== LADDER.length) continue;
+      ladders++;
+      for (let i = 1; i < seen.length; i++) {
+        const prev = RANK[seen[i - 1][1]], cur = RANK[seen[i][1]];
+        if (prev === undefined || cur === undefined) continue;
+        if (cur > prev) {
+          inversions.push(`${pu} ${kp}: ` + seen.map(([w, l]) => `${w}=>${l}`).join(" "));
+          break;
+        }
+      }
+      if (inversions.length > 30) break;
+    }
+    if (inversions.length > 30) break;
+  }
+  if (inversions.length === 0) {
+    ok(ladders > 150,
+      `3at: the ladder actually ran (${ladders} parser/field ladders) — a scan over nothing passes vacuously`);
+  }
+  ok(inversions.length === 0,
+    `3at: no parser grades a lower severity above a higher one ` +
+    `(${inversions.length}: ${inversions.slice(0, 3).join(" | ")})`);
+  console.log(`\n  severity ladders: ${ladders} probed, ${inversions.length} inversions`);
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -4158,7 +4251,7 @@ const covered = new Set<string>();
     "3t: every defect carries exactly one of the three statuses");
 
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 52;    // may only grow
+  const FIXED_FLOOR = 54;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

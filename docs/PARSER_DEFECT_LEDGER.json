@@ -345,6 +345,20 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "Azure AD audit events recorded initiatedBy (the admin) but never targetResources[].userPrincipalName (the account acted on). Every \"Add user success\" in a tenant was the identical string, and a role grant said someone became Global Administrator without saying who. Found by a corpus-wide scan for pivot-critical evidence present in the raw line and absent from the normalized record."
+    },
+    {
+      "id": "severity-critical-below-high",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Eight parsers had no critical arm, so the vendor HIGHEST severity fell past high into the default and scored BELOW it: a CRITICAL Microsoft Graph security alert, Azure Sentinel incident and Defender for Identity alert each scored info while a HIGH one scored error. Found by a severity-ladder monotonicity scan."
+    },
+    {
+      "id": "severity-informational-above-low",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Eight further parsers defaulted unknown severities to warn without an informational key, so the least important finding outranked the second-least."
     }
   ]
 }

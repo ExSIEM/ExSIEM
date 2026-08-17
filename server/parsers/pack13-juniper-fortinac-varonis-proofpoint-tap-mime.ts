@@ -804,7 +804,7 @@ export function parseAWSDetectiveSyslog(line: string): NormalizedLog | null {
   const accountId = line.match(/\baccount(?:_id)?=([^\s,;]+)/i)?.[1];
   if (!findingType && !entityArn) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    high: "error", medium: "warn", low: "info", informational: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
   return {
     timestamp: new Date(),
@@ -1302,7 +1302,7 @@ export function parseTrellixDLP(line: string): NormalizedLog | null {
   const fileType = line.match(/\bFileType=([^\s,;]+)/i)?.[1];
   if (!policy && !rule) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
   return {
     timestamp: new Date(),
@@ -1332,7 +1332,7 @@ export function parseMSDefenderATPSyslog(line: string): NormalizedLog | null {
   const user = line.match(/\b(?:AccountName|UserName)=([^\s,;]+)/i)?.[1];
   if (!alertId && !title) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    high: "error", medium: "warn", low: "info", informational: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
   return {
     timestamp: new Date(),
@@ -1523,7 +1523,7 @@ export function parseTfsecSyslog(line: string): NormalizedLog | null {
   const lineNo = line.match(/line\s+(\d+)/i)?.[1];
   if (!severity && !ruleId) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info", INFO: "info",
   };
   return {
     timestamp: new Date(),
@@ -1548,7 +1548,7 @@ export function parseKICSSyslog(line: string): NormalizedLog | null {
   const queryId = line.match(/query_id=([^\s,;]+)/i)?.[1];
   if (!severity && !desc && !queryId) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info", TRACE: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info", INFO: "info", TRACE: "info",
   };
   return {
     timestamp: new Date(),
@@ -1573,7 +1573,7 @@ export function parseAnchoreSyslog(line: string): NormalizedLog | null {
   const fix = line.match(/\bfix=([^\s,;]+)/i)?.[1];
   if (!image && !vuln) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info", negligible: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info", negligible: "info",
   };
   return {
     timestamp: new Date(),
@@ -1623,7 +1623,7 @@ export function parseNucleiSyslog(line: string): NormalizedLog | null {
   const host = line.match(/\bhost=([^\s,;]+)/i)?.[1] ?? line.match(/\bat\s+([^\s]+)/i)?.[1];
   if (!templateId && !matched) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info", info: "info", unknown: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info", info: "info", unknown: "info",
   };
   return {
     timestamp: new Date(),
@@ -1649,7 +1649,7 @@ export function parseBanditSyslog(line: string): NormalizedLog | null {
   const issue = line.match(/\bissue_text=([^;]+?)(?:;|$)/i)?.[1]?.trim();
   if (!testId && !issue) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    high: "error", medium: "warn", low: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
   return {
     timestamp: new Date(),
@@ -1747,7 +1747,7 @@ export function parseDattoSyslog(line: string): NormalizedLog | null {
   const desc = line.match(/\bdescription=([^;]+?)(?:;|$)/i)?.[1]?.trim();
   if (!alertType && !device) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info", info: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info", info: "info",
   };
   return {
     timestamp: new Date(),
@@ -1850,7 +1850,7 @@ export function parseGitLabSyslog(line: string): NormalizedLog | null {
   const user = line.match(/\buser=([^\s,;]+)/i)?.[1];
   const event = line.match(/\bevent=([^\s,;]+)/i)?.[1];
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info", info: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info", info: "info",
   };
   return {
     timestamp: new Date(),
@@ -1875,7 +1875,7 @@ export function parseXMatters(line: string): NormalizedLog | null {
   const status = line.match(/\bstatus=([^\s,;]+)/i)?.[1];
   const recipient = line.match(/\brecipient=([^\s,;]+)/i)?.[1];
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    HIGH: "error", MEDIUM: "warn", LOW: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
     timestamp: new Date(),
@@ -2024,7 +2024,7 @@ export function parseNeuVector(line: string): NormalizedLog | null {
   const action = line.match(/\baction=([^\s,;]+)/i)?.[1];
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
   const isBlock = /deny|block|quarantine/i.test(action ?? "");
   return {
@@ -2124,7 +2124,7 @@ export function parseCheckmarxSyslog(line: string): NormalizedLog | null {
   const language = line.match(/\blanguage=([^\s,;]+)/i)?.[1];
   const status = line.match(/\bstatus=([^\s,;]+)/i)?.[1];
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info", info: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info", info: "info",
   };
   const level = sevMap[(severity ?? "").toLowerCase()] ?? "info";
   return {
@@ -2170,7 +2170,7 @@ export function parseFortifySyslog(line: string): NormalizedLog | null {
   const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
   const analyzer = line.match(/\banalyzer=([^\s,;]+)/i)?.[1];
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
   const level = sevMap[(severity ?? "").toLowerCase()] ?? "info";
   return {

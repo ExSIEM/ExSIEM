@@ -18,7 +18,7 @@ export function parseCiscoStealthwatch(line: string): NormalizedLog | null {
   const dstIp = line.match(/\btarget_ip=([^\s,;]+)/i)?.[1] ?? extractIPs(line)[1];
   const hostGroups = line.match(/\bhost_groups=([^,;]+)/i)?.[1];
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    high: "error", medium: "warn", low: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
   return {
     timestamp: new Date(),
@@ -67,7 +67,7 @@ export function parseMicrosoftDefenderIoT(line: string): NormalizedLog | null {
   const srcIp = line.match(/\bsource_ip=([^\s,;]+)/i)?.[1] ?? extractIPs(line)[0];
   const protocol = line.match(/\bprotocol=([^\s,;]+)/i)?.[1];
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    high: "error", critical: "error", medium: "warn", low: "info",
+    high: "error", critical: "error", medium: "warn", low: "info", informational: "info",
   };
   return {
     timestamp: new Date(),
@@ -119,7 +119,7 @@ export function parseSnykSyslog(line: string): NormalizedLog | null {
   const project = line.match(/\bproject=([^\s,;]+)/i)?.[1];
   const vulnType = line.match(/\btype=([^\s,;]+)/i)?.[1];
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
   return {
     timestamp: new Date(),

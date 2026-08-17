@@ -1462,7 +1462,7 @@ export function parseCiscoStealthwatchJson(obj: any): NormalizedLog | null {
   const hostGroup = String(obj.host_group_name ?? obj.hostGroupName ?? "");
   const desc = String(obj.description ?? "");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    HIGH: "error", MEDIUM: "warn", LOW: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
     timestamp: new Date(obj.alarm_time ?? obj.alarmTime ?? obj.timestamp ?? Date.now()),
@@ -1528,7 +1528,7 @@ export function parseMicrosoftDefenderIoTJson(obj: any): NormalizedLog | null {
   const deviceId = String(alert.deviceId ?? alert.device?.id ?? "");
   const description = String(alert.description ?? "");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    HIGH: "error", CRITICAL: "error", MEDIUM: "warn", LOW: "info",
+    HIGH: "error", CRITICAL: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
     timestamp: new Date(alert.startTime ?? alert.timeGenerated ?? Date.now()),
@@ -3187,7 +3187,12 @@ export function parseMicrosoftGraphSecurityJson(obj: any): NormalizedLog | null 
     ?? evidence.find((e: any) => e?.ipAddress)?.ipAddress ?? "";
   const user = obj.userStates?.[0]?.userPrincipalName ?? obj.actors?.[0]?.userPrincipalName
     ?? evidence.find((e: any) => e?.userAccount?.userPrincipalName)?.userAccount?.userPrincipalName ?? "";
-  const lvl = /high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  // `critical` had no arm, so the vendor's HIGHEST severity fell past `high` into
+  // the default and scored BELOW it. Found by a monotonicity scan that walks a
+  // severity ladder through each parser and flags any level that RISES as
+  // severity falls — the same shape normalizeLevel's comment already describes
+  // for "emergency".
+  const lvl = /critical|high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
   return {
     timestamp: obj.createdDateTime ? new Date(obj.createdDateTime) : new Date(),
     source: "microsoft-graph-security",

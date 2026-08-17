@@ -1851,7 +1851,7 @@ export function parseGosecJson(obj: any): NormalizedLog | null {
   const severity = obj.severity;
   const issue = obj.issue;
   const confidence = obj.confidence;
-  const level = /HIGH/i.test(severity ?? "") ? "warn" : "info";
+  const level = /CRITICAL/i.test(severity ?? "") ? "error" : /HIGH/i.test(severity ?? "") ? "warn" : "info";
   return {
     timestamp: ts,
     source: "gosec",

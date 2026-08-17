@@ -185,7 +185,7 @@ export function parseGCPSecurityCommandCenter(obj: any): NormalizedLog | null {
   const resource = String(finding.resourceName ?? finding.name ?? "");
   const projectId = resource.match(/projects\/([^/]+)/)?.[1] ?? "";
   const levelMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
     timestamp: new Date(finding.createTime ?? finding.eventTime ?? obj.eventTime ?? Date.now()),
@@ -2155,7 +2155,7 @@ export function parseKasperskyJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.eventTime ? new Date(obj.eventTime) : obj.createdAt ? new Date(obj.createdAt) : new Date(),
     source: "kaspersky",
-    level: /High/i.test(obj.severity || "") || /malware|ransomware|trojan/i.test(obj.threatName || "") ? "error" : "warn",
+    level: /Critical|High/i.test(obj.severity || "") || /malware|ransomware|trojan/i.test(obj.threatName || "") ? "error" : "warn",
     category: "threat",
     message: `[Kaspersky] event=${obj.event} threat="${obj.threatName || ""}" computer=${obj.computer} result=${obj.detectionResult || ""}`,
     hostname: obj.computer,

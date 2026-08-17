@@ -1020,7 +1020,7 @@ export function parseTrellixJson(obj: any): NormalizedLog | null {
   if (!threatName || !eventId) return null;
   if (!/^TRELLIX-/i.test(String(eventId))
       && !/\b(?:McAfee|trellix|ePO|EPO_Agent)\b/i.test(String(obj.source ?? "") + String(rule) + String(obj.AnalyzerName ?? ""))) return null;
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "trellix",
@@ -1167,7 +1167,7 @@ export function parsePagerDutyJson(obj: any): NormalizedLog | null {
   const policy = data.escalation_policy?.name ?? data.escalation_policy ?? "";
   if (!incidentId || !title) return null;
   if (!/\b(?:pagerduty|trigger|resolve|acknowledge|incident|escalate)\b/i.test(String(eventType) + String(obj.integration_key ?? "") + String(incidentId))) return null;
-  const sevMap: Record<string, string> = { high: "error", low: "warn" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", low: "warn" };
   return {
     timestamp: obj.event?.occurred_at ? new Date(obj.event.occurred_at) : new Date(),
     source: "pagerduty",
@@ -1385,7 +1385,7 @@ export function parseClarotyJson(obj: any): NormalizedLog | null {
   const sessionId = obj.session_id ?? "";
   if (!alertType || !asset) return null;
   if (!zone && !protocol && !/\b(?:OT|ICS|SCADA|PLC)\b/i.test(String(zone) + String(obj.network ?? "") + String(obj.segment ?? ""))) return null;
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   // An OT alert is about one asset reaching another — an engineering workstation
   // writing to a PLC, an HMI issuing a stop. Only the SOURCE side was kept, so
   // "Unauthorized PLC Write" named who did it and never what they did it to: the
@@ -1441,7 +1441,7 @@ export function parseDragosJson(obj: any): NormalizedLog | null {
   // happily claims any '{ip,type}' log (Auth0, generic Node JSON, …).
   if (!obj.activity_group && !indicatorType && !obj.detection_quad && !obj.icsAlert) return null;
   if (!asset && !ip) return null;
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "dragos",
@@ -1532,7 +1532,7 @@ export function parseTenableOTJson(obj: any): NormalizedLog | null {
   if (!obj.tenable && !obj.tenable_ot && !obj.plc && !obj.scada && !obj.purdue_level
       && !obj.ot_protocol && !obj.controller && !obj.firmware_version
       && !obj.plugin_id && !cve) return null;
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "tenable-ot",

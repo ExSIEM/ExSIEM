@@ -243,7 +243,7 @@ export function parseAWSDetectiveJson(obj: any): NormalizedLog | null {
   if (!accountId && !description) return null;
   if (!obj?.service && !severity) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
     timestamp: obj?.updatedAt ?? obj?.createdAt ? new Date(obj?.updatedAt ?? obj?.createdAt) : new Date(),
@@ -1273,7 +1273,7 @@ export function parseTrellixDLPJson(obj: any): NormalizedLog | null {
   if (!ruleName && !policyName) return null;
   if (!evtType && !severity) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
@@ -1477,7 +1477,7 @@ export function parseCortexXDREnrichedJson(obj: any): NormalizedLog | null {
   if (!alertId || !name) return null;
   if (!severity && !category) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    high: "error", medium: "warn", low: "info", informational: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
   const mitreStr = Array.isArray(mitre) ? mitre.slice(0, 2).join(",") : String(mitre ?? "");
   return {
@@ -1601,7 +1601,7 @@ export function parseTfsecJson(obj: any): NormalizedLog | null {
   const filename = issue.location?.filename ?? issue.filename;
   const line = issue.location?.start_line ?? issue.line;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info", INFO: "info",
   };
   return {
     timestamp: new Date(),
@@ -1627,7 +1627,7 @@ export function parseKICSJson(obj: any): NormalizedLog | null {
   const file = q.files?.[0]?.file_name ?? q.filename;
   const line = q.files?.[0]?.line;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info", TRACE: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info", INFO: "info", TRACE: "info",
   };
   return {
     timestamp: new Date(),
@@ -1728,7 +1728,7 @@ export function parseSkyhighSecurityJson(obj: any): NormalizedLog | null {
   if (!evtType || !service) return null;
   if (!user && !policyName) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
@@ -2061,7 +2061,7 @@ export function parseNucleiJson(obj: any): NormalizedLog | null {
   const host = obj?.host ?? obj?.ip;
   if (!templateId) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info", info: "info", unknown: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info", info: "info", unknown: "info",
   };
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
@@ -2093,7 +2093,7 @@ export function parseBanditJson(obj: any): NormalizedLog | null {
   const lineNo = issue.line_number;
   const testName = issue.test_name;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    HIGH: "error", MEDIUM: "warn", LOW: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
     timestamp: new Date(),
@@ -2182,7 +2182,7 @@ export function parseNetScoutArborJson(obj: any): NormalizedLog | null {
   const bw = alert?.bandwidth ?? alert?.bandwidth_bps;
   const severity = alert?.severity ?? (alert?.importance >= 4 ? "high" : "medium");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
   return {
     timestamp: alert?.start ? new Date(alert.start) : new Date(),
@@ -2242,7 +2242,7 @@ export function parseDattoJson(obj: any): NormalizedLog | null {
   if (!alertType) return null;
   if (!severity && !desc) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    critical: "error", high: "error", medium: "warn", low: "info", info: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info", info: "info",
   };
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
@@ -2275,7 +2275,7 @@ export function parseGoSecJson(obj: any): NormalizedLog | null {
   const file = issue.file;
   const line = issue.line;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    HIGH: "error", MEDIUM: "warn", LOW: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
     timestamp: new Date(),
@@ -2404,7 +2404,7 @@ export function parseFreshserviceJson(obj: any): NormalizedLog | null {
   const type = String(ticket.ticket_type ?? ticket.type ?? "");
   const requester = String(ticket.requester_name ?? ticket.requester?.name ?? "");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    URGENT: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+    URGENT: "error", CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
     timestamp: new Date(ticket.ticket_created_at ?? ticket.created_at ?? Date.now()),
@@ -2575,7 +2575,7 @@ export function parseGitLabSecurityJson(obj: any): NormalizedLog | null {
   const cve = String(obj.cve ?? obj.identifiers?.find((i: any) => i.type === "cve")?.name ?? "");
   const project = String(obj.project?.name ?? obj.project_id ?? "");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info", INFO: "info",
   };
   return {
     timestamp: new Date(obj.discovered_at ?? obj.created_at ?? Date.now()),
@@ -2603,7 +2603,7 @@ export function parseAWSDevOpsGuru(obj: any): NormalizedLog | null {
   const region = String(detail.region ?? detail.Region ?? "");
   const account = String(detail.accountId ?? detail.AccountId ?? "");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    HIGH: "error", MEDIUM: "warn", LOW: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
     timestamp: new Date(obj.time ?? detail.startTime ?? Date.now()),
@@ -2662,7 +2662,7 @@ export function parseNeuVectorJson(obj: any): NormalizedLog | null {
   const workload = String(obj.workload_name ?? "");
   const cluster = String(obj.cluster_name ?? "");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
     timestamp: new Date(obj.reported_at ?? obj.created_at ?? Date.now()),
@@ -2688,7 +2688,7 @@ export function parseStackRoxACS(obj: any): NormalizedLog | null {
   const namespace = String(alert.deployment?.namespace ?? alert.namespace ?? "");
   const state = String(alert.state ?? alert.lifecycleStage ?? "");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
     timestamp: new Date(alert.time ?? alert.firstOccurred ?? obj.timestamp ?? Date.now()),
@@ -2842,7 +2842,7 @@ export function parseKubescape(obj: any): NormalizedLog | null {
   const severity = String(obj.severity?.severity ?? obj.severity ?? "").toUpperCase();
   const status = String(obj.status ?? "");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
     timestamp: new Date(obj.timestamp ?? Date.now()),
@@ -2982,7 +2982,7 @@ export function parseCheckovJson(obj: any): NormalizedLog | null {
   const checkType = String(obj.check_type ?? obj.type ?? "");
   const isFail = /fail/i.test(result);
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", UNKNOWN: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info", UNKNOWN: "info",
   };
   return {
     timestamp: new Date(obj.timestamp ?? Date.now()),
@@ -3059,7 +3059,7 @@ export function parseMaaS360(obj: any): NormalizedLog | null {
   const username = String(obj.username ?? obj.user ?? obj.device?.username ?? "");
   const severity = String(obj.severity ?? "medium").toLowerCase();
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    high: "error", critical: "error", medium: "warn", low: "info",
+    high: "error", critical: "error", medium: "warn", low: "info", informational: "info",
   };
   return {
     timestamp: new Date(obj.timestamp ?? obj.alertTime ?? Date.now()),
@@ -3192,7 +3192,7 @@ export function parseCheckmarxJson(obj: any): NormalizedLog | null {
   const language = String(obj.language ?? obj.Language ?? "");
   const project = String(obj.projectName ?? obj.project?.name ?? "");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info", INFO: "info",
   };
   return {
     timestamp: new Date(obj.detectionDate ?? obj.date ?? Date.now()),
@@ -3269,7 +3269,7 @@ export function parseFortifySSC(obj: any): NormalizedLog | null {
   const analyzer = String(obj.analyzer ?? "");
   const fileName = String(obj.fullFileName ?? obj.file ?? "");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
   };
   return {
     timestamp: new Date(obj.foundDate ?? obj.lastScanDate ?? Date.now()),
@@ -3296,7 +3296,7 @@ export function parseContrastSecurity(obj: any): NormalizedLog | null {
   const status = String(obj.status ?? "");
   const cwe = String(obj.cwe ?? obj.cweId ?? "");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", NOTE: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info", NOTE: "info",
   };
   return {
     timestamp: new Date(obj.timestamp ?? obj.created ?? Date.now()),
@@ -3333,7 +3333,7 @@ export function parseGitHubAdvancedSecurity(obj: any): NormalizedLog | null {
   const repo = String(obj.repository?.full_name ?? obj.repository?.name ?? "");
   const alertType = String(obj.action ?? "scanning_alert");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
     ERROR: "error", WARNING: "warn", NOTE: "info",
   };
   // WHERE the vulnerability is. A finding you cannot locate is not actionable,
@@ -3466,7 +3466,7 @@ export function parseJiraWebhook(obj: any): NormalizedLog | null {
   const reporter = String(obj.issue.fields?.reporter?.displayName ?? obj.user?.displayName ?? "");
   const eventType = String(obj.webhookEvent ?? "issue_event");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
-    HIGHEST: "error", HIGH: "error", CRITICAL: "error", MEDIUM: "warn", LOW: "info", LOWEST: "info",
+    HIGHEST: "error", HIGH: "error", CRITICAL: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info", LOWEST: "info",
   };
   return {
     timestamp: new Date(obj.timestamp ?? obj.issue?.fields?.created ?? Date.now()),

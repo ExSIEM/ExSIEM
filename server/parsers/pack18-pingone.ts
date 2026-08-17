@@ -611,7 +611,7 @@ export function parseAbnormalSecurity(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.firstObserved ? new Date(obj.firstObserved) : new Date(),
     source: "abnormal-security",
-    level: /extreme|high/.test(sev) ? "error" : /medium/i.test(sev) ? "warn" : "info",
+    level: /critical|extreme|high/.test(sev) ? "error" : /medium/i.test(sev) ? "warn" : "info",
     category: "email_security",
     message: `[${sev}] ${obj.attackType}: from=${obj.senderAddress || ""} to=${obj.recipientAddress || ""}`,
     user: safeUser(obj.recipientAddress),

@@ -16381,6 +16381,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block proving a Policy target is not recorded as a target USER");
 }
 
+// ── 831. A severity map that grades HIGH must also grade CRITICAL ───────────
+// `critical` had no arm in eight parsers, so the vendor's HIGHEST severity fell
+// past `high` into the default and scored BELOW it — a CRITICAL Microsoft Graph
+// security alert, a CRITICAL Azure Sentinel incident and a CRITICAL Defender for
+// Identity alert each came out `info` while a HIGH one came out `error`. The
+// worst records were filed as the least important. normalizeLevel's own comment
+// already describes this shape for "emergency"; the per-parser maps repeated it.
+{
+  // Reads the pack modules too. Scanning only server/logParsers.ts found ZERO
+  // maps after the parser split, and the vacuity guard below is the only reason
+  // that showed up as a failure rather than as a green scan over nothing.
+  const parserSrc = [
+    "server/logParsers.ts",
+    ...readdirSync(join(ROOT, "server/parsers"))
+      .filter((f) => f.endsWith(".ts"))
+      .map((f) => `server/parsers/${f}`),
+  ].map((f) => stripComments(read(f))).join("\n");
+  const upper = [...parserSrc.matchAll(/^.*\bHIGH: "error".*$/gm)].map((m) => m[0]);
+  const lower = [...parserSrc.matchAll(/^.*\bhigh: "error".*$/gm)].map((m) => m[0]);
+  ok(upper.length + lower.length > 20,
+    `831: severity maps were actually found (${upper.length + lower.length}) — a scan over nothing passes vacuously`);
+  const gapsUpper = upper.filter((l) => !/CRITICAL:/.test(l));
+  const gapsLower = lower.filter((l) => !/critical:/.test(l));
+  ok(gapsUpper.length === 0 && gapsLower.length === 0,
+    `831: every severity map that grades HIGH also grades CRITICAL ` +
+    `(${gapsUpper.length + gapsLower.length} gap(s): ${[...gapsUpper, ...gapsLower].slice(0, 2).map((l) => l.trim().slice(0, 60)).join(" | ")})`);
+  ok(/3at: no parser grades a lower severity above a higher one/.test(read("tests/parser-universe.test.ts")),
+    "…with a live severity ladder proving no parser grades a lower severity above a higher one");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

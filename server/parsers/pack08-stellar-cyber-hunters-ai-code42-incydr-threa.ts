@@ -173,7 +173,7 @@ export function parseMSDefenderXDRSyslog(line: string): NormalizedLog | null {
   // those sources emits was stored with a level nothing downstream can rank,
   // filter or alert on — the CRITICAL alerts specifically, not the routine ones.
   // Found by a new corpus fixture for a Dragos OT threat alert.
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "mdefender-xdr",
@@ -226,7 +226,7 @@ export function parseTrellixSyslog(line: string): NormalizedLog | null {
   const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
   const action = /\baction=(\w+)/i.exec(line)?.[1] ?? "";
   const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "trellix",
@@ -253,7 +253,7 @@ export function parseTaniumSyslog(line: string): NormalizedLog | null {
   const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
   const indicator = /\bindicator=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
   const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "tanium",
@@ -307,7 +307,7 @@ export function parseLogRhythmSyslog(line: string): NormalizedLog | null {
   const priority = /\brisk_priority=(\w+)/i.exec(line)?.[1] ?? "";
   const srcIp = /\bsource_ip=([\d.]+)/i.exec(line)?.[1] ?? "";
   const entity = /\bentity=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "logrhythm",
@@ -395,7 +395,7 @@ export function parseJiraSMSyslog(line: string): NormalizedLog | null {
   const reporter = /\breporter=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
   const assignee = /\bassignee=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
   const project = /\bproject=([A-Z]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "jira-service-management",
@@ -420,7 +420,7 @@ export function parseBMCRemedySyslog(line: string): NormalizedLog | null {
   const priority = /\bpriority=(\w+)/i.exec(line)?.[1] ?? "";
   const category = /\bcategory=([\w_\-]+)/i.exec(line)?.[1] ?? "";
   const assignee = /\bassignee=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "bmc-remedy",
@@ -446,7 +446,7 @@ export function parsePagerDutySyslog(line: string): NormalizedLog | null {
   const urgency = /\burgency=(\w+)/i.exec(line)?.[1] ?? "";
   const user = /\buser=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
   const policy = /\bescalation_policy=([\w_\-]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { high: "error", low: "warn" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", low: "warn" };
   return {
     timestamp: ts ?? new Date(),
     source: "pagerduty",
@@ -757,7 +757,7 @@ export function parseClarotySyslog(line: string): NormalizedLog | null {
   const protocol = /\bprotocol=([\w\/.\-]+)/i.exec(line)?.[1] ?? "";
   const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
   const sessionId = /\bsession_id=([\w.\-]+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "claroty",
@@ -784,7 +784,7 @@ export function parseDragosSyslog(line: string): NormalizedLog | null {
   const ip = /\bip=([\d.]+)/i.exec(line)?.[1] ?? "";
   const confidence = /\bconfidence=(\w+)/i.exec(line)?.[1] ?? "";
   const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "dragos",
@@ -866,7 +866,7 @@ export function parseTenableOTSyslog(line: string): NormalizedLog | null {
   const vendor = /\bvendor=(\w+)/i.exec(line)?.[1] ?? "";
   const model = /\bmodel=([\w.\-]+)/i.exec(line)?.[1] ?? "";
   const protocol = /\bprotocol=(\w+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "tenable-ot",
@@ -893,7 +893,7 @@ export function parseNozomiSyslog(line: string): NormalizedLog | null {
   const dstIp = /\bdst=([\d.]+)/i.exec(line)?.[1] ?? "";
   const funcCode = /\bfunction_code=([\w]+)/i.exec(line)?.[1] ?? "";
   const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
-  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info" };
+  const sevMap: Record<string, string> = { critical: "error", high: "error", medium: "warn", low: "info", informational: "info" };
   return {
     timestamp: ts ?? new Date(),
     source: "nozomi",

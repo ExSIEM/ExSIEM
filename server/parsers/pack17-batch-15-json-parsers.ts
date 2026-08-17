@@ -400,7 +400,7 @@ export function parseSysdigSecure(obj: any): NormalizedLog | null {
 //     "p_alert_id": "...", "p_event_time": "..." }
 export function parsePantherSIEM(obj: any): NormalizedLog | null {
   if (!obj?.p_log_type || !obj?.p_severity || !obj?.p_rule_id) return null;
-  const sevMap: Record<string, "error"|"warn"|"info"> = { CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info" };
+  const sevMap: Record<string, "error"|"warn"|"info"> = { CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info", INFO: "info" };
   return {
     timestamp: obj.p_event_time ? new Date(obj.p_event_time) : new Date(),
     source: "panther-siem",
@@ -3412,7 +3412,7 @@ export function parseDefenderIdentity(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.DetectionTime ? new Date(obj.DetectionTime) : new Date(),
     source: "defender-identity",
-    level: /high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
     category: "identity_threat",
     message: `[${sev}] ${obj.Title || obj.Category}: ${(obj.Description || "").substring(0, 200)}`,
     sourceIp: safeIp(src),
@@ -3434,7 +3434,7 @@ export function parseAzureSentinel(obj: any): NormalizedLog | null {
   return {
     timestamp: p.createdTimeUtc ? new Date(p.createdTimeUtc) : new Date(),
     source: "azure-sentinel",
-    level: /high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
     category: "threat_detection",
     message: `[${sev}] Incident #${p.incidentNumber}: ${p.title} status=${p.status}`,
     rawLine: JSON.stringify(obj).substring(0, 500),
