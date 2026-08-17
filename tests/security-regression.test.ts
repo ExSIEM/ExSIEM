@@ -4444,9 +4444,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Copy-pool floor is a true share (4), not the old 8 that broke divide-across-workers.
   ok(/(?:const|let) COPY_POOL_SIZE = Math\.max\(\s*4,/.test(dbts) && !/(?:const|let) COPY_POOL_SIZE = Math\.max\(\s*8,/.test(dbts),
     "db.ts COPY_POOL_SIZE floor must be 4 (a true per-worker share), not 8");
-  // Boot-time combined-budget check errors when the cluster total exceeds the ceiling.
-  ok(/clusterTotal > DB_MAX_CONNECTIONS/.test(dbts) && /connection budget/.test(dbts),
-    "db.ts must log the combined connection budget and error if it exceeds DB_MAX_CONNECTIONS");
+  // Boot-time combined-budget check errors when the DEPLOYMENT total (all
+  // nodes' pools, B39-P1-01) exceeds the ceiling — node-local comparison let
+  // two nodes jointly exhaust the server while each looked fine alone.
+  ok(/deploymentTotal > DB_MAX_CONNECTIONS/.test(dbts) && /connection budget/.test(dbts),
+    "db.ts must log the deployment-wide connection budget and error if it exceeds DB_MAX_CONNECTIONS");
+  ok(/DB_CLUSTER_NODE_COUNT/.test(dbts) && /usableCeiling \* 0\.85\) \/ nodes/.test(dbts),
+    "db.ts divides the 85% budget by DB_CLUSTER_NODE_COUNT so each node sizes inside its slice — B39-P1-01");
 
   const st = read("server/storage.ts");
   // Batched status rollup exists (kills the per-batch N+1).
@@ -5964,9 +5968,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/Math\.min\(os\.cpus\(\)\.length,/.test(cl) && /CLUSTER_WORKERS_MAX/.test(cl),
     "cluster.ts: production auto worker count must be capped (min(cpus, CLUSTER_WORKERS_MAX)) — F-001");
   const dbts = stripComments(read("server/db.ts"));
-  ok(/POOL_PER_WORKER\s*=\s*Math\.max\(1,\s*Math\.floor\(POOL_PER_WORKER\s*\*\s*scale\)\)/.test(dbts) &&
-     /COPY_POOL_SIZE\s*=\s*Math\.max\(1,\s*Math\.floor\(COPY_POOL_SIZE\s*\*\s*scale\)\)/.test(dbts),
-    "db.ts: connection budget must CLAMP the per-worker pools to fit DB_MAX_CONNECTIONS, not only warn — F-001");
+  // F-001 clamp now lives in the pure resolver (B39-P1-01 refactor): the shares
+  // are scaled down with floors, and the module APPLIES them — both halves must
+  // hold or the budget is advisory again.
+  ok(/main\s*=\s*Math\.max\(1,\s*Math\.floor\(main\s*\*\s*scale\)\)/.test(dbts) &&
+     /copy\s*=\s*Math\.max\(1,\s*Math\.floor\(copy\s*\*\s*scale\)\)/.test(dbts),
+    "db.ts: resolveClusterPoolShares must CLAMP the per-worker shares to fit the node budget, not only warn — F-001");
+  ok(/POOL_PER_WORKER\s*=\s*shares\.main/.test(dbts) && /COPY_POOL_SIZE\s*=\s*shares\.copy/.test(dbts),
+    "db.ts: the module applies the resolver's clamped shares to the real pools — F-001/B39-P1-01");
 }
 
 // ── 422. v13 F-002: agent pre-detection alert/offense must carry source-log evidence ─
@@ -9851,7 +9860,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const dbsrc = stripComments(read("server/db.ts"));
   ok(/let INTERACTIVE_POOL_SIZE = Math\.max\(2,/.test(dbsrc),
     "db.ts: a dedicated interactive pool size is defined (floored so it is never starved)");
-  ok(/POOL_PER_WORKER \* replicaFactor \+ COPY_POOL_SIZE \+ INTERACTIVE_POOL_SIZE/.test(dbsrc),
+  // B39-P1-01 refactor: the budget arithmetic lives in resolveClusterPoolShares
+  // (main × replicaFactor + copy + inter), fed the interactive size — the pool
+  // must stay counted in the fit computation, not ride along uncounted.
+  ok(/main \* i\.replicaFactor \+ copy \+ inter/.test(dbsrc) && /interactivePoolSize: INTERACTIVE_POOL_SIZE/.test(dbsrc),
     "db.ts: the interactive pool is counted in the F-001 connection budget (not an uncounted extra pool)");
   ok(/export \{ pool, db, copyPool, replicaPool, interactivePool, interactiveDb \}/.test(dbsrc),
     "db.ts: the interactive pool + drizzle instance are exported");
