@@ -6172,7 +6172,7 @@ you stop it, or for a duration you set.
 
 ```bash
 ./mock_seclogs -h                                   # every setting, with defaults
-./mock_seclogs --host 10.0.0.10 --port 514          # 100 EPS until Ctrl-C
+./mock_seclogs --host 10.0.0.10                     # 100 EPS until Ctrl-C
 ./mock_seclogs --2h --eps 50000 --proto tcp --workers 4
 ./mock_seclogs --host 10.0.0.21,10.0.0.22 --eps 30000   # two collector nodes
 ./mock_seclogs --eps 2000 --malformed-rate 0.2      # 20% of events corrupted
@@ -6180,10 +6180,10 @@ you stop it, or for a duration you set.
 ./mock_seclogs --sample 20                          # see what it emits, send nothing
 ```
 
-The default port is **514**, the well-known syslog port opened on a standalone
-ExSIEM or a collector node. A stock ExSIEM binds `SYSLOG_PORT`, which defaults
-to **5514** — run `--check` first if you are unsure, because a wrong UDP port
-sends perfectly and lands nowhere.
+The default port is **5514** — the port ExSIEM itself binds (`SYSLOG_PORT`), so
+a stock standalone install needs no `--port` at all. Use `--port 514` for a
+collector or relay on the well-known syslog port. Run `--check` first if you are
+unsure which one is open: a wrong UDP port sends perfectly and lands nowhere.
 
 | Area | Flags |
 |------|-------|

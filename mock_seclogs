@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # mock_seclogs — EPS-adjustable mock security-log firehose for ExSIEM.
 #
-#   ./mock_seclogs --host 10.0.0.10 --port 514          # 100 EPS until Ctrl-C
+#   ./mock_seclogs --host 10.0.0.10                     # 100 EPS until Ctrl-C
 #   ./mock_seclogs --2h --eps 50000 --proto tcp --workers 4
 #   ./mock_seclogs --eps 2000 --malformed-rate 0.2      # parser chaos testing
 #   ./mock_seclogs --sample 20                          # see what it emits

@@ -8,7 +8,7 @@ demand.
 
 ```bash
 ./mock_seclogs -h                                   # every setting, with defaults
-./mock_seclogs --host 10.0.0.10 --port 514          # 100 EPS until Ctrl-C
+./mock_seclogs --host 10.0.0.10                     # 100 EPS until Ctrl-C
 ./mock_seclogs --2h --eps 50000 --proto tcp --workers 4
 ./mock_seclogs --eps 2000 --malformed-rate 0.2      # parser robustness testing
 ./mock_seclogs --sample 20                          # see what it emits, send nothing
@@ -33,14 +33,19 @@ what breaks when the volume goes up or the input goes bad.
 
 ## Targets
 
-The default port is **514**, the well-known syslog port. A stock ExSIEM binds
-`SYSLOG_PORT`, which **defaults to 5514** — if the tool reports events sent with
-no errors and nothing lands, that is what a wrong UDP port looks like.
+The default port is **5514** — what ExSIEM itself binds (`SYSLOG_PORT`), so a
+stock standalone install needs no `--port` at all. Use `--port 514` for a
+collector or relay sitting on the well-known syslog port.
 
 ```bash
-./mock_seclogs --host 10.0.0.10 --port 514 --check   # preflight, then exit
-./mock_seclogs --host 10.0.0.10 --port 5514          # ExSIEM's own default
+./mock_seclogs --host 10.0.0.10 --check              # preflight, then exit
+./mock_seclogs --host 10.0.0.10                      # ExSIEM's own 5514
+./mock_seclogs --host 10.0.0.21 --port 514           # a collector on 514
 ```
+
+If the tool reports events sent with no errors and nothing lands, that is what
+a wrong UDP port looks like — the datagrams leave, and nothing tells you they
+went nowhere. `--check` is one second well spent before a multi-day run.
 
 `--check` connects (TCP) or sends a probe and waits for ICMP (UDP), and exits
 non-zero when the target is not reachable.

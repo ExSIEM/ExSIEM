@@ -8,7 +8,7 @@
  * WHAT IT IS
  *   A load/soak/chaos generator that speaks plain syslog (UDP or TCP) at a
  *   rate you choose — 1 EPS to as fast as the box will go — against either a
- *   standalone ExSIEM (`--host <siem-ip> --port 514`) or one or more collector
+ *   standalone ExSIEM (`--host <siem-ip>`, port 5514) or one or more collector
  *   nodes (`--host node1,node2,node3`). It runs as a foreground service until
  *   you stop it (Ctrl-C / SIGTERM) or until `--duration` elapses, and it can
  *   emit a systemd unit for itself with `--print-systemd`.
@@ -63,11 +63,11 @@ const VERSION = "1.0.0";
 
 const DEFAULTS = {
   host: process.env.EXSIEM_SYSLOG_HOST || "127.0.0.1",
-  // 514 is the port the ask is built around (the well-known syslog port opened
-  // on a standalone ExSIEM / collector node). Stock ExSIEM binds SYSLOG_PORT,
-  // which defaults to 5514 — the banner says so when 514 is in use, because
-  // "nothing lands" with no error is exactly what a wrong UDP port looks like.
-  port: parseInt(process.env.EXSIEM_SYSLOG_PORT || "514", 10),
+  // 5514 is what ExSIEM itself binds (SYSLOG_PORT's default), so the tool aims
+  // at a stock install with no flags. 514 — the well-known syslog port — is one
+  // --port away, and the banner flags it, because "sends fine, lands nowhere"
+  // with no error is exactly what a wrong UDP port looks like.
+  port: parseInt(process.env.EXSIEM_SYSLOG_PORT || "5514", 10),
   proto: "udp",
   eps: 100,
   duration: Infinity,
@@ -408,8 +408,8 @@ SERVICE / OUTPUT
   -h, --help
 
 EXAMPLES
-  # 100 EPS at a standalone ExSIEM on the well-known syslog port, until Ctrl-C
-  ./mock_seclogs --host 10.0.0.10 --port 514
+  # 100 EPS at a standalone ExSIEM on its syslog port, until Ctrl-C
+  ./mock_seclogs --host 10.0.0.10
 
   # 50k EPS for two hours at a collector node, TCP, 4 sender processes
   ./mock_seclogs --2h --eps 50000 --host 10.0.0.21 --proto tcp --workers 4
@@ -434,10 +434,11 @@ EXAMPLES
       /etc/systemd/system/mock-seclogs.service && systemctl enable --now mock-seclogs
 
 NOTE ON PORTS
-  This tool defaults to 514, the well-known syslog port. A stock ExSIEM binds
-  SYSLOG_PORT, which defaults to 5514 — if events are sent with no errors but
-  nothing lands, you are almost certainly aimed at a port nothing is listening
-  on (UDP will never tell you). Use --check first, or --port 5514.
+  This tool defaults to 5514 — what ExSIEM itself binds (SYSLOG_PORT), so a
+  stock standalone install needs no --port at all. Use --port 514 for a
+  collector or relay on the well-known syslog port. Either way: if events are
+  sent with no errors but nothing lands, you are aimed at a port nothing is
+  listening on, and UDP will never tell you. Run --check first.
 `);
 }
 
@@ -1464,8 +1465,8 @@ function banner(cfg, out, extra = {}) {
   if (extra.poolSize) out(`pool        ${num(extra.poolSize)} pre-rendered events, rolled every ${cfg.poolTtl}s`);
   out(`seed        ${cfg.seed}`);
   if (!cfg.dryRun && cfg.targets.some((t) => t.port === 514)) {
-    out(`note        port 514 — a stock ExSIEM binds SYSLOG_PORT (default 5514).`);
-    out(`            If nothing lands, try --check, or --port 5514.`);
+    out(`note        port 514 — ExSIEM's own listener defaults to 5514 (SYSLOG_PORT).`);
+    out(`            If nothing lands, run --check, or drop --port to use 5514.`);
   }
 }
 
