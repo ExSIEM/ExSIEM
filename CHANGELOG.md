@@ -3,6 +3,13 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1005.0] - 2026-08-17
+
+- **CRITICAL now outranks HIGH.** Eight parsers had no `critical` arm, so the vendor's highest severity fell into the default and scored below `high` — a CRITICAL Azure Sentinel incident, Defender for Identity alert and Graph security alert each arrived as `info`. Fixed across `logParsers.ts` and all 28 parser pack modules: 14 maps gained a CRITICAL arm, 55 gained an informational arm.
+- **`informational` no longer outranks `low`** in maps that default unknown severities to `warn`.
+- **New live gate (parser-universe 3at): a severity-ladder monotonicity scan.** 252 parser/field ladders, asserting no level rises as severity falls, plus a vacuity guard so it cannot pass over nothing.
+- **New gate invariant:** every severity map that grades HIGH must also grade CRITICAL — read across every parser source, and verified to fire by deleting a CRITICAL arm from a pack module.
+
 ## [2.1004.0] - 2026-08-17
 
 ### Fixed — the exhaustive Build 38 file-by-file review (five confirmed findings)
