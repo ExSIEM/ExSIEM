@@ -807,7 +807,11 @@ export function isSimulationRunning(tenantId: string): boolean {
 export async function runSimulation(
   tenantId: string,
   scenarioIds: string[],
-  options: { dryRun?: boolean; delayMs?: number } = {}
+  // B41 P3-01: the ROUTE may pre-allocate runId so its 202 Accepted can carry
+  // the identifier the client needs to poll /api/purple-team/runs/:id — the
+  // id used to exist only inside this promise, resolving after the client had
+  // already received a 202 with no way to follow the run.
+  options: { dryRun?: boolean; delayMs?: number; runId?: string } = {}
 ): Promise<SimulationRun> {
   const { dryRun = false, delayMs = 2000 } = options;
 
@@ -828,7 +832,7 @@ export async function runSimulation(
 
   pruneRunStore();
 
-  const runId = randomUUID();
+  const runId = options.runId ?? randomUUID();
   const run: SimulationRun = {
     id: runId,
     tenantId,
@@ -1014,7 +1018,14 @@ async function runSingleScenario(
             lte(alerts.createdAt, windowEnd),
           )
         )
-        .limit(50);
+        // B42-P3-04: the fetch was an UNORDERED limit(50) — under real tenant
+        // load, scenario-generated alerts could fall outside the arbitrary 50
+        // rows and the scenario scored "missed" while its alert existed.
+        // Ascending from the injection instant puts the scenario's own alerts
+        // (which fire right after injection) first, and the bound is high
+        // enough that a busy tenant's unrelated alerts can't crowd them out.
+        .orderBy(alerts.createdAt)
+        .limit(500);
     } catch (err: any) {
       log.warn("Alert query failed during scoring", {
         runId,

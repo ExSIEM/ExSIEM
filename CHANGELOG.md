@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1013.0] - 2026-08-12
+## [2.1014.0] - 2026-08-12
 
 ### Measured — a census of what is left to fix
 
@@ -94,9 +94,101 @@ detected techniques — up from 349, the mean rising 0.01 while coverage rose by
 ten, which is a trade worth taking and is recorded here rather than hidden by a
 baseline update. One co-firing pair remains above the 80% threshold and it is
 genuinely two kinds of evidence. PROVEN **390**, DEAD **0**, NOISY **0**;
-UNTESTED 1,305 → **1,296**. Security-regression gate **2,986** invariants, 0
+UNTESTED 1,305 → **1,296**. Security-regression gate **2,989** invariants, 0
 failed; repo-integrity 11/11; `tsc` clean.
 
+
+## [2.1012.0] - 2026-08-17
+
+- **Windows parsers read NXLog's `Hostname`.** Five event shapes (Sysmon, logon, process-create, service-install, scheduled-task) and 23 read sites in total had `hostname` NULL for the most common Windows shipper, collapsing `source` to a literal and leaving per-host threshold rules unable to fill their window.
+- **Six parsers stopped dropping fields they already computed:** Stamus NDR (`destinationIp`, `protocol`, `port`), Cisco Meraki (the `:port` it split off its endpoints, plus `protocol`), Twingate and AWS Route53 Resolver (`protocol`), Palo Alto Panorama and AlgoSec (the reporting device as `hostname`).
+- **New live gate (parser-universe 3au): a canonical-slot completeness sweep** — 544 candidates checked against `sourceIp`/`destinationIp`/`user`/`port`/`hostname`/`protocol`, ratcheted at 16 known false positives with the adjudication recorded inline.
+- **New gate invariant:** every Windows computer read must also accept NXLog's `Hostname`. It immediately found a text-based site the corpus sweep could not reach.
+
+## [2.1011.0] - 2026-08-17
+
+### Fixed — Build 42 audit: all fourteen register findings
+
+- **B42-P1-01 — acknowledged events could die on SIGTERM.** Under sustained load, a terminated node acked 65,697 events and persisted 65,497: `flushAll()`'s bounded drain expired and `spillAllLanes()` was a no-op with the spool off. The durable ingest spool now **defaults ON in production** (`INGEST_SPOOL_ENABLED=false` opts out; dev/test defaults unchanged), and the graceful-shutdown path measures the residual buffered backlog after flush+spill — a shutdown that would lose acked events logs `SHUTDOWN LOSS: N acknowledged event(s)…` and **exits unclean** instead of reporting a clean stop.
+- **B42-P1-02 — `watch_seclogs` SQL injection + credential exposure.** `--top`/`--timeout`/`--interval` are validated as bounded positive integers before any SQL string is built, and the DB URL travels via libpq's `PGDATABASE` conninfo expansion instead of `psql` argv (no password in `ps`).
+- **B42-P2-01** — the AI-transcript tail commits offsets only past complete lines; a record split across the 4 MiB boundary is re-read, not lost (over-window single lines are skipped, never a stall).
+- **B42-P2-02** — container risks are marked reported only after cap admission; a capped risk retries next cycle instead of being suppressed forever.
+- **B42-P2-03** — 429 no longer takes the 401 null-session path (no logout for rate-limited users); `queryRetry` backs 429s off like transient failures.
+- **B42-P2-04** — `deploy/entrypoint.sh` defaults `PGHOST` to `postgres`, the service its own Compose file ships.
+- **B42-P2-05** — the support bundle coerces `hours` to a bounded integer at the single choke point where all `/bin/sh` command strings are built.
+- **B42-P3-01…P3-06, P4-01** — agent-collect `--hours` windows the journald collection; AI-investigation errors are classified (permission/timeout/server/config) instead of uniformly blamed on configuration; the stream classifier's gate and call path share one resolved Ollama URL (the localhost default is live, the circuit breaker handles hosts without Ollama); purple-team scoring orders from the injection instant with a 500 bound; graph coordinates use `??` so 0 is a position; collect-logs honors UTC markers and renames its gzip fallback to `.tar.gz`; `MenubarShortcut.displayName` is spelled correctly.
+
+### Fixed — verified from the unpromoted candidate list
+
+- **Agent revocation never worked**: `apiRequest("POST", path, body)` had the url/method arguments swapped, fetching a URL literally named "POST". 
+- `copyText` cleans its fallback textarea in `finally` (no DOM leak when `execCommand` throws); `loadgen` clamps `-workers` to ≥ 1 (no division-by-zero panic); `ui-crud-smoke` defaults to the real app port with `EXSIEM_BASE`/`PORT` resolution; the service-health recorder bounds its first read to 16 MiB and reports `skippedBytes`.
+- Rejected after verification (matching the auditors): the Go parity nil-dereference (top-level `Parse` never returns nil — all nil-able sub-parsers are call-site-guarded), and the etw-windows "missing func main" (it lives in `main.go`, same package).
+
+All pinned by `tests/b42-audit-findings.test.ts` (26/0).
+
+### Verified (by the Build 42 auditors, against 2.1004.0)
+
+- Clean two-node run: 10,000 events, 9,997 accepted + 3 explicit policy drops, zero 429/transport/backpressure/unexplained-loss; the failure-mode runs (25k over-committed pools, 100k with a SIGTERM mid-run) defined the exact behaviors fixed in this release.
+- 0 production dependency advisories across 796 packages; 1,561-file review ledger; core parser/rule/ExQL/agent/BLADE/storage regressions green.
+
+Gate 2,986/0 · strict tsc clean · `go build ./...` clean · agent-bundle 460 and support-bundle 2,949 assertions green · crash-drain-spool, commit-durability, purple-team, aiclient, container suites green.
+
+## [2.1010.0] - 2026-08-17
+
+### Fixed — Build 41 audit findings (P1 through P4, all five closed)
+
+The tenth external round: a 1,375-file review plus live two-node capacity testing that first **verified the Build 39 multi-node fix under load** — 100,000 events at 9,061 offered EPS across two nodes, every batch answered 200 with a classified ledger, exact accounting (33,722 accepted = 33,722 persisted; the rest explicit policy drops), 23 database sessions, zero connection exhaustion.
+
+- **P1-01 — the optional AI analysis service fabricated structured threat findings.** `deploy/ai-service` kept the model's prose but hardcoded every operational field: `threat_level` "medium", confidence 0.7, the indicator literal `192.168.1.100`, fixed recommendations — identical "evidence" for unrelated inputs. The model is now instructed to respond in strict JSON, the response is schema-validated (`low|medium|high|critical`, 0–1 confidence bounds, typed indicators), and failed extraction fails closed: `available: false`, `threat_level "unknown"`, no indicators, no recommendations, raw text preserved as prose only.
+- **P2-01 — global IOC detection telemetry never moved.** The post-match counter bump ran `WHERE tenant_id = <event-tenant>`, which a global indicator row (`tenant_id IS NULL`) can never satisfy — global IOCs alerted forever with `detection_count` 0 and stale `last_seen`. The update now scopes by the matched row's own scope, so a tenant IOC and a global IOC sharing one value each keep an honest counter. New live regression `ioc-global-detection-count` (6/6): global bump, tenant bump, and shared-value exact-scope.
+- **P3-01 — the purple-team 202 withheld the run identifier** its own message told clients to poll. The route now allocates `runId` synchronously, hands it to the engine, and returns `{ runId, status: "running", pollUrl }`.
+- **P3-02 — `winston-transport` was imported by a test but undeclared**, failing strict pnpm clean installs; now an explicit dependency carried by the lockfile.
+- **P4-01 — the deb postinst's no-systemd branch was untestable on systemd hosts.** The `sd_booted()` marker directory is injectable (`EXSIEM_SYSTEMD_MARKER_DIR`, defaulting to `/run/systemd/system` in real installs); the packaging test injects its sandbox and now exercises all seven cases on any host.
+
+All five pinned by `tests/b41-audit-findings.test.ts` (17/0).
+
+### Verified (by the Build 41 auditors, against 2.1004.0)
+
+- Multi-node capacity: 25k @ 6,670 EPS and 100k @ 9,061 EPS, both with `accountingIdentity: true`, zero 429/5xx/transport errors, zero backpressure, zero unexplained loss.
+- 0 production dependency advisories across 796 packages; security gate 2,983/0 on their snapshot (2,986/0 here); 607-file suite green after environment-prerequisite reruns; the two migration static candidates re-rejected by deployment tracing.
+- Readiness 92/100, gated on exactly the P1 fixed in this release.
+
+## [2.1009.0] - 2026-08-17
+
+### Added — the B39 required re-test, live and green
+
+`tests/multinode-connection-exhaustion.test.ts` implements the Build 39 remediation's final requirement: two real node masters (2+1 workers, `DB_CLUSTER_NODE_COUNT=2`) against a 97-usable-slot PostgreSQL under sustained round-robin HTTP ingest. Measured: 80/80 batches classified, 8,000/8,000 events accounted (accepted + policy + backpressure closes exactly), PostgreSQL connection high-water 61 of 97, zero exhaustion errors in either node's logs — against the 19 unclassifiable 5xx batches and `sorry, too many clients already` floods the auditors measured on the unfixed build.
+
+### Fixed — a busy credential lookup is not a bad credential
+
+Running that test surfaced a defect no static pass had: 10 of 80 batches carrying a valid API key were answered `401 — valid API key required`. The main pool's 5-second acquisition timeout tripped during `getApiKeyByHash`, the error was swallowed by a bare `catch`, and a transient server condition was reported as an authentication failure — the one status that tells an unattended sender to stop and alarm about its credential instead of retrying.
+
+- Machine-ingest auth (direct `/api/logs/ingest` + all three OTLP HTTP surfaces) now shares one resolver, `resolveIngestAuth()`, with three distinct outcomes: policy verdicts pass through with their real statuses (inactive/expired 401, IP-allowlist/scope 403, per-key rate-limit 429 — previously computed by `authorizeIngestApiKey` and then **discarded** on the shared path, collapsing everything to a generic 401); an unknown credential stays 401; and a **lookup failure is 503 with `Retry-After`** — same credentials, retry.
+- The OTLP gRPC surface keeps its tenant-or-null contract via a thin delegate.
+- The live test's sender follows the corrected contract (retries 503s with backoff) and asserts zero 401s under load, every batch eventually 200, and exact accounting.
+
+Security gate 2,986/0 · strict tsc clean · ingest-rejection-classification 17/0 · agent-token-lifecycle 14/0 · multinode-connection-exhaustion 10/0.
+
+## [2.1008.0] - 2026-08-17
+
+### Fixed — B39-P1-01: the connection budget is deployment-global (`DB_CLUSTER_NODE_COUNT`)
+
+The Build 39 audit ran the first live multi-node test of the line — two application nodes sharing one PostgreSQL 16 server with 97 usable slots — and exhausted it under a 25,000-event distributed HTTP ingest. Each node's F-001 clamp sized its own pools against the whole 85% budget: the arithmetic divided by the local process's workers and never by the number of nodes, so both nodes "fit" individually and jointly oversubscribed the server (`sorry, too many clients already`; 19 ingest batches answered 5xx with no per-event disposition; threshold checks starved). Accepted events persisted exactly — no silent loss — making this an availability and retry-contract defect at the topology boundary.
+
+- `DB_CLUSTER_NODE_COUNT` (default 1) declares how many application nodes share the database. Each node now sizes inside `usable_ceiling × 0.85 ÷ nodes`, on top of the existing per-worker division, via the pure exported `resolveClusterPoolShares()`.
+- The boot-time budget report and its exceeds-ceiling error compare the **deployment** total (all nodes' pools), not one node's.
+- An **explicitly declared** multi-node topology whose per-worker floors cannot fit its slice refuses to start in production — a clear boot-time failure instead of connection exhaustion mid-ingest. The implicit single-node default keeps the loud error and boots.
+- Remediation advice and `docs/CONFIGURATION.md` / `docs/DEPLOYMENT.md` now cover the knob and name PgBouncer (transaction pooling) as the path beyond a handful of nodes.
+- New `tests/cluster-connection-budget.test.ts` (18/18): reproduces the audit's exact topology (each node fits alone at `nodeCount=1` yet A+B oversubscribes 97; both fit jointly at `nodeCount=2`), resolver floor/degenerate/replica properties, live boots of the real module (2-node fits the measured ceiling; a declared 64-node topology exits 1 in production; the implicit default still boots), and docs coverage.
+
+### Verified (by the Build 39 auditors, against 2.1004.0)
+
+- All five Build 38 findings confirmed closed at source; ExQL preflight and ingest rejection classification confirmed present with their regressions.
+- 400,000/400,000 events accounted across two parallel direct writers at a combined 12,919 EPS; single-writer 200,000/200,000 at 7,475 EPS.
+- Tuned two-node HTTP calibration balanced to the event: 10,000 offered = 9,809 accepted + 191 policy-dropped, all accepted events persisted, zero backpressure, zero transport errors.
+- 158/158 API sweep, 93/93 UI routes, 89 agent suites, secure-backup round-trip 10/0, security gate 2,981/0 (2,986 on the merged tree, including the parallel 2.1005.0–2.1007.0 severity and rule-audit rounds), strict TypeScript clean.
+
+Full suite after the fix: 607/607 files, 0 failures (51 container-suspend wall-clock timeouts all passed on sequential rerun).
 
 ## [2.1007.0] - 2026-08-12
 

@@ -122,8 +122,19 @@ function isOllamaServiceError(err: any): boolean {
     /fetch failed|ENOTFOUND|EAI_AGAIN|network|timeout|SSRF-blocked/i.test(msg);
 }
 
+/** ONE resolution of the Ollama endpoint, shared by the batching gate and the
+ *  call path. B42-P3-03: the gate required the env var while the call path fell
+ *  back to localhost, so a default local Ollama install NEVER classified —
+ *  the fallback was dead code and the "AI-enhanced" path silently stayed
+ *  heuristic-only. Both sides now agree; on hosts without Ollama the first
+ *  refused connections open the circuit breaker and the heuristic fallback
+ *  takes over, which is the designed degradation. */
+export function resolvedOllamaUrl(): string {
+  return process.env.OLLAMA_BASE_URL || "http://localhost:11434";
+}
+
 async function callOllamaClassify(logs: LogForClassification[]): Promise<HeuristicResult[]> {
-  const ollamaUrl = process.env.OLLAMA_BASE_URL || "http://localhost:11434";
+  const ollamaUrl = resolvedOllamaUrl();
   if (!isAllowedFetchUrl(ollamaUrl, "ollama")) {
     throw new Error(`SSRF-blocked: OLLAMA_BASE_URL '${ollamaUrl}' is not a permitted URL`);
   }
@@ -264,7 +275,8 @@ class AIStreamClassifier {
     if (!this.queue.length) return;
 
     const batch = this.queue.splice(0, this.batchSize);
-    let aiUsed = !this.circuitOpen && !!process.env.OLLAMA_BASE_URL;
+    // Same resolved configuration as the call path (B42-P3-03).
+    let aiUsed = !this.circuitOpen && !!resolvedOllamaUrl();
 
     let results: HeuristicResult[];
     // Track per-row whether the value is an AI result or a heuristic fallback,

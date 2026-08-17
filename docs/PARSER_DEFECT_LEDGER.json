@@ -359,6 +359,20 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "Eight further parsers defaulted unknown severities to warn without an informational key, so the least important finding outranked the second-least."
+    },
+    {
+      "id": "windows-nxlog-hostname-blind",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Five Windows parsers (Sysmon, logon, process-create, service-install, scheduled-task) plus 18 more sites read Computer but not Hostname. NXLog im_msvistalog, the most common Windows shipper, emits Hostname, so an NXLog-shipped estate arrived with hostname NULL and source collapsed to a literal. hostname is a grouping entity: a per-host threshold rule cannot fill a window whose group key is null."
+    },
+    {
+      "id": "network-slots-computed-then-dropped",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Stamus NDR computed dstIp and proto, rendered them into the message and dropped both; Cisco Meraki split the :port off its endpoints to get a usable address and discarded it; Twingate and AWS Route53 Resolver never set protocol; Panorama and AlgoSec named the reporting device only in the message. Found by a canonical-slot sweep."
     }
   ]
 }

@@ -3,9 +3,13 @@ set -e
 
 echo "ExSIEM starting..."
 
-# Wait for PostgreSQL to be ready
+# Wait for PostgreSQL to be ready.
+# B42-P2-04: the default host must match the Compose service this entrypoint
+# ships with — deploy/docker-compose.yml names it `postgres`, and the old
+# fallback `db` made an un-overridden container wait on a host that does not
+# exist. PGHOST still overrides for custom topologies.
 echo "Waiting for database..."
-until pg_isready -h "${PGHOST:-db}" -p "${PGPORT:-5432}" -U "${PGUSER:-exsiem}" -q 2>/dev/null; do
+until pg_isready -h "${PGHOST:-postgres}" -p "${PGPORT:-5432}" -U "${PGUSER:-exsiem}" -q 2>/dev/null; do
   sleep 1
 done
 echo "Database is ready."

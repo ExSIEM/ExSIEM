@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _hashIocs, _lokiEmbeddedPeers, extractHashIocs, safeIp, safeProto, safeUser } from "./common";
+import { NormalizedLog, _hashIocs, _lokiEmbeddedPeers, extractHashIocs, safeIp, safePort, safeProto, safeUser } from "./common";
 import { WIN_EVENT_MAP } from "./pack01-cef";
 
 
@@ -1292,7 +1292,14 @@ export function parseMicrosoftSentinelSecurityEvent(obj: any): NormalizedLog | n
   if (!obj?.Computer || !obj?.Activity) return null;
   if (!obj?.Account && !obj?.TargetAccount && !obj?.SubjectAccount) return null;
   const eidStr = String(obj.EventID);
-  const computer = obj.Computer;
+  // NXLog's im_msvistalog — the most common Windows log shipper — emits
+  // `Hostname`, not `Computer`. Reading only the latter left `hostname` NULL on
+  // every Sysmon, logon, process-create, service-install and scheduled-task
+  // event from an NXLog-shipped estate. `hostname` is a GROUPING entity: a
+  // threshold rule counting per host cannot fill a window whose group key is
+  // null, so those rules were enabled and could not fire. The PowerShell 4104
+  // parser was given this spelling already; its siblings were not.
+  const computer = obj.Computer ?? obj?.Hostname ?? obj?.hostname;
   const account = obj.Account ?? obj.TargetAccount ?? obj.SubjectAccount;
   const ipAddr = obj.IpAddress ?? obj.WorkstationName;
   const logonType = obj.LogonType;
@@ -1320,7 +1327,7 @@ export function parseWindowsDefenderJson(obj: any): NormalizedLog | null {
   if (!obj?.ComputerName && !obj?.Computer) return null;
   if (!obj?.SeverityName && !obj?.ActionName && !obj?.DetectionSource) return null;
   const eidStr = String(obj.EventID ?? "");
-  const computer = obj.ComputerName ?? obj.Computer;
+  const computer = obj.ComputerName ?? obj.Computer ?? obj?.Hostname ?? obj?.hostname;
   const threatName = obj.ThreatName ?? obj.ThreatID;
   const severity = obj.SeverityName ?? obj.Severity ?? "Unknown";
   const action = obj.ActionName ?? obj.Action ?? "Detected";
@@ -1352,7 +1359,7 @@ export function parseWindowsRDPEvent(obj: any): NormalizedLog | null {
   const RDP_EIDS = new Set([4778, 4779, 4800, 4801, 4825, 1148, 1149, 1158, 4624, 4625]);
   if (!RDP_EIDS.has(eid)) return null;
   if (!obj?.IpAddress && !obj?.ClientAddress && !obj?.SessionID) return null;
-  const computer = obj.Computer ?? obj.ComputerName ?? obj.hostname;
+  const computer = obj.Computer ?? obj.ComputerName ?? obj.hostname ?? obj?.Hostname ?? obj?.hostname;
   const user = obj.TargetUserName ?? obj.UserName ?? obj.AccountName;
   const srcIp = obj.IpAddress ?? obj.ClientAddress ?? obj.SourceAddress;
   const sessionId = obj.SessionID ?? obj.TargetSessionId;
@@ -1379,7 +1386,7 @@ export function parseWindowsServiceEvent(obj: any): NormalizedLog | null {
   const eid = Number(obj.EventID);
   if (![4697, 7045, 7040].includes(eid)) return null;
   if (!obj?.ServiceName && !obj?.param1) return null;
-  const computer = obj.Computer ?? obj.ComputerName ?? obj.hostname;
+  const computer = obj.Computer ?? obj.ComputerName ?? obj.hostname ?? obj?.Hostname ?? obj?.hostname;
   const serviceName = obj.ServiceName ?? obj.param1;
   // `ServiceType` was a fallback for the FILE, so a record carrying a type but no
   // image path rendered "file=user mode service" — a service type in the field an
@@ -1418,7 +1425,7 @@ export function parseWindowsScheduledTaskEvent(obj: any): NormalizedLog | null {
   const eid = Number(obj.EventID);
   if (![4698, 4699, 4700, 4701, 4702].includes(eid)) return null;
   if (!obj?.TaskName) return null;
-  const computer = obj.Computer ?? obj.ComputerName ?? obj.hostname;
+  const computer = obj.Computer ?? obj.ComputerName ?? obj.hostname ?? obj?.Hostname ?? obj?.hostname;
   const taskName = obj.TaskName;
   const user = obj.SubjectUserName ?? obj.AccountName;
   const taskContent = obj.TaskContent ?? obj.TaskDescription;
@@ -1445,7 +1452,7 @@ export function parseWindowsGPOEvent(obj: any): NormalizedLog | null {
   const eid = Number(obj.EventID);
   if (![4819, 6144, 6145].includes(eid)) return null;
   if (!obj?.Computer && !obj?.ComputerName && !obj?.hostname) return null;
-  const computer = obj.Computer ?? obj.ComputerName ?? obj.hostname;
+  const computer = obj.Computer ?? obj.ComputerName ?? obj.hostname ?? obj?.Hostname ?? obj?.hostname;
   const gpoList = obj.GPOList ?? obj.PolicyName ?? obj.GPOName;
   const errorCode = obj.ErrorCode ?? obj.Error;
   const user = obj.SubjectUserName ?? obj.PrincipalSamName;
@@ -2426,6 +2433,9 @@ export function parseAlgoSec(obj: any): NormalizedLog | null {
     level: isHigh ? "error" : /Medium/i.test(obj.riskLevel) ? "warn" : "info",
     category: "firewall",
     message: `[AlgoSec] changeId=${obj.changeRequestId || obj.requestId} device=${obj.deviceName} risk=${obj.riskLevel} type=${obj.changeType || ""} status=${obj.status || ""}`,
+    // The device whose policy changed is in the message and was in no field, so
+    // "what changed on THIS firewall" could not be asked of the data.
+    hostname: typeof obj.deviceName === "string" && obj.deviceName ? obj.deviceName : undefined,
     action: isRejected ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "algosec",
@@ -3271,6 +3281,11 @@ export function parseCiscoMerakiJson(obj: any): NormalizedLog | null {
   const bare = (v: any) => (typeof v === "string" ? v.split(":")[0] : v);
   const mSrc = bare(data.srcIp ?? data.src_ip ?? data.clientIp);
   const mDst = bare(data.destIp ?? data.dstIp ?? data.dest_ip);
+  const portOf = (v: any) => {
+    const m = typeof v === "string" ? /:(\d{1,5})$/.exec(v) : null;
+    return m ? Number(m[1]) : undefined;
+  };
+  const mPort = data.destPort ?? data.dest_port ?? portOf(data.destIp ?? data.dstIp ?? data.dest_ip);
   return {
     timestamp: new Date(obj.occurredAt ?? obj.sentAt),
     source: "cisco-meraki",
@@ -3283,6 +3298,13 @@ export function parseCiscoMerakiJson(obj: any): NormalizedLog | null {
       + `${data.decision ? ` decision=${data.decision}` : ""}`,
     sourceIp: safeIp(mSrc),
     destinationIp: safeIp(mDst),
+    // Meraki writes endpoints as "ip:port", and `bare()` above splits the port
+    // off to get a usable address — then threw it away. The transport sat in
+    // `data.protocol`, also unread. An IDS alert that names both addresses and
+    // neither port cannot be joined to the firewall record for the same flow,
+    // which is the first thing anyone does with one.
+    port: safePort(mPort),
+    protocol: typeof data.protocol === "string" && data.protocol ? data.protocol.toLowerCase() : undefined,
     action: isDeny ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cisco-meraki-json",

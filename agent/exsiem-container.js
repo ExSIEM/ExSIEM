@@ -416,8 +416,15 @@ function createContainerMonitor(options = {}) {
       if (!reported) { reported = new Set(); reportedRisks.set(r.containerId, reported); }
       for (const risk of risks) {
         if (reported.has(risk.risk)) continue;
-        reported.add(risk.risk);
-        if (pushEvent(riskEvent(r, risk))) counts.risk++;
+        // B42-P2-02: mark a risk reported only AFTER it was actually admitted
+        // to this cycle's output. Marking first meant a risk dropped by the
+        // per-cycle cap was recorded as "already reported" and permanently
+        // suppressed — the alert never reached the SIEM in any later cycle.
+        // Left unmarked here, a capped risk is retried next cycle.
+        if (pushEvent(riskEvent(r, risk))) {
+          reported.add(risk.risk);
+          counts.risk++;
+        }
       }
     }
 

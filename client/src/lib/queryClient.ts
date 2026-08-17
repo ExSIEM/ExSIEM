@@ -209,9 +209,13 @@ export const getQueryFn: <T>(options: {
       credentials: "include",
     }, QUERY_TIMEOUT_MS, signal);
 
-    // Treat 401 and 429 as "not authenticated" so the auth guard redirects to login
-    // rather than leaving the browser on an infinite loading screen or error state.
-    if (unauthorizedBehavior === "returnNull" && (res.status === 401 || res.status === 429)) {
+    // Treat 401 as "not authenticated" so the auth guard redirects to login
+    // rather than leaving the browser on an infinite loading screen.
+    // B42-P2-03: 429 is NOT an authentication state — grouping it here logged a
+    // rate-limited (but fully authenticated) user out. A 429 now falls through
+    // to throwIfResNotOk and surfaces as a retryable error (queryRetry backs it
+    // off), preserving the session.
+    if (unauthorizedBehavior === "returnNull" && res.status === 401) {
       return null;
     }
 
@@ -301,11 +305,15 @@ export function _resetObservedIdentity(): void { observedIdentity = undefined; }
 // redirect loop. Mutations are NOT retried (a write could double-apply).
 export function queryRetry(failureCount: number, error: unknown): boolean {
   const m = String((error as any)?.message ?? "");
+  // B42-P2-03: a rate limit is TRANSIENT — the one 4xx a retry genuinely fixes.
+  // Back it off like a 5xx instead of failing fast (and never treat it as an
+  // auth failure — see getQueryFn).
+  if (/^429(:|\b)/.test(m) || /Too many requests/i.test(m)) return failureCount < 2;
   // Status-prefixed 4xx (default query fn / apiRequest).
   if (/^4\d\d(:|\b)/.test(m)) return false;
   // apiJson surfaces friendly text without a status prefix — match the 4xx ones so
   // a permission/not-found/expired-session error isn't pointlessly retried.
-  if (/session has expired|don't have permission|could not be found|was too large|Too many requests|couldn't be completed/i.test(m)) return false;
+  if (/session has expired|don't have permission|could not be found|was too large|couldn't be completed/i.test(m)) return false;
   return failureCount < 2; // timeouts, 5xx, network blips → up to 2 retries
 }
 

@@ -87,12 +87,23 @@ export function lineTimestamp(line) {
     if (m) return parseLoose(m[1]);
     return null;
   }
-  const m = line.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})/);
+  const m = line.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)/);
   return m ? parseLoose(m[1]) : null;
 }
 
 function parseLoose(s) {
-  const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+  const str = String(s);
+  // B42-P3-06: honor an explicit timezone marker. The old shape ALWAYS built a
+  // local-time Date, so a UTC-marked timestamp ("...Z" / "+00:00") on a
+  // non-UTC host was shifted by the whole UTC offset and the age-window filter
+  // kept/dropped the wrong lines. With a marker, Date.parse is exact; only
+  // marker-less strings keep the local-time interpretation (matching how local
+  // log formats are written).
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/.test(str)) {
+    const t = Date.parse(str);
+    return Number.isFinite(t) ? t : null;
+  }
+  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
   if (!m) return null;
   const [, y, mo, d, h, mi, sec] = m.map(Number);
   const t = new Date(y, mo - 1, d, h, mi, sec).getTime();
@@ -311,7 +322,9 @@ See docs/DIAGNOSTICS.md.
   const comp = pickCompressor(
     extMatch ? (byExt[extMatch[1]] ?? "gzip") : value("compress", "auto")
   );
-  const outPath = path.resolve(outGiven ?? path.join(logDir, `exsiem-support-${depId}-${stamp()}.${comp.ext}`));
+  // `let`: the gzip compressor-fallback renames the output to .tar.gz so the
+  // extension always matches the actual format (B42-P3-06).
+  let outPath = path.resolve(outGiven ?? path.join(logDir, `exsiem-support-${depId}-${stamp()}.${comp.ext}`));
 
   const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), "exsiem-bundle-"));
   const bundleName = path.basename(outPath).replace(/\.tar\.(xz|zst|bz2|gz)$|\.tgz$/, "");
@@ -542,6 +555,13 @@ See docs/DIAGNOSTICS.md.
     // to gzip, which is on every system that has tar at all.
     console.log(`✗ ${comp.name} failed, falling back to gzip`);
     try {
+      // B42-P3-06: the fallback writes GZIP data — the output name must say
+      // so. Keeping the .tar.xz/.tar.zst/.tar.bz2 name produced an archive
+      // whose extension lied about its format and whose documented extract
+      // command failed.
+      if (!/\.tar\.gz$|\.tgz$/.test(outPath)) {
+        outPath = outPath.replace(/\.tar\.(xz|zst|bz2)$|\.t(xz|zst|bz2)$/, "") + ".tar.gz";
+      }
       execFileSync("tar", ["-czf", outPath, "-C", workRoot, bundleName], { stdio: ["ignore", "ignore", "pipe"], timeout: 900_000 });
       packed = true;
       comp.name = "gzip (fallback)";

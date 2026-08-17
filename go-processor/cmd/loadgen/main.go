@@ -98,6 +98,11 @@ func main() {
 	tenant := flag.String("tenant", "bench", "tenantId stamped on kafka messages")
 	seed := flag.Int64("seed", 42, "deterministic line-sequence seed")
 	flag.Parse()
+	// B42 (bundle-040 candidate, verified): -workers=0 reached `*eps / *workers`
+	// as an integer division by zero — panic before any work. Clamp to 1.
+	if *workers < 1 {
+		*workers = 1
+	}
 
 	var produced, parseErrors atomic.Int64
 	deadline := time.Now().Add(*duration)

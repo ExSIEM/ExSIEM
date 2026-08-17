@@ -34,10 +34,18 @@ import path from "path";
 
 // ── Durable ingest spool (zero-drop) ─────────────────────────────────────────
 // When a lane is saturated or a flush fails, valid logs are spilled to a durable
-// on-disk spool instead of being dropped, then replayed once capacity frees. OFF
-// by default (INGEST_SPOOL_ENABLED unset ⇒ byte-for-byte the previous drop
-// behavior); when enabled, the ONLY loss is a counted disk-full eviction.
-const SPOOL_ENABLED = process.env.INGEST_SPOOL_ENABLED === "true";
+// on-disk spool instead of being dropped, then replayed once capacity frees.
+//
+// B42-P1-01: ON BY DEFAULT IN PRODUCTION. The Build 42 sustained-load audit
+// SIGTERM'd a node mid-ingest: 65,697 events were ACKNOWLEDGED over HTTP but
+// only 65,497 persisted — flushAll()'s bounded drain hit its deadline and
+// spillAllLanes() was a no-op because the spool was off, so 200 acked events
+// died in the lane buffers. An ack is a durability promise; production keeps
+// the spool as its backstop unless the operator EXPLICITLY opts out with
+// INGEST_SPOOL_ENABLED=false. Outside production the old default stands
+// (unset ⇒ off — dev/test byte-compat); "true" enables it anywhere.
+const SPOOL_ENABLED = process.env.INGEST_SPOOL_ENABLED === "true"
+  || (process.env.INGEST_SPOOL_ENABLED === undefined && process.env.NODE_ENV === "production");
 const SPOOL_DIR = process.env.INGEST_SPOOL_DIR || path.join(process.cwd(), ".ingest-spool");
 const SPOOL_MAX_DISK_MB = parseInt(process.env.INGEST_SPOOL_MAX_DISK_MB ?? "10240", 10); // 10 GB
 const SPOOL_SEGMENT_MB = parseInt(process.env.INGEST_SPOOL_SEGMENT_MB ?? "64", 10);
@@ -960,6 +968,14 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
       else lane.buffer = batch; // spill failed (disk full) — keep in heap for the flush
     }
     return spilled;
+  }
+
+  /** Acknowledged events still held in lane buffers — the shutdown backlog.
+   *  Non-zero AFTER flushAll()+spillAllLanes() means those acked events are
+   *  about to be lost; the graceful-shutdown path uses this to refuse a clean
+   *  exit code (B42-P1-01). */
+  pendingBufferedCount(): number {
+    return this.totalQueueDepth;
   }
 
   /**

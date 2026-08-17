@@ -7,6 +7,7 @@ Separate microservice for AI model inference and threat analysis
 import asyncio
 import logging
 import os
+import re
 import time
 from typing import Dict, List, Optional, Any
 from async_lru import alru_cache
@@ -77,6 +78,62 @@ class AnalysisResult(BaseModel):
     summary: str
     recommendations: List[str]
     processing_time: float
+    # B41 P1-01: structured fields are only meaningful when they were extracted
+    # and validated from the model's response. When extraction fails, the
+    # service returns available=False with EMPTY indicators/recommendations and
+    # threat_level="unknown" — it never manufactures indicators, severity, or
+    # confidence the model did not produce.
+    available: bool = True
+
+
+# ── B41 P1-01: schema-validated model extraction ────────────────────────────
+# The old shape kept the model's text as the summary and then FABRICATED every
+# operational field: threat_level was always "medium", confidence always 0.7,
+# the indicator always the literal 192.168.1.100, and the recommendations were
+# fixed strings — so two unrelated log sets received identical "evidence".
+# The model is now instructed to answer in strict JSON, the JSON is parsed and
+# validated against the schema below, and anything malformed fails CLOSED
+# (available=False, no indicators) instead of inventing analysis.
+_VALID_THREAT_LEVELS = {"low", "medium", "high", "critical"}
+
+
+class _ExtractedIndicator(BaseModel):
+    type: str
+    value: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    description: str = ""
+
+
+class _ExtractedAnalysis(BaseModel):
+    threat_level: str
+    confidence_score: float = Field(ge=0.0, le=1.0)
+    threat_indicators: List[_ExtractedIndicator] = []
+    summary: str = ""
+    recommendations: List[str] = []
+
+
+def _parse_model_analysis(analysis_text: str) -> Optional[_ExtractedAnalysis]:
+    """Parse the model's response as strict JSON (tolerating a ```json fence).
+    Returns None — never a guess — when the response cannot be validated."""
+    if not analysis_text:
+        return None
+    text = analysis_text.strip()
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    if fence:
+        text = fence.group(1)
+    else:
+        # Fall back to the outermost JSON object in the text, if any.
+        brace = re.search(r"\{.*\}", text, re.DOTALL)
+        if brace:
+            text = brace.group(0)
+    try:
+        parsed = _ExtractedAnalysis.model_validate_json(text)
+    except Exception:
+        return None
+    if parsed.threat_level.lower() not in _VALID_THREAT_LEVELS:
+        return None
+    parsed.threat_level = parsed.threat_level.lower()
+    return parsed
 
 class ModelStatus(BaseModel):
     model_name: str
@@ -117,12 +174,22 @@ async def analyze_logs_with_openai(
         3. Risk level and confidence score
         4. Actionable recommendations
         
-        Return your analysis in a structured format focusing on:
-        - Threat level (low/medium/high/critical)
-        - Confidence score (0-1)
-        - Specific threat indicators
-        - Summary of findings
-        - Security recommendations"""
+        Respond with ONLY a JSON object, no prose outside it, in exactly this shape:
+        {
+          "threat_level": "low" | "medium" | "high" | "critical",
+          "confidence_score": <number 0..1>,
+          "threat_indicators": [
+            {"type": "IP" | "domain" | "hash" | "user" | "path" | "other",
+             "value": "<the indicator observed in the logs>",
+             "confidence": <number 0..1>,
+             "description": "<why this indicator matters>"}
+          ],
+          "summary": "<2-4 sentence summary of findings>",
+          "recommendations": ["<actionable recommendation>", ...]
+        }
+        Only report indicators actually present in the provided logs. If the
+        logs show no threat, return threat_level "low" with an empty
+        threat_indicators array — never invent values."""
     
     elif analysis_type == "anomaly_detection":
         system_prompt = """You are a cybersecurity analyst specializing in anomaly detection.
@@ -147,29 +214,38 @@ async def analyze_logs_with_openai(
             max_tokens=1500
         )
         
-        # Parse the response (this is simplified - would need proper parsing logic)
-        analysis_text = response.choices[0].message.content
-        
-        # Extract structured information (simplified example)
-        threat_level = "medium"  # Would parse from response
-        confidence_score = 0.7   # Would calculate from response
-        
-        # Extract threat indicators (simplified)
-        threat_indicators = [
-            ThreatIndicator(
-                type="IP",
-                value="192.168.1.100",
-                confidence=0.8,
-                description="Suspicious login attempts from this IP"
+        analysis_text = response.choices[0].message.content or ""
+
+        # B41 P1-01: extract and VALIDATE the structured fields from the model
+        # response. On any failure, fail closed — available=False, no
+        # indicators, threat_level "unknown" — rather than fabricating the
+        # same severity/indicator for every input.
+        extracted = _parse_model_analysis(analysis_text)
+        if extracted is not None:
+            available = True
+            threat_level = extracted.threat_level
+            confidence_score = extracted.confidence_score
+            threat_indicators = [
+                ThreatIndicator(
+                    type=i.type, value=i.value,
+                    confidence=i.confidence, description=i.description,
+                )
+                for i in extracted.threat_indicators
+            ]
+            recommendations = extracted.recommendations
+            summary = extracted.summary or analysis_text[:500]
+        else:
+            available = False
+            threat_level = "unknown"
+            confidence_score = 0.0
+            threat_indicators = []
+            recommendations = []
+            summary = (
+                "Structured extraction unavailable — the model response did not "
+                "validate against the analysis schema. Raw response (truncated): "
+                + analysis_text[:400]
             )
-        ]
-        
-        recommendations = [
-            "Monitor authentication logs for this IP address",
-            "Consider implementing additional access controls",
-            "Review user access patterns"
-        ]
-        
+
         processing_time = time.time() - start_time
         
         # Update metrics
@@ -188,9 +264,10 @@ async def analyze_logs_with_openai(
             threat_level=threat_level,
             confidence_score=confidence_score,
             threat_indicators=threat_indicators,
-            summary=analysis_text[:500],  # Truncate for response size
+            summary=summary[:500],  # Truncate for response size
             recommendations=recommendations,
-            processing_time=processing_time
+            processing_time=processing_time,
+            available=available,
         )
         
     except Exception as e:

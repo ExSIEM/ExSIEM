@@ -630,13 +630,17 @@ EOF
 # (containers, chroots, WSL — legitimate, and the package should still install)
 # versus "systemd is present and refused" (a real failure). Only the first is
 # tolerated, and it is stated rather than hidden.
+# EXSIEM_SYSTEMD_MARKER_DIR exists ONLY so the packaging test can exercise the
+# no-systemd branch on a systemd host without touching the real /run (B41
+# P4-01) — unset in every real install, where the default below applies.
 # /run/systemd/system is systemd's own sd_booted() test and the one Debian
 # maintainer scripts use. "systemctl is-system-running" is NOT a substitute: it
 # exits non-zero when the system is merely DEGRADED — a normal state on a host
 # with one unrelated failed unit — which would misread a live systemd as absent
 # and skip activation in silence, reintroducing this defect through the check
 # meant to fix it.
-if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
+SD_MARKER="\${EXSIEM_SYSTEMD_MARKER_DIR:-/run/systemd/system}"
+if ! command -v systemctl >/dev/null 2>&1 || [ ! -d "$SD_MARKER" ]; then
   echo "ExSIEM agent: files installed. systemd is not managing this system, so the agent was NOT started."
   echo "ExSIEM agent: start it with your init system, or run: /usr/bin/node /opt/exsiem-agent/exsiem-agent.js"
   exit 0

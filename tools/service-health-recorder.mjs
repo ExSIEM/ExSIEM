@@ -543,9 +543,18 @@ export function tailNewLines(file, cursor, pattern, limit) {
   let fd;
   try {
     fd = fs.openSync(file, "r");
-    const length = st.size - out.cursor;
+    // B42 (bundle-155 candidate, verified): the unread span was allocated in
+    // ONE buffer — a first pass over a multi-GB log (cursor 0) tried to hold
+    // the whole file in memory. Bound the read to the newest 16 MiB; anything
+    // older is skipped (the monitor cares about recent transitions) and the
+    // cursor still lands at EOF so the next tick is incremental.
+    const MAX_READ = 16 * 1024 * 1024;
+    const unread = st.size - out.cursor;
+    const length = Math.min(unread, MAX_READ);
+    const readStart = st.size - length;
+    if (unread > length) out.skippedBytes = unread - length; // never silently
     const buf = Buffer.alloc(length);
-    fs.readSync(fd, buf, 0, length, out.cursor);
+    fs.readSync(fd, buf, 0, length, readStart);
     out.cursor = st.size;
     for (const line of buf.toString("utf8").split("\n")) {
       if (!line.trim()) continue;
