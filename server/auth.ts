@@ -200,6 +200,16 @@ const globalSessionStore = new pgStore({
   ttl: sessionTtl / 1000,        // connect-pg-simple expects seconds
   pruneSessionInterval: 3600,    // prune expired rows every hour (seconds)
   tableName: "sessions",
+  // No per-request touch UPDATE. With `rolling: true` every authenticated
+  // request used to be TWO Postgres round-trips: SELECT session + UPDATE
+  // sessions SET expire=… — and this app's dashboards poll many endpoints on
+  // 15-60s timers, so the sessions table saw constant write churn and every
+  // API call paid double auth latency under pool contention. Skipping the
+  // touch means the STORE row keeps its login-time 7-day expiry instead of
+  // sliding; that is strictly longer-lived than the separate 12h absolute
+  // session cap enforced in isAuthenticated, so no user is logged out earlier
+  // than before. The rolling COOKIE header still refreshes per response.
+  disableTouch: true,
 });
 
 export function getSessionStore() {

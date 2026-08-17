@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
@@ -455,12 +456,12 @@ function HuntEditor({ hunt, onSave, onDelete, onRun, isSaving, isRunning, runRes
                   aria-label="Alert when results threshold met"
                 />
                 <span className="text-xs text-gray-400">Alert when results ≥</span>
-                <Input
-                  type="number"
+                <NumberInput
                   min={1}
                   value={alertThreshold}
                   disabled={!alertOnResults}
-                  onChange={(e) => { setAlertThreshold(parseInt(e.target.value) || 1); markDirty(); }}
+                  onValueChange={(v) => { setAlertThreshold(v); markDirty(); }}
+                  fallback={1}
                   className="h-7 w-16 text-sm bg-gray-800 border-gray-600 text-center"
                   aria-label="Alert results threshold"
                 />

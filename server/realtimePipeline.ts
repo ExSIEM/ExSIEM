@@ -104,7 +104,17 @@ const PREFILTER_COVERED_FIELDS = new Set([
   "user", "action", "protocol", "message",
 ]);
 let rulePrefilter: LiteralPrefilter<CompiledRule> | null = null;
-let rulesAlwaysEvaluate: CompiledRule[] = []; // no sound required literal
+let rulesAlwaysEvaluate: CompiledRule[] = []; // no sound required literal (all tenants — diagnostics/reporting)
+// B36 audit O-01: the always-evaluate bucket is the prefilter's floor, and a
+// GLOBAL bucket makes that floor grow with every tenant's rule copies — each
+// event paid for every OTHER tenant's literal-less rules only for the strict
+// tenant check to discard them at match time. Bucketing by tenant makes the
+// floor per-tenant: an event's candidates include only ITS tenant's
+// always-evaluate rules. Behavior-preserving because rule.match() already
+// rejects any cross-tenant candidate, so the removed candidates could never
+// have matched — the prefilter-equivalence suite proves the match sets stay
+// identical.
+let rulesAlwaysEvaluateByTenant: Map<string, CompiledRule[]> = new Map();
 let prefilterEnabled = !/^(off|0|false)$/i.test(process.env.RULE_PREFILTER ?? "");
 
 /**
@@ -242,7 +252,10 @@ function getBatchRuleCandidates(log: BatchLogEntry, lc: Record<string, string>):
   const haystack = _prefilterVals.join("\n");
   const set = new Set<CompiledRule>();
   rulePrefilter.collect(haystack, set);
-  for (const r of rulesAlwaysEvaluate) set.add(r);
+  // Only THIS tenant's always-evaluate rules: cross-tenant ones are rejected
+  // by rule.match()'s strict tenant equality anyway, so adding them was pure
+  // per-event cost that scaled with tenant count (B36 audit O-01).
+  for (const r of rulesAlwaysEvaluateByTenant.get(log.tenantId || "") ?? []) set.add(r);
   return set;
 }
 
@@ -289,21 +302,32 @@ export function _alwaysEvaluateRules(): Array<{ id: string; name: string }> {
   return rulesAlwaysEvaluate.map((r) => ({ id: r.id, name: (r as any).name ?? "(unnamed)" }));
 }
 
-/** Test/diagnostic hook: full-scan match ids for a log, bypassing the prefilter. */
+/** Test/diagnostic hook: full-scan match ids for a log, bypassing the prefilter.
+ *  Applies the SAME strict tenant filter the production flush applies before
+ *  rule.match() — the oracle must model the pipeline it is an oracle FOR. This
+ *  matters since the per-tenant always-evaluate bucket (B36 audit O-01): the
+ *  prefilter path deliberately no longer surfaces OTHER tenants' literal-less
+ *  rules as candidates, because production discards them unmatched anyway; a
+ *  tenant-blind oracle would count those impossible evaluations as "misses". */
 export function _fullScanMatchIds(log: BatchLogEntry): Set<string> {
   const lc = buildLowerCache(log);
   const ids = new Set<string>();
   for (const rule of compiledRules) {
+    if ((rule.tenantId || "") !== (log.tenantId || "")) continue; // strict: empty-tenant rule ≠ all tenants
     if (rule.match ? rule.match(log, lc) : evaluateRule(log, rule)) ids.add(rule.id);
   }
   return ids;
 }
 
-/** Test/diagnostic hook: prefilter-path match ids for a log. */
+/** Test/diagnostic hook: prefilter-path match ids for a log. Mirrors the
+ *  production flush exactly: candidates, then the strict tenant filter, then
+ *  match — so comparing this against _fullScanMatchIds proves the equivalence
+ *  of what the pipeline actually computes. */
 export function _prefilterMatchIds(log: BatchLogEntry): Set<string> {
   const lc = buildLowerCache(log);
   const ids = new Set<string>();
   for (const rule of getBatchRuleCandidates(log, lc)) {
+    if ((rule.tenantId || "") !== (log.tenantId || "")) continue; // strict: empty-tenant rule ≠ all tenants
     if (rule.match ? rule.match(log, lc) : evaluateRule(log, rule)) ids.add(rule.id);
   }
   return ids;
@@ -1019,12 +1043,21 @@ async function refreshCorrelationRules(): Promise<void> {
       else nextAlways.push(r);
     }
     nextPrefilter.build();
+    // Per-tenant view of the always-evaluate bucket (O-01) — built in the same
+    // pass so the two can never disagree.
+    const nextAlwaysByTenant = new Map<string, CompiledRule[]>();
+    for (const r of nextAlways) {
+      const key = r.tenantId || "";
+      const arr = nextAlwaysByTenant.get(key);
+      if (arr) arr.push(r); else nextAlwaysByTenant.set(key, [r]);
+    }
 
     compiledRules = nextRules;
     rulesBySource = nextBySource;
     rulesWithoutSource = nextWithoutSource;
     rulePrefilter = nextPrefilter;
     rulesAlwaysEvaluate = nextAlways;
+    rulesAlwaysEvaluateByTenant = nextAlwaysByTenant;
     rulesLastRefreshed = Date.now();
     // F-001: mark the node ready for detection once at least one rule is loaded.
     // Latches true — a later transient empty load won't un-ready a live node.

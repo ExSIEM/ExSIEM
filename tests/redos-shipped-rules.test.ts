@@ -57,7 +57,13 @@ function jsUnescape(s: string): string {
 }
 const seen = new Set<string>();
 const patterns: { file: string; value: string }[] = [];
-for (const f of readdirSync(SERVER).filter((n) => n.endsWith(".ts"))) {
+// server/*.ts seeders, plus the rule packs mechanically split out of
+// outOfBoxRules.ts into server/rules/packNN-*.ts — same auto-coverage contract.
+const SEEDER_FILES = [
+  ...readdirSync(SERVER).filter((n) => n.endsWith(".ts")),
+  ...readdirSync(join(SERVER, "rules")).filter((n) => n.endsWith(".ts")).map((n) => join("rules", n)),
+];
+for (const f of SEEDER_FILES) {
   let src = "";
   try { src = readFileSync(join(SERVER, f), "utf8"); } catch { continue; }
   for (const rx of VALUE_RE) {
@@ -130,7 +136,9 @@ ok(worstMs(OLD_BAD) > BUDGET_MS,
   "the pre-fix pattern ([0-9]+.*ports.*scanned.*version) still blows the budget (battery is still adversarial)");
 
 // ── Source-invariant: the Service Version Enumeration rule is the bounded form ──
-const rulesSrc = readFileSync(join(SERVER, "outOfBoxRules.ts"), "utf8");
+const rulesSrc = [join(SERVER, "outOfBoxRules.ts"),
+  ...readdirSync(join(SERVER, "rules")).filter((n) => /^pack\d+.*\.ts$/.test(n)).sort().map((n) => join(SERVER, "rules", n))]
+  .map((p) => readFileSync(p, "utf8")).join("\n");
 // Scope to an active rule `value:` (not the explanatory comment, which quotes the
 // old pattern for context) so the invariant tracks the shipped condition, not prose.
 ok(!/value:\s*"[^"]*\[0-9\]\+\.\*ports\.\*scanned\.\*version/.test(rulesSrc),

@@ -7,6 +7,20 @@ HOST="${EXSIEM_HOST:-localhost}"
 PORT="${EXSIEM_SYSLOG_PORT:-5514}"
 RESULTS="/results/atomic-results.jsonl"
 
+# ── Destructive-test guard (B38-F04) ────────────────────────────────────────
+# This runner executes REAL commands, and run_T1053 rewrites + deletes the
+# crontab. That is safe in its disposable container (docker-compose.art-test.yml)
+# but permanently destroys a real user's cron jobs if run on a host. Refuse host
+# execution unless the operator explicitly accepts the destruction, and detect
+# the container by its marker mount.
+if [ ! -f /.dockerenv ] && [ "${ART_ALLOW_HOST_EXECUTION:-}" != "yes" ]; then
+  echo "REFUSING to run on a host: linux-atomics.sh executes real, destructive commands" >&2
+  echo "(it rewrites and deletes the crontab). Run it inside its container" >&2
+  echo "(docker compose -f docker-compose.art-test.yml run ...), or set" >&2
+  echo "ART_ALLOW_HOST_EXECUTION=yes to acknowledge the destruction on this host." >&2
+  exit 2
+fi
+
 send() { /art-runner/send-syslog.sh "$HOST" "$PORT" "$1" "attacker" "$2" "$3"; }
 log_result() {
   local tech="$1" name="$2" fired="$3" cmd="$4"
@@ -106,12 +120,25 @@ run_T1053() {
   local out
   out=$(crontab -l 2>&1)
   send 14 "cron" "Cron job enumeration by attacker: crontab -l output: $out"
-  # Actually write a harmless cron entry then immediately remove it
+  # B38-F04: preserve and restore any pre-existing crontab. Snapshot the current
+  # crontab (empty if none), write the test entry, then ALWAYS restore the
+  # snapshot on any exit — even a failure or Ctrl-C mid-technique — instead of
+  # the old crontab -r that unconditionally wiped the user's real jobs.
+  local cron_backup
+  cron_backup="$(mktemp)"
+  crontab -l >"$cron_backup" 2>/dev/null || : >"$cron_backup"
+  restore_crontab() {
+    if [ -s "$cron_backup" ]; then crontab "$cron_backup" 2>/dev/null || true
+    else crontab -r 2>/dev/null || true; fi
+    rm -f "$cron_backup"
+    trap - RETURN INT TERM
+  }
+  trap restore_crontab RETURN INT TERM
   echo "# ART-test $(date)" | crontab - 2>/dev/null || true
   send 11 "cron" "Cron persistence established: attacker added crontab entry for persistence"
-  crontab -r 2>/dev/null || true
-  send 14 "cron" "Cron entry removed after test: crontab -r"
-  log_result "T1053.003" "Cron Persistence" "✓ 3 logs" "crontab -l; crontab write; crontab -r"
+  restore_crontab
+  send 14 "cron" "Cron entry removed after test: original crontab restored"
+  log_result "T1053.003" "Cron Persistence" "✓ 3 logs" "crontab -l; crontab write; crontab restore"
 }
 
 # ── T1070.003 — Indicator Removal: Clear Command History ─────────────────────

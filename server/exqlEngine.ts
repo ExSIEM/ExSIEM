@@ -405,6 +405,41 @@ function parseExQL(rawQuery: string): ParsedQuery {
 function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // If query starts with a bare aggregation/pipe command (no base query), prepend implicit base
   let rawQueryFixed = rawQuery.trim();
+
+  // ── SQL-style ExQL → pipe form ─────────────────────────────────────────────
+  // SELECT <cols> FROM <source> [WHERE …] [GROUP BY f] [ORDER BY f [dir]]
+  // [LIMIT n] [OFFSET n] is documented ExQL surface syntax, but the pipe
+  // parser below had no notion of it: the SELECT/FROM/GROUP BY tokens survived
+  // into the keyword extractor as literal search terms, silently poisoning the
+  // filter (v2.1002 audit DEF-002 follow-through — the classifier fix routes
+  // these queries here, so the engine must genuinely parse them). Rewrite to
+  // the equivalent pipe query and let the existing parser do the rest.
+  {
+    const sqlM = rawQueryFixed.match(
+      /^select\s+(.+?)\s+from\s+(\w+)(?:\s+where\s+(.+?))?(?:\s+group\s+by\s+([\w.]+))?(?:\s+order\s+by\s+([\w.]+)(?:\s+(asc|desc))?)?(?:\s+limit\s+(\d+))?(?:\s+offset\s+\d+)?\s*;?\s*$/is,
+    );
+    if (sqlM) {
+      const [, colsRaw, src, whereRaw, groupField, orderField, orderDir, limitRaw] = sqlM;
+      const cols = colsRaw.trim();
+      let base = src.toLowerCase();
+      if (whereRaw) base += ` ${whereRaw.trim()}`;
+      const pipes: string[] = [];
+      const isCountStar = (s: string) => /^count\s*\(\s*\*?\s*\)$/i.test(s.trim());
+      if (groupField) {
+        // SELECT f, COUNT(*) … GROUP BY f → count by f
+        pipes.push(`count by ${groupField.trim()}`);
+      } else if (isCountStar(cols)) {
+        pipes.push("stats count");
+      } else if (cols !== "*" && !/[()]/.test(cols)) {
+        pipes.push(`table ${cols}`);
+      }
+      if (orderField) pipes.push(`sort ${orderField} ${(orderDir ?? "desc").toLowerCase()}`);
+      if (limitRaw) pipes.push(`head ${Math.max(1, parseInt(limitRaw, 10) || 1)}`);
+      // OFFSET is pagination — handled by the executeExQL offset parameter,
+      // not the query text; dropped from the rewrite.
+      rawQueryFixed = pipes.length ? `${base} | ${pipes.join(" | ")}` : base;
+    }
+  }
   if (/^(count\s+by|top\s+\d+|rare\s+\d+|stats\s+|timechart\s+|sort\s+|table\s+|dedup\s+|head\s+\d+|tail\s+\d+|regex\s+|where\s+|eval\s+|ioclookup\s+|risk\b|streamstats\s+|eventstats\s+|delta\s+|accum\s+|transaction\s+|extract\s+|multistats\s+)/i.test(rawQueryFixed)) {
     rawQueryFixed = "last 24h | " + rawQueryFixed;
   }
@@ -2322,8 +2357,15 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const sepM = seg.match(/sep="?([^"]+)"?/i);
         const asName3 = asM2?.[1] || "concat_result";
         const sep = sepM?.[1] ?? " ";
+        // Accept BOTH `concat f1 f2 as x` (space-separated) and `concat f1,f2 as x`
+        // (comma-separated, like table/fields). The comma form used to survive as a
+        // single field name "f1,f2", which matched no column, so the output was
+        // always "" (EXQL-003 concat empty-output bug).
         const fieldList3 = parts.slice(1)
           .filter(p => !p.match(/^as$/i) && p !== asName3 && !p.match(/^sep=/i))
+          .flatMap(p => p.split(","))
+          .map(f => f.trim())
+          .filter(Boolean)
           .map(f => normalizeField(f));
         if (fieldList3.length > 0) {
           pipes.push({ type: "concatv", args: { fields: fieldList3, as: asName3, sep } });
@@ -8474,17 +8516,23 @@ async function executeTimechart(
 
 // ── Validation ───────────────────────────────────────────────────────────────
 
-// Every pipe command the engine understands (the PipeType union + parser
-// aliases). A command not in this set is silently ignored at execution time —
-// validateExQL surfaces that as a warning instead.
-const KNOWN_PIPE_COMMANDS = new Set([
+// Every pipe command the engine actually dispatches (the `case "…":` labels of
+// the pipe switch in _parseExQLRaw — PipeType names AND parser aliases such as
+// bucket→bin, concat→concatv, b64decode→base64decode, length→len, regex→where).
+// A command not in this set is silently ignored at execution time — validateExQL
+// surfaces that as an unknown command. This set MUST stay identical to the
+// parser's dispatch: tests/exql-validator-parser-parity.test.ts extracts the
+// case labels from this file and asserts equality in both directions (EXQL-004
+// validator/engine parity). Exported for that test.
+export const KNOWN_PIPE_COMMANDS = new Set([
   "where", "top", "rare", "count", "sort", "head", "tail", "timeline", "stats",
   "enrich", "dedup", "table", "eval", "search", "rename", "sample", "fillnull",
   "fields", "extract", "timechart", "format", "streamstats", "eventstats",
   "mvexpand", "rex", "delta", "accum", "addtotals", "transpose", "ioclookup",
-  "bin", "replace", "coalesce", "concatv", "split", "urldecode", "base64decode",
-  "len", "risk", "lookup", "transaction", "sequence", "makeresults", "multisort",
-  "multistats", "join", "limit",
+  "bin", "bucket", "replace", "coalesce", "concatv", "concat", "split",
+  "urldecode", "base64decode", "b64decode", "len", "length", "risk", "lookup",
+  "transaction", "sequence", "makeresults", "multisort", "multistats", "join",
+  "limit", "regex",
 ]);
 
 // Damerau optimal-string-alignment distance — counts a transposition (e.g.
@@ -8536,7 +8584,25 @@ export interface ExQLValidation {
   warnings: string[];
   unknownCommands: string[];
   unknownFields: string[];
+  /**
+   * Pipe segments whose arguments the parser would silently mis-handle — e.g.
+   * `head -1` / `head 0` (clamped to 0: returns no rows while totalCount still
+   * reports the full match count) or a non-numeric `top`/`rare` count (EXQL-002).
+   */
+  argErrors: string[];
+  /** unknown command → closest known command ("did you mean"), machine-readable. */
+  suggestions: Record<string, string>;
 }
+
+// The pipe-position shorthands the parser's `default:` case genuinely executes
+// as where-filters (`| level:error`, `| severity:high`, `| category:malware`) —
+// they are not unknown commands even though they aren't in KNOWN_PIPE_COMMANDS.
+const _SHORTHAND_PIPE_RE = /^(?:(?:level|severity|lvl|sev):(?:err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low)|category:\S+)$/i;
+
+// Mirror of the parser's implicit-base rule in _parseExQLRaw: a query STARTING
+// with one of these pipe commands gets "last 24h | " prepended, so its first
+// segment is a pipe segment too and must be validated as one.
+const _BARE_PIPE_START_RE = /^(count\s+by|top\s+\d+|rare\s+\d+|stats\s+|timechart\s+|sort\s+|table\s+|dedup\s+|head\s+\d+|tail\s+\d+|regex\s+|where\s+|eval\s+|ioclookup\s+|risk\b|streamstats\s+|eventstats\s+|delta\s+|accum\s+|transaction\s+|extract\s+|multistats\s+|makeresults\b)/i;
 
 /**
  * Statically check an ExQL query for unknown pipe commands and unknown fields
@@ -8548,17 +8614,51 @@ export function validateExQL(query: string): ExQLValidation {
   const warnings: string[] = [];
   const unknownCommands: string[] = [];
   const unknownFields: string[] = [];
-  if (!query || !query.trim()) return { valid: true, warnings, unknownCommands, unknownFields };
+  const argErrors: string[] = [];
+  const suggestions: Record<string, string> = {};
+  if (!query || !query.trim()) return { valid: true, warnings, unknownCommands, unknownFields, argErrors, suggestions };
 
-  const segments = _splitPipesSafe(query.trim());
-  const pipeSegs = query.trim().startsWith("|") ? segments : segments.slice(1);
+  const trimmed = query.trim();
+  const segments = _splitPipesSafe(trimmed);
+  // A query that starts with "|" or with a bare pipe command (which the parser
+  // gives an implicit "last 24h" base) is ALL pipe segments; otherwise the first
+  // segment is the base query and validation starts at the second.
+  const startsWithPipeCmd = trimmed.startsWith("|") || _BARE_PIPE_START_RE.test(trimmed);
+  const pipeSegs = startsWithPipeCmd ? segments : segments.slice(1);
   for (const seg of pipeSegs) {
-    const cmd = seg.trim().split(/\s+/)[0]?.toLowerCase();
+    const parts = seg.trim().split(/\s+/);
+    const cmd = parts[0]?.toLowerCase();
     if (!cmd) continue;
     if (!KNOWN_PIPE_COMMANDS.has(cmd)) {
+      // `| level:error` / `| severity:high` / `| category:x` execute as where-filters.
+      if (_SHORTHAND_PIPE_RE.test(cmd)) continue;
       unknownCommands.push(cmd);
       const sug = _closest(cmd, KNOWN_PIPE_COMMANDS);
+      if (sug) suggestions[cmd] = sug;
       warnings.push(`Unknown command "${cmd}" was ignored${sug ? ` — did you mean "${sug}"?` : ""}.`);
+      continue;
+    }
+    // EXQL-002: head/tail/limit N — a non-positive or non-numeric N is clamped
+    // to 0 by the parser (head/tail return NO rows while totalCount still
+    // reports the full match count) or silently defaulted. Fail validation
+    // instead of letting it execute as a silent empty result.
+    if (cmd === "head" || cmd === "tail" || cmd === "limit") {
+      const arg = parts[1];
+      if (arg !== undefined && (!/^\d+$/.test(arg) || parseInt(arg, 10) <= 0)) {
+        argErrors.push(`${cmd} ${arg}`);
+        warnings.push(`Invalid ${cmd} argument "${arg}" — ${cmd} requires a positive whole number (e.g. "${cmd} 10"); "${cmd} ${arg}" would silently return no rows.`);
+      }
+      continue;
+    }
+    // top/rare N field — same class of silent mis-parse: a non-positive or
+    // non-numeric count is clamped/defaulted and the intended field can be
+    // silently replaced by "source".
+    if (cmd === "top" || cmd === "rare") {
+      const arg = parts[1];
+      if (arg !== undefined && (!/^\d+$/.test(arg) || parseInt(arg, 10) <= 0)) {
+        argErrors.push(`${cmd} ${arg}`);
+        warnings.push(`Invalid ${cmd} argument "${arg}" — syntax is "${cmd} N field" with a positive count (e.g. "${cmd} 10 ${parts[2] ?? "source"}").`);
+      }
       continue;
     }
     // Validate the field referenced by a `where` clause.
@@ -8586,7 +8686,134 @@ export function validateExQL(query: string): ExQLValidation {
       }
     }
   }
-  return { valid: unknownCommands.length === 0 && unknownFields.length === 0, warnings, unknownCommands, unknownFields };
+  return {
+    valid: unknownCommands.length === 0 && unknownFields.length === 0 && argErrors.length === 0,
+    warnings, unknownCommands, unknownFields, argErrors, suggestions,
+  };
+}
+
+// ── SQL-source validation (EXQL-005) ─────────────────────────────────────────
+
+/**
+ * Sources accepted as the FROM target of SQL-style ExQL (`SELECT … FROM <source>`):
+ * the first-class sources plus the common virtual log sources the base-segment
+ * router recognizes. Surfaced in the machine-readable error when an unknown
+ * source is used.
+ */
+export const EXQL_SQL_SUPPORTED_SOURCES = [
+  // First-class sources
+  "logs", "alerts", "offenses", "anomalies", "profiles", "iocs", "assets",
+  "rules", "users", "playbooks", "agents", "tenants",
+  // Common virtual log sources (routed to security_logs with category/source filters)
+  "auth", "firewall", "web", "proxy", "dns", "endpoint", "edr", "cloud",
+  "email", "vpn", "database", "malware", "intrusion", "phishing", "waf",
+  "dlp", "vuln", "container", "windows", "sysmon", "linux", "netflow",
+  "iam", "audit", "api", "osquery", "ssh", "rdp", "smb", "ldap", "kerberos",
+  "aws", "azure", "gcp",
+];
+
+// Same shape the parser's SQL rewrite in _parseExQLRaw matches.
+const _SQL_SHAPE_RE =
+  /^select\s+(.+?)\s+from\s+(\w+)(?:\s+where\s+(.+?))?(?:\s+group\s+by\s+([\w.]+))?(?:\s+order\s+by\s+([\w.]+)(?:\s+(asc|desc))?)?(?:\s+limit\s+(\d+))?(?:\s+offset\s+\d+)?\s*;?\s*$/is;
+
+// FROM targets that are really time prose ("select failed logins from yesterday")
+// — never treat these as an unknown SQL source; they belong to the NL path.
+const _SQL_TIME_WORDS = new Set(["last", "this", "today", "yesterday", "now", "week", "month", "year", "quarter"]);
+
+export interface ExQLUnknownSqlSource {
+  unknownSource: string;
+  supportedSources: string[];
+}
+
+/**
+ * EXQL-005: detect a SQL-style `SELECT … FROM <source>` whose FROM target is not
+ * a source the engine knows. Such a query used to fall through to the
+ * natural-language path and silently execute as a keyword search for the source
+ * word. Returns a machine-readable error descriptor, or null when the query is
+ * not strictly SQL-shaped (prose like "select all failed logins from last week"
+ * must keep flowing to the NL translator) or the source is known.
+ */
+export function detectUnknownSqlSource(query: string): ExQLUnknownSqlSource | null {
+  const q = (query ?? "").trim();
+  if (!q || q.length > _MAX_QUERY_LENGTH || !/^select\b/i.test(q)) return null;
+  const m = q.match(_SQL_SHAPE_RE);
+  if (!m) return null;
+  const [, colsRaw, src, , groupField, orderField, , limitRaw] = m;
+  const cols = colsRaw.trim();
+  const srcLower = src.toLowerCase();
+  if (_SQL_TIME_WORDS.has(srcLower)) return null;
+  // Require an unambiguous SQL hint (SELECT */COUNT(*), a column list, GROUP BY,
+  // ORDER BY, LIMIT or OFFSET) so NL prose that happens to contain
+  // "select … from <word>" can never hit this error — it keeps routing to the
+  // natural-language translator exactly as before.
+  const isCountStar = /^count\s*\(\s*\*?\s*\)$/i.test(cols);
+  const hasSqlHint = cols === "*" || isCountStar || cols.includes(",") ||
+    !!groupField || !!orderField || !!limitRaw || /\boffset\s+\d+/i.test(q);
+  if (!hasSqlHint) return null;
+  // Ask the parser itself whether the FROM target is a real source: a known one
+  // routes to a first-class source, a _virtual_* filter, or a source filter. An
+  // unknown one degrades to a keyword search for the literal word — exactly the
+  // silent drift this check turns into a hard validation error.
+  let parsed: ParsedQuery;
+  try { parsed = _parseExQLRaw(q); } catch { return null; }
+  if (parsed.source !== "logs") return null;
+  if (parsed.filters.some(f => f.field.startsWith("_virtual_") || f.field === "source")) return null;
+  const degradedToKeyword = parsed.filters.some(f =>
+    f.field === "message" && f.operator === "contains" && String(f.value).toLowerCase() === srcLower);
+  if (!degradedToKeyword) return null;
+  return { unknownSource: src, supportedSources: EXQL_SQL_SUPPORTED_SOURCES };
+}
+
+/**
+ * Strict structured-query preflight for the DIRECT ExQL endpoints — the same
+ * fail-fast contract /api/logs/ai-search enforces (EXQL-001/002/005), factored
+ * so the two surfaces can never diverge again (B36 audit EXQL-B36-01: these
+ * routes executed `logs | tabel source` as a 200 whose warning the ExQL
+ * Explorer never rendered, and `SELECT * FROM imaginary_source` fell silently
+ * to an empty keyword query with no warning at all — a false-negative hunt
+ * that LOOKED like a clean empty result).
+ *
+ * Everything here is validated: these endpoints accept only structured ExQL
+ * (there is no natural-language branch to route to), so no looksLikeExQL gate
+ * applies. Rejected with a machine-readable 400:
+ *   - SQL-style SELECT … FROM an unknown source (with the supported list);
+ *   - unknown pipe commands (with a did-you-mean suggestion);
+ *   - invalid pipe arguments (head/tail/limit/top/rare non-positive counts).
+ * Deliberately NOT rejected: unknown where-fields — the engine fails those
+ * closed and reports a warning, which the ExQL Explorer now renders.
+ *
+ * Returns null when the query may execute, else the {status, body} to send.
+ * Exported for the route-level regression (tests/exql-direct-route-validation).
+ */
+export function structuredExQLPreflight(query: string): { status: number; body: Record<string, unknown> } | null {
+  const sqlSourceError = detectUnknownSqlSource(query);
+  if (sqlSourceError) {
+    return {
+      status: 400,
+      body: {
+        error: `Unknown ExQL source "${sqlSourceError.unknownSource}" in SELECT … FROM. Supported sources: ${sqlSourceError.supportedSources.join(", ")}.`,
+        unknownSource: sqlSourceError.unknownSource,
+        supportedSources: sqlSourceError.supportedSources,
+      },
+    };
+  }
+  const v = validateExQL(query);
+  if (v.unknownCommands.length > 0 || v.argErrors.length > 0) {
+    const firstSuggestion = v.unknownCommands.map((c: string) => v.suggestions[c]).find(Boolean);
+    return {
+      status: 400,
+      body: {
+        error: v.unknownCommands.length > 0
+          ? `Unknown ExQL command${v.unknownCommands.length > 1 ? "s" : ""}: ${v.unknownCommands.join(", ")}`
+          : `Invalid ExQL pipe argument${v.argErrors.length > 1 ? "s" : ""}: ${v.argErrors.join("; ")}`,
+        unknownCommands: v.unknownCommands,
+        argErrors: v.argErrors,
+        ...(firstSuggestion ? { suggestion: `Did you mean "${firstSuggestion}"?` } : {}),
+        warnings: v.warnings,
+      },
+    };
+  }
+  return null;
 }
 
 // ── Syntax Help ──────────────────────────────────────────────────────────────

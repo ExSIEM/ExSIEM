@@ -107,6 +107,89 @@ export function clampTemperature(t: number | null | undefined, modelType?: strin
   return Math.min(max, Math.max(0, v));
 }
 
+// ── AI-provider dialect profile (OpenAI-compatible chat completions) ─────────
+// OpenAI's GPT-5 / o-series reasoning models changed the completion contract:
+// `max_tokens` is either rejected outright or treated as the TOTAL completion
+// budget INCLUDING hidden reasoning tokens. Proven live in the v2.1002 ExQL
+// audit: gpt-5-mini called with max_tokens:200 spent all 200 tokens on hidden
+// reasoning and returned finish_reason:"length" with content:null — three of
+// four ordinary prompts produced nothing, so almost no query pairs entered the
+// learned cache. Those models require `max_completion_tokens` (and accept
+// `reasoning_effort` to bound the hidden spend). Non-reasoning models (gpt-4o,
+// llama/ollama, mistral, …) keep `max_tokens` exactly as before — many
+// OpenAI-compatible local runtimes do not recognize the newer key at all.
+
+export type ReasoningEffort = 'minimal' | 'low' | 'medium' | 'high';
+
+/**
+ * Does this model id belong to the GPT-5 / o-series reasoning family?
+ * Matched case-insensitively on the identifier actually sent to the provider,
+ * tolerating a "vendor/" routing prefix (openrouter style) and an ollama-style
+ * ":tag" suffix. `(?![a-z])` keeps o1/o3/o4 from matching unrelated names
+ * (ollama, orca, o3x-foo) while still matching o1-preview / o3 / o4-mini.
+ */
+export function isReasoningModel(modelId: string | null | undefined): boolean {
+  if (!modelId) return false;
+  const parts = modelId.trim().toLowerCase().split('/');
+  const id = (parts[parts.length - 1] ?? '').split(':')[0];
+  return /^gpt-5/.test(id) || /^o[134](?![a-z])/.test(id);
+}
+
+/**
+ * Token-budget (+ optional reasoning-effort) request params for an
+ * OpenAI-compatible chat-completions call, in the dialect the target model
+ * understands. Pure — spread the result into the request body.
+ *
+ *   reasoning family  → { max_completion_tokens, reasoning_effort? }  (never max_tokens)
+ *   everything else   → { max_tokens }                                (unchanged contract)
+ *
+ * reasoning_effort is only emitted for the reasoning family — sending it to a
+ * non-reasoning model/runtime would 400 on strict servers.
+ */
+export function buildOpenAIChatTokenParams(
+  model: string,
+  maxTokens: number,
+  reasoningEffort?: ReasoningEffort,
+): { max_tokens?: number; max_completion_tokens?: number; reasoning_effort?: ReasoningEffort } {
+  if (isReasoningModel(model)) {
+    return {
+      max_completion_tokens: maxTokens,
+      ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+    };
+  }
+  return { max_tokens: maxTokens };
+}
+
+/**
+ * Extract the assistant content from an OpenAI-compatible chat completion,
+ * refusing to launder an exhausted-budget non-answer into a successful empty
+ * string: finish_reason "length" with null/empty content means the model spent
+ * its entire completion budget (on reasoning models: including hidden
+ * reasoning tokens) before emitting a single content token. Returning "" for
+ * that shape made the failure invisible — callers treated it as a valid empty
+ * answer. Throw a clear, actionable error instead; chat()'s self-heal chain
+ * treats it like any other model failure and can escalate.
+ *
+ * An EMPTY completion with finish_reason "stop" is still returned as "" —
+ * that is the model genuinely answering nothing, which chat()'s existing
+ * empty-response handling already covers.
+ */
+export function extractOpenAIChatContent(
+  response: { choices?: Array<{ message?: { content?: string | null } | null; finish_reason?: string | null }> },
+  model: string,
+): string {
+  const choice = response.choices?.[0];
+  const content = choice?.message?.content ?? '';
+  if (choice?.finish_reason === 'length' && content.trim() === '') {
+    throw new Error(
+      `empty_completion_length: model ${model} exhausted its completion budget (finish_reason=length) ` +
+      `before emitting any content. Reasoning models (gpt-5*/o-series) spend this budget on hidden ` +
+      `reasoning tokens first — raise maxTokens and/or lower reasoningEffort.`,
+    );
+  }
+  return content;
+}
+
 /**
  * Fire-and-forget telemetry for direct chat() calls.
  *
@@ -481,7 +564,9 @@ export class AIModelProvider {
         await client.chat.completions.create({
           model: modelName,
           messages: [{ role: 'user', content: 'Hello' }],
-          max_tokens: 10
+          // Dialect-aware: a gpt-5*/o-series model 400s on max_tokens, which
+          // would make the connectivity test fail against a healthy model.
+          ...buildOpenAIChatTokenParams(modelName, 10),
         });
       }
 
@@ -529,7 +614,7 @@ export class AIModelProvider {
   private async invokeOnce(
     config: AIClientConfig,
     messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
-    options?: { tenantId?: string; maxTokens?: number; temperature?: number },
+    options?: { tenantId?: string; maxTokens?: number; temperature?: number; reasoningEffort?: ReasoningEffort },
   ): Promise<string> {
     const finalMessages = this.assembleMessages(messages, config);
 
@@ -587,19 +672,24 @@ export class AIModelProvider {
       config.client.sdk.chat.completions.create({
         model: config.model,
         messages: finalMessages,
-        max_tokens: options?.maxTokens || config.maxTokens,
+        // Dialect-aware budget: max_completion_tokens (+ optional
+        // reasoning_effort) for gpt-5*/o-series, max_tokens for everything else.
+        ...buildOpenAIChatTokenParams(config.model, options?.maxTokens || config.maxTokens, options?.reasoningEffort),
         temperature: clampTemperature(options?.temperature ?? config.temperature, config.modelType),
       }),
       timeout,
     ]);
 
-    const content = response.choices[0]?.message?.content || '';
+    const rawContent = response.choices[0]?.message?.content || '';
     if (options?.tenantId) {
       const u = (response as any).usage;
       const used = Number(u?.total_tokens) || ((Number(u?.prompt_tokens) || 0) + (Number(u?.completion_tokens) || 0));
-      recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(finalMessages)) + estimateTokens(content)).catch(() => {});
+      // Recorded BEFORE the length+empty check below — the provider billed those
+      // tokens even when no content came back.
+      recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(finalMessages)) + estimateTokens(rawContent)).catch(() => {});
     }
-    return content;
+    // finish_reason "length" with empty content is a failure, not an empty answer.
+    return extractOpenAIChatContent(response as any, config.model);
   }
 
   /**
@@ -645,6 +735,11 @@ export class AIModelProvider {
       threatScore?: number;
       maxTokens?: number;
       temperature?: number;
+      // Reasoning-effort hint for GPT-5/o-series models (emitted as
+      // reasoning_effort on their dialect only; ignored for other models).
+      // Structured/extractive tasks should pass 'low' so the hidden reasoning
+      // spend doesn't consume the whole completion budget.
+      reasoningEffort?: ReasoningEffort;
       userId?: string | null;   // for per-user model access control
       // Self-healing: when true and the resolved model fails (SDK error,
       // timeout, or empty response), automatically escalate to the next enabled
@@ -846,7 +941,7 @@ export class AIModelProvider {
   async chatWithModel(
     model: AiModel,
     messages: Array<{ role: "system" | "user" | "assistant"; content: string }>,
-    options?: { maxTokens?: number; temperature?: number; timeoutMs?: number; tenantId?: string }
+    options?: { maxTokens?: number; temperature?: number; timeoutMs?: number; tenantId?: string; reasoningEffort?: ReasoningEffort }
   ): Promise<{ content: string; modelUsed: string }> {
     if (!this.hasUsableCredentials(model)) {
       throw new Error(`Model ${model.name} has no API key or local endpoint`);
@@ -903,19 +998,24 @@ export class AIModelProvider {
       client.chat.completions.create({
         model: model.name,
         messages: lockedMessages,
-        max_tokens: options?.maxTokens ?? model.maxTokens ?? 2048,
+        // Dialect-aware budget — see buildOpenAIChatTokenParams (gpt-5*/o-series
+        // need max_completion_tokens; everything else keeps max_tokens).
+        ...buildOpenAIChatTokenParams(model.name, options?.maxTokens ?? model.maxTokens ?? 2048, options?.reasoningEffort),
         temperature: clampTemperature(options?.temperature ?? model.temperature ?? 0.3, model.modelType),
         stream: false,
       }),
       timeout,
     ]);
 
-    const content = response.choices[0]?.message?.content ?? "";
+    const rawContent = response.choices[0]?.message?.content ?? "";
     if (options?.tenantId) {
       const u = (response as any).usage;
       const used = Number(u?.total_tokens) || ((Number(u?.prompt_tokens) || 0) + (Number(u?.completion_tokens) || 0));
-      recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(lockedMessages)) + estimateTokens(content)).catch(() => {});
+      // Recorded before the length+empty check — those tokens were still billed.
+      recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(lockedMessages)) + estimateTokens(rawContent)).catch(() => {});
     }
+    // finish_reason "length" with empty content is a failure, not an empty answer.
+    const content = extractOpenAIChatContent(response as any, model.name);
     return { content, modelUsed: model.displayName ?? model.name };
   }
 

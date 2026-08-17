@@ -46,11 +46,16 @@ export function LiveEpsWidget({ compact = false }: Props) {
         try {
           const data: IngestMetrics = JSON.parse(e.data);
           setMetrics(data);
-          setHistory(prev => {
-            const now = new Date(data.ts).toLocaleTimeString('en', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
-            const next = [...prev.slice(-29), { time: now, eps: data.eps }];
-            return next;
-          });
+          // Compact mode renders no sparkline — accumulating history there just
+          // burned an extra allocation + render every 2s (the sidebar instance
+          // is mounted app-wide).
+          if (!compact) {
+            setHistory(prev => {
+              const now = new Date(data.ts).toLocaleTimeString('en', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+              const next = [...prev.slice(-29), { time: now, eps: data.eps }];
+              return next;
+            });
+          }
         } catch {}
       };
 
@@ -70,7 +75,7 @@ export function LiveEpsWidget({ compact = false }: Props) {
       esRef.current?.close();
       esRef.current = null;
     };
-  }, []);
+  }, [compact]);
 
   const formatEps = (n: number) => {
     if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -171,7 +176,10 @@ export function LiveEpsWidget({ compact = false }: Props) {
         {history.length > 1 && (
           <ResponsiveContainer width="100%" height={60}>
             <LineChart data={history}>
-              <Line type="monotone" dataKey="eps" stroke={epsColor} strokeWidth={2} dot={false} />
+              {/* No re-animation: a new history array arrives every 2s and an
+                  animated Line replays its ~1.5s tween each time — a nearly
+                  continuous main-thread animation. */}
+              <Line type="monotone" dataKey="eps" stroke={epsColor} strokeWidth={2} dot={false} isAnimationActive={false} />
               <Tooltip
                 contentStyle={{ background: '#0a0f1e', border: '1px solid #2a3a5c', borderRadius: 6, fontSize: 11 }}
                 formatter={(v: number) => [formatEps(v), 'EPS']}

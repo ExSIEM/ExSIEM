@@ -1,10 +1,10 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { promisify } from 'util';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { logger, performanceLogger } from '../logger';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 interface LogConfig {
   application: string;
@@ -23,10 +23,11 @@ interface LogStatistics {
 }
 
 interface DiskUsage {
-  total: number;
-  used: number;
-  available: number;
-  percentage: number;
+  total: number | null;
+  used: number | null;
+  available: number | null;
+  percentage: number | null;
+  measured: boolean;
 }
 
 // Environment-specific retention policies
@@ -138,27 +139,42 @@ export class LogManager {
   // Get disk usage for logs directory
   async getDiskUsage(): Promise<DiskUsage> {
     try {
-      const { stdout } = await execAsync(`du -sb ${this.logsDir}`);
+      // execFile with an argument VECTOR, not a shell string: logsDir defaults
+      // to /var/log/exsiem but can fall back to process.cwd()/logs, and a
+      // working directory containing spaces or shell metacharacters would be
+      // word-split / interpreted by the shell under exec() (independent build
+      // audit F-03). No shell means the path is a single argv entry, verbatim.
+      const { stdout } = await execFileAsync("du", ["-sb", this.logsDir]);
       const usedBytes = parseInt(stdout.split('\t')[0]);
 
-      const { stdout: dfOutput } = await execAsync(`df -B1 ${this.logsDir}`);
+      const { stdout: dfOutput } = await execFileAsync("df", ["-B1", this.logsDir]);
       const lines = dfOutput.trim().split('\n');
       // df -B1 columns: Filesystem, 1B-blocks, Used, Available, Use%, Mounted
       const [, totalStr, , availableStr] = lines[1].split(/\s+/);
 
       const total = parseInt(totalStr);
       const available = parseInt(availableStr);
+      // Non-GNU df / wrapped output can defeat the positional parse above —
+      // treat non-numeric fields as a failed measurement, not as zeros.
+      if (!Number.isFinite(usedBytes) || !Number.isFinite(total) || total <= 0) {
+        throw new Error(`unparseable du/df output (used=${usedBytes}, total=${total})`);
+      }
       const percentage = Math.round((usedBytes / total) * 100);
 
       return {
         total,
         used: usedBytes,
-        available,
-        percentage
+        available: Number.isFinite(available) ? available : null,
+        percentage,
+        measured: true,
       };
     } catch (error) {
       logger.warn(`Failed to get disk usage: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
-      return { total: 0, used: 0, available: 0, percentage: 0 };
+      // Nulls, not zeros: "0% used of 0 bytes" reads as a confident (and wrong)
+      // measurement. Null + measured:false says the probe failed — the same
+      // convention the sibling stats endpoints use (/api/storage/stats,
+      // /api/siem/system-health).
+      return { total: null, used: null, available: null, percentage: null, measured: false };
     }
   }
 
@@ -328,11 +344,15 @@ export class LogManager {
     const stats = await this.getLogStatistics();
     const diskUsage = await this.getDiskUsage();
 
-    // Check disk usage
-    if (diskUsage.percentage > 90) {
-      issues.push(`Critical disk usage: ${diskUsage.percentage}%`);
-    } else if (diskUsage.percentage > 80) {
-      issues.push(`High disk usage: ${diskUsage.percentage}%`);
+    // Check disk usage (skip thresholds when the probe failed — null, not 0)
+    if (diskUsage.percentage != null) {
+      if (diskUsage.percentage > 90) {
+        issues.push(`Critical disk usage: ${diskUsage.percentage}%`);
+      } else if (diskUsage.percentage > 80) {
+        issues.push(`High disk usage: ${diskUsage.percentage}%`);
+      }
+    } else {
+      issues.push('Disk usage could not be measured');
     }
 
     // Check for very old unrotated logs
@@ -423,7 +443,7 @@ export async function scheduledLogMaintenance(): Promise<void> {
     });
 
     // Archive critical logs if needed (for compliance)
-    if (process.env.LOG_ARCHIVE_PATH && health.diskUsage.percentage > 70) {
+    if (process.env.LOG_ARCHIVE_PATH && (health.diskUsage.percentage ?? 0) > 70) {
       const archived = await logManager.archiveLogs(
         process.env.LOG_ARCHIVE_PATH,
         180 // Archive logs older than 6 months

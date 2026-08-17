@@ -37,6 +37,7 @@ import { seedOutOfBoxRules } from "./outOfBoxRules";
 import { seedDefaultGateRules } from "./defaultGateRules";
 import { seedOutOfBoxAgentDetectionRules } from "./outOfBoxAgentRules";
 import { seedDefaultRoles } from "./seedDefaultRoles";
+import { seedDefaultPolicies as seedRetentionAndStorageDefaults } from "./seedDefaultPolicies";
 import { ensureNodeMetricsTable } from "./fleetMonitor";
 import { ensureAttackChainsTable } from "./attackChainPredictor";
 import { ensureMaintenanceTable, startMaintenanceMonitor } from "./maintenanceMonitor";
@@ -70,7 +71,7 @@ import { startCausalityEngine } from "./causalityEngine";
 import { startThreatIntelHub } from "./threatIntelHub";
 import { startDetectionContentHub } from "./detectionContentHub";
 import { registerDetectionContentRoutes } from "./detectionContentRoutes";
-import { db, warmupPool } from "./db";
+import { db, warmupPool, withStartupDdlLock } from "./db";
 import { storage } from "./storage";
 import * as schema from "../shared/schema";
 import { sql } from "drizzle-orm";
@@ -295,9 +296,39 @@ async function startServer(): Promise<void> {
   // Warm up connection pool to eliminate cold-start latency on first requests
   warmupPool().catch(() => {});
 
-  // Apply lightweight schema migrations that add columns to existing tables
+  // Apply lightweight schema migrations that add columns to existing tables.
+  //
+  // B34 P2: every statement below is AWAITED, and the whole block runs under a
+  // cross-process Postgres advisory lock (withStartupDdlLock). Before this the
+  // statements were fire-and-forget and every cluster worker ran them
+  // concurrently, so a PRISTINE database's first multi-worker boot raced its
+  // idempotent create-table DDL in the catalog and logged duplicate-key errors.
+  // Serialized, the first process to the lock does the real work and the rest
+  // find everything already present. Awaiting also means a worker only reaches
+  // listen() with its schema init complete, so "listening" implies "schema
+  // ready" for the cluster manager's staggered cold-start fork (cluster.ts).
+  // Per-statement catches are kept: a single failed idempotent migration must
+  // degrade to a warning, never abort startup.
+  await withStartupDdlLock(async () => { await Promise.all([
   db.execute(sql.raw("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS mfa_required BOOLEAN DEFAULT false"))
-    .catch((e: any) => startLog.warn(`tenants mfa_required column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+    .catch((e: any) => startLog.warn(`tenants mfa_required column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+
+  // Pre-create the express-session store table with IDEMPOTENT DDL, matching
+  // the artifact names connect-pg-simple's own table.sql would produce for
+  // tableName "sessions" (it string-replaces the table name only — the pkey
+  // constraint and expire index keep their "session" spellings, so existing
+  // installs no-op here). connect-pg-simple's createTableIfMissing path is
+  // check-then-CREATE without IF NOT EXISTS, which is exactly the pristine-DB
+  // multi-worker race this block exists to remove; with the table created
+  // here, its to_regclass() probe finds it and its unsafe DDL never runs.
+  db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS "sessions" (
+    "sid" varchar NOT NULL COLLATE "default",
+    "sess" json NOT NULL,
+    "expire" timestamp(6) NOT NULL,
+    CONSTRAINT "session_pkey" PRIMARY KEY ("sid")
+  )`))
+    .then(() => db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS "IDX_session_expire" ON "sessions" ("expire")`)))
+    .catch((e: any) => startLog.warn(`sessions table pre-create skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
 
   // Account-enablement column backing the admin "deactivate user" control. Was
   // accepted by PATCH /api/users/:id and used to revoke sessions but never
@@ -305,7 +336,7 @@ async function startServer(): Promise<void> {
   // straight back in. NOT NULL DEFAULT true so existing rows stay enabled; auth
   // paths fail closed on is_active = false.
   db.execute(sql.raw("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true"))
-    .catch((e: any) => startLog.warn(`users is_active column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+    .catch((e: any) => startLog.warn(`users is_active column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
 
   // Generic categorization tags for the SOAR `tag_entity` action. The action's
   // UPDATE (soarEngine.ts) appends to a jsonb `tags` column on alerts/offenses,
@@ -313,9 +344,9 @@ async function startServer(): Promise<void> {
   // out-of-box playbooks) threw "column tags does not exist". Backfill existing
   // DBs; fresh installs get it from shared/schema.ts.
   db.execute(sql.raw("ALTER TABLE alerts ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
-    .catch((e: any) => startLog.warn(`alerts tags column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+    .catch((e: any) => startLog.warn(`alerts tags column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   db.execute(sql.raw("ALTER TABLE offenses ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
-    .catch((e: any) => startLog.warn(`offenses tags column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+    .catch((e: any) => startLog.warn(`offenses tags column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // F-014: immutable offense-deletion archive (recycle bin). Fresh installs get it
   // from shared/schema.ts via drizzle-kit push; this backfills existing DBs so a
   // delete can snapshot evidence before the hard delete without a manual migration.
@@ -327,23 +358,23 @@ async function startServer(): Promise<void> {
     deleted_by varchar,
     deleted_at timestamp DEFAULT now()
   )`))
-    .catch((e: any) => startLog.warn(`offense_deletions table migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+    .catch((e: any) => startLog.warn(`offense_deletions table migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
 
   // SOAR visual-builder node coordinates. The editor let users drag step nodes but
   // never persisted x/y, so a custom canvas layout snapped back to the default
   // vertical column on every reload. Backfill existing DBs; fresh installs get it
   // from shared/schema.ts.
   db.execute(sql.raw("ALTER TABLE soar_playbook_steps ADD COLUMN IF NOT EXISTS position_x INTEGER"))
-    .catch((e: any) => startLog.warn(`soar_playbook_steps position_x column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+    .catch((e: any) => startLog.warn(`soar_playbook_steps position_x column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   db.execute(sql.raw("ALTER TABLE soar_playbook_steps ADD COLUMN IF NOT EXISTS position_y INTEGER"))
-    .catch((e: any) => startLog.warn(`soar_playbook_steps position_y column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+    .catch((e: any) => startLog.warn(`soar_playbook_steps position_y column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
 
   // Purge any plaintext agent API keys left over from before hash-only storage.
   // Agents now authenticate via api_key_hash (see storage.getAgentByApiKey), so
   // scrubbing the plaintext column removes a directly-usable credential from the
   // DB at rest without affecting live agents. Idempotent / safe to re-run.
   db.execute(sql.raw("UPDATE agents SET api_key = NULL WHERE api_key IS NOT NULL AND api_key_hash IS NOT NULL"))
-    .catch((e: any) => startLog.warn(`agent plaintext key scrub skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+    .catch((e: any) => startLog.warn(`agent plaintext key scrub skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
 
   // Ensure the canonical "default" tenant exists. It is the catch-all home for
   // data that arrives without an explicit tenant (demo seed, ungated ingestion)
@@ -358,7 +389,12 @@ async function startServer(): Promise<void> {
     // exists) so superadmins/unassigned users — who view the default tenant —
     // get the standard admin/analyst/viewer roles out of the box.
     .then(() => seedDefaultRoles(schema.DEFAULT_TENANT_ID))
-    .catch((e: any) => startLog.warn(`default tenant seed skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+    // Seed the global default retention policy and the default tenant's log
+    // storage config (after the tenant row exists — the config FK-references
+    // it), so a fresh install has visible, editable policies instead of
+    // invisible hard-coded engine fallbacks.
+    .then(() => seedRetentionAndStorageDefaults(schema.DEFAULT_TENANT_ID))
+    .catch((e: any) => startLog.warn(`default tenant seed skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
 
   // Ensure the canonical "system" actor exists. Engine-generated offenses
   // (correlation, alert-stitching, BLADE/UEBA, AI-batch, the REST auto-offense
@@ -375,7 +411,7 @@ async function startServer(): Promise<void> {
     VALUES ('system', 'system@exsiem.local', 'ExSIEM', 'System', false)
     ON CONFLICT (id) DO NOTHING
   `)
-    .catch((e: any) => startLog.warn(`system user seed skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+    .catch((e: any) => startLog.warn(`system user seed skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
 
   // Create node_metrics eagerly so the Fleet dashboard endpoints don't 500
   // during the ~60s before the (staggered) fleet monitor first runs.
@@ -383,19 +419,42 @@ async function startServer(): Promise<void> {
   // own id) into the shared default tenant, so user management and their default
   // view align with where demo/ungated data lives.
   db.execute(sql`UPDATE users SET tenant_id = ${schema.DEFAULT_TENANT_ID} WHERE role = 'superadmin' AND tenant_id = id`)
-    .catch((e: any) => startLog.warn(`superadmin default-tenant migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+    .catch((e: any) => startLog.warn(`superadmin default-tenant migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
 
-  ensureNodeMetricsTable().catch((e: any) => startLog.warn(`node_metrics ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+  ensureNodeMetricsTable().catch((e: any) => startLog.warn(`node_metrics ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Same for attack_chains (created lazily by the attack-chain analyzer cycle).
-  ensureAttackChainsTable().catch((e: any) => startLog.warn(`attack_chains ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
-  ensureMaintenanceTable().catch((e: any) => startLog.warn(`maintenance_alerts ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+  ensureAttackChainsTable().catch((e: any) => startLog.warn(`attack_chains ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  ensureMaintenanceTable().catch((e: any) => startLog.warn(`maintenance_alerts ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   // Enterprise API-key columns (allowlist, usage telemetry, rotation lineage) —
   // idempotent ALTER so existing installs gain them without a manual migration.
-  ensureApiKeyColumns().catch((e: any) => startLog.warn(`api_keys columns ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+  ensureApiKeyColumns().catch((e: any) => startLog.warn(`api_keys columns ensure skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  ]); });
 
   // Initialize ClickHouse schema (no-op if CLICKHOUSE_URL not set)
   if (clickhouse.isEnabled) {
     clickhouse.initSchema().catch((err: any) => startLog.warn(`ClickHouse schema init failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+  }
+
+  // Backup-directory preflight (B34 audit P2): on a manual/source install the
+  // root-owned default backup path otherwise surfaces only when the FIRST
+  // scheduled backup fails, days after go-live. Check it loudly at boot —
+  // exists/creatable, writable by the service user, not world-accessible,
+  // owned by the running uid — but never block startup on it: an install that
+  // takes no backups must still serve. Production + worker 1 only, so dev
+  // machines (no /var/lib/exsiem) and sibling workers don't repeat the warning.
+  if (process.env.NODE_ENV === "production" && workerId() <= 1) {
+    import("./backupStorage")
+      .then((b) => b.backupDirStartupPreflight())
+      .then((problems) => {
+        for (const p of problems) startLog.warn(`[BackupPreflight] ${p}`);
+        if (problems.length) {
+          startLog.warn(
+            `[BackupPreflight] Backups may fail until the above is fixed. ` +
+            `Set BACKUP_DIR in .env or prepare the directory for the service user.`,
+          );
+        }
+      })
+      .catch((e: any) => startLog.warn(`[BackupPreflight] check skipped: ${e?.message ?? String(e)}`));
   }
 
   const app = express();

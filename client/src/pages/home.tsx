@@ -319,12 +319,10 @@ export default function Home() {
         />
       </div>
 
-      {/* ── Live EPS widget ── */}
-      <div className="px-6 pt-3">
-        <LiveEpsWidget />
-      </div>
-
       {/* ── Main content ── */}
+      {/* (The page used to mount a SECOND full LiveEpsWidget banner here — the
+          right column below already has one, so the landing page opened two
+          identical SSE streams and ran two 2s setState loops for the same data.) */}
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-4 p-6 min-h-0">
         {/* Priority offense queue */}
         <div className="lg:col-span-2 flex flex-col rounded-md border border-white/[0.07] bg-[#0d1525] overflow-hidden">

@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
@@ -940,27 +941,27 @@ export default function CorrelationRules() {
                   <div className="grid grid-cols-2 gap-4 pt-2 border-t">
                     <div>
                       <Label htmlFor="timeWindow">Time Window (minutes)</Label>
-                      <Input
+                      <NumberInput
                         id="timeWindow"
-                        type="number"
                         value={formData.ruleLogic.timeWindow}
-                        onChange={(e) => setFormData({
+                        onValueChange={(v) => setFormData({
                           ...formData,
-                          ruleLogic: { ...formData.ruleLogic, timeWindow: parseInt(e.target.value) || 5 }
+                          ruleLogic: { ...formData.ruleLogic, timeWindow: v }
                         })}
+                        fallback={5}
                         data-testid="input-time-window"
                       />
                     </div>
                     <div>
                       <Label htmlFor="threshold">Threshold (event count)</Label>
-                      <Input
+                      <NumberInput
                         id="threshold"
-                        type="number"
                         value={formData.ruleLogic.threshold}
-                        onChange={(e) => setFormData({
+                        onValueChange={(v) => setFormData({
                           ...formData,
-                          ruleLogic: { ...formData.ruleLogic, threshold: parseInt(e.target.value) || 1 }
+                          ruleLogic: { ...formData.ruleLogic, threshold: v }
                         })}
+                        fallback={1}
                         data-testid="input-threshold"
                       />
                     </div>

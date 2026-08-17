@@ -171,7 +171,11 @@ async function main() {
     // This is the finding, not an omission. The raw sweep argues for a central
     // normaliser; the rule library says a normaliser would disable detections.
     const ai = readFileSync(join(ROOT, "server", "aiSecurityRules.ts"), "utf8");
-    const oob = readFileSync(join(ROOT, "server", "outOfBoxRules.ts"), "utf8");
+    // Rule definitions live in the server/rules/packNN-*.ts split of outOfBoxRules.ts.
+    const oob = [join(ROOT, "server", "outOfBoxRules.ts"),
+      ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+        .map((f) => join(ROOT, "server", "rules", f))]
+      .map((p) => readFileSync(p, "utf8")).join("\n");
     const aiRules = (ai.match(/\^ai-platform\$/g) ?? []).length;
     ok(aiRules >= 20,
       `the AI rule library gates on the hyphenated category \`ai-platform\` in ${aiRules} places — folding separators to underscores estate-wide would make every one of them inert`);

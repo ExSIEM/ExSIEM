@@ -200,9 +200,9 @@
     {
       "id": "ruckus-smartzone-json",
       "severity": "medium",
-      "status": "open",
-      "hasRealisticFixture": false,
-      "note": "Confirmed lost, not merely imperfect: a realistic SmartZone client-auth failure (eventType/apMac/apName/clientMac/ssid/zoneName/reason) falls through to the generic JSON reader. The gate requires smartzone_version, a field the product does not emit and which nothing in this repo produces. Not fixed here because the exact SmartZone JSON schema could not be grounded, and a gate widened on guessed field names is how the mis-attribution defects in this ledger were created."
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Fixed with a vendor-grounded gate: the SmartZone Alarm & Event Reference / northbound event export emits camelCase event attributes (eventType, apMac, apName, clientMac, ssid, zoneName, reason). The gate now requires eventType + an AP identity (apMac|apName) + a client/WLAN attribute (clientMac|ssid|zoneName) — the controller's own event fingerprint, no invented marker. The legacy ap+smartzone_version shape stays accepted for old fixtures. Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json (asserts parserUsed, sourceIp, level, hostname, action)."
     },
     {
       "id": "parseOpenSCAPJson",
@@ -268,21 +268,23 @@
     {
       "id": "gate-requires-marker-no-real-line-carries",
       "severity": "low",
-      "status": "open",
-      "hasRealisticFixture": false
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The defect class: a parser gate demands a literal marker (armis_ot_asset, smartzone_version, claroty_xdome_asset, product=…) that no real vendor record carries, so the parser is unreachable for the product's actual output and real events fall to the generic JSON reader. All three confirmed-loss instances (ruckus-smartzone-json, parseArmisOTAssetJson, parseClarotyXDomeAssetSyslog/Json) now carry vendor-grounded field-combination gates plus realistic fixtures, and the dispatch prefilter literals were updated to match the new gates. Remaining marker-gated identities without corpus evidence are unconfirmed (no known lost record) and are tracked as coverage debt in tests/fixtures/parser-coverage-gaps.txt — new instances of this class are caught by the corpus/misattribution ratchets when a realistic fixture is written."
     },
     {
       "id": "parseClarotyXDomeAssetSyslog",
       "severity": "low",
-      "status": "open",
-      "hasRealisticFixture": false,
-      "note": "Confirmed lost: a realistic xDome asset record (asset_id/asset_name/asset_type/ip_address/risk_score/insecure_protocols/purdue_level) falls through to the generic JSON reader. Six Claroty xDome parsers exist and none claims it; each gates on an invented literal marker. Same reason for not guessing a fix as ruckus-smartzone-json."
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Fixed in parseClarotyXDomeAssetJson (the record that fell to the generic reader is JSON; the syslog variant keeps its text markers): the gate now accepts the xDome asset-export shape — snake_case asset_id plus an OT-risk attribute (purdue_level|insecure_protocols|risk_score) plus a second asset attribute (asset_type|asset_name|ip_address) — three signals, no invented marker. snake_case keys keep it disjoint from the camelCase Armis shape; parseTenableOTJson reads obj.asset/obj.ip and cannot claim it. Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json."
     },
     {
       "id": "parseArmisOTAssetJson",
       "severity": "medium",
-      "status": "open",
-      "hasRealisticFixture": false
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Fixed with a vendor-grounded gate: the Armis API asset schema is camelCase (id/name/type/category/manufacturer/model/ipAddress/macAddress/riskLevel, with purdueLevel and boundaries on OT assets). The gate now requires an OT-placement field (purdueLevel|boundaries) + a device identity (macAddress|ipAddress) + riskLevel — three independent signals a generic asset inventory cannot satisfy by accident; the invented armis_ot_asset/product markers remain accepted for old fixtures. Numeric riskLevel maps to level (>=8 error, >=5 warn). Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json."
     },
     {
       "id": "parseAWSPermissionBoundariesAuditJson",
@@ -336,6 +338,27 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "The catch at the bottom of parseJSON returned null, so a throwing parser also skipped the generic JSON reader in the same function. Now salvages through _buildGenericJsonResult."
+    },
+    {
+      "id": "azure-ad-audit-target-principal",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Azure AD audit events recorded initiatedBy (the admin) but never targetResources[].userPrincipalName (the account acted on). Every \"Add user success\" in a tenant was the identical string, and a role grant said someone became Global Administrator without saying who. Found by a corpus-wide scan for pivot-critical evidence present in the raw line and absent from the normalized record."
+    },
+    {
+      "id": "severity-critical-below-high",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Eight parsers had no critical arm, so the vendor HIGHEST severity fell past high into the default and scored BELOW it: a CRITICAL Microsoft Graph security alert, Azure Sentinel incident and Defender for Identity alert each scored info while a HIGH one scored error. Found by a severity-ladder monotonicity scan."
+    },
+    {
+      "id": "severity-informational-above-low",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Eight further parsers defaulted unknown severities to warn without an informational key, so the least important finding outranked the second-least."
     }
   ]
 }

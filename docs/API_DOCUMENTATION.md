@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.868.0 · 1072 endpoints · generated from the live route table.
+> Version 2.1004.0 · 1075 endpoints · generated from the live route table.
 
 Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.
 
@@ -11,7 +11,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [agent-groups](#agent-groups) (4)
 - [agent-version](#agent-version) (1)
 - [agents](#agents) (34)
-- [ai](#ai) (17)
+- [ai](#ai) (20)
 - [ai-agent](#ai-agent) (7)
 - [ai-analyses](#ai-analyses) (2)
 - [ai-analyst](#ai-analyst) (2)
@@ -271,6 +271,9 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `PATCH` | `/api/ai/harness/recommendations/:id` | Update recommendation |
 | `POST` | `/api/ai/harness/recommendations/:id/apply` | Apply apply |
 | `POST` | `/api/ai/harness/route` | Route route |
+| `GET` | `/api/ai/model-recommendations` | List model recommendations |
+| `POST` | `/api/ai/models/install` | Install install |
+| `GET` | `/api/ai/models/install/:id` | Get install by id |
 | `GET` | `/api/ai/network-hierarchy` | List network hierarchys |
 | `GET` | `/api/ai/offense-notes` | List offense notes |
 | `POST` | `/api/ai/ollama-discover` | Create ollama discover |

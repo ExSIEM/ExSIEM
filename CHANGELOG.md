@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1006.0] - 2026-08-12
+## [2.1007.0] - 2026-08-12
 
 ### Fixed — sixteen rules read two unrelated facts as one phrase
 
@@ -98,22 +98,89 @@ a real `useradd` write and a real write-mode open through them.
 
 ### Measured
 
-Detection efficacy **389/389** scenarios (floor raised 378 → 389; eleven new
+Detection efficacy **392/392** scenarios (floor raised 378 → 392; eleven new
 scenarios, one per rewritten rule, so a narrowing that switched a rule off
 would fail loudly); false positives **0.00%** against a **274**-template benign
 corpus (eight new decoys, one of which caught the sudo rule within a single
-run); single-event alert multiplicity **1.51** mean over **346** detected
-techniques, up from 336 — more coverage at the same multiplicity — with no
-co-firing pair above the 80% threshold. Shipped rules 1,694 → **1,691**. PROVEN
-**384**, DEAD **0**, NOISY **0**; UNTESTED 1,307 → **1,305**.
-Security-regression gate **2,976** invariants, 0 failed; integer-collision audit
-0 defects; repo-integrity 11/11; `tsc` clean.
+run); single-event alert multiplicity **1.50** mean over **349** detected
+techniques, up from 336 — more coverage at a lower multiplicity — with no
+co-firing pair above the 80% threshold. PROVEN **387**, DEAD **0**, NOISY
+**0**; UNTESTED **1,305**. Security-regression gate **2,986** invariants, 0
+failed; integer-collision audit 0 defects; repo-integrity 11/11; `tsc` clean.
+
+This release merges main's split of `outOfBoxRules.ts` into fourteen pack
+files. All seventeen rule changes above were re-applied by rule NAME across the
+new structure rather than by patching line ranges, and re-verified against
+every gate afterwards. Main's new **Shadow Credentials Added to Account
+(msDS-KeyCredentialLink)** rule was checked against this pass's new benign
+decoy for the same attribute — a Windows Hello self-enrolment legitimately
+writes `msDS-KeyCredentialLink` — and it correctly fires on the attack and
+stays quiet on the enrolment.
 
 Next: the splice audit's remaining **19**, led by *Slack/Teams Data
 Exfiltration via Webhook*, *Bulk File Download / Data Staging* (which matched
 `staging:5432 C:\Program Files` across the boundary), *Alternate Data Streams
 Abuse* and *LDAP Reconnaissance Against Active Directory*.
 
+
+## [2.1005.0] - 2026-08-17
+
+- **CRITICAL now outranks HIGH.** Eight parsers had no `critical` arm, so the vendor's highest severity fell into the default and scored below `high` — a CRITICAL Azure Sentinel incident, Defender for Identity alert and Graph security alert each arrived as `info`. Fixed across `logParsers.ts` and all 28 parser pack modules: 14 maps gained a CRITICAL arm, 55 gained an informational arm.
+- **`informational` no longer outranks `low`** in maps that default unknown severities to `warn`.
+- **New live gate (parser-universe 3at): a severity-ladder monotonicity scan.** 252 parser/field ladders, asserting no level rises as severity falls, plus a vacuity guard so it cannot pass over nothing.
+- **New gate invariant:** every severity map that grades HIGH must also grade CRITICAL — read across every parser source, and verified to fire by deleting a CRITICAL arm from a pack module.
+
+## [2.1004.0] - 2026-08-17
+
+### Fixed — the exhaustive Build 38 file-by-file review (five confirmed findings)
+
+A full-repository read (1,565 files inventoried, all 1,556 text/source files reviewed) verified the two carried Build 37 findings closed and turned up five new defects in the layers a static grep rarely reaches.
+
+- **CI security-gate is now a required status check (B38-F01, P2).** The `security-gate` job (authz / SSRF / ReDoS / injection / cluster / forward-spool / transport-policy regressions) was defined and blocking in the workflow but absent from `.github/rulesets/main-ci-gate.json`, so a PR could go red on those suites and still merge. It is added to `required_status_checks`, and `tests/b38-deep-review.test.ts` asserts every release-blocking CI job is required by the ruleset.
+- **Production Postgres defaults to durable commits (B38-F02, P2).** The root "Full Production Stack" compose set `synchronous_commit=off`, which acknowledges a commit before its WAL is durable — the SIEM reports an event accepted and then loses it on a crash, contradicting the ingest accounting's zero-unexplained-loss contract. The default is now `on`; high-rate operators who accept a bounded loss window opt in explicitly with `POSTGRES_SYNCHRONOUS_COMMIT=off`. (The application pools already asserted durability per-connection — `tests/commit-durability.test.ts` — this closes the container-level default that contradicted them.)
+- **ClickHouse drop protection restored (B38-F03, P3).** `docker/clickhouse/config.xml` set `max_table_size_to_drop` and `max_partition_size_to_drop` to `0`, disabling the guard against a `DROP`/`TRUNCATE` deleting the whole high-volume event tier. Both are capped at 50 GB, with the documented `flags/force_drop_table` override for deliberate large drops. App-side retention never issues DROP/TRUNCATE against ClickHouse (TTL merges handle expiry), so no automated path hits the limit.
+- **Atomic Red Team runner preserves the crontab (B38-F04, P3).** `art-runner/linux-atomics.sh` ran an unconditional `crontab -r` that permanently deleted a real user's cron jobs if executed on a host. The cron technique now snapshots the crontab and restores it on RETURN/INT/TERM, and the script refuses host execution unless `ART_ALLOW_HOST_EXECUTION=yes` is set (container detected via `/.dockerenv`).
+- **HA benchmark honors CH_SERVICE (B38-F05, P4).** `bench/pb-harness/measure.sh` hardcoded the `clickhouse` service while `docker-compose.ha.yml` documented a `CH_SERVICE=clickhouse-1` override; the script now defaults and consumes `CH_SERVICE`.
+
+### Fixed — advisories from the same review
+
+- The admin-gated `/api/_debug/parse-log` endpoint returns a generic error (raw exception stays in the server log).
+- The standalone `deploy/entrypoint.sh` now fails closed: it runs the same `tools/db-push.cjs --force` applier the supported Compose migrate service uses and aborts the boot on a migration error, instead of swallowing it with `|| echo "completed"` and starting against a possibly-unmigrated database.
+
+### Verified
+
+- New `tests/b38-deep-review.test.ts` pins all five findings and the entrypoint advisory (14/0).
+- Full suite 603/603 files, 0 failures; security gate 2,981/0; commit-durability 6/0; deploy-migration-lifecycle 25/0.
+- The review independently confirmed tenant isolation, parameterized DB access, SSRF guards, mTLS fingerprint handling, and parser/rule regression coverage as sound; no P1 RCE, authz-bypass, SQL-injection, path-traversal, or cross-tenant-read defect was found.
+
+## [2.1003.0] - 2026-08-17
+
+### Fixed — eight external audit rounds (Builds 34–38), every finding closed
+
+- **Direct structured ExQL endpoints enforce the same strict validation as AI search.** `POST /api/exql/execute` and `POST /api/logs/exql` run a shared `structuredExQLPreflight()` (unknown SQL sources, unknown pipe commands, invalid pipe arguments → machine-readable HTTP 400 with a correction suggestion) before execution, and the ExQL Explorer renders every engine warning as a visible banner instead of silently discarding it. A malformed hunt is no longer indistinguishable from a clean empty result.
+- **Structured ExQL routes moved off the AI limiter.** Both direct routes now sit behind the 300/min structured limiter instead of the 10-per-5-minutes AI budget they never consumed inference from.
+- **`POST /api/logs/ingest` classifies its rejections.** The response carries `policyDropped` (gate judged the event — never re-send), `backpressureDropped` (writer refused the event — re-send or it is lost), and an explicit `retryAdvised` boolean, alongside the back-compat aggregate `rejected`. Pinned by a regression that independently forces one drop of each class through the shared pipeline.
+- **Multi-worker cold start no longer races its own DDL.** Startup migrations run under a Postgres advisory lock, are awaited before workers serve traffic, the session table is pre-created with its exact artifact names, and the cluster forks slot 1 first, the rest on its readiness.
+- **`pnpm audit --prod` reports zero advisories, matching npm.** Dependency pins moved to `pnpm-workspace.yaml` — the only file pnpm ≥ 10 reads — with a parity gate so the two managers' override sets can never drift.
+- **Parser defect ledger: 4 open → 0 (52 fixed).** The Ruckus SmartZone, Armis OT, and Claroty xDome gates demanded literal markers no real vendor record carries; they now fingerprint the vendors' own schemas, with realistic fixtures proving each parse end-to-end.
+- **Rule prefilter's always-evaluate floor is per-tenant.** 71.8 % of every event's candidate set was other tenants' literal-less rules, discarded unmatched at match time; candidates now include only the log's own tenant's rules, with a 0-mismatch equivalence proof against the previous behavior.
+- **Production startup refuses placeholder credentials** (`change_me`, `placeholder`, URL-embedded default passwords) instead of passing a mere presence check.
+- **Three purple-team scenarios that could never score "detected" got real threshold-1 rules** — efficacy floor 378 → 381/381.
+- **OpenAPI regenerated from the live route table**: 1,072 routes documented, stale Replit auth paths removed; the live-vs-documented sweep passes 158/158.
+- **Build 38 static-review quality closures:** the admin-gated `/api/_debug/parse-log` endpoint returns a generic error while the raw exception stays in the server log; the IP-enrichment and backtest catch blocks `return` their 500s so a future edit cannot double-respond; the observability page's AI-resource-mode mutation surfaces the server's real error message instead of HTTP/2's empty `statusText`.
+- **Doc numbers are generated or asserted against source** (parser count, agent version, the README's own "Latest" label) so they cannot drift again.
+
+### Verified
+
+- Full suite **603/603 files, 0 failures**; security gate **2,981/0**; strict tsc clean.
+- Build 37 independent clean-install audit: fresh database, two-worker start with no catalog race, 0 dependency advisories, 158/158 API contract checks, 93/93 UI routes, 88/88 agent suites, 47/47 resilience suites, and a 240,000-event ingest soak with every event accounted for.
+- Live two-worker acceptance: 100/100 structured ExQL queries return 200 under the structured limiter while the NL budget stays enforced.
+
+## [2.1002.0] - 2026-08-13
+
+- **Azure AD audit events name the account they were done to.** `targetResources[].userPrincipalName` reaches both the message and `fields.targetUser`, so two "Add user" events by one admin are no longer byte-identical and a Global Administrator grant says who received it. Only principal-shaped targets count — policies and directory objects would bury the account.
+- **New evidence-survival scan** over the corpus: CVE ids, SHA-256 hashes and email addresses present in a raw line are checked against everything the normalized record exposes. 46 candidates adjudicated to one real defect.
+- **Negative results recorded:** the crash-discard fuzz extended to text/syslog lines found zero discards in 13,594 probes; Trivy's and Anchore's finding counts were both suspected wrong and both verified correct.
 
 ## [2.1001.0] - 2026-08-12
 

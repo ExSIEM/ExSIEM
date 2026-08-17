@@ -1,8 +1,9 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
@@ -290,19 +291,34 @@ export default function DetectionRules() {
     },
   });
 
-  const filteredRules = rules.filter((r: DetectionRule) => {
-    const matchSearch =
-      r.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (r.description ?? "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (r.matchPattern ?? "").toLowerCase().includes(searchQuery.toLowerCase());
-    const matchCat = filterCategory === "all" || r.category === filterCategory;
-    const matchSev = filterSeverity === "all" || r.severity === filterSeverity;
-    return matchSearch && matchCat && matchSev;
-  });
+  // Memoized: the server returns up to 1,000 rules and this used to re-filter
+  // (three toLowerCase().includes() per rule) in the render body on EVERY
+  // render — including each search keystroke and each row expand/collapse.
+  const filteredRules = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    return rules.filter((r: DetectionRule) => {
+      const matchSearch =
+        r.name.toLowerCase().includes(q) ||
+        (r.description ?? "").toLowerCase().includes(q) ||
+        (r.matchPattern ?? "").toLowerCase().includes(q);
+      const matchCat = filterCategory === "all" || r.category === filterCategory;
+      const matchSev = filterSeverity === "all" || r.severity === filterSeverity;
+      return matchSearch && matchCat && matchSev;
+    });
+  }, [rules, searchQuery, filterCategory, filterSeverity]);
 
-  const totalRules = rules.length;
-  const activeRules = rules.filter(r => r.isEnabled).length;
-  const critHighRules = rules.filter(r => r.severity === "critical" || r.severity === "high").length;
+  // Render cap (same pattern as MAX_RENDERED_IOCS in ioc-management.tsx): each
+  // row is a Collapsible with a Switch, buttons and badges — reconciling 1,000
+  // of them per keystroke is what made this page lag. Filtering still covers
+  // the full set; only the DOM is capped.
+  const MAX_RENDERED_RULES = 100;
+  const visibleRules = useMemo(() => filteredRules.slice(0, MAX_RENDERED_RULES), [filteredRules]);
+
+  const { totalRules, activeRules, critHighRules } = useMemo(() => ({
+    totalRules: rules.length,
+    activeRules: rules.filter(r => r.isEnabled).length,
+    critHighRules: rules.filter(r => r.severity === "critical" || r.severity === "high").length,
+  }), [rules]);
 
   function openEdit(rule: DetectionRule) {
     setSelectedRule(rule);
@@ -388,11 +404,11 @@ export default function DetectionRules() {
 
           <div className="space-y-1">
             <Label>Time Window (seconds)</Label>
-            <Input
-              type="number"
+            <NumberInput
               min={1}
               value={formData.timeWindow}
-              onChange={e => setFormData(p => ({ ...p, timeWindow: parseInt(e.target.value) || 300 }))}
+              onValueChange={v => setFormData(p => ({ ...p, timeWindow: v }))}
+              fallback={300}
             />
           </div>
 
@@ -440,12 +456,12 @@ export default function DetectionRules() {
 
           <div className="space-y-1">
             <Label>Confidence Score (%)</Label>
-            <Input
-              type="number"
+            <NumberInput
               min={0}
               max={100}
               value={formData.confidence}
-              onChange={e => setFormData(p => ({ ...p, confidence: parseInt(e.target.value) || 80 }))}
+              onValueChange={v => setFormData(p => ({ ...p, confidence: v }))}
+              fallback={80}
             />
           </div>
 
@@ -606,7 +622,12 @@ export default function DetectionRules() {
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {filteredRules.map((rule: DetectionRule) => {
+                  {filteredRules.length > MAX_RENDERED_RULES && (
+                    <p className="text-xs text-gray-500 dark:text-gray-400" data-testid="text-rules-render-cap">
+                      Showing first {MAX_RENDERED_RULES} of {filteredRules.length} matching rules — refine the search to narrow down.
+                    </p>
+                  )}
+                  {visibleRules.map((rule: DetectionRule) => {
                     const CategoryIcon = categoryIcons[rule.category] ?? Shield;
                     const isExpanded = expandedRule === rule.id;
                     return (

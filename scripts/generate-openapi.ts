@@ -218,6 +218,20 @@ function build(routes: Route[]) {
         "500": { description: "Server error" },
       },
     };
+    // The Prometheus endpoint intentionally answers 404 while METRICS_ENABLED
+    // is not "true" — a deliberate configured-off state, not a missing route or
+    // an outage. Model that in the contract so client generators and live API
+    // verifiers accept the disabled 404 as expected behavior instead of
+    // reading a healthy-but-unconfigured deployment as broken (B35 P3-01).
+    if (r.method === "GET" && r.path === "/api/metrics/prometheus") {
+      op.description =
+        "Prometheus text exposition of node-wide metrics. Serves 200 only when " +
+        "METRICS_ENABLED=true; while metrics are disabled (the default) this " +
+        "endpoint intentionally returns 404.";
+      op.responses["404"].description =
+        'Metrics disabled (METRICS_ENABLED is not "true") — an intentional ' +
+        "configured-off state, not an outage.";
+    }
     const params = pathParams(r.path);
     if (params.length) op.parameters = params;
     if (["POST", "PUT", "PATCH"].includes(r.method)) {

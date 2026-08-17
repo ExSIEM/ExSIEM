@@ -2148,10 +2148,10 @@ CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 
 # ── Backups ───────────────────────────────────────────────────────────────────
-# Directory the in-app backup API writes to. Defaults to /opt/exsiem-backups
-# if unset, but /opt is root-owned so the service user cannot create it —
-# setting an absolute path the installer pre-creates avoids the EACCES on
-# first POST to /api/backups.
+# Directory the in-app backup API writes to. Defaults to /var/lib/exsiem/backups
+# if unset (see server/backupStorage.ts); the installer pins an explicit path
+# it pre-creates with the right ownership so backups keep working regardless
+# of the in-app default.
 BACKUP_DIR=${INSTALL_DIR%/}-backups
 
 # ── Registration & phone-home ─────────────────────────────────────────────────

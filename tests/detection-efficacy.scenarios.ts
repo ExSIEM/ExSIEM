@@ -647,4 +647,11 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1098", desc: "Account added to the Administrators group", line: '<13>Aug  3 12:00:00 DC01 Microsoft-Windows-Security-Auditing: EventID=4732 A member was added to a security-enabled local group. Group Name: Administrators Member Name: CORP\\attacker Subject Account Name: helpdesk' },
   { technique: "T1098", desc: "usermod adding an account to sudo", line: '<85>Aug  3 12:00:00 lnx01 bash: usermod -aG sudo attacker' },
   { technique: "T1548.003", desc: "Interactive root shell obtained through sudo", line: '<85>Aug  3 12:00:00 lnx01 sudo: contractor : TTY=pts/2 ; PWD=/tmp ; USER=root ; COMMAND=/bin/bash -i' },
+  // ── Nineteenth pass: the purple-team inert-scenario rules (#171 sweep) ─────
+  // Single-event composite indicators added because the simulator's injected
+  // rows can't populate the group-by entities the behavioural threshold rules
+  // count on; each line here is the real-world shape of the same telemetry.
+  { technique: "T1486", desc: "File-server agent mass-rename summary to a ransomware extension", line: "<13>Aug  3 12:01:00 FS01 FileServer-Agent: Mass file rename detected: 1500 files renamed in 3 seconds, pattern *.locked on share \\\\FS01\\Finance" },
+  { technique: "T1489", desc: "Core AD service entered the stopped state (7036)", line: "<13>Aug  3 12:02:00 DC01 Service Control Manager: 7036 The Active Directory Domain Services service entered the stopped state." },
+  { technique: "T1567.002", desc: "rclone bulk copy to a personal cloud remote", line: "<13>Aug  3 12:03:00 WIN01 Sysmon: Process Create: Image: C:\\ProgramData\\rclone\\rclone.exe CommandLine: rclone.exe copy C:\\Finance mega:exfil-bucket --transfers 8" },
 ];

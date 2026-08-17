@@ -19,7 +19,8 @@
 import { db } from "./db";
 import { logObjectReferences } from "@shared/schema";
 import { and, eq, gte, lte, asc, desc, inArray, sql } from "drizzle-orm";
-import { gunzipSync } from "node:zlib";
+import { gunzip } from "node:zlib";
+import { promisify } from "node:util";
 import path from "node:path";
 import fs from "node:fs/promises";
 import * as os from "node:os";
@@ -28,6 +29,11 @@ import { probeBloom } from "./messageBloom";
 import { createChildLogger } from "./logger";
 
 const clog = createChildLogger("cold-tier-query");
+
+// Async gunzip: the legacy NDJSON reader decompresses one cold object per loop
+// iteration, and gunzipSync blocked the event loop (shared with ingest + HTTP)
+// for the whole multi-MB inflate of each object.
+const gunzipAsync = promisify(gunzip);
 
 // Precedence MUST match the writer (storageTieringEngine COLD_EXPORT_DIR):
 // COLD_STORAGE_PATH first. If an operator sets COLD_STORAGE_PATH but not
@@ -479,7 +485,7 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
           // corrupt → surface loudly and skip, not silently empty.
           const isGz = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b;
           if (isGz) {
-            try { txt = gunzipSync(raw).toString("utf-8"); }
+            try { txt = (await gunzipAsync(raw)).toString("utf-8"); }
             catch (gzErr: any) {
               clog.error(`cold object ${ref.objectKey ?? unit.readPath} has gzip magic but failed to decompress (corrupt/truncated) — SKIPPING, results may be incomplete: ${gzErr?.message ?? String(gzErr)}`);
               // Count the corrupt object as a failed read so the caller marks the

@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -623,10 +624,13 @@ export default function AiModelsPage() {
                           <FormItem>
                             <FormLabel>Max Tokens</FormLabel>
                             <FormControl>
-                              <Input 
-                                type="number" 
-                                {...field} 
-                                onChange={e => field.onChange(parseInt(e.target.value))}
+                              <NumberInput
+                                name={field.name}
+                                ref={field.ref}
+                                onBlur={field.onBlur}
+                                value={field.value}
+                                onValueChange={field.onChange}
+                                fallback={4096}
                               />
                             </FormControl>
                             <FormMessage />
@@ -641,13 +645,17 @@ export default function AiModelsPage() {
                           <FormItem>
                             <FormLabel>Temperature</FormLabel>
                             <FormControl>
-                              <Input 
-                                type="number" 
-                                step="0.1" 
-                                min="0" 
-                                max="2" 
-                                {...field} 
-                                onChange={e => field.onChange(parseFloat(e.target.value))}
+                              <NumberInput
+                                step={0.1}
+                                min={0}
+                                max={2}
+                                integer={false}
+                                name={field.name}
+                                ref={field.ref}
+                                onBlur={field.onBlur}
+                                value={field.value}
+                                onValueChange={field.onChange}
+                                fallback={0.7}
                               />
                             </FormControl>
                             <FormMessage />
@@ -662,12 +670,15 @@ export default function AiModelsPage() {
                           <FormItem>
                             <FormLabel>Priority</FormLabel>
                             <FormControl>
-                              <Input 
-                                type="number" 
-                                min="1" 
-                                max="10" 
-                                {...field} 
-                                onChange={e => field.onChange(parseInt(e.target.value))}
+                              <NumberInput
+                                min={1}
+                                max={10}
+                                name={field.name}
+                                ref={field.ref}
+                                onBlur={field.onBlur}
+                                value={field.value}
+                                onValueChange={field.onChange}
+                                fallback={1}
                               />
                             </FormControl>
                             <FormDescription>
@@ -982,10 +993,13 @@ export default function AiModelsPage() {
                       <FormItem>
                         <FormLabel>Max Tokens</FormLabel>
                         <FormControl>
-                          <Input 
-                            type="number" 
-                            {...field} 
-                            onChange={(e) => field.onChange(parseInt(e.target.value) || 4096)}
+                          <NumberInput
+                            name={field.name}
+                            ref={field.ref}
+                            onBlur={field.onBlur}
+                            value={field.value}
+                            onValueChange={field.onChange}
+                            fallback={4096}
                             data-testid="input-edit-max-tokens"
                           />
                         </FormControl>
@@ -1001,13 +1015,17 @@ export default function AiModelsPage() {
                       <FormItem>
                         <FormLabel>Temperature</FormLabel>
                         <FormControl>
-                          <Input 
-                            type="number" 
-                            step="0.1" 
-                            min="0" 
-                            max="2" 
-                            {...field}
-                            onChange={(e) => field.onChange(parseFloat(e.target.value) || 0.7)}
+                          <NumberInput
+                            step={0.1}
+                            min={0}
+                            max={2}
+                            integer={false}
+                            name={field.name}
+                            ref={field.ref}
+                            onBlur={field.onBlur}
+                            value={field.value}
+                            onValueChange={field.onChange}
+                            fallback={0.7}
                             data-testid="input-edit-temperature"
                           />
                         </FormControl>

@@ -14,7 +14,11 @@ set -euo pipefail
 
 PRODUCED="${1:?usage: measure.sh <produced-count> [node-usd-per-hour]}"
 PRICE="${2:-0.34}"   # default: ~4-core cloud VM on-demand
-CH="docker compose exec -T clickhouse clickhouse-client --database exsiem -q"
+# CH_SERVICE selects the compose service to query — the HA topology documents
+# CH_SERVICE=clickhouse-1 (see docker-compose.ha.yml); default matches the
+# single-node harness. B38-F05: this was documented but never consumed.
+CH_SERVICE="${CH_SERVICE:-clickhouse}"
+CH="docker compose exec -T ${CH_SERVICE} clickhouse-client --database exsiem -q"
 
 echo "waiting for ClickHouse to drain to ${PRODUCED} rows..."
 START=$(date +%s)

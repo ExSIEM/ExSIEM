@@ -55,6 +55,25 @@
 // Run: DATABASE_URL=… npx tsx tools/rule-verification-ledger.mjs [--write] [--json]
 
 import { randomBytes } from "node:crypto";
+
+// ── Runner shim (B36 audit T-01) ──────────────────────────────────────────────
+// This launcher imports TypeScript implementation modules, which plain `node`
+// cannot load (ERR_UNKNOWN_FILE_EXTENSION). Probe for a TS-capable loader and,
+// when absent, re-exec through the project's tsx runner — so `node tools/….mjs`
+// and `pnpm exec tsx tools/….mjs` both work identically.
+try {
+  await import("./lib/ts-probe.ts");
+} catch (e) {
+  if (e?.code === "ERR_UNKNOWN_FILE_EXTENSION" || e?.code === "ERR_MODULE_NOT_FOUND"
+      || /Unknown file extension|Cannot find module/i.test(String(e?.message ?? e))) {
+    const { spawnSync } = await import("node:child_process");
+    const r = spawnSync("npx", ["--no-install", "tsx", process.argv[1], ...process.argv.slice(2)], {
+      stdio: "inherit", shell: process.platform === "win32",
+    });
+    process.exit(r.status ?? 1);
+  }
+  throw e;
+}
 import { writeFileSync } from "node:fs";
 
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = randomBytes(48).toString("hex");

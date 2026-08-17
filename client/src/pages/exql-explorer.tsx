@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useCallback } from "react";
 import { useSearch } from "wouter";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -29,6 +29,13 @@ interface ExQLResult {
   timechart?: { buckets: Array<{ bucket: string; count: number }> };
   format?: string;
   error?: string;
+  /**
+   * Non-fatal engine advisories (unknown where-field failed closed, aggregation
+   * limited to the hot/warm tier, …). Rendered prominently: B36 audit
+   * EXQL-B36-01 found the API reported these while this page dropped them, so
+   * a filter typo produced a clean-looking empty result — a false-negative hunt.
+   */
+  warnings?: string[];
   /**
    * Cross-tier query plan. `totalCountIsLowerBound` is set when the fan-out
    * filled its ClickHouse page and then re-applied in memory the filters
@@ -152,6 +159,165 @@ function exportJSON(result: ExQLResult) {
   URL.revokeObjectURL(url);
 }
 
+// ── Results table ───────────────────────────────────────────────────────────
+
+const PAGE_SIZE = 200;
+/** Columns shown before the "+N more" toggle. */
+const COLUMN_PREVIEW = 14;
+
+interface ResultsTableProps {
+  result: ExQLResult;
+  expandedRow: number | null;
+  showAllColumns: boolean;
+  offset: number;
+  isPending: boolean;
+  onToggleRow: (index: number) => void;
+  onToggleColumns: () => void;
+  onPrevPage: () => void;
+  onNextPage: () => void;
+}
+
+// Typing in the controlled query Textarea re-rendered the whole results table
+// (up to 200 rows × dozens of columns) on every keystroke. Memoized as a block
+// — mirrors memo(LogResultsList) in log-search.tsx — so it only re-renders
+// when the result, row expansion, column toggle, or pager state changes; every
+// callback the parent passes is useCallback-stable.
+const ResultsTable = React.memo(function ResultsTable({
+  result,
+  expandedRow,
+  showAllColumns,
+  offset,
+  isPending,
+  onToggleRow,
+  onToggleColumns,
+  onPrevPage,
+  onNextPage,
+}: ResultsTableProps) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="bg-[#080d1c] border-b border-slate-700/50">
+            <th className="text-left px-2 py-2 font-medium text-slate-500 dark:text-slate-400 w-8">#</th>
+            {(showAllColumns ? result.columns : result.columns.slice(0, COLUMN_PREVIEW)).map(col => (
+              <th key={col} className="text-left px-2 py-2 font-medium text-slate-400 whitespace-nowrap">
+                {col}
+              </th>
+            ))}
+            {result.columns.length > COLUMN_PREVIEW && (
+              <th className="px-2 py-2 whitespace-nowrap">
+                <button
+                  type="button"
+                  onClick={onToggleColumns}
+                  aria-expanded={showAllColumns}
+                  title={showAllColumns
+                    ? "Show only the first columns"
+                    : `Show the remaining ${result.columns.length - COLUMN_PREVIEW} columns`}
+                  className="text-slate-400 hover:text-cyan-400 underline decoration-dotted underline-offset-2 font-medium transition-colors"
+                  data-testid="button-toggle-columns"
+                >
+                  {showAllColumns
+                    ? "show fewer columns"
+                    : `+${result.columns.length - COLUMN_PREVIEW} more`}
+                </button>
+              </th>
+            )}
+          </tr>
+        </thead>
+        <tbody>
+          {result.rows.slice(0, 200).map((row, i) => (
+            <React.Fragment key={i}>
+              <tr
+                className={`border-b border-slate-700/30 cursor-pointer transition-colors ${
+                  expandedRow === i
+                    ? "bg-cyan-500/5 border-cyan-500/20"
+                    : "hover:bg-slate-700/20"
+                }`}
+                onClick={() => onToggleRow(i)}
+              >
+                <td className="px-2 py-1.5 text-slate-600 font-mono w-8">
+                  {expandedRow === i
+                    ? <ChevronUp className="h-3 w-3 text-cyan-400" />
+                    : <ChevronRight className="h-3 w-3" />
+                  }
+                </td>
+                {(showAllColumns ? result.columns : result.columns.slice(0, COLUMN_PREVIEW)).map(col => {
+                  const { display, isBadge, badgeClass } = formatCellValue(col, (row as any)[col]);
+                  return (
+                    <td key={col} className="px-2 py-1.5 font-mono whitespace-nowrap max-w-[220px] truncate">
+                      {isBadge && badgeClass ? (
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${badgeClass}`}>{display}</span>
+                      ) : (
+                        <span className="text-slate-300">{display}</span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+              {expandedRow === i && (
+                <tr key={`${i}-expand`} className="bg-[#080d1c] border-b border-cyan-500/20">
+                  <td
+                    colSpan={(showAllColumns ? result.columns.length : Math.min(result.columns.length, COLUMN_PREVIEW))
+                      + (result.columns.length > COLUMN_PREVIEW ? 1 : 0) + 1}
+                    className="px-4 py-3"
+                  >
+                    <div className="flex items-start justify-between mb-2">
+                      <span className="text-xs text-cyan-400 font-medium">Row {i + 1} — Full Record</span>
+                      <button
+                        onClick={() => copyText(JSON.stringify(row, null, 2))}
+                        className="text-slate-500 dark:text-slate-400 hover:text-cyan-400 text-xs flex items-center gap-1"
+                      >
+                        <Copy className="h-3 w-3" /> Copy JSON
+                      </button>
+                    </div>
+                    <pre className="text-xs font-mono text-slate-300 bg-[#070b14] rounded p-3 overflow-x-auto max-h-64 whitespace-pre-wrap">
+                      {JSON.stringify(row, null, 2)}
+                    </pre>
+                  </td>
+                </tr>
+              )}
+            </React.Fragment>
+          ))}
+        </tbody>
+      </table>
+      {result.rows.length === 0 && (
+        <div className="py-12 text-center text-slate-500 dark:text-slate-400 text-sm">
+          No results matched your query.
+        </div>
+      )}
+      {/* A lower-bound total under-reports, so gating the pager on it alone
+          hides paging exactly when there is more to page through. */}
+      {(result.totalCount > PAGE_SIZE
+        || (result.plan?.totalCountIsLowerBound && result.rows.length >= PAGE_SIZE)) && (
+        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 py-3 px-4 border-t border-slate-700/30">
+          <span>
+            Showing {offset + 1}–{Math.min(offset + result.rows.length, result.totalCount)} of {result.plan?.totalCountIsLowerBound ? "at least " : ""}{result.totalCount.toLocaleString()} results
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={onPrevPage}
+              disabled={offset === 0 || isPending}
+              className="px-3 py-1 rounded border border-slate-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            >← Prev</button>
+            <span className="text-slate-600">Page {Math.floor(offset / PAGE_SIZE) + 1}</span>
+            <button
+              onClick={onNextPage}
+              // With a lower-bound total, `offset + rows >= totalCount`
+              // goes true while rows remain, disabling Next at a boundary
+              // that isn't the end of the data. Fall back to the only
+              // honest signal there: a full page means ask for another.
+              disabled={isPending || (result.plan?.totalCountIsLowerBound
+                ? result.rows.length < PAGE_SIZE
+                : offset + result.rows.length >= result.totalCount)}
+              className="px-3 py-1 rounded border border-slate-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            >Next →</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
 // ── Main component ──────────────────────────────────────────────────────────
 
 export default function ExQLExplorer() {
@@ -168,9 +334,6 @@ export default function ExQLExplorer() {
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
   const [copiedQuery, setCopiedQuery] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
-  const PAGE_SIZE = 200;
-  /** Columns shown before the "+N more" toggle. */
-  const COLUMN_PREVIEW = 14;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { toast } = useToast();
 
@@ -224,21 +387,37 @@ export default function ExQLExplorer() {
     executeMutation.mutate({ q, off: 0 });
   };
 
-  const handleLoadMore = () => {
-    const q = query.trim();
+  // The pagination handlers read the query through a ref so their identity
+  // doesn't change on every keystroke — stable callbacks are what let the
+  // memoized ResultsTable skip re-rendering while the user types.
+  const queryRef = useRef(query);
+  useEffect(() => {
+    queryRef.current = query;
+  }, [query]);
+
+  const handleLoadMore = useCallback(() => {
+    const q = queryRef.current.trim();
     if (!q || !result) return;
     const newOffset = offset + PAGE_SIZE;
     setOffset(newOffset);
     executeMutation.mutate({ q, off: newOffset });
-  };
+  }, [result, offset, executeMutation.mutate]);
 
-  const handlePrevPage = () => {
-    const q = query.trim();
+  const handlePrevPage = useCallback(() => {
+    const q = queryRef.current.trim();
     if (!q || offset === 0) return;
     const newOffset = Math.max(0, offset - PAGE_SIZE);
     setOffset(newOffset);
     executeMutation.mutate({ q, off: newOffset });
-  };
+  }, [offset, executeMutation.mutate]);
+
+  const toggleRow = useCallback((i: number) => {
+    setExpandedRow(prev => (prev === i ? null : i));
+  }, []);
+
+  const toggleColumns = useCallback(() => {
+    setShowAllColumns(v => !v);
+  }, []);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
@@ -527,6 +706,19 @@ export default function ExQLExplorer() {
                 </div>
               </div>
 
+              {(result.warnings ?? []).length > 0 && (
+                /* Engine advisories must be as visible as the rows: an unknown
+                   where-field fails closed, so without this banner the analyst
+                   reads "0 results" as a clean hunt instead of a typo. */
+                <div className="px-4 pt-4 space-y-1.5" data-testid="exql-warnings">
+                  {(result.warnings ?? []).map((w, i) => (
+                    <div key={i} className="bg-amber-500/10 border border-amber-500/25 rounded p-2.5 text-xs text-amber-300 flex gap-2">
+                      <span aria-hidden className="shrink-0">⚠</span>
+                      <span>{w}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
               {result.error ? (
                 <div className="p-4">
                   <div className="bg-red-500/10 border border-red-500/20 rounded p-3 text-sm font-mono text-red-300">
@@ -566,128 +758,18 @@ export default function ExQLExplorer() {
                   </div>
                 </div>
               ) : (
-                /* ── Table results ── */
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="bg-[#080d1c] border-b border-slate-700/50">
-                        <th className="text-left px-2 py-2 font-medium text-slate-500 dark:text-slate-400 w-8">#</th>
-                        {(showAllColumns ? result.columns : result.columns.slice(0, COLUMN_PREVIEW)).map(col => (
-                          <th key={col} className="text-left px-2 py-2 font-medium text-slate-400 whitespace-nowrap">
-                            {col}
-                          </th>
-                        ))}
-                        {result.columns.length > COLUMN_PREVIEW && (
-                          <th className="px-2 py-2 whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => setShowAllColumns(v => !v)}
-                              aria-expanded={showAllColumns}
-                              title={showAllColumns
-                                ? "Show only the first columns"
-                                : `Show the remaining ${result.columns.length - COLUMN_PREVIEW} columns`}
-                              className="text-slate-400 hover:text-cyan-400 underline decoration-dotted underline-offset-2 font-medium transition-colors"
-                              data-testid="button-toggle-columns"
-                            >
-                              {showAllColumns
-                                ? "show fewer columns"
-                                : `+${result.columns.length - COLUMN_PREVIEW} more`}
-                            </button>
-                          </th>
-                        )}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {result.rows.slice(0, 200).map((row, i) => (
-                        <React.Fragment key={i}>
-                          <tr
-                            className={`border-b border-slate-700/30 cursor-pointer transition-colors ${
-                              expandedRow === i
-                                ? "bg-cyan-500/5 border-cyan-500/20"
-                                : "hover:bg-slate-700/20"
-                            }`}
-                            onClick={() => setExpandedRow(expandedRow === i ? null : i)}
-                          >
-                            <td className="px-2 py-1.5 text-slate-600 font-mono w-8">
-                              {expandedRow === i
-                                ? <ChevronUp className="h-3 w-3 text-cyan-400" />
-                                : <ChevronRight className="h-3 w-3" />
-                              }
-                            </td>
-                            {(showAllColumns ? result.columns : result.columns.slice(0, COLUMN_PREVIEW)).map(col => {
-                              const { display, isBadge, badgeClass } = formatCellValue(col, (row as any)[col]);
-                              return (
-                                <td key={col} className="px-2 py-1.5 font-mono whitespace-nowrap max-w-[220px] truncate">
-                                  {isBadge && badgeClass ? (
-                                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${badgeClass}`}>{display}</span>
-                                  ) : (
-                                    <span className="text-slate-300">{display}</span>
-                                  )}
-                                </td>
-                              );
-                            })}
-                          </tr>
-                          {expandedRow === i && (
-                            <tr key={`${i}-expand`} className="bg-[#080d1c] border-b border-cyan-500/20">
-                              <td
-                                colSpan={(showAllColumns ? result.columns.length : Math.min(result.columns.length, COLUMN_PREVIEW))
-                                  + (result.columns.length > COLUMN_PREVIEW ? 1 : 0) + 1}
-                                className="px-4 py-3"
-                              >
-                                <div className="flex items-start justify-between mb-2">
-                                  <span className="text-xs text-cyan-400 font-medium">Row {i + 1} — Full Record</span>
-                                  <button
-                                    onClick={() => copyText(JSON.stringify(row, null, 2))}
-                                    className="text-slate-500 dark:text-slate-400 hover:text-cyan-400 text-xs flex items-center gap-1"
-                                  >
-                                    <Copy className="h-3 w-3" /> Copy JSON
-                                  </button>
-                                </div>
-                                <pre className="text-xs font-mono text-slate-300 bg-[#070b14] rounded p-3 overflow-x-auto max-h-64 whitespace-pre-wrap">
-                                  {JSON.stringify(row, null, 2)}
-                                </pre>
-                              </td>
-                            </tr>
-                          )}
-                        </React.Fragment>
-                      ))}
-                    </tbody>
-                  </table>
-                  {result.rows.length === 0 && (
-                    <div className="py-12 text-center text-slate-500 dark:text-slate-400 text-sm">
-                      No results matched your query.
-                    </div>
-                  )}
-                  {/* A lower-bound total under-reports, so gating the pager on it alone
-                      hides paging exactly when there is more to page through. */}
-                  {(result.totalCount > PAGE_SIZE
-                    || (result.plan?.totalCountIsLowerBound && result.rows.length >= PAGE_SIZE)) && (
-                    <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 py-3 px-4 border-t border-slate-700/30">
-                      <span>
-                        Showing {offset + 1}–{Math.min(offset + result.rows.length, result.totalCount)} of {result.plan?.totalCountIsLowerBound ? "at least " : ""}{result.totalCount.toLocaleString()} results
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={handlePrevPage}
-                          disabled={offset === 0 || executeMutation.isPending}
-                          className="px-3 py-1 rounded border border-slate-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                        >← Prev</button>
-                        <span className="text-slate-600">Page {Math.floor(offset / PAGE_SIZE) + 1}</span>
-                        <button
-                          onClick={handleLoadMore}
-                          // With a lower-bound total, `offset + rows >= totalCount`
-                          // goes true while rows remain, disabling Next at a boundary
-                          // that isn't the end of the data. Fall back to the only
-                          // honest signal there: a full page means ask for another.
-                          disabled={executeMutation.isPending || (result.plan?.totalCountIsLowerBound
-                            ? result.rows.length < PAGE_SIZE
-                            : offset + result.rows.length >= result.totalCount)}
-                          className="px-3 py-1 rounded border border-slate-700 hover:border-cyan-500 hover:text-cyan-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                        >Next →</button>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                /* ── Table results (memoized — see ResultsTable) ── */
+                <ResultsTable
+                  result={result}
+                  expandedRow={expandedRow}
+                  showAllColumns={showAllColumns}
+                  offset={offset}
+                  isPending={executeMutation.isPending}
+                  onToggleRow={toggleRow}
+                  onToggleColumns={toggleColumns}
+                  onPrevPage={handlePrevPage}
+                  onNextPage={handleLoadMore}
+                />
               )}
             </div>
           )}

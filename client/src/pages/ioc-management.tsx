@@ -5,6 +5,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
@@ -1147,13 +1148,13 @@ export default function IOCManagement() {
                 </div>
                 <div>
                   <Label htmlFor="confidence">Confidence (%)</Label>
-                  <Input 
+                  <NumberInput
                     id="confidence"
-                    type="number"
-                    min="0"
-                    max="100"
+                    min={0}
+                    max={100}
                     value={newIOC.confidence || editingIOC?.confidence || 80}
-                    onChange={(e) => setNewIOC({...newIOC, confidence: parseInt(e.target.value)})}
+                    onValueChange={(v) => setNewIOC({...newIOC, confidence: v})}
+                    fallback={80}
                   />
                 </div>
               </div>

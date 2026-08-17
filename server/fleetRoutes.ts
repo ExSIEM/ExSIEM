@@ -14,6 +14,7 @@ import { requireRole } from "./rbac";
 const requireSuperAdmin = requireRole("superadmin");
 import { createChildLogger } from "./logger";
 import { getFleetOverview, pollNode } from "./fleetMonitor";
+import { CacheService } from "./cacheService";
 
 const log = createChildLogger("fleet-routes");
 
@@ -107,6 +108,12 @@ export function registerFleetRoutes(app: Express): void {
   // GET /api/fleet/eps-trend
   app.get("/api/fleet/eps-trend", isAuthenticated, requireSuperAdmin, async (_req: any, res) => {
     try {
+      // 24h aggregation over per-minute samples — cache it briefly so repeated
+      // dashboard polls don't rescan node_metrics. Fleet data is cross-tenant
+      // provider infrastructure (superadmin-only), so the key is global.
+      const cache = CacheService.getInstance();
+      const cached = cache.get<any>('query', 'fleet:eps-trend');
+      if (cached) return res.json(cached);
       const result = await db.execute(sql`
         SELECT
           node_id,
@@ -143,7 +150,9 @@ export function registerFleetRoutes(app: Express): void {
         });
       }
 
-      return res.json({ series: [...seriesMap.values()] });
+      const payload = { series: [...seriesMap.values()] };
+      cache.set('query', 'fleet:eps-trend', payload, 60_000);
+      return res.json(payload);
     } catch (error: any) {
       log.error(`Error fetching EPS trend: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });
@@ -263,6 +272,14 @@ export function registerFleetRoutes(app: Express): void {
   // GET /api/fleet/storage
   app.get("/api/fleet/storage", isAuthenticated, requireSuperAdmin, async (_req: any, res) => {
     try {
+      // Short cache + recency bound: DISTINCT ON over the unbounded table
+      // scanned every per-minute sample × 7 days just to find each node's
+      // latest row. Nodes are polled every minute, so the last hour always
+      // contains the latest sample for any live node; nodes silent for >1h
+      // drop out, which is the correct reading for a "current storage" panel.
+      const cache = CacheService.getInstance();
+      const cached = cache.get<any>('query', 'fleet:storage');
+      if (cached) return res.json(cached);
       const result = await db.execute(sql`
         SELECT DISTINCT ON (node_id)
           node_id,
@@ -272,17 +289,20 @@ export function registerFleetRoutes(app: Express): void {
           logs_total,
           sampled_at
         FROM node_metrics
+        WHERE sampled_at > NOW() - INTERVAL '1 hour'
         ORDER BY node_id, sampled_at DESC
       `);
 
-      return res.json(result.rows.map((r: any) => ({
+      const payload = result.rows.map((r: any) => ({
         nodeId: r.node_id,
         nodeName: r.node_name,
         diskUsedGb: r.disk_used_gb,
         diskTotalGb: r.disk_total_gb,
         logsTotal: r.logs_total,
         sampledAt: r.sampled_at,
-      })));
+      }));
+      cache.set('query', 'fleet:storage', payload, 30_000);
+      return res.json(payload);
     } catch (error: any) {
       log.error(`Error fetching fleet storage: ${error?.message ?? String(error)}`, { stack: error?.stack });
       return res.status(500).json({ error: "Internal server error" });

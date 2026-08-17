@@ -8,7 +8,7 @@ import SIEMNavigation from "@/components/SIEMNavigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -583,15 +583,15 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
             {(["low", "medium", "high", "critical"] as const).map(level => (
               <div key={level}>
                 <label className="text-gray-500 dark:text-gray-400 capitalize block mb-1">{level}</label>
-                <Input
-                  type="number"
+                <NumberInput
                   value={localConfig.riskThresholds?.[level] ?? 0}
-                  onChange={(e) =>
+                  onValueChange={(v) =>
                     setLocalConfig(prev => ({
                       ...prev,
-                      riskThresholds: { ...prev.riskThresholds, [level]: Number(e.target.value) },
+                      riskThresholds: { ...prev.riskThresholds, [level]: v },
                     }))
                   }
+                  fallback={{ low: 25, medium: 50, high: 75, critical: 90 }[level]}
                   className="bg-gray-800 border-gray-700 text-gray-100 h-8 text-xs"
                 />
               </div>
@@ -602,10 +602,10 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
         <div className="flex items-center gap-4">
           <div className="flex-1">
             <label className="text-gray-500 dark:text-gray-400 block mb-1">Min Sightings</label>
-            <Input
-              type="number"
+            <NumberInput
               value={localConfig.minSightingsForProfile ?? 2}
-              onChange={(e) => setLocalConfig(prev => ({ ...prev, minSightingsForProfile: Number(e.target.value) }))}
+              onValueChange={(v) => setLocalConfig(prev => ({ ...prev, minSightingsForProfile: v }))}
+              fallback={2}
               className="bg-gray-800 border-gray-700 text-gray-100 h-8 text-xs"
             />
           </div>

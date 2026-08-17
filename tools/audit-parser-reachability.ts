@@ -61,14 +61,15 @@ interface Finding {
 /** Nearest preceding `function parseX(` — the parser a gate line belongs to. */
 function ownerAt(lines: string[], idx: number): string {
   for (let i = idx; i >= 0 && i > idx - 400; i--) {
-    const m = /^function\s+(_?parse[A-Za-z0-9_]*)/.exec(lines[i]);
+    const m = /^(?:export )?function\s+(_?parse[A-Za-z0-9_]*)/.exec(lines[i]);
     if (m) return m[1];
   }
   return "?";
 }
 
 function main(): void {
-  const src = readFileSync(PARSERS, "utf8");
+  const src = [PARSERS, ...readdirSync(join(ROOT, "server", "parsers")).filter((f) => f.endsWith(".ts")).sort().map((f) => join(ROOT, "server", "parsers", f))]
+    .map((f) => readFileSync(f, "utf8")).join("\n"); // barrel + mechanically-split packs
   const lines = src.split("\n");
 
   // Corpus text, split into REAL vendor samples and synthetic gen-* stubs. A

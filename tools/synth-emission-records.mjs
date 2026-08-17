@@ -6,12 +6,13 @@
 // bug as a contract and fails the moment the guard is fixed. Emission-derived
 // synthesis supplies what the parser expects to FIND, so it exercises the real
 // field extraction, and the check is "does it route to itself".
-import { readFileSync, writeFileSync } from "fs";
-const src = readFileSync("server/logParsers.ts", "utf8");
+import { readFileSync, writeFileSync, readdirSync } from "fs";
+const src = ["server/logParsers.ts", ...readdirSync("server/parsers").filter(f => f.endsWith(".ts")).sort().map(f => "server/parsers/" + f)]
+  .map(f => readFileSync(f, "utf8")).join("\n"); // barrel + mechanically-split packs
 const lines = src.split("\n");
 
 const starts = [];
-lines.forEach((l, i) => { const m = /^function (parse\w+)\(/.exec(l); if (m) starts.push([i, m[1]]); });
+lines.forEach((l, i) => { const m = /^(?:export )?function (parse\w+)\(/.exec(l); if (m) starts.push([i, m[1]]); });
 
 // Plausible value for a key, by name.
 const val = (k) => {

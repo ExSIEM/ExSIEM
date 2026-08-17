@@ -341,11 +341,21 @@ export class LogStorageService {
     }, dek);
   }
 
-  private async compressData(data: Buffer, format: string): Promise<Buffer> {
+  // Clamp a stored compression level (schema: 1-9) to zlib's valid gzip range.
+  // Anything unset/out-of-range falls back to zlib's default-equivalent 6.
+  static clampCompressionLevel(level: unknown): number {
+    const n = Number(level);
+    return Number.isFinite(n) && n >= 1 && n <= 9 ? Math.floor(n) : 6;
+  }
+
+  private async compressData(data: Buffer, format: string, level?: number | null): Promise<Buffer> {
     switch (format) {
       case "gzip":
       case "zstd": // Using gzip as fallback since zstd requires native bindings
-        return await gzipAsync(data, { level: 6 });
+        // The configured compressionLevel used to be accepted, stored, and then
+        // ignored — this hardcoded { level: 6 } regardless of what the operator
+        // set in Storage Settings. Honor it now.
+        return await gzipAsync(data, { level: LogStorageService.clampCompressionLevel(level) });
       case "lz4":
         // LZ4 would require native bindings, fallback to gzip
         return await gzipAsync(data, { level: 1 }); // Fast compression
@@ -422,7 +432,7 @@ export class LogStorageService {
     }
 
     const compressionFormat = config.compressionEnabled ? "gzip" : "none";
-    const compressedData = await this.compressData(data, compressionFormat);
+    const compressedData = await this.compressData(data, compressionFormat, (config as any).compressionLevel);
 
     let finalData: Buffer;
     let encryptionKeyId = "";
@@ -600,7 +610,7 @@ export class LogStorageService {
     const encryptionEnabled = bucket.encryptionEnabled ?? config.encryptionEnabled;
     
     const compressionFormat = compressionEnabled ? "gzip" : "none";
-    const compressedData = await this.compressData(data, compressionFormat);
+    const compressedData = await this.compressData(data, compressionFormat, (config as any).compressionLevel);
 
     let finalData: Buffer;
     let encryptionKeyId = "";

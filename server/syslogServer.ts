@@ -13,8 +13,12 @@
  *   BatchLogWriter → COPY FROM STDIN → PostgreSQL
  *
  * Configuration (env vars):
- *   SYSLOG_PORT         — default 5514
- *   SYSLOG_WORKERS      — Piscina worker count (default: CPU count, max 8)
+ *   SYSLOG_ENABLED      — set to "false" to disable syslog ingest entirely
+ *                         (no parser pool, no UDP/TCP listeners)
+ *   SYSLOG_PORT         — UDP port, default 5514
+ *   SYSLOG_TCP_PORT     — TCP port, default: same as SYSLOG_PORT
+ *   SYSLOG_WORKERS      — Piscina parser threads PER CLUSTER WORKER
+ *                         (default: CPU count ÷ cluster workers, min 1, max 8)
  *   SYSLOG_FAST_LANE    — set to "true" to skip all gating (raw ingest, max EPS)
  *
  * #StumpIndustriesLLC;)
@@ -35,13 +39,50 @@ import { isSafeRegex } from "./customParserEngine";
 import Piscina from "piscina";
 import type { WorkerEntry } from "./syslogWorker";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
+import { RESOLVED_WORKER_COUNT } from "./cluster";
 
+// Master enable switch. This module is imported at top level by index.ts, so
+// without the guard SYSLOG_ENABLED=false still built the full Piscina parser
+// pool in every cluster worker (and, in tsx source mode, crashed trying to
+// load the .ts worker) — the flag only skipped the listeners.
+const SYSLOG_ENABLED = process.env.SYSLOG_ENABLED !== "false";
 const SYSLOG_PORT   = parseInt(process.env.SYSLOG_PORT ?? "5514", 10);
+// Independent TCP port. The TCP listener used to bind SYSLOG_PORT — the
+// documented SYSLOG_TCP_PORT setting simply did not exist, so an operator
+// configuring TCP on its own port got ECONNREFUSED while UDP worked
+// (audit DEF-001). Defaults to SYSLOG_PORT to preserve the historical
+// same-port-both-transports behavior when unset.
+const _tcpPortEnv = parseInt(process.env.SYSLOG_TCP_PORT ?? "", 10);
+const SYSLOG_TCP_PORT = Number.isFinite(_tcpPortEnv) && _tcpPortEnv > 0 ? _tcpPortEnv : SYSLOG_PORT;
 const FAST_LANE     = process.env.SYSLOG_FAST_LANE === "true";
+// Parser threads PER CLUSTER WORKER. The old default was the raw CPU count in
+// EVERY worker: production auto-scales one Express process per core, so a
+// 6-core host started 6 workers × 6 parser threads = 36 threads for one box —
+// the process/thread multiplication the v2.1002 audit flagged (PERF-001) as
+// the memory-pressure suspect behind UI lag. Default now divides a node-wide
+// budget (the CPU count) across the resolved cluster worker count; operators
+// can still set SYSLOG_WORKERS explicitly for dedicated ingest nodes.
 const WORKER_COUNT  = Math.min(
-  parseInt(process.env.SYSLOG_WORKERS ?? String(os.cpus().length), 10),
+  Math.max(
+    1,
+    parseInt(
+      process.env.SYSLOG_WORKERS
+        ?? String(Math.max(1, Math.floor(os.cpus().length / Math.max(1, RESOLVED_WORKER_COUNT)))),
+      10,
+    ) || 1,
+  ),
   8,
 );
+{
+  const totalThreads = WORKER_COUNT * Math.max(1, RESOLVED_WORKER_COUNT);
+  if (totalThreads > os.cpus().length * 2) {
+    sysLog.warn(
+      `[Syslog] parser-pool oversubscription: ${RESOLVED_WORKER_COUNT} cluster workers × ` +
+      `${WORKER_COUNT} parser threads = ${totalThreads} threads on ${os.cpus().length} CPUs. ` +
+      `Tune CLUSTER_WORKERS and SYSLOG_WORKERS together (they multiply).`,
+    );
+  }
+}
 
 // ── Piscina pool ─────────────────────────────────────────────────────────────
 
@@ -50,7 +91,11 @@ const workerTs  = fileURLToPath(new URL("./syslogWorker.ts",  import.meta.url));
 const workerJs  = fileURLToPath(new URL("./syslogWorker.js",  import.meta.url));
 
 let workerFile: string;
-try {
+if (!SYSLOG_ENABLED) {
+  // Disabled: no worker resolution, no pool — the stub assignment below
+  // handles everything downstream, and startSyslogServer() early-returns.
+  workerFile = "";
+} else try {
   // Prefer compiled JS (production); fall back to .ts only when no compiled
   // file exists AND tsx is resolvable (dev mode). v8 regression: production
   // installs that lost dist/syslogWorker.js (e.g. partial build, missing
@@ -83,7 +128,10 @@ try {
 // v10 QA defensive: guard the endsWith() against the empty-workerFile path
 // even though "".endsWith() is technically safe — clearer intent and one
 // less thing to grep through during the next "why is Piscina crashing" hunt.
-const _piscinaExecArgv = workerFile && workerFile.endsWith(".ts") ? ["--import", "tsx/esm"] : undefined;
+// "--import tsx" (not "tsx/esm"): tsx's documented programmatic entry that
+// registers BOTH loader hooks. The bare esm hook left worker threads unable to
+// resolve .ts (ERR_UNKNOWN_FILE_EXTENSION spam in source mode — audit DEV-001).
+const _piscinaExecArgv = workerFile && workerFile.endsWith(".ts") ? ["--import", "tsx"] : undefined;
 
 // If worker file resolution failed (e.g. partial build), use a stub pool
 // that just throws on .run() — callers already handle write failures via
@@ -132,7 +180,11 @@ if (workerFile) {
   }
 } else {
   pool = stubPool;
-  sysLog.warn(`[Syslog] Piscina pool not started — worker bundle missing; syslog ingest disabled`);
+  if (SYSLOG_ENABLED) {
+    sysLog.warn(`[Syslog] Piscina pool not started — worker bundle missing; syslog ingest disabled`);
+  } else {
+    sysLog.info(`[Syslog] disabled via SYSLOG_ENABLED=false — no parser pool, no listeners`);
+  }
 }
 
 // Visibility counters for dropped messages — readable via getSyslogStats()
@@ -903,6 +955,12 @@ let udpServer: dgram.Socket | null = null;
 let tcpServer: net.Server | null = null;
 
 export function startSyslogServer(): void {
+  // Master switch: no listeners at all when disabled (the parser pool was
+  // already skipped at module init above).
+  if (!SYSLOG_ENABLED) {
+    sysLog.info(`[Syslog] listeners not started — SYSLOG_ENABLED=false`);
+    return;
+  }
   // Double-start guard: the UDP socket binds with reuseAddr/reusePort, so a
   // second start would bind a SECOND listener in this process and every
   // datagram would be ingested once per listener (duplicate logs), not fail
@@ -978,8 +1036,11 @@ export function startSyslogServer(): void {
   });
 
   tcpServer.maxConnections = 10_000;
-  (tcpServer as any).listen({ port: SYSLOG_PORT, host: "0.0.0.0", reusePort: true }, () => {
-    sysLog.info(`[Syslog] TCP listener on port ${SYSLOG_PORT}`);
+  // Bind the CONFIGURED TCP port. This used to bind SYSLOG_PORT, so the
+  // documented SYSLOG_TCP_PORT setting was silently ignored and TCP clients
+  // pointed at it got ECONNREFUSED (audit DEF-001).
+  (tcpServer as any).listen({ port: SYSLOG_TCP_PORT, host: "0.0.0.0", reusePort: true }, () => {
+    sysLog.info(`[Syslog] TCP listener on port ${SYSLOG_TCP_PORT}${SYSLOG_TCP_PORT !== SYSLOG_PORT ? ` (UDP on ${SYSLOG_PORT})` : ""}`);
   });
 
   tcpServer.on("error", (err) => sysLog.error(`[Syslog] TCP error: ${err.message}`));

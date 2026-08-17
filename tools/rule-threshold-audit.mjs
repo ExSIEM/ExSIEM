@@ -13,9 +13,13 @@
 //
 // Run: node tools/rule-threshold-audit.mjs [--json]
 
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 
-const src = readFileSync("server/outOfBoxRules.ts", "utf8");
+// The rule definitions were mechanically split out of server/outOfBoxRules.ts
+// into server/rules/packNN-*.ts; scan the barrel plus every pack.
+const src = ["server/outOfBoxRules.ts",
+  ...readdirSync("server/rules").filter((f) => /^pack\d+.*\.ts$/.test(f)).sort().map((f) => `server/rules/${f}`)]
+  .map((f) => readFileSync(f, "utf8")).join("\n");
 
 // ── Mirror the resolver's reachable-field surface (server/realtimePipeline.ts) ──
 const GROUPBY_FIELD_ALIASES = {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { memo, useEffect, useMemo, useRef, useState, useCallback } from "react";
 import {
   ComposableMap,
   Geographies,
@@ -7,7 +7,6 @@ import {
   ZoomableGroup,
   type Geography as GeoFeature,
 } from "react-simple-maps";
-import { motion, AnimatePresence } from "framer-motion";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -85,6 +84,23 @@ const MAP_COLORS = {
 
 // ─── Pulse Dot ────────────────────────────────────────────────────────────────
 
+// CSS-driven pulse ring: the ring circle scales from 1x to 3x its radius while
+// fading out, matching the old framer-motion behavior (r: size → size * 3,
+// opacity 0.8 → 0, 1.5 s ease-out, infinite) but compositor-driven instead of
+// a JS-driven 60fps animation per marker. transform-box: fill-box makes the
+// scale originate from the circle's own center inside the SVG.
+const PULSE_KEYFRAMES = `
+@keyframes threat-map-pulse {
+  0% { transform: scale(1); opacity: 0.8; }
+  100% { transform: scale(3); opacity: 0; }
+}
+.threat-map-pulse-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: threat-map-pulse 1.5s ease-out infinite;
+}
+`;
+
 interface PulseDotProps {
   severity: "critical" | "high" | "medium" | "low";
   size?: number;
@@ -95,14 +111,12 @@ function PulseDot({ severity, size = 8 }: PulseDotProps) {
   return (
     <g>
       <circle r={size} fill={color} opacity={0.9} />
-      <motion.circle
+      <circle
+        className="threat-map-pulse-ring"
         r={size}
         fill="none"
         stroke={color}
         strokeWidth={1.5}
-        initial={{ r: size, opacity: 0.8 }}
-        animate={{ r: size * 3, opacity: 0 }}
-        transition={{ duration: 1.5, repeat: Infinity, ease: "easeOut" }}
       />
     </g>
   );
@@ -154,6 +168,86 @@ function dotSize(count: number): number {
   if (count >= 5) return 6;
   return 5;
 }
+
+// ─── Geography layer ──────────────────────────────────────────────────────────
+
+// Memoized so the ~177 country <Geography> paths only re-reconcile when the
+// geography data itself changes — not on every SSE frame or tooltip hover of
+// the parent component.
+interface GeographyLayerProps {
+  geography: string | object;
+}
+
+const GeographyLayer = memo(function GeographyLayer({ geography }: GeographyLayerProps) {
+  return (
+    <Geographies geography={geography}>
+      {({ geographies }: { geographies: GeoFeature[] }) =>
+        geographies.map((geo: GeoFeature) => (
+          <Geography
+            key={geo.rsmKey}
+            geography={geo}
+            fill={MAP_COLORS.land}
+            stroke={MAP_COLORS.borders}
+            strokeWidth={0.5}
+            style={{
+              default: { outline: "none" },
+              hover: { outline: "none", fill: "#243460" },
+              pressed: { outline: "none" },
+            }}
+          />
+        ))
+      }
+    </Geographies>
+  );
+});
+
+// ─── Marker layer ─────────────────────────────────────────────────────────────
+
+// Memoized so hovering a marker (which updates tooltip state on the parent)
+// only re-renders the small tooltip overlay, not every marker in the SVG.
+// Re-renders only when the aggregated markers change (i.e. on new event data).
+interface MarkerLayerProps {
+  markers: AggregatedMarker[];
+  compact: boolean;
+  onMarkerEnter: (e: React.MouseEvent, marker: AggregatedMarker) => void;
+  onMarkerLeave: () => void;
+}
+
+const MarkerLayer = memo(function MarkerLayer({
+  markers,
+  compact,
+  onMarkerEnter,
+  onMarkerLeave,
+}: MarkerLayerProps) {
+  return (
+    <>
+      {markers.map((m) => (
+        <Marker
+          key={m.key}
+          coordinates={[m.lng, m.lat]}
+          onMouseEnter={(e: React.MouseEvent) => onMarkerEnter(e, m)}
+          onMouseLeave={onMarkerLeave}
+        >
+          <PulseDot severity={m.severity} size={dotSize(m.count)} />
+          {!compact && m.count > 1 && (
+            <text
+              y={-dotSize(m.count) - 4}
+              textAnchor="middle"
+              style={{
+                fontFamily: "monospace",
+                fill: SEVERITY_COLORS[m.severity],
+                fontSize: 9,
+                pointerEvents: "none",
+              }}
+            >
+              {m.count}
+            </text>
+          )}
+        </Marker>
+      ))}
+    </>
+  );
+});
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
@@ -295,7 +389,33 @@ export function ThreatWorldMap({
 
   // ─── Derived data ────────────────────────────────────────────────────────────
 
-  const markers = aggregateEvents(events);
+  const markers = useMemo(() => aggregateEvents(events), [events]);
+
+  // Stable tooltip handlers so the memoized MarkerLayer doesn't re-render on
+  // every tooltip state change while the mouse moves across markers.
+  const handleMarkerEnter = useCallback(
+    (e: React.MouseEvent, m: AggregatedMarker) => {
+      const rect = (e.currentTarget as unknown as SVGElement)
+        .closest("svg")
+        ?.getBoundingClientRect();
+      const x = e.clientX - (rect?.left ?? 0);
+      const y = e.clientY - (rect?.top ?? 0);
+      setTooltip({
+        visible: true,
+        x,
+        y,
+        country: m.country,
+        count: m.count,
+        severity: m.severity,
+      });
+    },
+    []
+  );
+
+  const handleMarkerLeave = useCallback(() => {
+    setTooltip((t) => ({ ...t, visible: false }));
+  }, []);
+
   const statusDot =
     sseStatus === "connected" ? "bg-green-500" :
     sseStatus === "error"     ? "bg-red-500"   :
@@ -308,6 +428,9 @@ export function ThreatWorldMap({
       className="relative w-full rounded-lg overflow-hidden select-none"
       style={{ background: MAP_COLORS.background, height }}
     >
+      {/* CSS pulse animation for markers (replaces per-marker JS animation) */}
+      <style>{PULSE_KEYFRAMES}</style>
+
       {/* Status bar */}
       {!compact && (
         <div className="absolute top-3 left-3 z-10 flex items-center gap-2">
@@ -355,67 +478,14 @@ export function ThreatWorldMap({
           fill={MAP_COLORS.ocean}
         />
         <ZoomableGroup zoom={1} minZoom={0.8} maxZoom={4}>
-          <Geographies geography={geography}>
-            {({ geographies }: { geographies: GeoFeature[] }) =>
-              geographies.map((geo: GeoFeature) => (
-                <Geography
-                  key={geo.rsmKey}
-                  geography={geo}
-                  fill={MAP_COLORS.land}
-                  stroke={MAP_COLORS.borders}
-                  strokeWidth={0.5}
-                  style={{
-                    default: { outline: "none" },
-                    hover: { outline: "none", fill: "#243460" },
-                    pressed: { outline: "none" },
-                  }}
-                />
-              ))
-            }
-          </Geographies>
+          <GeographyLayer geography={geography} />
 
-          <AnimatePresence>
-            {markers.map((m) => (
-              <Marker
-                key={m.key}
-                coordinates={[m.lng, m.lat]}
-                onMouseEnter={(e: React.MouseEvent) => {
-                  const rect = (e.currentTarget as SVGElement)
-                    .closest("svg")
-                    ?.getBoundingClientRect();
-                  const x = e.clientX - (rect?.left ?? 0);
-                  const y = e.clientY - (rect?.top ?? 0);
-                  setTooltip({
-                    visible: true,
-                    x,
-                    y,
-                    country: m.country,
-                    count: m.count,
-                    severity: m.severity,
-                  });
-                }}
-                onMouseLeave={() =>
-                  setTooltip((t) => ({ ...t, visible: false }))
-                }
-              >
-                <PulseDot severity={m.severity} size={dotSize(m.count)} />
-                {!compact && m.count > 1 && (
-                  <text
-                    y={-dotSize(m.count) - 4}
-                    textAnchor="middle"
-                    style={{
-                      fontFamily: "monospace",
-                      fill: SEVERITY_COLORS[m.severity],
-                      fontSize: 9,
-                      pointerEvents: "none",
-                    }}
-                  >
-                    {m.count}
-                  </text>
-                )}
-              </Marker>
-            ))}
-          </AnimatePresence>
+          <MarkerLayer
+            markers={markers}
+            compact={compact}
+            onMarkerEnter={handleMarkerEnter}
+            onMarkerLeave={handleMarkerLeave}
+          />
         </ZoomableGroup>
       </ComposableMap>
 

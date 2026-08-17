@@ -534,14 +534,25 @@ export function getEnrichmentStats(tenantId?: string) {
  * Call this from server/index.ts after the server starts.
  * Only runs on worker 1 (or non-cluster mode) to avoid duplicate work.
  */
+// Discovery-cycle interval. Each tick runs the DISTINCT ON (source_ip) candidate
+// query below, which must sort the entire 1-hour slice of security_logs every
+// time — at a 10s cadence that was a permanent recurring load at high EPS. 60s
+// finds the same candidates (the global-cache dedup makes ticks idempotent) at
+// 1/6 the cost; there is no separate in-memory backlog on this tick, so slowing
+// the tick slows only the DB discovery query.
+const DISCOVERY_INTERVAL_MS = Math.max(
+  10_000,
+  parseInt(process.env.IOC_ENRICH_DISCOVERY_MS ?? "", 10) || 60_000,
+);
+
 export function startEnrichmentWorker(): void {
   if (workerInterval) return; // Idempotent
 
-  log.info('IOC enrichment worker started (10s cycle)');
+  log.info(`IOC enrichment worker started (${Math.round(DISCOVERY_INTERVAL_MS / 1000)}s cycle)`);
 
   workerInterval = setInterval(async () => {
     // Reentrancy guard: when the upstream feeds (VirusTotal/AbuseIPDB) are slow, a
-    // batch takes far longer than the 10s tick to drain, and the DISTINCT-recent
+    // batch takes far longer than the tick to drain, and the DISTINCT-recent
     // query returns essentially the same IPs each tick. Without this, overlapping
     // cycles re-enqueue the same IPs — the unbounded semaphore queue and promise
     // closures pile up without bound and rate-limit quota is burned on duplicates.
@@ -593,7 +604,7 @@ export function startEnrichmentWorker(): void {
     } finally {
       workerRunning = false;
     }
-  }, 10_000);
+  }, DISCOVERY_INTERVAL_MS);
 
   // Prevent the interval from keeping the process alive if nothing else is running
   workerInterval.unref?.();

@@ -297,37 +297,98 @@ export function maxSupportableWorkers(budget: number, replicaFactor: number = 1)
   const minPerWorker = 1 * replicaFactor + 1 + 2; // main + copy + interactive floors
   return Math.max(1, Math.floor(budget / minPerWorker));
 }
-{
-  const replicaFactor = (process.env.DATABASE_REPLICA_URL?.trim()) ? 2 : 1;
-  const budget = Math.max(1, Math.floor(DB_MAX_CONNECTIONS * 0.85));
-  const resolvedTotal = () => (POOL_PER_WORKER * replicaFactor + COPY_POOL_SIZE + INTERACTIVE_POOL_SIZE) * RESOLVED_WORKER_COUNT;
-  if (resolvedTotal() > budget) {
-    const scale = budget / resolvedTotal();
-    POOL_PER_WORKER = Math.max(1, Math.floor(POOL_PER_WORKER * scale));
-    COPY_POOL_SIZE  = Math.max(1, Math.floor(COPY_POOL_SIZE * scale));
+
+// ── B39-P1-01: the budget must be DEPLOYMENT-global, not node-local ─────────
+// The clamp above sized ONE node's pools against the WHOLE server ceiling.
+// RESOLVED_WORKER_COUNT is only this process's worker count, so a second
+// application node connected to the same PostgreSQL independently claimed the
+// same 85% budget — the live two-node audit exhausted a 97-slot server under a
+// 25k-event distributed ingest ("sorry, too many clients already", 5xx ingest
+// batches, starved threshold checks). DB_CLUSTER_NODE_COUNT declares how many
+// application NODES (independent OS processes/hosts, each its own cluster
+// primary) share this database; each node sizes itself inside ceiling/nodes.
+// Workers within a node are already divided by RESOLVED_WORKER_COUNT — this is
+// the missing outer division. Deployments beyond a handful of nodes should put
+// PgBouncer (or an equivalent pooler) in front instead of slicing the ceiling
+// ever thinner — see docs/DEPLOYMENT.md.
+export interface ClusterPoolShares {
+  main: number; copy: number; interactive: number;
+  /** This node's slice of the 85%-headroom usable budget. */
+  nodeBudget: number;
+  /** Per-node resolved total after the clamp (may exceed nodeBudget when floors win). */
+  resolvedNodeTotal: number;
+  fits: boolean;
+  /** Most workers this node's slice can serve at the per-worker floors. */
+  maxWorkers: number;
+}
+/** Pure so two-node sizing is testable without booting a pool. */
+export function resolveClusterPoolShares(i: {
+  poolPerWorker: number; copyPoolSize: number; interactivePoolSize: number;
+  workers: number; nodeCount: number; usableCeiling: number; replicaFactor: number;
+}): ClusterPoolShares {
+  const nodes = Math.max(1, Math.floor(i.nodeCount) || 1);
+  const nodeBudget = Math.max(1, Math.floor((i.usableCeiling * 0.85) / nodes));
+  let main = i.poolPerWorker, copy = i.copyPoolSize, inter = i.interactivePoolSize;
+  const total = () => (main * i.replicaFactor + copy + inter) * i.workers;
+  if (total() > nodeBudget) {
+    const scale = nodeBudget / total();
+    main = Math.max(1, Math.floor(main * scale));
+    copy = Math.max(1, Math.floor(copy * scale));
     // Floor the interactive pool higher (2): it must always be able to serve a
     // session lookup + a health ping concurrently even on a tight budget — that
     // isolation is the whole reason it exists.
-    INTERACTIVE_POOL_SIZE = Math.max(2, Math.floor(INTERACTIVE_POOL_SIZE * scale));
+    inter = Math.max(2, Math.floor(inter * scale));
+  }
+  return {
+    main, copy, interactive: inter, nodeBudget,
+    resolvedNodeTotal: total(), fits: total() <= nodeBudget,
+    maxWorkers: maxSupportableWorkers(nodeBudget, i.replicaFactor),
+  };
+}
 
-    const shape = `main ${POOL_PER_WORKER} + copy ${COPY_POOL_SIZE} + interactive ${INTERACTIVE_POOL_SIZE} per worker × ${RESOLVED_WORKER_COUNT} workers${replicaFactor > 1 ? " + replica" : ""} = ${resolvedTotal()}`;
-    if (resolvedTotal() <= budget) {
-      dbConnLog.warn(`[DB] connection budget clamped to fit DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS} (15% headroom → ${budget}): ${shape}`);
-    } else {
-      // The floors won. Say so plainly rather than claiming a fit.
-      const maxWorkers = maxSupportableWorkers(budget, replicaFactor);
-      // What the operator must set max_connections TO. The budget is 85% of the
-      // USABLE ceiling, and usable = max_connections − superuser_reserved, so the
-      // reserved slots have to be added back or the advised value still fails.
-      const neededMax = Math.ceil(resolvedTotal() / 0.85) + _measuredReservedConnections;
-      dbConnLog.error(
-        `[DB] connection budget CANNOT fit the server ceiling: ${shape}, which exceeds the ${budget} usable budget ` +
-        `(85% of DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS}). The pools are already at their minimum sizes, so ${RESOLVED_WORKER_COUNT} ` +
-        `workers cannot be served by this server. Expect "remaining connection slots are reserved for non-replication superuser ` +
-        `connections" under sustained load. Fix by EITHER setting CLUSTER_WORKERS=${maxWorkers} or lower, OR raising PostgreSQL ` +
-        `max_connections to at least ${neededMax} (postgresql.conf, then restart) to keep ${RESOLVED_WORKER_COUNT} workers.`,
-      );
+const DB_CLUSTER_NODE_COUNT = Math.max(1, parseInt(process.env.DB_CLUSTER_NODE_COUNT ?? "1", 10) || 1);
+{
+  const replicaFactor = (process.env.DATABASE_REPLICA_URL?.trim()) ? 2 : 1;
+  const shares = resolveClusterPoolShares({
+    poolPerWorker: POOL_PER_WORKER, copyPoolSize: COPY_POOL_SIZE, interactivePoolSize: INTERACTIVE_POOL_SIZE,
+    workers: RESOLVED_WORKER_COUNT, nodeCount: DB_CLUSTER_NODE_COUNT,
+    usableCeiling: DB_MAX_CONNECTIONS, replicaFactor,
+  });
+  const clamped = shares.main !== POOL_PER_WORKER || shares.copy !== COPY_POOL_SIZE || shares.interactive !== INTERACTIVE_POOL_SIZE;
+  POOL_PER_WORKER = shares.main;
+  COPY_POOL_SIZE = shares.copy;
+  INTERACTIVE_POOL_SIZE = shares.interactive;
+
+  const nodePhrase = DB_CLUSTER_NODE_COUNT > 1 ? ` per node × ${DB_CLUSTER_NODE_COUNT} nodes` : "";
+  const shape = `main ${POOL_PER_WORKER} + copy ${COPY_POOL_SIZE} + interactive ${INTERACTIVE_POOL_SIZE} per worker × ${RESOLVED_WORKER_COUNT} workers${replicaFactor > 1 ? " + replica" : ""} = ${shares.resolvedNodeTotal}${nodePhrase}`;
+  if (clamped && shares.fits) {
+    dbConnLog.warn(`[DB] connection budget clamped to fit DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS} (15% headroom ÷ ${DB_CLUSTER_NODE_COUNT} node${DB_CLUSTER_NODE_COUNT > 1 ? "s" : ""} → ${shares.nodeBudget}/node): ${shape}`);
+  } else if (!shares.fits) {
+    // The floors won. Say so plainly rather than claiming a fit.
+    // What the operator must set max_connections TO. The budget is 85% of the
+    // USABLE ceiling divided across nodes, and usable = max_connections −
+    // superuser_reserved, so multiply back out and re-add the reserved slots.
+    const neededMax = Math.ceil((shares.resolvedNodeTotal * DB_CLUSTER_NODE_COUNT) / 0.85) + _measuredReservedConnections;
+    const msg =
+      `[DB] connection budget CANNOT fit the server ceiling: ${shape}, which exceeds the ${shares.nodeBudget}/node usable budget ` +
+      `(85% of DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS} across ${DB_CLUSTER_NODE_COUNT} node${DB_CLUSTER_NODE_COUNT > 1 ? "s" : ""}). The pools are already at their minimum sizes, so this ` +
+      `topology cannot be served by this server. Expect "remaining connection slots are reserved for non-replication superuser ` +
+      `connections" under sustained load. Fix by setting CLUSTER_WORKERS=${shares.maxWorkers} or lower per node, raising PostgreSQL ` +
+      `max_connections to at least ${neededMax} (postgresql.conf, then restart), reducing DB_CLUSTER_NODE_COUNT, or putting ` +
+      `PgBouncer in front of PostgreSQL (transaction pooling) so app-side pools stop consuming real server slots.`;
+    // An EXPLICITLY DECLARED multi-node topology that cannot fit is a startup
+    // refusal in production (B39-P1-01): booting anyway trades a clear boot-time
+    // failure for connection exhaustion under load — the worse outage, because
+    // it takes ingest down mid-stream and starves the correlation engine. The
+    // implicit single-node default keeps the loud error (a dev box limping is
+    // acceptable; silently refusing to boot there is not).
+    const declaredMultiNode = (process.env.DB_CLUSTER_NODE_COUNT ?? "") !== "" && DB_CLUSTER_NODE_COUNT > 1;
+    if (declaredMultiNode && process.env.NODE_ENV === "production") {
+      dbConnLog.error(msg);
+      dbConnLog.error(`[DB] FATAL: declared DB_CLUSTER_NODE_COUNT=${DB_CLUSTER_NODE_COUNT} topology does not fit the server ceiling — refusing to start.`);
+      process.exit(1);
     }
+    dbConnLog.error(msg);
   }
 }
 
@@ -403,6 +464,15 @@ if (isNeon) {
 // startup; this catches any pool (e.g. the Neon driver) that does not forward
 // it, at the cost of one statement per NEW physical connection.
 function _pinSessionUtc(p: any, label: string) {
+  // pg-branch pools already pin UTC race-free via their `options` connection
+  // string ('-c timezone=UTC' applied during connection startup). Re-issuing
+  // SET TIME ZONE from the connect event races whatever query the pool's
+  // waiting caller fires on that same client — pg queues it but logs the
+  // "client already executing a query" deprecation, one noisy line per worker
+  // during the startup burst (B34: keep pristine cold-start logs clean). The
+  // event-pin is therefore only for drivers that did NOT get the options
+  // string (Neon serverless).
+  if (typeof p?.options?.options === "string" && p.options.options.includes("timezone=UTC")) return;
   try {
     p?.on?.("connect", (client: any) => {
       client?.query?.("SET TIME ZONE 'UTC'")?.catch?.((e: any) =>
@@ -473,11 +543,14 @@ interactivePool.on?.("error", (err: any) => {
 {
   const replicaConfigured = !!(process.env.DATABASE_REPLICA_URL?.trim());
   const perWorker = POOL_PER_WORKER + COPY_POOL_SIZE + INTERACTIVE_POOL_SIZE;
-  const clusterTotal = perWorker * RESOLVED_WORKER_COUNT
+  const nodeTotal = perWorker * RESOLVED_WORKER_COUNT
     + (replicaConfigured ? POOL_PER_WORKER * RESOLVED_WORKER_COUNT : 0);
-  dbConnLog.info(`[DB] connection budget: ${perWorker}/worker (main ${POOL_PER_WORKER} + copy ${COPY_POOL_SIZE} + interactive ${INTERACTIVE_POOL_SIZE}) × ${RESOLVED_WORKER_COUNT} workers${replicaConfigured ? " + replica" : ""} = ${clusterTotal} max`);
-  if (clusterTotal > DB_MAX_CONNECTIONS) {
-    dbConnLog.error(`[DB] connection budget ${clusterTotal} EXCEEDS DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS} — raise Postgres max_connections or lower DB_POOL_MAX / COPY_POOL_SIZE to avoid "remaining connection slots reserved" errors under load.`);
+  // B39-P1-01: the number that has to fit the server is the DEPLOYMENT total —
+  // every node's pools — not one node's. Report and compare accordingly.
+  const deploymentTotal = nodeTotal * DB_CLUSTER_NODE_COUNT;
+  dbConnLog.info(`[DB] connection budget: ${perWorker}/worker (main ${POOL_PER_WORKER} + copy ${COPY_POOL_SIZE} + interactive ${INTERACTIVE_POOL_SIZE}) × ${RESOLVED_WORKER_COUNT} workers${replicaConfigured ? " + replica" : ""} = ${nodeTotal} max/node${DB_CLUSTER_NODE_COUNT > 1 ? ` × ${DB_CLUSTER_NODE_COUNT} nodes = ${deploymentTotal} deployment max` : ""}`);
+  if (deploymentTotal > DB_MAX_CONNECTIONS) {
+    dbConnLog.error(`[DB] deployment connection budget ${deploymentTotal} (${DB_CLUSTER_NODE_COUNT} node${DB_CLUSTER_NODE_COUNT > 1 ? "s" : ""}) EXCEEDS DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS} — raise Postgres max_connections, lower DB_POOL_MAX / COPY_POOL_SIZE, set DB_CLUSTER_NODE_COUNT to the real node count, or front PostgreSQL with PgBouncer to avoid "remaining connection slots reserved" errors under load.`);
   }
 }
 
@@ -524,7 +597,7 @@ if (REPLICA_URL) {
   } else {
     const { Pool: PgPool } = await import('pg');
     const { drizzle: pgDrizzle } = await import('drizzle-orm/node-postgres');
-    replicaPool = new PgPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS, application_name: APP_NAME("replica") });
+    replicaPool = new PgPool({ connectionString: REPLICA_URL, options: UTC_POOL_OPTION, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: IDLE_TX_TIMEOUT_MS, application_name: APP_NAME("replica") });
     replicaDb = pgDrizzle({ client: replicaPool, schema });
   }
   replicaPool.on?.("error", (err: any) => {
@@ -606,6 +679,45 @@ _pinSessionUtc(interactivePool, "interactive");
 _pinSessionUtc(replicaPool, "replica");
 
 export { pool, db, copyPool, replicaPool, interactivePool, interactiveDb };
+
+/**
+ * Serialize cross-process startup DDL with a Postgres advisory lock.
+ *
+ * `CREATE TABLE IF NOT EXISTS` is NOT concurrency-safe at the catalog level:
+ * two sessions can both pass the "not exists" check and one then fails with
+ * "duplicate key value violates unique constraint pg_type_typname_nsp_index".
+ * On a PRISTINE database, N cluster workers (or N nodes sharing one Postgres)
+ * racing through their startup migrations emitted exactly that error on first
+ * boot (B34 audit P2). The advisory lock makes whichever process arrives first
+ * run the idempotent DDL alone; everyone else waits, then finds the tables
+ * already present.
+ *
+ * The lock is held on a DEDICATED client (advisory locks are session-scoped;
+ * the pool would otherwise hand the lock's session to another query). If the
+ * lock cannot be acquired — exotic driver, restricted role — the callback runs
+ * unserialized rather than failing startup: the DDL itself is idempotent, the
+ * lock only exists to make pristine-DB cold starts deterministic and quiet.
+ */
+const STARTUP_DDL_LOCK_NAME = "exsiem:startup-ddl";
+export async function withStartupDdlLock<T>(fn: () => Promise<T>): Promise<T> {
+  let client: any = null;
+  try {
+    client = await pool.connect();
+    await client.query("SELECT pg_advisory_lock(hashtext($1))", [STARTUP_DDL_LOCK_NAME]);
+  } catch (e: any) {
+    dbConnLog.warn(`[DB] startup-DDL advisory lock unavailable (${e?.message ?? String(e)}) — running unserialized`);
+    try { client?.release?.(); } catch { /* ignore */ }
+    client = null;
+  }
+  try {
+    return await fn();
+  } finally {
+    if (client) {
+      try { await client.query("SELECT pg_advisory_unlock(hashtext($1))", [STARTUP_DDL_LOCK_NAME]); } catch { /* ignore */ }
+      try { client.release(); } catch { /* ignore */ }
+    }
+  }
+}
 
 /**
  * Warm up the connection pool by establishing POOL_MIN connections immediately

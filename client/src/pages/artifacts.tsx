@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -161,25 +161,44 @@ export default function ArtifactsPage() {
     return ARTIFACT_TYPES.find(t => t.value === type) || { value: type, label: type, icon: Target };
   };
 
-  const getOffenseTitle = (offenseId: string) => {
-    const offense = offenses.find((o: Offense) => o.id === offenseId)
-      ?? closedOffenses.find((o: Offense) => o.id === offenseId);
-    return offense?.title || "Unknown Offense";
-  };
+  // Closed/resolved offenses that have moved from active to artifacts for AI learning
+  const closedOffenses = useMemo(
+    () => (Array.isArray(closedOffensesData) ? closedOffensesData : []),
+    [closedOffensesData]
+  );
 
-  const filteredArtifacts = artifacts.filter((artifact: OffenseArtifact) => {
-    const matchesSearch = 
-      (artifact.value || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      artifact.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (artifact.source || '').toLowerCase().includes(searchQuery.toLowerCase());
-    
-    const matchesType = filterType === "all" || artifact.artifactType === filterType;
-    const matchesMalicious = filterMalicious === "all" || 
-      (filterMalicious === "malicious" && artifact.isMalicious) ||
-      (filterMalicious === "safe" && !artifact.isMalicious);
+  // Every rendered card used to do offenses.find() (100 cards × up to 500
+  // offenses per render). Index titles once instead; active offenses are
+  // inserted last so they win on id collision, matching the old find order.
+  const offenseTitleById = useMemo(() => {
+    const titles = new Map<string, string>();
+    for (const o of closedOffenses) titles.set(o.id, o.title);
+    for (const o of offenses) titles.set(o.id, o.title);
+    return titles;
+  }, [offenses, closedOffenses]);
 
-    return matchesSearch && matchesType && matchesMalicious;
-  });
+  const getOffenseTitle = (offenseId: string) =>
+    offenseTitleById.get(offenseId) || "Unknown Offense";
+
+  // Up to 2,000 artifacts are re-filtered here — memoize on the actual inputs
+  // instead of re-scanning on every unrelated re-render/keystroke.
+  const filteredArtifacts = useMemo(
+    () =>
+      artifacts.filter((artifact: OffenseArtifact) => {
+        const matchesSearch =
+          (artifact.value || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+          artifact.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          (artifact.source || '').toLowerCase().includes(searchQuery.toLowerCase());
+
+        const matchesType = filterType === "all" || artifact.artifactType === filterType;
+        const matchesMalicious = filterMalicious === "all" ||
+          (filterMalicious === "malicious" && artifact.isMalicious) ||
+          (filterMalicious === "safe" && !artifact.isMalicious);
+
+        return matchesSearch && matchesType && matchesMalicious;
+      }),
+    [artifacts, searchQuery, filterType, filterMalicious]
+  );
 
   // Cap what reaches the DOM. /api/offense-artifacts returns up to 2,000 rows and
   // each renders as a card with badges and action buttons — mapping all of them at
@@ -187,9 +206,6 @@ export default function ArtifactsPage() {
   const MAX_RENDERED_ARTIFACTS = 100;
   const visibleArtifacts = filteredArtifacts.slice(0, MAX_RENDERED_ARTIFACTS);
 
-  // Closed/resolved offenses that have moved from active to artifacts for AI learning
-  const closedOffenses = Array.isArray(closedOffensesData) ? closedOffensesData : [];
-  
   const filteredClosedOffenses = closedOffenses.filter((offense: Offense) => {
     const matchesSearch = 
       (offense.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||

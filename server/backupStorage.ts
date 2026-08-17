@@ -39,6 +39,99 @@ export const BACKUP_FILE_MODE = 0o600;
 export const BACKUP_DIR_MODE = 0o700;
 
 /**
+ * Where backups land when BACKUP_DIR is unset.
+ *
+ * This used to be /opt/exsiem-backups — root-owned territory on any host the
+ * installer didn't prepare, so on a from-source / manual install the very first
+ * backup died with a raw EACCES from mkdir. Same failure mode as v13 QA bug #6
+ * in storageTieringEngine.ts, and same fix: default under /var/lib/exsiem,
+ * which install.sh already creates owned by the service user (it also writes an
+ * explicit BACKUP_DIR into .env, so installer deployments keep their existing
+ * location — this default only governs source/manual installs).
+ */
+export const DEFAULT_BACKUP_DIR = "/var/lib/exsiem/backups";
+
+/** The directory backups are written to: BACKUP_DIR if set, else the default. */
+export function resolveBackupDir(): string {
+  return process.env.BACKUP_DIR || DEFAULT_BACKUP_DIR;
+}
+
+/**
+ * Preflight for backup creation: create the backup directory and prove it is
+ * writable BEFORE any tables are exported. Without this, a permissions problem
+ * surfaced as a raw `EACCES: permission denied, mkdir '/opt/exsiem-backups'`
+ * only AFTER minutes of export work — with no hint that BACKUP_DIR is the knob.
+ * Throws an actionable error naming BACKUP_DIR; the caller's catch records it
+ * on the backup row, so the API/history shows the real problem and the fix.
+ */
+export async function assertBackupDirWritable(dir: string): Promise<void> {
+  const source = process.env.BACKUP_DIR
+    ? `BACKUP_DIR is set to '${dir}'`
+    : `BACKUP_DIR is unset, so backups default to '${dir}'`;
+  const fix =
+    `Fix: create the directory with ownership for the user ExSIEM runs as ` +
+    `(e.g. sudo mkdir -p '${dir}' && sudo chown <exsiem-user> '${dir}'), ` +
+    `or set BACKUP_DIR in .env to a directory that user can write.`;
+  try {
+    await ensureBackupDir(dir);
+    // mkdir succeeding is not enough (dir may pre-exist root-owned, or be a
+    // read-only mount) — prove a file can actually be created and removed.
+    const probe = path.join(dir, `.write-probe-${process.pid}-${Date.now().toString(36)}`);
+    await fs.writeFile(probe, "", { mode: BACKUP_FILE_MODE });
+    await fs.unlink(probe);
+  } catch (e: any) {
+    const cause = e?.code ? `${e.code}${e.syscall ? ` on ${e.syscall}` : ""}` : (e?.message ?? String(e));
+    throw new Error(
+      `Backup directory '${dir}' is not writable by the service user (${cause}). ${source}. ${fix}`,
+    );
+  }
+}
+
+/**
+ * Boot-time backup-directory checklist for manual/source deployments (B34
+ * audit P2). The per-backup preflight above already fails fast at CREATION
+ * time, but on a manual install the operator typically discovers the root-
+ * owned default directory only when the FIRST scheduled backup fails — days
+ * after go-live. This runs the same checks once at startup and returns
+ * human-readable problems for the caller to log LOUDLY: exists (created if
+ * possible), writable by the service user (probe file), not world-accessible,
+ * and owned by the uid ExSIEM runs as. Non-fatal by design — an install that
+ * never takes backups must still boot — and best-effort on platforms without
+ * POSIX uids.
+ */
+export async function backupDirStartupPreflight(): Promise<string[]> {
+  const dir = resolveBackupDir();
+  const problems: string[] = [];
+  try {
+    await assertBackupDirWritable(dir); // creates if missing + write-probes
+  } catch (e: any) {
+    problems.push(e?.message ?? String(e));
+    return problems; // unwritable/uncreatable — ownership/mode checks are moot
+  }
+  try {
+    const st = await fs.stat(dir);
+    const mode = st.mode & 0o777;
+    if (mode & 0o007) {
+      problems.push(
+        `Backup directory '${dir}' is world-accessible (mode ${mode.toString(8)}). ` +
+        `Backups contain the full tenant dataset — run: chmod o-rwx '${dir}'`,
+      );
+    }
+    const uid = typeof process.getuid === "function" ? process.getuid() : null;
+    if (uid !== null && uid !== 0 && st.uid !== uid) {
+      problems.push(
+        `Backup directory '${dir}' is owned by uid ${st.uid} but ExSIEM runs as uid ${uid}. ` +
+        `Writes work today via group/world permissions, but a permissions change can silently break backups — ` +
+        `run: chown ${uid} '${dir}' (or set BACKUP_DIR to a directory the service user owns).`,
+      );
+    }
+  } catch {
+    /* stat on an operator-managed mount may fail — the write probe above already passed */
+  }
+  return problems;
+}
+
+/**
  * Create the directory backups are written into, and make sure it is not
  * world-accessible. Never widens permissions, and never narrows an operator's
  * group grant — only the world bits are stripped.

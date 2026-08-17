@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -361,13 +362,13 @@ export default function SuppressionRules() {
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1">
                   <Label>Duration (minutes, 0 = permanent)</Label>
-                  <Input
-                    type="number"
+                  <NumberInput
                     min={0}
                     value={formData.suppressDurationMinutes}
-                    onChange={(e) =>
-                      setFormData((p) => ({ ...p, suppressDurationMinutes: parseInt(e.target.value) || 0 }))
+                    onValueChange={(v) =>
+                      setFormData((p) => ({ ...p, suppressDurationMinutes: v }))
                     }
+                    fallback={0}
                   />
                 </div>
                 <div className="space-y-1">

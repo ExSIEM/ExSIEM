@@ -17,6 +17,7 @@
         "strict_required_status_checks_policy": true,
         "do_not_enforce_on_create": false,
         "required_status_checks": [
+          { "context": "security-gate" },
           { "context": "typecheck-and-tests" },
           { "context": "db-simulation" },
           { "context": "http-integration" },

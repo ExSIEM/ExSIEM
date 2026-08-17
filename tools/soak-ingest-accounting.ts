@@ -501,8 +501,39 @@ async function finish(reachedEnd: boolean, failReason: string): Promise<void> {
 
   if (!KEEP) {
     console.log(`\n  cleaning up tenant ${TENANT}…`);
-    await resilient(() => db.execute(sql`DELETE FROM security_logs WHERE tenant_id = ${TENANT}`), "cleanup");
-    await resilient(() => db.execute(sql`DELETE FROM tenants WHERE id = ${TENANT}`), "tenant cleanup");
+    // The performance-metrics persistence loop inserts system_metrics rows for
+    // every tenant it sees — including this temporary one — and
+    // system_metrics.tenant_id is a plain restrictive FK to tenants.id. So a
+    // tenant delete while those rows exist is not a transient outage: it is a
+    // guaranteed FK violation, and routing it through resilient() made the
+    // harness retry an impossible delete, swallow the error, exit 0 and LEAK
+    // the tenant (B35 audit P3-03). Delete referencing rows first, and treat
+    // any cleanup failure as a gate failure with the PostgreSQL error
+    // preserved — a harness that leaves state behind must say so loudly.
+    const cleanupSteps: Array<[what: string, run: () => Promise<unknown>, missingTableOk: boolean]> = [
+      ["security_logs rows",  () => db.execute(sql`DELETE FROM security_logs WHERE tenant_id = ${TENANT}`), false],
+      ["system_metrics rows", () => db.execute(sql`DELETE FROM system_metrics WHERE tenant_id = ${TENANT}`), true],
+      ["tenant row",          () => db.execute(sql`DELETE FROM tenants WHERE id = ${TENANT}`), false],
+    ];
+    for (const [what, run, missingTableOk] of cleanupSteps) {
+      try {
+        await run();
+      } catch (e: any) {
+        const msg = String(e?.message ?? e);
+        // node_metrics-style optional table: fine for it not to exist yet.
+        if (missingTableOk && /does not exist/i.test(msg)) continue;
+        failures.push(`cleanup failed deleting ${what} for tenant ${TENANT}: ${msg}`);
+        break;
+      }
+    }
+    // Prove the cleanup rather than trusting it: a leaked temporary tenant must
+    // fail the gate, never hide behind a green exit.
+    try {
+      const left: any = await db.execute(sql`SELECT count(*)::int AS n FROM tenants WHERE id = ${TENANT}`);
+      if (Number((left.rows ?? left)[0]?.n ?? 0) !== 0) {
+        failures.push(`temporary tenant ${TENANT} still exists after cleanup — rows referencing it were not fully removed`);
+      }
+    } catch { /* the verification query itself failing is already covered by the step error above */ }
   } else {
     console.log(`\n  SOAK_KEEP=1 — rows left in place under tenant ${TENANT}`);
   }

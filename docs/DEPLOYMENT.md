@@ -495,7 +495,17 @@ max_wal_size = 4GB
 min_wal_size = 1GB
 
 # Connection
-max_connections = 200               # Must be > DB_POOL_MAX
+max_connections = 200               # Must be > DB_POOL_MAX × application nodes
+
+# Multi-node deployments (B39-P1-01): when more than one application node
+# shares this PostgreSQL server, set DB_CLUSTER_NODE_COUNT=<nodes> on EVERY
+# node. Each node then sizes its pools inside usable_max_connections × 0.85 ÷
+# nodes, so scaling out cannot exhaust connection slots ("sorry, too many
+# clients already") mid-ingest. A declared topology that cannot fit the
+# measured ceiling refuses to start in production instead of failing under
+# load. Beyond ~4 nodes, run PgBouncer in transaction-pooling mode in front of
+# PostgreSQL rather than slicing the ceiling thinner — app-side pools then
+# consume PgBouncer client slots, not real server backends.
 
 # Performance
 # synchronous_commit: leave at the default (on). Setting it off here means

@@ -126,10 +126,14 @@ async function main() {
   ok(dropped() === afterSeven,
     "…and a zero or negative count is ignored rather than corrupting the series");
 
-  const idx = readFileSync(new URL("../server/index.ts", import.meta.url), "utf8");
-  ok(/recordSpoolReplayClickHouseLoss\(logs\.length\)/.test(idx),
+  // The spool replay lives in batchLogWriter.ts (it moved out of index.ts when
+  // the writer absorbed the replay loop); the batch variable there is chLogs.
+  // Match the invariant — the ClickHouse catch records the loss by event count
+  // — wherever the replay is implemented, not a historical spelling of it.
+  const writerSrc = readFileSync(new URL("../server/batchLogWriter.ts", import.meta.url), "utf8");
+  ok(/recordSpoolReplayClickHouseLoss\(\w+\.length\)/.test(writerSrc),
     "the spool replay's ClickHouse catch actually calls it — the counter existing is not the fix, wiring it is");
-  ok(/PERMANENTLY absent from the ClickHouse tier/.test(idx),
+  ok(/PERMANENTLY absent from the ClickHouse tier/.test(writerSrc),
     "…and the log line says the loss is permanent, which distinguishes it from the flush path's recoverable fallback");
 
   const met = readFileSync(new URL("../server/routes/metrics.ts", import.meta.url), "utf8");

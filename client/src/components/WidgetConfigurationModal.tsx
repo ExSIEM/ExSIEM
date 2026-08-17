@@ -26,6 +26,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
@@ -237,12 +238,15 @@ export function WidgetConfigurationModal({
                           <FormItem>
                             <FormLabel>Width (Grid Units)</FormLabel>
                             <FormControl>
-                              <Input 
-                                type="number" 
-                                min="1" 
-                                max="12" 
-                                {...field}
-                                onChange={(e) => field.onChange(parseInt(e.target.value))}
+                              <NumberInput
+                                min={1}
+                                max={12}
+                                name={field.name}
+                                ref={field.ref}
+                                onBlur={field.onBlur}
+                                value={field.value}
+                                onValueChange={field.onChange}
+                                fallback={4}
                                 data-testid="input-widget-width"
                               />
                             </FormControl>
@@ -258,12 +262,15 @@ export function WidgetConfigurationModal({
                           <FormItem>
                             <FormLabel>Height (Grid Units)</FormLabel>
                             <FormControl>
-                              <Input 
-                                type="number" 
-                                min="1" 
-                                max="20" 
-                                {...field}
-                                onChange={(e) => field.onChange(parseInt(e.target.value))}
+                              <NumberInput
+                                min={1}
+                                max={20}
+                                name={field.name}
+                                ref={field.ref}
+                                onBlur={field.onBlur}
+                                value={field.value}
+                                onValueChange={field.onChange}
+                                fallback={3}
                                 data-testid="input-widget-height"
                               />
                             </FormControl>
@@ -436,12 +443,15 @@ export function WidgetConfigurationModal({
                           <FormItem>
                             <FormLabel>Data Limit</FormLabel>
                             <FormControl>
-                              <Input 
-                                type="number" 
-                                min="1" 
-                                max="1000" 
-                                {...field}
-                                onChange={(e) => field.onChange(parseInt(e.target.value))}
+                              <NumberInput
+                                min={1}
+                                max={1000}
+                                name={field.name}
+                                ref={field.ref}
+                                onBlur={field.onBlur}
+                                value={field.value}
+                                onValueChange={field.onChange}
+                                fallback={10}
                                 data-testid="input-data-limit"
                               />
                             </FormControl>
@@ -589,12 +599,15 @@ export function WidgetConfigurationModal({
                         <FormItem>
                           <FormLabel>Refresh Interval (seconds)</FormLabel>
                           <FormControl>
-                            <Input 
-                              type="number" 
-                              min="30" 
-                              max="3600" 
-                              {...field}
-                              onChange={(e) => field.onChange(parseInt(e.target.value))}
+                            <NumberInput
+                              min={30}
+                              max={3600}
+                              name={field.name}
+                              ref={field.ref}
+                              onBlur={field.onBlur}
+                              value={field.value}
+                              onValueChange={field.onChange}
+                              fallback={300}
                               data-testid="input-refresh-interval"
                             />
                           </FormControl>

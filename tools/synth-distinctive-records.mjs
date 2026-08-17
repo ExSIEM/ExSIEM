@@ -2,13 +2,14 @@
 // keys — those few other parsers read — plus only what its gate demands.
 // A 24-key grab-bag legitimately looks like several products at once, which is
 // what made the first sweep's 330 cross-claims a mix of signal and artifact.
-import { readFileSync, writeFileSync } from "fs";
-const src = readFileSync("server/logParsers.ts", "utf8");
+import { readFileSync, writeFileSync, readdirSync } from "fs";
+const src = ["server/logParsers.ts", ...readdirSync("server/parsers").filter(f => f.endsWith(".ts")).sort().map(f => "server/parsers/" + f)]
+  .map(f => readFileSync(f, "utf8")).join("\n"); // barrel + mechanically-split packs
 const lines = src.split("\n");
-const starts = []; lines.forEach((l,i)=>{const m=/^function (parse\w+)\(/.exec(l); if(m) starts.push([i,m[1]]);});
+const starts = []; lines.forEach((l,i)=>{const m=/^(?:export )?function (parse\w+)\(/.exec(l); if(m) starts.push([i,m[1]]);});
 
 // how many DIFFERENT parsers read each key
-const fnAt=[]; { let cur=null; for (const l of lines){const m=/^function (\w+)\(/.exec(l); if(m)cur=m[1]; else if(l==="}")cur=null; fnAt.push(cur);} }
+const fnAt=[]; { let cur=null; for (const l of lines){const m=/^(?:export )?function (\w+)\(/.exec(l); if(m)cur=m[1]; else if(l==="}")cur=null; fnAt.push(cur);} }
 const keyFns=new Map();
 lines.forEach((l,i)=>{ if(!fnAt[i])return;
   for(const m of l.matchAll(/obj\??\.(\w+)|obj\??\["([^"]+)"\]/g)){const k=m[1]??m[2];

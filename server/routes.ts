@@ -81,12 +81,12 @@ import { getPipelineStats, normalizeAiThreat } from './realtimePipeline';
 import { parseLogFile } from './logParsers';
 import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
-import { executeExQL } from './exqlEngine';
+import { executeExQL, validateExQL, detectUnknownSqlSource } from './exqlEngine';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
 import { triageAnomaly, recordAnomalyFeedback, suggestDetectorTuning, ensureBladeAITable, type AnomalyInput } from './bladeAI';
 import { listUserModelAccess, setUserModelAccess } from './aiModelAcl';
 import { listUserTaskAccess, setUserTaskAccess } from './aiTaskAcl';
-import { AI_TASK_TYPES } from '@shared/schema';
+import { AI_TASK_TYPES, soarPlaybookExecutions } from '@shared/schema';
 import { clickhouse } from './clickhouseClient';
 import { ensureMaintenanceTable, runMaintenanceChecks, MAINTENANCE_CHECKS, getCheckConfig, setCheckEnabled } from './maintenanceMonitor';
 import { validateCertKey, installCert, getInstalledCert } from './tlsCert';
@@ -192,7 +192,7 @@ import { startModelInstall, getInstallJob, listInstallJobs } from './aiModelInst
 import { autoDiscoverAndRegisterOllama as _autoDiscoverOllamaForInstall } from './ollamaDiscovery';
 import { getFeeds as tiGetFeeds, addFeed as tiAddFeed, removeFeed as tiRemoveFeed, runThreatIntelCycle } from './threatIntelHub';
 import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch, coerceAlertMinResults } from './savedSearches';
-import { getIpReputation, batchIpReputation } from './ipReputationEngine';
+import { getIpReputation, batchIpReputation, lookupGeo } from './ipReputationEngine';
 import { enrichIndicator, getEnrichment, getEnrichmentStats, startEnrichmentWorker } from './iocEnrichmentService';
 import { computeIpBaseline, detectNetworkAnomalies, getTopActiveIps } from './networkBaseline';
 import { inferenceJobs, aiQueryCache } from '@shared/schema';
@@ -657,12 +657,19 @@ async function testAiModel(model: any) {
       // so the pre-flight isPublicFetchUrlSafe check (above) and the actual request
       // can't diverge via DNS rebinding (a raw fetch re-resolves independently);
       // it also refuses redirects to an internal target. Mirrors /api/ai/probe-endpoint.
+      // The pre-flight above deliberately admits a loopback endpoint for LOCAL
+      // model types (Ollama/vLLM/llamafile legitimately run on this host), but
+      // strict guardedFetch re-blocked exactly that — so /test ALWAYS failed
+      // for a local model the chat path happily uses (B32 audit mock-provider
+      // probe). Only a loopback endpoint that already passed the type-aware
+      // pre-check reaches here, so relax to allowPrivateExceptMetadata for it:
+      // metadata/link-local stays blocked and the connection stays pinned.
       const response = await guardedFetch(model.endpoint, {
         method: "POST",
         headers,
         body: JSON.stringify(requestBody),
         signal: AbortSignal.timeout(model.timeoutMs || 30000),
-      });
+      }, isLoopbackEndpoint(model.endpoint) ? { allowPrivateExceptMetadata: true } : {});
 
       const responseTime = Date.now() - startTime;
 
@@ -2874,7 +2881,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const r = (parseLogLine as any)(String(req.body?.line || ""));
       res.json(r);
     } catch (e: any) {
-      res.status(500).json({ error: e?.message });
+      // B38 static review: the raw exception message stays server-side — even on
+      // an admin-gated debug route, echoing internals (stack hints, dependency
+      // versions) to the client violates defense-in-depth.
+      routeLog.error(`/_debug/parse-log failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+      return res.status(500).json({ error: "Parse failed" });
     }
   });
 
@@ -2925,6 +2936,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // stream had no equivalent — mirror it here.
   const THREAT_MAP_MAX_SSE = parseInt(process.env.MAX_SSE_PER_TENANT ?? "50", 10);
   const threatMapSseByTenant = new Map<string, number>();
+  // Per-tenant shared frame: N concurrent streams for the same tenant used to
+  // each run their OWN GROUP BY over security_logs plus their own geo lookups
+  // every 3s — N-fold duplicate work for byte-identical frames. One in-flight
+  // build per tenant, shared by every stream for one tick.
+  const threatMapFrameByTenant = new Map<string, { ts: number; promise: Promise<string> }>();
+  const THREAT_MAP_FRAME_TTL_MS = 2500;
   app.get("/api/stream/threat-map", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     const tenantId: string = req.tenantId;
 
@@ -2964,123 +2981,154 @@ export async function registerRoutes(app: Express): Promise<Server> {
       IL: { lat: 31.0, lng: 34.9 },  MA: { lat: 31.8, lng: -7.1 },
     };
 
-    const sendEvents = async () => {
-      // Bail out if the client is already gone — prevents a zombie interval
-      // from doing DB work and trying to write to a dead socket forever.
-      if (res.writableEnded || res.destroyed) return;
-      try {
-        // security_logs uses `level` (error/warn/info/debug), not `severity`.
-        // Group by level and map to the threat-map's severity enum below.
-        // Previously this query referenced a non-existent `severity` column
-        // and failed every 3s with "Failed query" — silently for the client
-        // because the SSE stream just paused.
-        const rows = await db.execute(sql`
-          SELECT source_ip, level, COUNT(*) AS cnt
-          FROM security_logs
-          WHERE tenant_id = ${tenantId}
-            AND timestamp > NOW() - INTERVAL '5 minutes'
-            AND source_ip IS NOT NULL
-            AND source_ip != ''
-          GROUP BY source_ip, level
-          ORDER BY cnt DESC
-          LIMIT 100
-        `);
+    const buildFrame = async (): Promise<string> => {
+      // security_logs uses `level` (error/warn/info/debug), not `severity`.
+      // Group by level and map to the threat-map's severity enum below.
+      // Previously this query referenced a non-existent `severity` column
+      // and failed every 3s with "Failed query" — silently for the client
+      // because the SSE stream just paused.
+      const rows = await db.execute(sql`
+        SELECT source_ip, level, COUNT(*) AS cnt
+        FROM security_logs
+        WHERE tenant_id = ${tenantId}
+          AND timestamp > NOW() - INTERVAL '5 minutes'
+          AND source_ip IS NOT NULL
+          AND source_ip != ''
+        GROUP BY source_ip, level
+        ORDER BY cnt DESC
+        LIMIT 100
+      `);
 
-        const events: Array<{
-          id: string;
-          // Nullable on purpose: an un-geolocatable source reports NO position
-          // rather than an invented one (see the emit site below).
-          lat: number | null;
-          lng: number | null;
-          located?: boolean;
-          country: string;
-          severity: "critical" | "high" | "medium" | "low";
-          count: number;
-          source: string;
-        }> = [];
+      const events: Array<{
+        id: string;
+        // Nullable on purpose: an un-geolocatable source reports NO position
+        // rather than an invented one (see the emit site below).
+        lat: number | null;
+        lng: number | null;
+        located?: boolean;
+        country: string;
+        severity: "critical" | "high" | "medium" | "low";
+        count: number;
+        source: string;
+      }> = [];
 
-        // Map log level → frontend severity bucket
-        const levelToSeverity: Record<string, "critical" | "high" | "medium" | "low"> = {
-          error: "high",
-          warn:  "medium",
-          warning: "medium",
-          info:  "low",
-          debug: "low",
-        };
+      // Map log level → frontend severity bucket
+      const levelToSeverity: Record<string, "critical" | "high" | "medium" | "low"> = {
+        error: "high",
+        warn:  "medium",
+        warning: "medium",
+        info:  "low",
+        debug: "low",
+      };
 
-        for (const row of (rows as any).rows ?? rows) {
-          const ip: string = (row.source_ip as string) ?? "";
-          const count = parseInt(String(row.cnt ?? 1), 10);
-          const rawLevel = String(row.level ?? "info").toLowerCase();
-          const severity = levelToSeverity[rawLevel] ?? "low";
+      const isPrivate = (ip: string) =>
+        ip.startsWith("10.") ||
+        ip.startsWith("192.168.") ||
+        ip.startsWith("127.") ||
+        ip.startsWith("172.1") ||
+        ip.startsWith("172.2") ||
+        ip.startsWith("172.3");
 
-          // Skip private / loopback ranges
-          if (
-            ip.startsWith("10.") ||
-            ip.startsWith("192.168.") ||
-            ip.startsWith("127.") ||
-            ip.startsWith("172.1") ||
-            ip.startsWith("172.2") ||
-            ip.startsWith("172.3")
-          ) {
-            continue;
-          }
+      const rowList = ((rows as any).rows ?? rows) as any[];
 
-          // Try geo lookup via ip reputation engine
-          try {
-            const rep = await getIpReputation(ip, tenantId);
-            const geo = rep.geolocation;
-            if (geo?.lat != null && geo?.lon != null) {
-              events.push({
-                id: `${ip}-${severity}`,
-                lat: geo.lat,
-                lng: geo.lon,
-                country: geo.country ?? geo.countryCode ?? "Unknown",
-                severity,
-                count,
-                source: ip,
-              });
-              continue;
-            }
-            // Fall back to centroid lookup using countryCode
-            if (geo?.countryCode && COUNTRY_CENTROIDS[geo.countryCode]) {
-              const c = COUNTRY_CENTROIDS[geo.countryCode];
-              events.push({
-                id: `${ip}-${severity}`,
-                lat: c.lat,
-                lng: c.lng,
-                country: geo.country ?? geo.countryCode,
-                severity,
-                count,
-                source: ip,
-              });
-              continue;
-            }
-          } catch {
-            // geo lookup failed — try centroid by country code in ip
-          }
+      // Geolocate all public IPs CONCURRENTLY, and only geolocate. The old loop
+      // awaited a full getIpReputation() per row, sequentially — ~4 DB queries
+      // per IP (of which only the geo field was used), and with cold geo entries
+      // an external lookup with a 3s timeout each. 100 uncached IPs meant the
+      // frame could take minutes while ticks piled up behind it and the DB pool
+      // saturated — a per-open-tab, every-3s driver of intermittent UI stalls.
+      // lookupGeo is cache-backed, so steady-state ticks are near-free.
+      const publicIps = [...new Set(rowList
+        .map((row) => String(row.source_ip ?? ""))
+        .filter((ip) => ip && !isPrivate(ip)))];
+      const geoByIp = new Map<string, Awaited<ReturnType<typeof lookupGeo>>>();
+      await Promise.allSettled(publicIps.map(async (ip) => {
+        geoByIp.set(ip, await lookupGeo(ip).catch(() => null));
+      }));
 
-          // No geolocation for this IP. The previous code invented a position —
-          // a random scatter across the continental US — and shipped it to the
-          // threat map, so an analyst saw threats plotted in places they had
-          // never come from. A made-up coordinate is worse than no coordinate:
-          // it is indistinguishable from a real one on the map. Emit the event
-          // WITHOUT lat/lng so the client can list it as "unlocated" instead of
-          // drawing it somewhere false.
+      for (const row of rowList) {
+        const ip: string = (row.source_ip as string) ?? "";
+        const count = parseInt(String(row.cnt ?? 1), 10);
+        const rawLevel = String(row.level ?? "info").toLowerCase();
+        const severity = levelToSeverity[rawLevel] ?? "low";
+
+        // Skip private / loopback ranges
+        if (!ip || isPrivate(ip)) continue;
+
+        const geo = geoByIp.get(ip);
+        if (geo?.lat != null && geo?.lon != null) {
           events.push({
             id: `${ip}-${severity}`,
-            lat: null,
-            lng: null,
-            located: false,
-            country: "Unknown",
+            lat: geo.lat,
+            lng: geo.lon,
+            country: geo.country ?? geo.countryCode ?? "Unknown",
             severity,
             count,
             source: ip,
           });
+          continue;
+        }
+        // Fall back to centroid lookup using countryCode
+        if (geo?.countryCode && COUNTRY_CENTROIDS[geo.countryCode]) {
+          const c = COUNTRY_CENTROIDS[geo.countryCode];
+          events.push({
+            id: `${ip}-${severity}`,
+            lat: c.lat,
+            lng: c.lng,
+            country: geo.country ?? geo.countryCode,
+            severity,
+            count,
+            source: ip,
+          });
+          continue;
         }
 
+        // No geolocation for this IP. The previous code invented a position —
+        // a random scatter across the continental US — and shipped it to the
+        // threat map, so an analyst saw threats plotted in places they had
+        // never come from. A made-up coordinate is worse than no coordinate:
+        // it is indistinguishable from a real one on the map. Emit the event
+        // WITHOUT lat/lng so the client can list it as "unlocated" instead of
+        // drawing it somewhere false.
+        events.push({
+          id: `${ip}-${severity}`,
+          lat: null,
+          lng: null,
+          located: false,
+          country: "Unknown",
+          severity,
+          count,
+          source: ip,
+        });
+      }
+
+      return JSON.stringify(events);
+    };
+
+    // Re-entrancy guard: if a frame is still being built when the next 3s tick
+    // fires, skip the tick instead of stacking a second build behind it.
+    let sendInFlight = false;
+    const sendEvents = async () => {
+      // Bail out if the client is already gone — prevents a zombie interval
+      // from doing DB work and trying to write to a dead socket forever.
+      if (res.writableEnded || res.destroyed) return;
+      if (sendInFlight) return;
+      sendInFlight = true;
+      try {
+        // Share one frame build per tenant per tick across all of the tenant's
+        // open streams (and this stream's own consecutive ticks).
+        let entry = threatMapFrameByTenant.get(tenantId);
+        if (!entry || Date.now() - entry.ts > THREAT_MAP_FRAME_TTL_MS) {
+          entry = { ts: Date.now(), promise: buildFrame() };
+          threatMapFrameByTenant.set(tenantId, entry);
+          // A failed build must not be served from cache for the rest of its TTL.
+          entry.promise.catch(() => {
+            if (threatMapFrameByTenant.get(tenantId) === entry) threatMapFrameByTenant.delete(tenantId);
+          });
+        }
+        const payload = await entry.promise;
         if (!res.writableEnded && !res.destroyed) {
-          res.write(`data: ${JSON.stringify(events)}\n\n`);
+          res.write(`data: ${payload}\n\n`);
         }
       } catch (err: any) {
         routeLog.error(`threat-map SSE query error: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -3088,6 +3136,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!res.writableEnded && !res.destroyed) {
           try { res.write(`data: []\n\n`); } catch { /* socket already gone */ }
         }
+      } finally {
+        sendInFlight = false;
       }
     };
 
@@ -3103,7 +3153,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (interval) clearInterval(interval);
       // Release the per-tenant stream slot (once, guarded by `cleaned`).
       const _n = (threatMapSseByTenant.get(tenantId) ?? 1) - 1;
-      if (_n <= 0) threatMapSseByTenant.delete(tenantId); else threatMapSseByTenant.set(tenantId, _n);
+      if (_n <= 0) {
+        threatMapSseByTenant.delete(tenantId);
+        // Last stream for this tenant gone — drop its cached frame too.
+        threatMapFrameByTenant.delete(tenantId);
+      } else {
+        threatMapSseByTenant.set(tenantId, _n);
+      }
     };
     // Register teardown BEFORE the first (awaited) frame. sendEvents() runs a
     // GROUP BY over security_logs plus up to 100 reputation lookups and can take
@@ -3842,6 +3898,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       seedAiSecurityRules(tenant.id).catch((e: any) =>
         routeLog.warn(`AI security rule seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
       );
+      // Seed the tenant's log storage config so Storage Settings shows a real,
+      // persisted config (local backend, sane tiering) instead of an unsaved
+      // in-memory fallback. Retention is covered by the global default policy.
+      import("./seedDefaultPolicies")
+        .then(({ seedDefaultStorageConfig }) => seedDefaultStorageConfig(tenant.id))
+        .catch((e: any) =>
+          routeLog.warn(`Storage config seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
+        );
       CacheService.getInstance().delete('query', 'tenants:all');
       res.status(201).json(tenant);
     } catch (error: any) {
@@ -5993,51 +6057,73 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get(["/api/system-status", "/api/system/status"], isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
-      
-      // Get AI models count (active models for this tenant)
-      const aiModels = await storage.getAiModels(tenantId);
-      // The schema field is `isEnabled` (column `is_enabled`); there is no
-      // `status` or `isActive` field on ai_models. Without this fix
-      // aiModelsActive was always 0 even when models were enabled — the home
-      // page status indicator showed "0/N models active" indefinitely.
-      const activeModels = aiModels.filter((m: any) => m.isEnabled === true).length;
-      
-      // Get offenses for this tenant
-      const offenses = await storage.getOffenses(tenantId);
-      
-      // Recent alerts = only active offenses (open, new, investigating).
-      // Single-pass over offenses computing both count and severity-weight
-      // sum together — was filter() then reduce(), two traversals.
-      const severityWeights: { [key: string]: number } = {
-        critical: 10,
-        high: 7,
-        medium: 4,
-        low: 1
-      };
-      let activeCount = 0;
-      let totalWeight = 0;
-      for (const o of offenses as any[]) {
-        if (o.status !== 'open' && o.status !== 'new' && o.status !== 'investigating') continue;
-        activeCount++;
-        totalWeight += severityWeights[o.severity?.toLowerCase()] || 2;
+
+      // The DB-derived numbers (model counts, offense aggregate) are cached for
+      // 15s: this endpoint is polled every 30s per open tab and used to fetch up
+      // to 500 full offense rows per hit just to compute two scalars. The
+      // pipeline/ingestion stats stay live — they're in-memory reads.
+      const statusCache = CacheService.getInstance();
+      const statusCacheKey = `system-status:${tenantId ?? "all"}`;
+      let dbStats = statusCache.get<{
+        aiModelsActive: number; aiModelsTotal: number;
+        recentAlerts: number; threatScore: number;
+      }>('query', statusCacheKey);
+
+      if (!dbStats) {
+        // Get AI models count (active models for this tenant)
+        const aiModels = await storage.getAiModels(tenantId);
+        // The schema field is `isEnabled` (column `is_enabled`); there is no
+        // `status` or `isActive` field on ai_models. Without this fix
+        // aiModelsActive was always 0 even when models were enabled — the home
+        // page status indicator showed "0/N models active" indefinitely.
+        const activeModels = aiModels.filter((m: any) => m.isEnabled === true).length;
+
+        // Active-offense count + severity-weighted score, aggregated in the DB.
+        // storage.getOffenses() pulled up to 500 full rows per hit (and capped
+        // the count at 500 on larger tenants) purely to derive these scalars.
+        const severityWeights: { [key: string]: number } = {
+          critical: 10,
+          high: 7,
+          medium: 4,
+          low: 1
+        };
+        let activeCount = 0;
+        let totalWeight = 0;
+        const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
+        const offRows: any = await db.execute(sql`
+          SELECT COALESCE(severity,'low') AS severity, COUNT(*)::int AS n
+          FROM offenses
+          WHERE ${tFilter} AND status IN ('open','new','investigating')
+          GROUP BY COALESCE(severity,'low')
+        `);
+        for (const r of ((offRows as any).rows ?? [])) {
+          const n = Number(r.n) || 0;
+          activeCount += n;
+          totalWeight += (severityWeights[String(r.severity).toLowerCase()] || 2) * n;
+        }
+        const threatScore = activeCount > 0
+          ? Math.min(10, Math.round((totalWeight / activeCount) * 10) / 10)
+          : 0;
+
+        dbStats = {
+          aiModelsActive: activeModels,
+          aiModelsTotal: aiModels.length,
+          recentAlerts: activeCount,
+          threatScore: threatScore || 0,
+        };
+        statusCache.set('query', statusCacheKey, dbStats, 15_000);
       }
-      const recentAlerts = activeCount;
-      const threatScore = activeCount > 0
-        ? Math.min(10, Math.round((totalWeight / activeCount) * 10) / 10)
-        : 0;
-      
+
       // System status - check database connectivity (if we got here, it's online)
-      const systemStatus = 'online';
-      
       res.json({
-        systemStatus,
-        aiModelsActive: activeModels,
-        aiModelsTotal: aiModels.length,
+        systemStatus: 'online',
+        aiModelsActive: dbStats.aiModelsActive,
+        aiModelsTotal: dbStats.aiModelsTotal,
         // Real-time pipeline stats
         pipeline: getPipelineStats(),
         ingestion: batchLogWriter.getStats(),
-        recentAlerts,
-        threatScore: threatScore || 0
+        recentAlerts: dbStats.recentAlerts,
+        threatScore: dbStats.threatScore
       });
     } catch (error: any) {
       routeLog.error(`Error fetching system status: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -6200,6 +6286,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "groupBy must be 'hour' or 'source'" });
       }
 
+      // Short-lived cache: the dashboard polls this endpoint (twice — user and
+      // source_ip dimensions) every 60s per open tab, and the JS-fallback path
+      // below can pull tens of MB of sketches per request. Underlying sketches
+      // refresh every ~60s, so a 45s TTL never serves meaningfully stale data.
+      const distinctCache = CacheService.getInstance();
+      const distinctCacheKey = `dash-distinct:${tenantId ?? "all"}:${dim}:${groupBy}:${windowHours}`;
+      const cachedDistinct = distinctCache.get<any>('query', distinctCacheKey);
+      if (cachedDistinct) {
+        res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+        return res.json(cachedDistinct);
+      }
+
       const { readQuery } = await import("./db");
       const { sql } = await import("drizzle-orm");
       const { ensureDistinctRollupReady, isDistinctRollupExtensionActive } =
@@ -6229,12 +6327,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
           GROUP BY ${groupCol}
           ORDER BY bucket
         `));
-        return res.json({
+        const extPayload = {
           dimension: dim, groupBy, windowHours,
           path: "postgres-hll",
           ms: Date.now() - startedAt,
           rows: (rows as any).rows,
-        });
+        };
+        distinctCache.set('query', distinctCacheKey, extPayload, 45_000);
+        return res.json(extPayload);
       }
 
       // JS fallback: pull sketches, union per group in Node. Sketches are
@@ -6257,11 +6357,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const rows = (rowsResult as any).rows as Array<{ bucket: any; sketch: Buffer }>;
       const byBucket = new Map<string, HLLType>();
       const bucketKey = (b: any) => (b instanceof Date ? b.toISOString() : String(b));
+      // Each merge walks a 16 KB register array; at the row cap that's a long
+      // synchronous stretch on the main thread. Yield periodically so this
+      // request can't freeze every other request while it merges.
+      let mergedCount = 0;
       for (const r of rows) {
         const k = bucketKey(r.bucket);
         let h = byBucket.get(k);
         if (!h) { h = HLL.empty(); byBucket.set(k, h); }
         h.merge(HLL.deserialize(r.sketch));
+        if (++mergedCount % 500 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
       }
       const out: Array<{ bucket: any; distinct_count: number }> = [];
       // Preserve the original bucket value (Date for hour buckets) by
@@ -6278,12 +6383,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const ak = bucketKey(a.bucket), bk = bucketKey(b.bucket);
         return ak < bk ? -1 : ak > bk ? 1 : 0;
       });
-      return res.json({
+      const fbPayload = {
         dimension: dim, groupBy, windowHours,
         path: "js-fallback",
         ms: Date.now() - startedAt,
         rows: out,
-      });
+      };
+      distinctCache.set('query', distinctCacheKey, fbPayload, 45_000);
+      return res.json(fbPayload);
     } catch (err: any) {
       routeLog.error(`GET /api/dashboards/distinct failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
@@ -6294,6 +6401,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get(["/api/dashboard-stats", "/api/dashboard/stats"], isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
+
+      // 30s cache (mirrors /api/dashboard/metrics): this endpoint runs 6+
+      // aggregation queries and is polled every 60s by the dashboard page AND
+      // by every MetricCardWidget — uncached, each open tab multiplied the
+      // full query set.
+      const statsCache = CacheService.getInstance();
+      const statsCacheKey = `dashboard-stats:${tenantId ?? "all"}`;
+      const cachedStats = statsCache.get<any>('query', statsCacheKey);
+      if (cachedStats) {
+        res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+        return res.json(cachedStats);
+      }
+
       // Superadmins have tenantId === null and see ALL tenants (matches
       // storage.getOffenses(null)). For them, drop the tenant filter from the
       // raw aggregation queries instead of `tenant_id = NULL` (matches nothing).
@@ -6451,7 +6571,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         heatmapData = [];
       }
 
-      res.json({
+      const statsPayload = {
         threatEvents,
         severityDistribution,
         totalOffenses,
@@ -6463,7 +6583,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         attackPatterns: attackTypeMap,
         recentOffenses: offenses.slice(0, 10),
         heatmapData,
-      });
+      };
+      statsCache.set('query', statsCacheKey, statsPayload, 30_000);
+      res.json(statsPayload);
     } catch (error: any) {
       routeLog.error(`Error fetching dashboard stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ 
@@ -7303,46 +7425,151 @@ Be specific, actionable, and concise. Use security terminology.`;
           lastCalculated: new Date().toISOString(),
         });
       }
-      
-      // Get log object references to calculate storage usage
-      const objectRefs = await storage.getAllLogObjects(tenantId);
-      
-      let totalSize = 0;
-      let hotTierSize = 0;
-      let warmTierSize = 0;
-      let coldTierSize = 0;
-      let archiveTierSize = 0;
-      let objectCount = objectRefs.length;
 
-      for (const ref of objectRefs) {
-        // log_object_references stores bytes in `file_size_bytes` (fileSizeBytes,
-        // NOT NULL) — there is no `compressedSize`/`originalSize` column, so the old
-        // `(ref as any).compressedSize || ... || 0` always resolved to 0 and this
-        // endpoint reported 0 bytes for every tenant regardless of GBs stored. The
-        // sibling stats paths (missingRoutes SUM(file_size_bytes), getStorageTierStats)
-        // already use the real column.
-        const size = Number((ref as any).fileSizeBytes) || 0;
-        totalSize += size;
+      // Cached: the resident-tier estimate below runs tenant-wide COUNTs over
+      // security_logs, which is too expensive to repeat on every page focus.
+      const usageCache = CacheService.getInstance();
+      const usageCacheKey = `storage-usage:${tenantId}`;
+      const cachedUsage = usageCache.get<any>('query', usageCacheKey);
+      if (cachedUsage) return res.json(cachedUsage);
 
-        // storageTier enum is hot|warm|cold|frozen (schema.ts:1023) — there is no
-        // `archive` tier, so the old `=== 'archive'` branch was dead. Bucket every
-        // real tier; `frozen` (the deepest tier) fills the archive line for API compat.
-        const tier = ref.storageTier as string;
-        if (tier === 'hot') hotTierSize += size;
-        else if (tier === 'warm') warmTierSize += size;
-        else if (tier === 'cold') coldTierSize += size;
-        else if (tier === 'frozen') archiveTierSize += size;
+      // Archived tiers (cold/frozen) live in log_object_references. Aggregate in
+      // SQL — the previous getAllLogObjects() loop capped at 5000 refs, silently
+      // undercounting any archive with more objects. uncompressed_bytes is summed
+      // only over refs that carry it (paired with the same refs' file bytes) so
+      // the compression ratio compares like with like.
+      const refRows: any = await db.execute(sql`
+        SELECT storage_tier AS tier,
+               COUNT(*)::bigint AS objects,
+               COALESCE(SUM(file_size_bytes), 0)::bigint AS bytes,
+               COALESCE(SUM(uncompressed_bytes) FILTER (WHERE uncompressed_bytes > 0), 0)::bigint AS un_bytes,
+               COALESCE(SUM(file_size_bytes)    FILTER (WHERE uncompressed_bytes > 0), 0)::bigint AS bytes_with_un
+        FROM log_object_references
+        WHERE tenant_id = ${tenantId}
+        GROUP BY storage_tier
+      `);
+      let hotTierSize = 0, warmTierSize = 0, coldTierSize = 0, archiveTierSize = 0;
+      let objectCount = 0, archivedUncompressedBytes = 0, archivedBytesWithUncompressed = 0;
+      for (const r of ((refRows as any).rows ?? refRows ?? [])) {
+        const bytes = Number(r.bytes) || 0;
+        objectCount += Number(r.objects) || 0;
+        archivedUncompressedBytes += Number(r.un_bytes) || 0;
+        archivedBytesWithUncompressed += Number(r.bytes_with_un) || 0;
+        // storageTier enum is hot|warm|cold|frozen (schema.ts:1023); `frozen`
+        // (the deepest tier) fills the archive line for API compat.
+        if (r.tier === 'hot') hotTierSize += bytes;
+        else if (r.tier === 'warm') warmTierSize += bytes;
+        else if (r.tier === 'cold') coldTierSize += bytes;
+        else if (r.tier === 'frozen') archiveTierSize += bytes;
       }
 
-      res.json({
+      // Resident tiers: hot/warm rows still live in security_logs, NOT in
+      // log_object_references — the tiering engine only creates refs at the
+      // warm→cold export (storageTieringEngine.ts). Counting refs alone rendered
+      // "Hot Tier: 0 Bytes" on every normal install even with millions of hot
+      // rows. Postgres can't give exact per-tenant bytes, so prorate the table's
+      // real on-disk size by the tenant's share of rows (exact for single-tenant;
+      // flagged `residentEstimated` for the UI). reltuples is the planner's
+      // estimate — cheap, but -1/0 before first ANALYZE, so floor it with the
+      // tenant's own counted rows.
+      let residentHotBytes = 0, residentWarmBytes = 0, residentEstimated = false;
+      try {
+        const [resident]: any = await db.execute(sql`
+          SELECT pg_total_relation_size('security_logs')::bigint AS table_bytes,
+                 GREATEST((SELECT reltuples FROM pg_class WHERE oid = 'security_logs'::regclass), 0)::bigint AS est_total_rows,
+                 COUNT(*) FILTER (WHERE storage_tier = 'warm')::bigint AS warm_rows,
+                 COUNT(*) FILTER (WHERE storage_tier = 'hot' OR storage_tier IS NULL)::bigint AS hot_rows
+          FROM security_logs
+          WHERE tenant_id = ${tenantId}
+        `).then((r: any) => r.rows ?? r);
+        const tableBytes = Number(resident?.table_bytes) || 0;
+        const hotRows = Number(resident?.hot_rows) || 0;
+        const warmRows = Number(resident?.warm_rows) || 0;
+        const totalRows = Math.max(Number(resident?.est_total_rows) || 0, hotRows + warmRows, 1);
+        residentHotBytes = Math.round((tableBytes * hotRows) / totalRows);
+        residentWarmBytes = Math.round((tableBytes * warmRows) / totalRows);
+        residentEstimated = residentHotBytes > 0 || residentWarmBytes > 0;
+      } catch (residentErr: any) {
+        // Size probe unavailable (permissions) — report the ref-based numbers
+        // rather than failing the whole endpoint.
+        routeLog.warn(`storage/usage resident-size probe failed: ${residentErr?.message ?? String(residentErr)}`);
+      }
+      hotTierSize += residentHotBytes;
+      warmTierSize += residentWarmBytes;
+
+      const totalSize = hotTierSize + warmTierSize + coldTierSize + archiveTierSize;
+      // Ratio of pre-compression bytes to on-disk bytes over the archived objects
+      // that recorded both; null (not 1.0 or 0) when nothing measurable exists.
+      const compressionRatio =
+        archivedUncompressedBytes > 0 && archivedBytesWithUncompressed > 0
+          ? archivedUncompressedBytes / archivedBytesWithUncompressed
+          : null;
+
+      // Case & intel data stores: offenses, alerts, artifacts and IOC entries
+      // occupy real database disk (each with its own retention knob in
+      // retention_policies) but appeared in NO storage number anywhere — the
+      // tiles above track log data only. Same prorated-by-row-share estimate as
+      // the resident tiers. Table names are hard-coded constants, never user
+      // input — sql.raw is safe here.
+      const DATA_STORES = [
+        { table: "offenses",          key: "offenses",  label: "Offenses" },
+        { table: "alerts",            key: "alerts",    label: "Alerts" },
+        { table: "offense_artifacts", key: "artifacts", label: "Offense Artifacts" },
+        { table: "ioc_entries",       key: "iocs",      label: "IOC Entries" },
+      ] as const;
+      let dataStores: Array<{ key: string; label: string; rows: number; sizeBytes: number; estimated: boolean }> = [];
+      let databaseSize = 0;
+      try {
+        const parts = DATA_STORES.map((s) => sql`
+          SELECT ${s.key} AS key,
+                 pg_total_relation_size(${sql.raw(`'${s.table}'`)})::bigint AS table_bytes,
+                 GREATEST((SELECT reltuples FROM pg_class WHERE oid = ${sql.raw(`'${s.table}'`)}::regclass), 0)::bigint AS est_rows,
+                 (SELECT COUNT(*) FROM ${sql.raw(s.table)} WHERE tenant_id = ${tenantId})::bigint AS tenant_rows
+        `);
+        const storeRes: any = await db.execute(sql.join(parts, sql` UNION ALL `));
+        const byKey = new Map<string, any>();
+        for (const r of ((storeRes as any).rows ?? storeRes ?? [])) byKey.set(String(r.key), r);
+        dataStores = DATA_STORES.map((s) => {
+          const r = byKey.get(s.key);
+          const tableBytes = Number(r?.table_bytes) || 0;
+          const tenantRows = Number(r?.tenant_rows) || 0;
+          const totalRows = Math.max(Number(r?.est_rows) || 0, tenantRows, 1);
+          return {
+            key: s.key,
+            label: s.label,
+            rows: tenantRows,
+            sizeBytes: Math.round((tableBytes * tenantRows) / totalRows),
+            estimated: true,
+          };
+        });
+        databaseSize = dataStores.reduce((sum, s) => sum + s.sizeBytes, 0);
+      } catch (storeErr: any) {
+        // Report the tier numbers rather than failing the endpoint; an empty
+        // breakdown renders as "unavailable", not as zeros.
+        routeLog.warn(`storage/usage data-store probe failed: ${storeErr?.message ?? String(storeErr)}`);
+        dataStores = [];
+        databaseSize = 0;
+      }
+
+      const payload = {
         totalSize,
         hotTierSize,
         warmTierSize,
         coldTierSize,
         archiveTierSize,
         objectCount,
+        residentEstimated,
+        compression: {
+          uncompressedBytes: archivedUncompressedBytes,
+          compressedBytes: archivedBytesWithUncompressed,
+          ratio: compressionRatio,
+        },
+        dataStores,
+        databaseSize,
         lastCalculated: new Date().toISOString(),
-      });
+      };
+      usageCache.set('query', usageCacheKey, payload, 30_000);
+      res.json(payload);
     } catch (error: any) {
       routeLog.error(`GET /api/storage/usage failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch storage usage" });
@@ -8981,6 +9208,44 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       if (query.length > 2000) {
         return res.status(400).json({ message: "Search query too long (max 2000 characters)" });
+      }
+
+      // EXQL-005: SQL-style `SELECT … FROM <source>` with an unknown source.
+      // Without this the query fell through to the natural-language path and
+      // silently executed as a keyword search for the source word. Strictly
+      // SQL-shaped queries only — prose like "select all failed logins from
+      // last week" does not match and still routes to the NL translator.
+      const sqlSourceError = detectUnknownSqlSource(query);
+      if (sqlSourceError) {
+        return res.status(400).json({
+          error: `Unknown ExQL source "${sqlSourceError.unknownSource}" in SELECT … FROM. Supported sources: ${sqlSourceError.supportedSources.join(", ")}.`,
+          unknownSource: sqlSourceError.unknownSource,
+          supportedSources: sqlSourceError.supportedSources,
+        });
+      }
+
+      // EXQL-001/EXQL-002: a query typed as DIRECT structured ExQL must fail
+      // fast on unknown pipe commands or invalid head/tail/top/rare arguments —
+      // returning a machine-readable 400 — instead of executing the base query
+      // as if the bad pipe weren't there (unknown where-fields already fail
+      // closed in the engine and stay warnings). AI-generated/translated
+      // queries are validated and self-corrected in their own path, so this
+      // guard applies only to direct ExQL input (the same looksLikeExQL branch
+      // performAiLogSearch executes verbatim).
+      if (looksLikeExQL(query)) {
+        const v = validateExQL(query);
+        if (v.unknownCommands.length > 0 || v.argErrors.length > 0) {
+          const firstSuggestion = v.unknownCommands.map((c: string) => v.suggestions[c]).find(Boolean);
+          return res.status(400).json({
+            error: v.unknownCommands.length > 0
+              ? `Unknown ExQL command${v.unknownCommands.length > 1 ? "s" : ""}: ${v.unknownCommands.join(", ")}`
+              : `Invalid ExQL pipe argument${v.argErrors.length > 1 ? "s" : ""}: ${v.argErrors.join("; ")}`,
+            unknownCommands: v.unknownCommands,
+            argErrors: v.argErrors,
+            ...(firstSuggestion ? { suggestion: `Did you mean "${firstSuggestion}"?` } : {}),
+            warnings: v.warnings,
+          });
+        }
       }
 
       // Validate date strings if provided
@@ -16403,7 +16668,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       });
     } catch (error: any) {
       routeLog.error(`Error running detection rule backtest: ${error?.message ?? String(error)}`, { stack: error?.stack });
-      res.status(500).json({ message: "Detection rule backtest failed" });
+      return res.status(500).json({ message: "Detection rule backtest failed" });
     }
   });
 
@@ -17504,8 +17769,15 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/soar/executions/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const executions = await storage.getSoarPlaybookExecutions(undefined, tenantId);
-      const execution = executions.find((e: any) => e.id === req.params.id);
+      // Single-row lookup instead of fetching the tenant's newest 500
+      // executions (jsonb payloads included) just to .find() one id. A missing
+      // tenantId means superadmin cross-tenant (no tenant filter) — the same
+      // semantics the list fetch + .find() had.
+      const [execution] = await db.select().from(soarPlaybookExecutions)
+        .where(tenantId
+          ? and(eq(soarPlaybookExecutions.id, req.params.id), eq(soarPlaybookExecutions.tenantId, tenantId))
+          : eq(soarPlaybookExecutions.id, req.params.id))
+        .limit(1);
       if (!execution) {
         return res.status(404).json({ message: "Execution not found" });
       }
@@ -17520,9 +17792,15 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || req.user?.id;
-      // Verify execution belongs to this tenant before updating
-      const executions = await storage.getSoarPlaybookExecutions(undefined, tenantId);
-      const existing = executions.find((e: any) => e.id === req.params.id);
+      // Verify execution belongs to this tenant before updating — single-row
+      // lookup rather than the tenant's newest 500 executions + .find(). A
+      // missing tenantId means superadmin cross-tenant (no tenant filter),
+      // matching the old list-then-find behavior.
+      const [existing] = await db.select().from(soarPlaybookExecutions)
+        .where(tenantId
+          ? and(eq(soarPlaybookExecutions.id, req.params.id), eq(soarPlaybookExecutions.tenantId, tenantId))
+          : eq(soarPlaybookExecutions.id, req.params.id))
+        .limit(1);
       if (!existing) {
         return res.status(404).json({ message: "Execution not found" });
       }
@@ -18694,7 +18972,22 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       const status = req.query.status as string | undefined;
       const userProfileId = req.query.userProfileId as string | undefined;
-      const anomalies = await storage.getUebaAnomalies(userProfileId, tenantId, status);
+      // The dashboard polls this every 30s and renders a handful of cards —
+      // default to 200 rows instead of the storage-layer 500 cap; an explicit
+      // ?limit is honored up to that cap.
+      let limit = parseInt(req.query.limit as string, 10);
+      if (isNaN(limit) || limit < 1) limit = 200;
+      if (limit > 500) limit = 500;
+      // Short per-tenant cache keyed on every query param that shapes the
+      // result, so concurrent pollers share one DB read.
+      const cache = CacheService.getInstance();
+      const cacheKey = `ueba-anomalies:${tenantId}:${userProfileId ?? ""}:${status ?? ""}:${limit}`;
+      const cached = cache.get<any>('query', cacheKey);
+      if (cached) {
+        res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+        return res.json(cached);
+      }
+      const anomalies = await storage.getUebaAnomalies(userProfileId, tenantId, status, limit);
       // The UI binds to `anomalyScore`, but the schema only has
       // `riskContribution` (rule-output magnitude) and `baselineDeviation`
       // (std-dev distance from baseline). Compute a single rendered value
@@ -18706,6 +18999,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           ?? a.baselineDeviation
           ?? 0,
       }));
+      cache.set('query', cacheKey, withScore, 15_000);
+      res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
       res.json(withScore);
     } catch (error: any) {
       routeLog.error(`Error fetching UEBA anomalies: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -19202,8 +19497,18 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       // Gate each log (noise filter → parser → security score → AI for unknowns).
       // Fire-and-forget: gate resolves async; caller gets accepted count immediately.
+      // B36 audit P3-01: the two rejection classes are tracked SEPARATELY, the
+      // same split processIngestedLogs already exposes. A policy drop (gate
+      // noise-filter/suppression) means the event was evaluated and judged not
+      // worth storing — retrying resends noise. A backpressure drop (writer
+      // lane saturated, durable spool off) means the event was NOT held and is
+      // lost unless the caller re-sends. Aggregating them forced every sender
+      // to guess which retry contract applied; `rejected` stays as the sum for
+      // back-compat and the response now names both parts.
       let gateAccepted = 0;
       let gateDropped  = 0;
+      let policyDropped = 0;
+      let backpressureDropped = 0;
       const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
       const queueRows: any[] = [];
       // Event-loop fairness (perf): parsing the whole batch in one Promise.all
@@ -19218,7 +19523,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const INGEST_CHUNK = Math.max(1, parseInt(process.env.INGEST_PARSE_CHUNK ?? "50", 10) || 50);
       const processOne = async (log: (typeof logs)[number]) => {
         const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId as string);
-        if (gate.action === 'drop') { gateDropped++; return; }
+        if (gate.action === 'drop') { gateDropped++; policyDropped++; return; }
         gateAccepted++;
         const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
         // Stable UUID shared by the stored row and its AI-enrichment target.
@@ -19250,7 +19555,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         } else if (!batchLogWriter.enqueue(entry as any)) {
           // Lane saturated + spool off → event NOT held. Report as rejected so
           // the client retries (idempotent by id). See processIngestedLogs.
-          gateAccepted--; gateDropped++;
+          gateAccepted--; gateDropped++; backpressureDropped++;
           return;
         }
         // Publish to Kafka for Go processor → ClickHouse high-throughput path
@@ -19284,7 +19589,17 @@ Be specific, actionable, and concise. Use security terminology.`;
         kafka.publishRawLogBatch(kafkaBatch).catch((e) => reportKafkaPublishDrop(e, kafkaBatch.length));
       }
 
-      res.json({ accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length });
+      // `rejected` remains the aggregate for existing senders; the two named
+      // classes carry the retry contract: re-send `backpressureDropped` events
+      // (they were lost), never re-send `policyDropped` ones (they were judged).
+      // `retryAdvised` is the explicit machine-readable retry signal (B37-P3-02):
+      // true only when the writer refused events, so an unattended sender can
+      // key its retry decision on one boolean instead of interpreting counts.
+      res.json({
+        accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length,
+        policyDropped, backpressureDropped,
+        retryAdvised: backpressureDropped > 0,
+      });
     } catch (error: any) {
       routeLog.error(`[Ingest] HTTP log ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Log ingestion failed" });
@@ -20482,7 +20797,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const isPrivate = /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(ip) || ip === "127.0.0.1";
       const ioc = iocHits.rows[0] as any; const aRow2 = alertHits.rows[0] as any;
       res.json({ ip, isPrivate, geo, iocMatch: ioc ? { severity: ioc.severity, tags: ioc.tags, lastSeen: ioc.last_seen } : null, recentAlerts: { count: parseInt(aRow2?.cnt ?? 0), lastSeen: aRow2?.last_seen }, recentLogs: (recentLogs.rows as any[]).slice(0,5).map((r: any) => ({ timestamp: r.timestamp, level: r.level, category: r.category, source: r.source, messageSnippet: String(r.message ?? "").slice(0,120) })), enrichedAt: new Date() });
-    } catch (error: any) { routeLog.error(`IP enrich error: ${error?.message ?? String(error)}`, { stack: error?.stack }); res.status(500).json({ error: "Enrichment failed" }); }
+    } catch (error: any) { routeLog.error(`IP enrich error: ${error?.message ?? String(error)}`, { stack: error?.stack }); return res.status(500).json({ error: "Enrichment failed" }); }
   });
 
   // ─── IP Reputation Engine ─────────────────────────────────────────────────
@@ -20645,7 +20960,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const apd = matchCount / days; const whf = threshold2 > 0 ? Math.floor(matchCount / threshold2) : matchCount;
       const rec2 = matchCount === 0 ? "No matches — tune conditions or add more data" : apd > 100 ? `Too noisy (${apd.toFixed(0)}/day) — raise threshold` : apd > 20 ? `High volume (${apd.toFixed(1)}/day) — consider raising threshold` : whf > 0 ? `Good coverage — ~${whf} alert(s) over ${days} days` : `Low activity — reduce threshold from ${threshold2}`;
       res.json({ ruleId: req.params.id, ruleName: rule.name, period: `${days}d`, since: since.toISOString(), totalMatchingEvents: matchCount, avgEventsPerDay: parseFloat(apd.toFixed(2)), wouldHaveFired: whf, threshold: threshold2, sampleMatches: sampleMatches2, recommendation: rec2 });
-    } catch (error: any) { routeLog.error(`Backtest error: ${error?.message ?? String(error)}`, { stack: error?.stack }); res.status(500).json({ error: "Backtest failed" }); }
+    } catch (error: any) { routeLog.error(`Backtest error: ${error?.message ?? String(error)}`, { stack: error?.stack }); return res.status(500).json({ error: "Backtest failed" }); }
   });
 
   // ─── Alert FP Feedback ────────────────────────────────────────────────────

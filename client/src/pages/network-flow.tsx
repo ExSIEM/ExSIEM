@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { ThreatWorldMap } from "@/components/ThreatWorldMap";
 import { RoleGuard, AdminOnly } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -278,6 +278,24 @@ export default function NetworkFlowPage() {
   const collectors = collectorsQuery.data     ?? [];
   const anomalous = flows.filter(f => f.isAnomalous);
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
+  // Chart data transforms hoisted out of the JSX: building these arrays inline
+  // handed Recharts a fresh reference on every render (these queries refetch
+  // every 30–60s), forcing needless chart re-processing.
+  const topSourcesChartData = useMemo(
+    () =>
+      (stats?.topSources ?? []).map(s => ({
+        name: s.ip && s.ip.length > 15 ? s.ip.slice(0, 15) + "…" : s.ip,
+        bytes: s.bytes,
+        flows: s.flows,
+      })),
+    [stats]
+  );
+
+  const timelineChartData = useMemo(
+    () => (timelineQuery.data ?? []).map(b => ({ ...b, time: formatBucketTime(b.time) })),
+    [timelineQuery.data]
+  );
 
   function protoNumber(name: string): number {
     if (name === "TCP")  return 6;
@@ -690,11 +708,7 @@ export default function NetworkFlowPage() {
                   ) : (
                     <ResponsiveContainer width="100%" height={280}>
                       <BarChart
-                        data={(stats?.topSources ?? []).map(s => ({
-                          name: s.ip && s.ip.length > 15 ? s.ip.slice(0, 15) + "…" : s.ip,
-                          bytes: s.bytes,
-                          flows: s.flows,
-                        }))}
+                        data={topSourcesChartData}
                         margin={{ top: 5, right: 20, left: 20, bottom: 60 }}
                       >
                         <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
@@ -716,7 +730,7 @@ export default function NetworkFlowPage() {
                           }
                         />
                         <Legend />
-                        <Bar dataKey="bytes" name="Bytes" fill="#3b82f6" radius={[3, 3, 0, 0]} />
+                        <Bar dataKey="bytes" name="Bytes" fill="#3b82f6" radius={[3, 3, 0, 0]} isAnimationActive={false} />
                       </BarChart>
                     </ResponsiveContainer>
                   )}
@@ -816,7 +830,7 @@ export default function NetworkFlowPage() {
                   ) : (
                     <ResponsiveContainer width="100%" height={280}>
                       <LineChart
-                        data={timeline.map(b => ({ ...b, time: formatBucketTime(b.time) }))}
+                        data={timelineChartData}
                         margin={{ top: 5, right: 20, left: 20, bottom: 5 }}
                       >
                         <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
@@ -844,6 +858,7 @@ export default function NetworkFlowPage() {
                           strokeWidth={2}
                           dot={false}
                           name="Flows"
+                          isAnimationActive={false}
                         />
                         <Line
                           yAxisId="right"
@@ -853,6 +868,7 @@ export default function NetworkFlowPage() {
                           strokeWidth={2}
                           dot={false}
                           name="Bytes"
+                          isAnimationActive={false}
                         />
                         <Line
                           yAxisId="left"
@@ -863,6 +879,7 @@ export default function NetworkFlowPage() {
                           dot={false}
                           name="Anomalous"
                           strokeDasharray="4 2"
+                          isAnimationActive={false}
                         />
                       </LineChart>
                     </ResponsiveContainer>

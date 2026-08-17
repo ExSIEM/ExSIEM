@@ -207,6 +207,7 @@ function AlertTrendWidget({ config }: { config: any }) {
             <Line
               key={k}
               type="monotone"
+              isAnimationActive={false}
               dataKey={k}
               stroke={
                 groupBy === "severity"
@@ -226,20 +227,22 @@ function AlertTrendWidget({ config }: { config: any }) {
 function TopSourcesWidget({ config }: { config: any }) {
   const limit: number = parseInt(config.limit) || 5;
 
-  const { data: logsRaw, isLoading } = useQuery<any[]>({
-    queryKey: ["/api/dashboard-data/security-logs", "top-sources"],
-    // Pass React Query's AbortSignal into fetch so the request is cancelled
-    // when the widget unmounts or the query is invalidated. Without this,
-    // a quickly-toggled dashboard widget kept dozens of in-flight fetches
-    // resolving onto unmounted components, producing 'state update on
-    // unmounted component' warnings and unnecessary network noise.
-    queryFn: ({ signal }) =>
-      fetch("/api/dashboard-data/security-logs?limit=500", {
-        credentials: "include",
-        signal,
-      }).then((r) => (r.ok ? r.json() : [])),
-    select: (data) => (Array.isArray(data) ? data : []),
-  });
+  const { data: logsRaw, isLoading } = useQuery<any[]>(fetchSecurityLogs());
+
+  const chartData = useMemo(() => {
+    const sourceCount: Record<string, number> = {};
+    (logsRaw || []).forEach((log: any) => {
+      const src = log.source || log.sourceIp || log.hostname || "Unknown";
+      sourceCount[src] = (sourceCount[src] || 0) + 1;
+    });
+    return Object.entries(sourceCount)
+      .sort(([, a], [, b]) => b - a)
+      .slice(0, limit)
+      .map(([source, count]) => ({
+        source: source.length > 15 ? source.slice(0, 15) + "…" : source,
+        count,
+      }));
+  }, [logsRaw, limit]);
 
   if (isLoading) {
     return (
@@ -248,20 +251,6 @@ function TopSourcesWidget({ config }: { config: any }) {
       </div>
     );
   }
-
-  const sourceCount: Record<string, number> = {};
-  (logsRaw || []).forEach((log: any) => {
-    const src = log.source || log.sourceIp || log.hostname || "Unknown";
-    sourceCount[src] = (sourceCount[src] || 0) + 1;
-  });
-
-  const chartData = Object.entries(sourceCount)
-    .sort(([, a], [, b]) => b - a)
-    .slice(0, limit)
-    .map(([source, count]) => ({
-      source: source.length > 15 ? source.slice(0, 15) + "…" : source,
-      count,
-    }));
 
   if (chartData.length === 0) {
     return (
@@ -279,7 +268,7 @@ function TopSourcesWidget({ config }: { config: any }) {
           <XAxis type="number" tick={{ fontSize: 10 }} allowDecimals={false} />
           <YAxis dataKey="source" type="category" tick={{ fontSize: 10 }} width={80} />
           <Tooltip />
-          <Bar dataKey="count" fill="#6366f1" radius={[0, 3, 3, 0]}>
+          <Bar dataKey="count" fill="#6366f1" radius={[0, 3, 3, 0]} isAnimationActive={false}>
             {chartData.map((entry, i) => (
               <Cell key={entry.source} fill={CHART_COLORS[i % CHART_COLORS.length]} />
             ))}
@@ -504,9 +493,13 @@ function WidgetEmpty({ message, icon }: { message: string; icon?: React.ReactNod
   );
 }
 
-function fetchSecurityLogs(tag: string) {
+// One SHARED cache entry: the tag used to go into the queryKey while the URL
+// was always the identical ?limit=500, so NetworkActivity, TopIps and
+// TopSources each fetched, parsed and cached the same 500-row payload — and
+// every refetch interval triple-fired.
+function fetchSecurityLogs() {
   return {
-    queryKey: ["/api/dashboard-data/security-logs", tag],
+    queryKey: ["/api/dashboard-data/security-logs", "shared500"],
     queryFn: ({ signal }: { signal: AbortSignal }) =>
       fetch("/api/dashboard-data/security-logs?limit=500", { credentials: "include", signal }).then((r) =>
         r.ok ? r.json() : [],
@@ -566,7 +559,7 @@ function AttackVectorsWidget({ config }: { config: any }) {
           <XAxis type="number" tick={{ fontSize: 10 }} allowDecimals={false} />
           <YAxis dataKey="name" type="category" tick={{ fontSize: 10 }} width={90} />
           <Tooltip />
-          <Bar dataKey="count" radius={[0, 3, 3, 0]}>
+          <Bar dataKey="count" radius={[0, 3, 3, 0]} isAnimationActive={false}>
             {chartData.map((entry, i) => (
               <Cell key={entry.name} fill={CHART_COLORS[i % CHART_COLORS.length]} />
             ))}
@@ -578,25 +571,28 @@ function AttackVectorsWidget({ config }: { config: any }) {
 }
 
 function NetworkActivityWidget() {
-  const { data: logs, isLoading } = useQuery<any[]>(fetchSecurityLogs("network-activity"));
+  const { data: logs, isLoading } = useQuery<any[]>(fetchSecurityLogs());
+
+  const buckets = useMemo(() => {
+    const now = Date.now();
+    const out: { label: string; events: number }[] = [];
+    const idx: Record<string, number> = {};
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(now - i * 3600_000);
+      const label = d.toLocaleTimeString("en-US", { hour: "numeric" });
+      idx[`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}-${d.getHours()}`] = out.length;
+      out.push({ label, events: 0 });
+    }
+    (logs || []).forEach((log: any) => {
+      const ts = new Date(log.timestamp || log.createdAt);
+      if (isNaN(ts.getTime())) return;
+      const key = `${ts.getFullYear()}-${ts.getMonth()}-${ts.getDate()}-${ts.getHours()}`;
+      if (key in idx) out[idx[key]].events += 1;
+    });
+    return out;
+  }, [logs]);
 
   if (isLoading) return <WidgetLoading />;
-
-  const now = Date.now();
-  const buckets: { label: string; events: number }[] = [];
-  const idx: Record<string, number> = {};
-  for (let i = 11; i >= 0; i--) {
-    const d = new Date(now - i * 3600_000);
-    const label = d.toLocaleTimeString("en-US", { hour: "numeric" });
-    idx[`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}-${d.getHours()}`] = buckets.length;
-    buckets.push({ label, events: 0 });
-  }
-  (logs || []).forEach((log: any) => {
-    const ts = new Date(log.timestamp || log.createdAt);
-    if (isNaN(ts.getTime())) return;
-    const key = `${ts.getFullYear()}-${ts.getMonth()}-${ts.getDate()}-${ts.getHours()}`;
-    if (key in idx) buckets[idx[key]].events += 1;
-  });
 
   if (!buckets.some((b) => b.events > 0)) return <WidgetEmpty message="No recent network activity" />;
 
@@ -608,7 +604,7 @@ function NetworkActivityWidget() {
           <XAxis dataKey="label" tick={{ fontSize: 10 }} />
           <YAxis tick={{ fontSize: 10 }} allowDecimals={false} />
           <Tooltip />
-          <Line type="monotone" dataKey="events" stroke="#06b6d4" strokeWidth={2} dot={false} />
+          <Line type="monotone" dataKey="events" stroke="#06b6d4" strokeWidth={2} dot={false} isAnimationActive={false} />
         </RechartsLineChart>
       </ResponsiveContainer>
     </div>
@@ -617,16 +613,18 @@ function NetworkActivityWidget() {
 
 function TopIpsWidget({ config }: { config: any }) {
   const limit: number = parseInt(config?.limit) || 8;
-  const { data: logs, isLoading } = useQuery<any[]>(fetchSecurityLogs("top-ips"));
+  const { data: logs, isLoading } = useQuery<any[]>(fetchSecurityLogs());
+
+  const rows = useMemo(() => {
+    const counts: Record<string, number> = {};
+    (logs || []).forEach((log: any) => {
+      const ip = log.sourceIp || log.source_ip || log.srcIp || null;
+      if (ip) counts[ip] = (counts[ip] || 0) + 1;
+    });
+    return Object.entries(counts).sort(([, a], [, b]) => b - a).slice(0, limit);
+  }, [logs, limit]);
 
   if (isLoading) return <WidgetLoading />;
-
-  const counts: Record<string, number> = {};
-  (logs || []).forEach((log: any) => {
-    const ip = log.sourceIp || log.source_ip || log.srcIp || null;
-    if (ip) counts[ip] = (counts[ip] || 0) + 1;
-  });
-  const rows = Object.entries(counts).sort(([, a], [, b]) => b - a).slice(0, limit);
 
   if (rows.length === 0) return <WidgetEmpty message="No source IP data" icon={<Globe className="h-8 w-8 opacity-40" />} />;
 
@@ -835,7 +833,7 @@ function renderLegacyContent(widget: DashboardWidgetData, widgetData: any) {
               <XAxis dataKey="time" />
               <YAxis />
               <Tooltip />
-              <Line type="monotone" dataKey="threats" stroke="#8884d8" />
+              <Line type="monotone" dataKey="threats" stroke="#8884d8" isAnimationActive={false} />
             </RechartsLineChart>
           </ResponsiveContainer>
         </div>
@@ -857,7 +855,7 @@ function renderLegacyContent(widget: DashboardWidgetData, widgetData: any) {
         <div className="h-full p-2" data-testid="threat-severity-content">
           <ResponsiveContainer width="100%" height="100%">
             <RechartsPieChart>
-              <Pie data={pd} cx="50%" cy="50%" outerRadius={80} dataKey="value" label>
+              <Pie data={pd} cx="50%" cy="50%" outerRadius={80} dataKey="value" label isAnimationActive={false}>
                 {pd.map((e, i) => (
                   <Cell key={i} fill={(e as any).fill} />
                 ))}
@@ -950,7 +948,7 @@ export function DashboardWidget({
     // refetches the widgets list and re-renders with the new configuration but the
     // same widget.id) leaves the data query key unchanged and React Query serves the
     // previous filter's cached data for up to the 5-min default staleTime.
-    queryKey: [`/api/dashboard-data/${widget.dataSource}`, widget.id, cfg.limit, Array.isArray(cfg.severity) ? cfg.severity.join(",") : cfg.severity, cfg.timeRange, refreshKey],
+    queryKey: [`/api/dashboard-data/${widget.dataSource}`, widget.id, cfg.limit, Array.isArray(cfg.severity) ? cfg.severity.join(",") : cfg.severity, cfg.timeRange],
     queryFn: () => {
       const params = new URLSearchParams();
       if (cfg.limit) params.append("limit", cfg.limit.toString());

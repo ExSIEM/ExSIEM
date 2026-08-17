@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
@@ -47,9 +48,24 @@ type BucketRole = "hot" | "warm" | "cold" | "frozen" | "ingest" | "export" | "ge
 interface StorageUsage {
   totalSize: number;
   hotTierSize: number;
+  warmTierSize?: number;
   coldTierSize: number;
   archiveTierSize: number;
   objectCount: number;
+  residentEstimated?: boolean;
+  compression?: {
+    uncompressedBytes: number;
+    compressedBytes: number;
+    ratio: number | null;
+  };
+  dataStores?: Array<{
+    key: string;
+    label: string;
+    rows: number;
+    sizeBytes: number;
+    estimated: boolean;
+  }>;
+  databaseSize?: number;
   lastCalculated: string;
 }
 
@@ -446,7 +462,7 @@ export default function StorageSettingsPage() {
           </div>
 
           {usage && (
-            <div className="grid grid-cols-4 gap-4">
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
               <Card className="bg-gray-900/50 border-gray-800">
                 <CardContent className="p-4">
                   <div className="flex items-center gap-3">
@@ -463,8 +479,19 @@ export default function StorageSettingsPage() {
                   <div className="flex items-center gap-3">
                     <Zap className="h-8 w-8 text-green-400" />
                     <div>
-                      <p className="text-sm text-gray-400">Hot Tier</p>
+                      <p className="text-sm text-gray-400">Hot Tier{usage.residentEstimated ? ' (est.)' : ''}</p>
                       <p className="text-xl font-bold text-white" data-testid="text-hot-tier">{formatBytes(usage.hotTierSize)}</p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+              <Card className="bg-gray-900/50 border-gray-800">
+                <CardContent className="p-4">
+                  <div className="flex items-center gap-3">
+                    <Server className="h-8 w-8 text-amber-400" />
+                    <div>
+                      <p className="text-sm text-gray-400">Warm Tier{usage.residentEstimated ? ' (est.)' : ''}</p>
+                      <p className="text-xl font-bold text-white" data-testid="text-warm-tier">{formatBytes(usage.warmTierSize ?? 0)}</p>
                     </div>
                   </div>
                 </CardContent>
@@ -491,7 +518,46 @@ export default function StorageSettingsPage() {
                   </div>
                 </CardContent>
               </Card>
+              <Card className="bg-gray-900/50 border-gray-800">
+                <CardContent className="p-4">
+                  <div className="flex items-center gap-3">
+                    <RefreshCw className="h-8 w-8 text-teal-400" />
+                    <div>
+                      <p className="text-sm text-gray-400">Compression</p>
+                      <p className="text-xl font-bold text-white" data-testid="text-compression-ratio">
+                        {usage.compression?.ratio != null ? `${usage.compression.ratio.toFixed(1)}×` : '—'}
+                      </p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
             </div>
+          )}
+
+          {usage?.dataStores && usage.dataStores.length > 0 && (
+            <Card className="bg-gray-900/50 border-gray-800">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base text-white">Case &amp; Intel Data Stores</CardTitle>
+                <CardDescription className="text-gray-400">
+                  Estimated database footprint of offenses, alerts, artifacts and IOC entries
+                  (governed by their own retention policies)
+                  {usage.databaseSize != null ? ` — ${formatBytes(usage.databaseSize)} total` : ''}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  {usage.dataStores.map((store) => (
+                    <div key={store.key} className="rounded-md border border-gray-800 p-3">
+                      <p className="text-sm text-gray-400">{store.label}</p>
+                      <p className="text-lg font-bold text-white" data-testid={`text-store-${store.key}`}>
+                        {formatBytes(store.sizeBytes)}{store.estimated ? ' (est.)' : ''}
+                      </p>
+                      <p className="text-xs text-gray-500">{store.rows.toLocaleString()} rows</p>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
           )}
 
           <Tabs defaultValue="buckets" className="space-y-6">
@@ -1019,11 +1085,13 @@ export default function StorageSettingsPage() {
                         </div>
                         <div className="space-y-2">
                           <Label htmlFor="keyRotationDays" className="text-gray-700 dark:text-gray-300">Key Rotation (days)</Label>
-                          <Input
+                          <NumberInput
                             id="keyRotationDays"
-                            type="number"
+                            min={1}
+                            max={3650}
+                            fallback={90}
                             value={globalFormData.keyRotationDays}
-                            onChange={(e) => setGlobalFormData(prev => ({ ...prev, keyRotationDays: parseInt(e.target.value) || 90 }))}
+                            onValueChange={(v) => setGlobalFormData(prev => ({ ...prev, keyRotationDays: v }))}
                             className="bg-gray-800 border-gray-700 text-white"
                             data-testid="input-key-rotation"
                           />
@@ -1047,13 +1115,13 @@ export default function StorageSettingsPage() {
                   {globalFormData.compressionEnabled && (
                     <div className="space-y-2">
                       <Label htmlFor="compressionLevel" className="text-gray-700 dark:text-gray-300">Compression Level (1-9)</Label>
-                      <Input
+                      <NumberInput
                         id="compressionLevel"
-                        type="number"
                         min={1}
                         max={9}
+                        fallback={3}
                         value={globalFormData.compressionLevel}
-                        onChange={(e) => setGlobalFormData(prev => ({ ...prev, compressionLevel: parseInt(e.target.value) || 3 }))}
+                        onValueChange={(v) => setGlobalFormData(prev => ({ ...prev, compressionLevel: v }))}
                         className="bg-gray-800 border-gray-700 text-white w-32"
                         data-testid="input-compression-level"
                       />
@@ -1106,11 +1174,13 @@ export default function StorageSettingsPage() {
                         </div>
                         <div className="space-y-2">
                           <Label htmlFor="hotRetentionDays" className="text-gray-300 text-xs">Retention (days)</Label>
-                          <Input
+                          <NumberInput
                             id="hotRetentionDays"
-                            type="number"
+                            min={1}
+                            max={3650}
+                            fallback={7}
                             value={globalFormData.hotRetentionDays}
-                            onChange={(e) => setGlobalFormData(prev => ({ ...prev, hotRetentionDays: parseInt(e.target.value) || 7 }))}
+                            onValueChange={(v) => setGlobalFormData(prev => ({ ...prev, hotRetentionDays: v }))}
                             className="bg-gray-900 border-gray-600 text-white"
                             data-testid="input-hot-retention"
                           />
@@ -1127,11 +1197,13 @@ export default function StorageSettingsPage() {
                         </div>
                         <div className="space-y-2">
                           <Label htmlFor="coldRetentionDays" className="text-gray-300 text-xs">Retention (days)</Label>
-                          <Input
+                          <NumberInput
                             id="coldRetentionDays"
-                            type="number"
+                            min={1}
+                            max={3650}
+                            fallback={90}
                             value={globalFormData.coldRetentionDays}
-                            onChange={(e) => setGlobalFormData(prev => ({ ...prev, coldRetentionDays: parseInt(e.target.value) || 90 }))}
+                            onValueChange={(v) => setGlobalFormData(prev => ({ ...prev, coldRetentionDays: v }))}
                             className="bg-gray-900 border-gray-600 text-white"
                             data-testid="input-cold-retention"
                           />
@@ -1148,11 +1220,13 @@ export default function StorageSettingsPage() {
                         </div>
                         <div className="space-y-2">
                           <Label htmlFor="archiveRetentionDays" className="text-gray-300 text-xs">Total Retention (days)</Label>
-                          <Input
+                          <NumberInput
                             id="archiveRetentionDays"
-                            type="number"
+                            min={1}
+                            max={3650}
+                            fallback={365}
                             value={globalFormData.archiveRetentionDays}
-                            onChange={(e) => setGlobalFormData(prev => ({ ...prev, archiveRetentionDays: parseInt(e.target.value) || 365 }))}
+                            onValueChange={(v) => setGlobalFormData(prev => ({ ...prev, archiveRetentionDays: v }))}
                             className="bg-gray-900 border-gray-600 text-white"
                             data-testid="input-archive-retention"
                           />
@@ -1208,11 +1282,12 @@ export default function StorageSettingsPage() {
 
                     <div className="space-y-2">
                       <Label htmlFor="maxFileSize" className="text-gray-700 dark:text-gray-300">Max File Size (bytes)</Label>
-                      <Input
+                      <NumberInput
                         id="maxFileSize"
-                        type="number"
+                        min={1048576}
+                        fallback={134217728}
                         value={globalFormData.maxFileSize}
-                        onChange={(e) => setGlobalFormData(prev => ({ ...prev, maxFileSize: parseInt(e.target.value) || 134217728 }))}
+                        onValueChange={(v) => setGlobalFormData(prev => ({ ...prev, maxFileSize: v }))}
                         className="bg-gray-800 border-gray-700 text-white"
                         data-testid="input-max-file-size"
                       />

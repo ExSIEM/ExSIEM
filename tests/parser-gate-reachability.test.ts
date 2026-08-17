@@ -123,8 +123,15 @@ const CLF =
 // re-anchors the CLF match against the raw line fails here rather than silently
 // killing the parser again.
 {
-  const src = (await import("fs")).readFileSync(
-    (await import("path")).join(process.cwd(), "server/logParsers.ts"), "utf8");
+  // The parser implementations live in server/parsers/*.ts since the mechanical
+  // split; concatenate the barrel and every pack so the source anchor is found
+  // wherever the parser body now resides.
+  const fsm = await import("fs");
+  const pathm = await import("path");
+  const packDir = pathm.join(process.cwd(), "server", "parsers");
+  const src = [pathm.join(process.cwd(), "server", "logParsers.ts"),
+    ...fsm.readdirSync(packDir).filter((f) => f.endsWith(".ts")).sort().map((f) => pathm.join(packDir, f))]
+    .map((f) => fsm.readFileSync(f, "utf8")).join("\n");
   const fnAt = src.indexOf("function parseNginxIngress");
   const body = src.slice(fnAt, fnAt + 2000);
 

@@ -812,10 +812,39 @@ function getEncryptionKey(): string {
   return k;
 }
 
+// scrypt key-derivation cache. scryptSync (N=16384) costs tens of ms of PURE
+// event-loop block per call, and it ran on REQUEST paths: getAiModels()
+// decrypts every model key per hit (system-status polls, AI dashboard, log
+// analysis), so a handful of encrypted rows froze every concurrent request
+// for a burst — a steady source of intermittent UI lag. The derived key for a
+// given (master key, salt) pair never changes, and the salt is embedded in
+// each ciphertext, so repeated decrypts of the same row are pure cache hits.
+// Keys are 32-byte Buffers keyed by saltHex; bounded LRU-ish (insertion-order
+// eviction) so ciphertext churn can't grow the map without limit.
+const _scryptCache = new Map<string, Buffer>();
+const SCRYPT_CACHE_MAX = 5000;
+function deriveFieldKey(masterKey: string, salt: Buffer, saltHex: string): Buffer {
+  // Cache key includes a hash-free master-key discriminator length check only —
+  // the master key is process-wide constant, so saltHex alone identifies the
+  // derivation. If the key were ever rotated in-process, stale entries would
+  // produce auth-tag failures, not wrong plaintext (GCM authenticates).
+  const cached = _scryptCache.get(saltHex);
+  if (cached) return cached;
+  const key = scryptSync(masterKey, salt, 32);
+  if (_scryptCache.size >= SCRYPT_CACHE_MAX) {
+    const oldest = _scryptCache.keys().next().value;
+    if (oldest !== undefined) _scryptCache.delete(oldest);
+  }
+  _scryptCache.set(saltHex, key);
+  return key;
+}
+
 export function encryptField(plaintext: string): string {
   const ENCRYPTION_KEY = getEncryptionKey();
   const salt = randomBytes(16);
-  const key = scryptSync(ENCRYPTION_KEY, salt, 32);
+  // Fresh random salt per encryption — cache the derivation anyway so the
+  // immediate decrypt-after-encrypt paths (verify/read-back) hit it.
+  const key = deriveFieldKey(ENCRYPTION_KEY, salt, salt.toString('hex'));
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
@@ -832,7 +861,7 @@ export function decryptField(encryptedStr: string): string {
     const iv = Buffer.from(ivHex, 'hex');
     const authTag = Buffer.from(authTagHex, 'hex');
     const ciphertext = Buffer.from(ciphertextHex, 'hex');
-    const key = scryptSync(ENCRYPTION_KEY, salt, 32);
+    const key = deriveFieldKey(ENCRYPTION_KEY, salt, saltHex);
     const decipher = createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(authTag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');

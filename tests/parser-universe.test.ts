@@ -53,7 +53,21 @@ function ok(cond: any, msg: string) {
 }
 
 // ── The universe: every parser identity declared in the source ───────────────
-const src = fs.readFileSync(path.join(ROOT, "server", "logParsers.ts"), "utf8");
+// The parser library is a dispatch barrel (server/logParsers.ts) plus pack
+// modules under server/parsers/ — the universe is declared across all of them.
+const srcFiles: string[] = ["logParsers.ts", ...fs.readdirSync(path.join(ROOT, "server", "parsers"))
+  .filter((f) => f.endsWith(".ts")).sort().map((f) => path.join("parsers", f))]
+  .map((f) => fs.readFileSync(path.join(ROOT, "server", f), "utf8"));
+const src = srcFiles.join("\n");
+// Line index (in src.split("\n") space) at which each source file ends. A
+// function-body slice bounded only by "the next function" would otherwise run
+// across a file boundary and swallow the next file's header and imports.
+const _fileEndLines: number[] = (() => {
+  const out: number[] = []; let acc = 0;
+  for (const t of srcFiles) { acc += t.split("\n").length; out.push(acc); }
+  return out;
+})();
+const fileEndOfLine = (line: number) => _fileEndLines.find((e) => e > line) ?? _fileEndLines[_fileEndLines.length - 1];
 const universe = new Set([...src.matchAll(/parserUsed: "([^"]+)"/g)].map((m) => m[1]));
 // Template-literal identities (`zeek-${type}` etc.) are matched by prefix.
 const templatePrefixes = [...src.matchAll(/parserUsed: `([^$`]+)\$\{/g)].map((m) => m[1]);
@@ -1782,21 +1796,25 @@ const covered = new Set<string>();
 
   // Every parser that takes a raw line and does not itself parse JSON must
   // decline a JSON document. Verified structurally: the guard is present in each.
-  const lpSrc = src;
   // Bound each body at the next function of ANY signature, not the next
   // `(line: string)` one. Slicing only between text parsers swept up every
   // obj-taking parser that happened to sit between two of them, so a
   // `JSON.parse` added to an unrelated (obj: any) parser was attributed to
   // whichever text parser preceded it — reporting a live parser as dead code.
-  const anyFnRe = /^function (parse\w+)\((line|obj): [\w ]+\): NormalizedLog \| null \{$/gm;
-  const all: [number, string, string][] = [];
-  let fm: RegExpExecArray | null;
-  while ((fm = anyFnRe.exec(lpSrc)) !== null) all.push([fm.index, fm[1], fm[2]]);
+  // Scanned PER FILE so a body can never leak across a pack-file boundary and
+  // swallow the next file's imports (which name _parseJsonMemo / _isJsonDoc).
+  const anyFnRe = /^(?:export )?function (parse\w+)\((line|obj): [\w ]+\): NormalizedLog \| null \{$/gm;
   const bodies: [string, string][] = [];
-  for (let i = 0; i < all.length; i++) {
-    if (all[i][2] !== "line") continue;                  // text parsers only
-    const end = i + 1 < all.length ? all[i + 1][0] : lpSrc.length;
-    bodies.push([all[i][1], lpSrc.slice(all[i][0], end)]);
+  for (const lpSrc of srcFiles) {
+    const all: [number, string, string][] = [];
+    let fm: RegExpExecArray | null;
+    anyFnRe.lastIndex = 0;
+    while ((fm = anyFnRe.exec(lpSrc)) !== null) all.push([fm.index, fm[1], fm[2]]);
+    for (let i = 0; i < all.length; i++) {
+      if (all[i][2] !== "line") continue;                  // text parsers only
+      const end = i + 1 < all.length ? all[i + 1][0] : lpSrc.length;
+      bodies.push([all[i][1], lpSrc.slice(all[i][0], end)]);
+    }
   }
   let textParsers = 0, guarded = 0;
   for (const [name, body] of bodies) {
@@ -1860,7 +1878,7 @@ const covered = new Set<string>();
   {
     let cur: string | null = null;
     for (const l of srcLines) {
-      const m = /^function (\w+)\(/.exec(l);
+      const m = /^(?:export )?function (\w+)\(/.exec(l);
       if (m) cur = m[1]; else if (l === "}") cur = null;
       fnAt.push(cur);
     }
@@ -1885,13 +1903,13 @@ const covered = new Set<string>();
   const offenders: string[] = [];
   const fnStarts: [number, string][] = [];
   for (let i = 0; i < srcLines.length; i++) {
-    const m = /^function (parse\w+)\(/.exec(srcLines[i]);
+    const m = /^(?:export )?function (parse\w+)\(/.exec(srcLines[i]);
     if (m) fnStarts.push([i, m[1]]);
   }
   const GUARD = /if \(([\s\S]*?)\)\s*(?:\{\s*\n\s*return null;|return null;)/g;
   for (let i = 0; i < fnStarts.length; i++) {
     const [start, name] = fnStarts[i];
-    const end = i + 1 < fnStarts.length ? fnStarts[i + 1][0] : srcLines.length;
+    const end = Math.min(i + 1 < fnStarts.length ? fnStarts[i + 1][0] : srcLines.length, fileEndOfLine(start));
     const body = srcLines.slice(start, end).join("\n");
     GUARD.lastIndex = 0;
     const guards: string[] = [];
@@ -2047,13 +2065,13 @@ const covered = new Set<string>();
   const srcLines = src.split("\n");
   const fnStarts: [number, string][] = [];
   for (let i = 0; i < srcLines.length; i++) {
-    const m = /^function (parse\w+)\(/.exec(srcLines[i]);
+    const m = /^(?:export )?function (parse\w+)\(/.exec(srcLines[i]);
     if (m) fnStarts.push([i, m[1]]);
   }
   const idOf = new Map<string, string>();
   { let cur: string | null = null;
     for (const l of srcLines) {
-      const m = /^function (parse\w+)\(/.exec(l); if (m) { cur = m[1]; continue; }
+      const m = /^(?:export )?function (parse\w+)\(/.exec(l); if (m) { cur = m[1]; continue; }
       const p = /parserUsed:\s*"([^"]+)"/.exec(l);
       if (p && cur && !idOf.has(cur)) idOf.set(cur, p[1]);
     } }
@@ -2077,7 +2095,7 @@ const covered = new Set<string>();
   const examples: string[] = [];
   for (let i = 0; i < fnStarts.length; i++) {
     const [start, name] = fnStarts[i];
-    const end = i + 1 < fnStarts.length ? fnStarts[i + 1][0] : srcLines.length;
+    const end = Math.min(i + 1 < fnStarts.length ? fnStarts[i + 1][0] : srcLines.length, fileEndOfLine(start));
     const body = srcLines.slice(start, end).join("\n");
     if (!body.includes("_parseJsonMemo") && !body.includes("JSON.parse")
         && !/\(obj: any\)/.test(srcLines[start])) continue;
@@ -2577,7 +2595,11 @@ const covered = new Set<string>();
 // NONE of the five biggest EDR products: its category list had been written
 // from an assumption about what the parsers emit that was never checked.
 {
-  const rulesSrc = fs.readFileSync(path.join(process.cwd(), "server/outOfBoxRules.ts"), "utf8");
+  // Rule definitions live in the server/rules/packNN-*.ts split of outOfBoxRules.ts.
+  const rulesSrc = [path.join(process.cwd(), "server/outOfBoxRules.ts"),
+    ...fs.readdirSync(path.join(process.cwd(), "server/rules")).filter((f: string) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f: string) => path.join(process.cwd(), "server/rules", f))]
+    .map((p: string) => fs.readFileSync(p, "utf8")).join("\n");
   const blk = rulesSrc.slice(rulesSrc.indexOf('name: "Endpoint Security Product Blocked Malware"'));
   const catSrc = /field: "category", operator: "regex", value: "\(\?i\)([^"]+)"/.exec(blk)?.[1] ?? "";
   const actSrc = /field: "action", operator: "regex", value: "\(\?i\)([^"]+)"/.exec(blk)?.[1] ?? "";
@@ -2768,7 +2790,8 @@ const covered = new Set<string>();
 // multiplied one by 1000; both produced Invalid Date and were stamped with
 // INGEST time, which is silent and looks well-formed.
 {
-  const src = fs.readFileSync(path.join(process.cwd(), "server/logParsers.ts"), "utf8");
+  // Uses the module-level `src` (barrel + all pack files) — the parser bodies
+  // this scans moved to server/parsers/*.ts in the mechanical split.
   const srcLines = src.split("\n");
   const WANT_ISO = "2026-03-15T12:34:56.000Z", WANT = Date.parse(WANT_ISO);
 
@@ -3007,7 +3030,8 @@ const covered = new Set<string>();
 // it first. Two maps emitted "critical": Cisco IOS syslog severities 0-2 and
 // ServiceNow priority 1, i.e. exactly the most severe records in each.
 {
-  const src = fs.readFileSync(path.join(process.cwd(), "server/logParsers.ts"), "utf8");
+  // Uses the module-level `src` (barrel + all pack files) — the level maps
+  // this scans live in the parser packs since the mechanical split.
   const LEGAL = new Set(["error", "warn", "info", "debug"]);
   const offenders: string[] = [];
   const srcLines = src.split("\n");
@@ -4033,6 +4057,166 @@ const covered = new Set<string>();
 }
 
 
+// ── 3as. An audit event names the account it was done TO ──────────────────
+// Found by scanning the corpus for pivot-critical evidence present in the raw
+// line and absent from the normalized record. `initiatedBy` gave the admin;
+// `targetResources[].userPrincipalName` — the account acted ON — was never read.
+// So every "Add user success" in a tenant was the identical string, and you
+// could not answer "which accounts were created last week" from these records
+// at all. Worse for role grants: the earlier modifiedProperties fix already put
+// `Role.DisplayName="Global Administrator"` in the message, so the record said
+// someone had become Global Administrator without saying who.
+{
+  const aad = (over: any) => JSON.stringify({
+    time: "2026-06-29T16:44:12.000Z", category: "AuditLogs",
+    tenantId: "1234abcd-12ab-34cd-56ef-1234567890ab", operationName: "Add user",
+    properties: {
+      activityDisplayName: "Add user", category: "UserManagement", result: "success",
+      initiatedBy: { user: { userPrincipalName: "admin@contoso.com", ipAddress: "52.168.1.10" } },
+      targetResources: [{ type: "User", userPrincipalName: "newhire@contoso.com",
+        displayName: "New Hire", id: "9f2b" }],
+      ...over,
+    },
+  });
+  const created: any = parseLogLine(aad({}));
+  ok(created?.source === "azure", `3as: an AAD audit event routes to azure (got ${created?.source})`);
+  ok(created?.user === "admin@contoso.com",
+    `3as: the admin who acted is still the actor (got ${created?.user})`);
+  ok(/newhire@contoso\.com/.test(String(created?.message)),
+    `3as: WHICH account was created survives (got ${String(created?.message).slice(0, 90)})`);
+  ok(created?.fields?.targetUser === "newhire@contoso.com",
+    `3as: the target lands on the established targetUser key so rules can group by it (got ${created?.fields?.targetUser})`);
+
+  // Two creations by the same admin must not be the same record.
+  const other: any = parseLogLine(aad({
+    targetResources: [{ type: "User", userPrincipalName: "contractor@contoso.com", displayName: "C" }],
+  }));
+  ok(String(other?.message) !== String(created?.message),
+    "3as: two Add-user events by one admin do not produce identical records");
+
+  // The privilege-escalation case: the role was already surfaced; the person was not.
+  const escalation: any = parseLogLine(JSON.stringify({
+    time: "2026-06-29T16:50:00.000Z", category: "AuditLogs", operationName: "Add member to role",
+    properties: {
+      activityDisplayName: "Add member to role", category: "RoleManagement", result: "success",
+      initiatedBy: { user: { userPrincipalName: "admin@contoso.com", ipAddress: "52.168.1.10" } },
+      targetResources: [{ type: "User", userPrincipalName: "contractor@contoso.com",
+        modifiedProperties: [{ displayName: "Role.DisplayName", newValue: "\"Global Administrator\"" }] }],
+    },
+  }));
+  ok(/Global Administrator/.test(String(escalation?.message)),
+    "3as: the granted role still survives");
+  ok(/contractor@contoso\.com/.test(String(escalation?.message)),
+    `3as: and WHO received Global Administrator survives (got ${String(escalation?.message).slice(0, 110)})`);
+
+  // Only principals — an audit record also lists directory objects and policies,
+  // and folding those in would bury the account under noise.
+  const policyOnly: any = parseLogLine(JSON.stringify({
+    time: "2026-06-29T17:00:00.000Z", category: "AuditLogs", operationName: "Update policy",
+    properties: {
+      result: "success",
+      initiatedBy: { user: { userPrincipalName: "admin@contoso.com" } },
+      targetResources: [{ type: "Policy", displayName: "Conditional Access Baseline" }],
+    },
+  }));
+  ok(policyOnly?.fields?.targetUser === undefined,
+    `3as: a Policy target is not recorded as a target USER (got ${policyOnly?.fields?.targetUser})`);
+}
+
+
+// ── 3at. A level must never RISE as severity falls ────────────────────────
+// Walk a severity ladder — critical, high, medium, low, informational — through
+// every parser the corpus reaches, and flag any parser whose level goes UP as the
+// severity goes down. The scan found 16, in two shapes:
+//
+//   critical scored BELOW high (8 parsers). `critical` simply had no arm, so the
+//   vendor's HIGHEST severity fell past `high` into the default. A CRITICAL
+//   Microsoft Graph security alert, a CRITICAL Azure Sentinel incident and a
+//   CRITICAL Defender for Identity alert each scored `info` while a HIGH one
+//   scored `error` — the worst records filed as the least important. This is the
+//   same shape normalizeLevel's own comment already describes for "emergency".
+//
+//   informational scored ABOVE low (8 more). Those maps default unknown
+//   severities to `warn`, and `informational` was not a key — so the least
+//   important finding outranked the second-least.
+//
+// Kept as a live ladder rather than fixed cases: the next parser added with a
+// gap in its severity map is caught without anyone remembering to check.
+{
+  const dir = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+  const jsonLines: string[] = [];
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith(".json")) continue;
+    let j: any; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+    const arr = Array.isArray(j) ? j : (j.cases || j.lines || []);
+    for (const c of arr) {
+      const l = typeof c === "string" ? c : c?.line;
+      if (typeof l === "string" && l.trim().startsWith("{")) jsonLines.push(l);
+    }
+  }
+  const RANK: Record<string, number> = { debug: 0, info: 1, warn: 2, error: 3 };
+  const LADDER = ["critical", "high", "medium", "low", "informational"];
+  const SEVKEY = /^(severity|Severity|priority|Priority|riskLevel|risk_level|sev|level|Level|threatLevel|criticality)$/;
+  const sevPaths = (obj: any, prefix: string, out: string[]): void => {
+    if (!obj || typeof obj !== "object") return;
+    for (const k of Object.keys(obj)) {
+      const p = prefix ? prefix + "." + k : k;
+      const v = obj[k];
+      if (SEVKEY.test(k) && (typeof v === "string" || typeof v === "number")) out.push(p);
+      if (v && typeof v === "object" && !Array.isArray(v)) sevPaths(v, p, out);
+    }
+  };
+  const setAt = (obj: any, p: string, val: any): void => {
+    const parts = p.split("."); let cur = obj;
+    for (let i = 0; i < parts.length - 1; i++) cur = cur?.[parts[i]];
+    if (cur) cur[parts[parts.length - 1]] = val;
+  };
+
+  const inversions: string[] = [];
+  let ladders = 0;
+  for (const line of jsonLines) {
+    let base: any; try { base = JSON.parse(line); } catch { continue; }
+    let r0: any; try { r0 = parseLogLine(line); } catch { continue; }
+    const pu = String(r0?.parserUsed ?? "");
+    if (!pu || pu === "raw" || pu === "error" || pu === "json") continue;
+    const paths: string[] = []; sevPaths(base, "", paths);
+    for (const kp of paths.slice(0, 4)) {
+      const seen: Array<[string, string]> = [];
+      let claimed = true;
+      for (const w of LADDER) {
+        const clone = JSON.parse(line); setAt(clone, kp, w);
+        let r: any;
+        try { r = parseLogLine(JSON.stringify(clone)); } catch { claimed = false; break; }
+        // Only compare within ONE parser: a severity change that hands the record
+        // to a different parser is a routing question, not a grading one.
+        if (String(r?.parserUsed) !== pu) { claimed = false; break; }
+        seen.push([w, String(r?.level)]);
+      }
+      if (!claimed || seen.length !== LADDER.length) continue;
+      ladders++;
+      for (let i = 1; i < seen.length; i++) {
+        const prev = RANK[seen[i - 1][1]], cur = RANK[seen[i][1]];
+        if (prev === undefined || cur === undefined) continue;
+        if (cur > prev) {
+          inversions.push(`${pu} ${kp}: ` + seen.map(([w, l]) => `${w}=>${l}`).join(" "));
+          break;
+        }
+      }
+      if (inversions.length > 30) break;
+    }
+    if (inversions.length > 30) break;
+  }
+  if (inversions.length === 0) {
+    ok(ladders > 150,
+      `3at: the ladder actually ran (${ladders} parser/field ladders) — a scan over nothing passes vacuously`);
+  }
+  ok(inversions.length === 0,
+    `3at: no parser grades a lower severity above a higher one ` +
+    `(${inversions.length}: ${inversions.slice(0, 3).join(" | ")})`);
+  console.log(`\n  severity ladders: ${ladders} probed, ${inversions.length} inversions`);
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -4066,8 +4250,8 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  const OPEN_CEILING = 4;    // may only shrink
-  const FIXED_FLOOR = 47;    // may only grow
+  const OPEN_CEILING = 0;    // may only shrink
+  const FIXED_FLOOR = 54;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

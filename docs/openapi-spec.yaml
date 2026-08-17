@@ -3,7 +3,7 @@
 openapi: 3.0.3
 info:
   title: ExSIEM API
-  version: 2.868.0
+  version: 2.1004.0
   description: "Complete REST API for the ExSIEM SIEM platform. Every endpoint the server serves is listed here (generated from the live route table via GET /api/meta/routes). All responses are JSON; the API is rate-limited, audited, and tenant-isolated."
   license:
     name: GPL-2.0
@@ -2582,6 +2582,91 @@ paths:
           application/json:
             schema:
               type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/ai/model-recommendations:
+    get:
+      tags:
+        - ai
+      summary: List model recommendations
+      operationId: get_api_ai_model_recommendations
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/ai/models/install:
+    post:
+      tags:
+        - ai
+      summary: Install install
+      operationId: post_api_ai_models_install
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      security:
+        -
+          cookieAuth: []
+        -
+          apiKeyAuth: []
+  /api/ai/models/install/{id}:
+    get:
+      tags:
+        - ai
+      summary: Get install by id
+      operationId: get_api_ai_models_install_id
+      responses:
+        200:
+          description: Success
+        400:
+          description: Bad request
+        401:
+          description: Authentication required
+        403:
+          description: Forbidden (insufficient role / tenant)
+        404:
+          description: Not found
+        500:
+          description: Server error
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: id identifier
       security:
         -
           cookieAuth: []
@@ -15532,9 +15617,10 @@ paths:
         403:
           description: Forbidden (insufficient role / tenant)
         404:
-          description: Not found
+          description: "Metrics disabled (METRICS_ENABLED is not \"true\") — an intentional configured-off state, not an outage."
         500:
           description: Server error
+      description: "Prometheus text exposition of node-wide metrics. Serves 200 only when METRICS_ENABLED=true; while metrics are disabled (the default) this endpoint intentionally returns 404."
       security:
         -
           cookieAuth: []

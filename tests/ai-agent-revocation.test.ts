@@ -168,9 +168,16 @@ async function main() {
   ok(can(runB) === true, "…and does not touch another run");
   ok((await listRevocations("t1")).some((x) => x.id === r1.id), "the revocation is listed");
 
-  ok((await clearRevocation(r1.id)) === true, "clearing an active revocation succeeds");
+  // clearRevocation is tenant-scoped since the cross-tenant IDOR fix: the
+  // test's revocations are platform-wide (tenant_id NULL), so a tenant-scoped
+  // caller must NOT be able to clear them, a caller with no scope at all fails
+  // closed, and only a superadmin succeeds.
+  ok((await clearRevocation(r1.id, {} as any)) === false, "clearing with no tenant scope fails closed");
+  ok((await clearRevocation(r1.id, { tenantId: "t1" })) === false, "a tenant-scoped caller cannot clear a platform-wide revocation");
+  ok(can(runA) === false, "…and the revocation still bites after the refused attempts");
+  ok((await clearRevocation(r1.id, { isSuperAdmin: true })) === true, "clearing an active revocation succeeds");
   ok(can(runA) === true, "…and restores authority");
-  ok((await clearRevocation(r1.id)) === false, "clearing it twice reports it was not active");
+  ok((await clearRevocation(r1.id, { isSuperAdmin: true })) === false, "clearing it twice reports it was not active");
 
   // Cross-replica convergence: simulate another node by writing straight to the
   // table, bypassing this process's write-through.
@@ -193,7 +200,7 @@ async function main() {
 
   // A cleared row is likewise gone after a refresh.
   const r2 = await revokeAgent({ scope: "run", value: runA.runId, reason: "TEST-clear-then-refresh" });
-  await clearRevocation(r2.id);
+  await clearRevocation(r2.id, { isSuperAdmin: true });
   await refreshRevocations();
   ok(can(runA) === true, "a cleared revocation stays cleared across a refresh");
 

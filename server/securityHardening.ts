@@ -319,6 +319,36 @@ export function enforceStartupSecurity(): void {
     issues.push("SESSION_SECRET is still the default placeholder. Generate a secure random value: openssl rand -hex 32");
   }
 
+  // No credential may keep a template placeholder value. deploy/.env.production
+  // ships CLICKHOUSE_PASSWORD=change_me_clickhouse and REDIS placeholders so
+  // compose's "variable must be set" check passes — but "set" is not "secret":
+  // an operator who copies the template literally deploys a PREDICTABLE
+  // credential that satisfies every presence check (independent build audit
+  // F-04). Recognize the placeholder family by shape (change_me*, changeme,
+  // YOUR_*, placeholder, password/secret literals) so renamed variants and
+  // future template entries are caught without a new hardcoded list entry.
+  const PLACEHOLDER_CRED = /^(change[-_]?me([-_][a-z0-9]+)?|changeme|placeholder|your[-_].*|password|secret|admin|default)$/i;
+  const CRED_VARS = [
+    "CLICKHOUSE_PASSWORD", "REDIS_PASSWORD", "POSTGRES_PASSWORD", "PGPASSWORD",
+    "FIELD_ENCRYPTION_KEY", "BACKUP_ENCRYPTION_KEY", "SMTP_PASSWORD",
+  ];
+  for (const name of CRED_VARS) {
+    const v = process.env[name];
+    if (v && PLACEHOLDER_CRED.test(v.trim())) {
+      issues.push(`${name} is a known template placeholder ("${v}"). Generate a real secret: openssl rand -hex 24`);
+    }
+  }
+  // DATABASE_URL / REDIS_URL can embed the same placeholder as their password
+  // component — the compose template does exactly this for Redis.
+  for (const name of ["DATABASE_URL", "REDIS_URL", "CLICKHOUSE_URL"]) {
+    const v = process.env[name];
+    if (!v) continue;
+    const m = v.match(/^[a-z+]+:\/\/[^:/@]*:([^@/]+)@/i);
+    if (m && PLACEHOLDER_CRED.test(decodeURIComponent(m[1]))) {
+      issues.push(`${name} embeds a template placeholder password. Replace it with a generated secret.`);
+    }
+  }
+
   // DATABASE_URL must be set
   if (!process.env.DATABASE_URL) {
     issues.push("DATABASE_URL not set. Cannot start without database.");

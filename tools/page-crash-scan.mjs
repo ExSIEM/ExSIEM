@@ -2,13 +2,26 @@
  * Page crash scanner — logs in, visits every route in a headless browser, and
  * records uncaught exceptions (white-screen crashes) and console errors per page.
  * Usage: node tools/page-crash-scan.mjs <email> <password> <baseUrl>
+ *        (baseUrl may also be supplied via the EXSIEM_BASE env var)
  */
 import puppeteer from "puppeteer";
 import { readFileSync } from "node:fs";
 
 const EMAIL = process.argv[2] ?? "ui@test.com";
 const PASSWORD = process.argv[3] ?? "Sup3r!Pass23";
-const BASE = process.argv[4] ?? "http://localhost:5060";
+// Default matches the server's own default (server/index.ts: PORT || "5000"),
+// honoring the same PORT env var, so a scan against a default install needs no
+// arguments. The previous default of 5060 was doubly wrong: it is not the
+// server's default, AND it sits on Chromium's restricted-ports list (SIP), so
+// the browser refused it with ERR_UNSAFE_PORT before reaching the login page
+// (B35 audit P3-02).
+const BASE = process.argv[4] ?? process.env.EXSIEM_BASE
+  ?? `http://localhost:${process.env.PORT || "5000"}`;
+
+// If the operator DOES point the scan at a Chromium-restricted port (5060 and
+// friends), explicitly allow it — harmless for already-safe ports — so the
+// tool works without the operator needing to know this browser quirk.
+const BASE_PORT = (() => { try { return new URL(BASE).port; } catch { return ""; } })();
 
 // Derive the route list straight from App.tsx so the scan can NEVER drift behind
 // the app: a page added without updating a hardcoded list would otherwise go
@@ -58,7 +71,10 @@ const results = [];
 async function main() {
   const browser = await puppeteer.launch({
     headless: "new",
-    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+    args: [
+      "--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage",
+      ...(BASE_PORT ? [`--explicitly-allowed-ports=${BASE_PORT}`] : []),
+    ],
   });
   const page = await browser.newPage();
   await page.setViewport({ width: 1440, height: 900 });

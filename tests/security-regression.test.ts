@@ -18,6 +18,22 @@ import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
+// server/logParsers.ts was mechanically split into a dispatch barrel plus
+// server/parsers/common.ts + packNN-*.ts (§5 of the engineering plan). Source-
+// text assertions against the parser library must see the WHOLE corpus, so the
+// old monolith reads now return the barrel concatenated with every pack file.
+let _parserSrcCache: string | null = null;
+const readParserSource = () => (_parserSrcCache ??= ["server/logParsers.ts",
+  ...readdirSync(join(ROOT, "server", "parsers")).filter(f => f.endsWith(".ts")).sort()
+    .map(f => "server/parsers/" + f)].map(read).join("\n"));
+// server/outOfBoxRules.ts got the same mechanical split (§6.2): the rule
+// definitions live in server/rules/packNN-*.ts, concatenated in order by the
+// barrel. Source-text assertions against the rule library must see the whole
+// corpus — barrel (retirement map, resolver, seeder) plus every pack.
+let _ruleSrcCache: string | null = null;
+const readRuleSource = () => (_ruleSrcCache ??= ["server/outOfBoxRules.ts",
+  ...readdirSync(join(ROOT, "server", "rules")).filter(f => /^pack\d+.*\.ts$/.test(f)).sort()
+    .map(f => "server/rules/" + f)].map(read).join("\n"));
 const stripComments = (s: string) =>
   s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1"); // block + line comments (keep http://)
 
@@ -1441,7 +1457,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 98. Seeded su/EXEC correlation rules must not use bracket-stacked `\\[.*\\].*` ─
 {
-  const ob = read("server/outOfBoxRules.ts"); // raw: matching inside JSON string values
+  const ob = readRuleSource(); // raw: matching inside JSON string values
   ok(!/su\\\\\[\.\*\\\\\]\.\*Successful/.test(ob) && !/EXEC\.\*\\\\\[\.\*\\\\\]/.test(ob),
     "outOfBoxRules.ts: the su/EXEC correlation rules must use bounded spans, not the O(n²) `\\[.*\\].*` shape");
 }
@@ -2663,7 +2679,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 188. CloudTrail message must surface requestParameters markers for SG/RDS rules ─
 {
-  const lp = read("server/logParsers.ts"); // raw: file has regex literals stripComments mangles
+  const lp = readParserSource(); // raw: file has regex literals stripComments mangles
   // Rules cloud-aws-009 (needs "22") and cloud-aws-012 (needs "restore") match on
   // message tokens that live in requestParameters, which parseCloudTrail did not surface
   // — the rules were permanently inert. parseCloudTrail must append cloudTrailReqMarkers
@@ -2676,7 +2692,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 189. Zeek dispatch must accept log-type-marker-prefixed lines ──────────────────
 {
-  const lp = read("server/logParsers.ts"); // raw: regex literals break stripComments
+  const lp = readParserSource(); // raw: regex literals break stripComments
   // parseZeek has a marker-offset branch for syslog-forwarded lines (`dns\t<epoch>\t…`),
   // but the dispatch gate only matched a leading float, so that branch was dead and
   // marked Zeek events fell through to raw/syslog (dst/port/query lost). The gate must
@@ -2722,7 +2738,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 193. Boot seeders must hold DISTINCT advisory-lock keys (no needless serialize) ─
 {
-  const rules = stripComments(read("server/outOfBoxRules.ts"));
+  const rules = stripComments(readRuleSource());
   const agent = stripComments(read("server/outOfBoxAgentRules.ts"));
   const pb = stripComments(read("server/outOfBoxPlaybooks.ts"));
   // The three independent boot seeders (correlation rules / agent rules / playbooks)
@@ -3097,7 +3113,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 222. parseAzureLog must pass obj.level INTO normalizeLevel, not use it as a gate ─
 {
   // raw read: logParsers.ts has regex literals that stripComments mangles.
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // Precedence bug: `normalizeLevel(obj.level || a === b ? "warn" : "info")` parsed
   // obj.level as a truthiness gate, so normalizeLevel only ever saw "warn"/"info" and
   // every Azure event (which always carries a level string) collapsed to "warn" — a
@@ -3114,7 +3130,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 223. parseAWSELB must read elb_status_code from [8] and the request from the quote ─
 {
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // ALB layout: [7] is response_processing_time (a float), [8] is elb_status_code,
   // [11] is sent_bytes, [12..] is the quoted "METHOD url proto". Reading status from
   // [7] (→parseInt 0 →200) and request from [11] mis-labeled every 4xx/5xx as
@@ -3127,7 +3143,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 224. The "Phishing Link Clicked" rule must not gate on the inert category "phishing" ─
 {
-  const ob = read("server/outOfBoxRules.ts");
+  const ob = readRuleSource();
   // No parser emits category "phishing" (web/proxy→"web"/"proxy", email→"email"),
   // and correlation conditions are AND-ed with no message fallback, so an
   // `equals category "phishing"` condition made the rule un-fireable. It must be gone.
@@ -3273,7 +3289,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 235. Out-of-box cloud/k8s rules must gate on parser-emitted source tokens, not dead ones ─
 {
-  const ob = read("server/outOfBoxRules.ts");
+  const ob = readRuleSource();
   // 27 rules AND-ed a `source contains "<VendorToken>"` guard whose value no parser
   // emits (CloudTrail/AzureAD/GCP/Kubernetes), so the whole rule was inert (e.g. AWS
   // root-console-login never alerted). Parsers emit source = eventSource
@@ -3308,7 +3324,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 236. CrowdStrike Falcon severity must use the numeric value, not a truthiness gate ─
 {
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // Same operator-precedence class as the Azure fix: Number(ev.Severity || name==="…" ? 4 : …)
   // used ev.Severity only as a gate, pinning sev=4 → level "error" for every detection that
   // carries a numeric Severity (i.e. all of them), routing Low/Informational into the HIGH
@@ -3349,7 +3365,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 239. F5 AFM & Rapid7 Nexpose parsers must pass severity's VALUE into mapSeverity ─
 {
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // Same operator-precedence class as parseAzureLog/parseCrowdStrikeFalconJson:
   // mapSeverity(obj.severity || cond ? a : b) used obj.severity only as a gate, so
   // every F5-AFM event collapsed to "high"→warn and every Nexpose event with a
@@ -3399,7 +3415,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // expression, so aliasing `widget.configuration` to a local is fine but dropping
   // a field from the key is not.
   const dwKey = (dw.match(/queryKey: \[`\/api\/dashboard-data\/[^\n]*\n/) || [""])[0];
-  ok(/refreshKey\]/.test(dwKey) &&
+  // refreshKey was deliberately REMOVED from the key (perf sweep): keying on it
+  // minted a fresh cache entry per manual-refresh click (the old entry lingered
+  // for the full gcTime) while refetch() alone already refreshes the data. The
+  // guard's invariant is the three URL-driving config fields, and it must also
+  // stay out — reintroducing it would regress the cache-churn fix.
+  ok(!/refreshKey/.test(dwKey) &&
      /\blimit\b/.test(dwKey) && /\bseverity\b/.test(dwKey) && /\btimeRange\b/.test(dwKey),
     "DashboardWidget.tsx: the data query key must include configuration.limit/severity/timeRange (the fields the request URL uses), or an edited widget shows stale data");
   // The Recent-Alerts widget and the MITRE-tactic heatmap both consume /api/offenses,
@@ -3626,7 +3647,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 254. parseCortexXDR sourceIp must not fall back to a username ─
 {
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // sourceIp is IP-typed; the `|| obj.actor_primary_username` fallback stuffed a
   // USERNAME into it on the alert-export shape (no action_remote_ip), corrupting
   // IP-based correlation/GeoIP/threat-intel. The identity is captured on `user`.
@@ -3638,7 +3659,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // IS IP-typed), and anchoring on one expression made a correct extension read
   // as a regression while permitting a wrong one written beside it.
   const XDR_IP_TYPED = new Set(["action_remote_ip", "action_local_ip", "local_ip", "host_ip", "remote_ip"]);
-  const xdrBody = lp.slice(lp.indexOf("function parseCortexXDR(obj: any)")).split("\nfunction ")[0];
+  const xdrBody = lp.slice(lp.indexOf("function parseCortexXDR(obj: any)")).split(/\n(?:export )?function /)[0];
   const xdrChain = xdrBody.match(/sourceIp: ([\s\S]*?),\n\s{4}hostname:/)?.[1] ?? "";
   const xdrFields = [...new Set([...xdrChain.matchAll(/obj\.([A-Za-z0-9_]+)/g)].map((m) => m[1]))];
   ok(xdrChain.length > 0 && xdrFields.length > 0 && xdrFields.every((f) => XDR_IP_TYPED.has(f)),
@@ -3664,7 +3685,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 256. GuardDuty high-severity rule must gate on level, not a "severity" message regex ─
 {
-  const ob = read("server/outOfBoxRules.ts");
+  const ob = readRuleSource();
   // All three GuardDuty parsers emit `sev=8.0` and encode high/critical into the level
   // field (sev>=7 → "error"), never the word "severity", so the rule's
   // `message ~ severity.*7-10` was permanently inert. It must gate on level="error".
@@ -3697,7 +3718,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 258. parseCortexXDREnrichedJson sourceIp must not fall back to a process MD5 ─
 {
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // The enriched Cortex parser's localIp (→ sourceIp) fell back to
   // actor_process_image_md5 (a process HASH) when a file/process detection had no
   // local_ip, stuffing a 32-char MD5 into the IP-typed field. Fall back only to
@@ -3711,7 +3732,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Scope to THIS parser: `const localIp` appears in three unrelated functions,
   // and matching the first one graded a different parser entirely.
   const cortexBody = lp.slice(lp.indexOf("function parseCortexXDREnrichedJson"))
-    .split("\nfunction ")[0];
+    .split(/\n(?:export )?function /)[0];
   const chain = cortexBody.match(/const localIp = ([^;]+);/)?.[1] ?? "";
   // A link may be a local (rawHostIp) rather than obj?.X — resolve it back to
   // the object field it was built from, so indirection cannot launder a hash in.
@@ -3868,7 +3889,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 268. CEF/RDS parsers must not put a hostname in the IP-typed sourceIp field ─
 {
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // CEF shost/dhost are Source/Dest Host Name; they fed sourceIp/destinationIp AHEAD of
   // the real sourceAddress/destinationAddress, so a hostname overwrote the IP. They must
   // only feed `hostname`.
@@ -4084,7 +4105,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 285. OneLogin parsers must flag failed authentication (event_type_id 6) as warn ─
 {
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // parseOneLogin previously tested a non-existent string field (obj.event_type); OneLogin
   // only emits numeric event_type_id, so every failed login (id 6) was scored "info".
   // The condition gained a `notes` test (the Events API puts the human-readable
@@ -4102,7 +4123,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 286. JumpCloud parser must not fall back an OS string into the sourceIp field ─
 {
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // parseJumpCloudB234Json used `obj.src_ip || obj.source_ip || obj.useragent?.os`, so a
   // useragent OS string ("Windows") corrupted the IP-typed sourceIp field.
   // The expression is now funnelled through safeIp(), which additionally rejects any
@@ -4423,9 +4444,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Copy-pool floor is a true share (4), not the old 8 that broke divide-across-workers.
   ok(/(?:const|let) COPY_POOL_SIZE = Math\.max\(\s*4,/.test(dbts) && !/(?:const|let) COPY_POOL_SIZE = Math\.max\(\s*8,/.test(dbts),
     "db.ts COPY_POOL_SIZE floor must be 4 (a true per-worker share), not 8");
-  // Boot-time combined-budget check errors when the cluster total exceeds the ceiling.
-  ok(/clusterTotal > DB_MAX_CONNECTIONS/.test(dbts) && /connection budget/.test(dbts),
-    "db.ts must log the combined connection budget and error if it exceeds DB_MAX_CONNECTIONS");
+  // Boot-time combined-budget check errors when the DEPLOYMENT total (all
+  // nodes' pools, B39-P1-01) exceeds the ceiling — node-local comparison let
+  // two nodes jointly exhaust the server while each looked fine alone.
+  ok(/deploymentTotal > DB_MAX_CONNECTIONS/.test(dbts) && /connection budget/.test(dbts),
+    "db.ts must log the deployment-wide connection budget and error if it exceeds DB_MAX_CONNECTIONS");
+  ok(/DB_CLUSTER_NODE_COUNT/.test(dbts) && /usableCeiling \* 0\.85\) \/ nodes/.test(dbts),
+    "db.ts divides the 85% budget by DB_CLUSTER_NODE_COUNT so each node sizes inside its slice — B39-P1-01");
 
   const st = read("server/storage.ts");
   // Batched status rollup exists (kills the per-batch N+1).
@@ -4656,7 +4681,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 331. Off-hours/geo correlation rules must ship disabled (unimplemented ruleLogic keys) ─
 {
-  const ob = read("server/outOfBoxRules.ts");
+  const ob = readRuleSource();
   // These rules' real selectivity lives in ruleLogic.timeCondition/geoFilter, which
   // have no reader; with threshold:1 they fired on every benign login/RDP session.
   ok(/isEnabled: rule\.isEnabled \?\? true/.test(ob),
@@ -5247,7 +5272,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 377. CLF-bracket-date parsers must normalize before new Date (no ingest-time stamping) ─
 {
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // "06/Feb/2019:00:00:38 +0000" is Invalid Date for `new Date` as-is → downstream
   // clamps to ingest time. S3 access + nginx-ingress (batch-delivered late) stamped
   // every event at ingest time, breaking time-series/retention/correlation. Both must
@@ -5494,7 +5519,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 395. Windows Event Log Cleared rule must not fire on EventID 4104 (FIND-03) ─
 {
-  const ob = read("server/outOfBoxRules.ts");
+  const ob = readRuleSource();
   // The rule must match 104/1102 with a digit boundary (EventID\D*(?:1102|104)\b) so a
   // normal PowerShell ScriptBlock event (EventID 4104) does NOT trigger a high-severity
   // anti-forensic "log cleared" false positive. The unbounded EventID.*104 substring-matched 4104.
@@ -5532,7 +5557,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 397. Generic BSD syslog must not be mislabeled as authentication (FIND-10) ─
 {
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // The last-resort BSD catch must gate parseAuthLog (which forces category=authentication)
   // on an auth/session daemon program tag; non-auth tags get a generic syslog category.
   ok(/const isAuthTag = \/\^\(sshd\|sudo\|su\|login/.test(lp),
@@ -5845,7 +5870,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 413. LEEF 2.0 hex-notation delimiter (x09/0x09) must be decoded before splitting ─
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // The LEEF 2.0 delimiter field may be a hex escape (x09 / 0x09 = tab). Used verbatim as
   // the split string it never matches the actual tab, collapsing every extension into one
   // field — src/dst IP, port, user all lost or corrupted. It must be hex-decoded first.
@@ -5943,9 +5968,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/Math\.min\(os\.cpus\(\)\.length,/.test(cl) && /CLUSTER_WORKERS_MAX/.test(cl),
     "cluster.ts: production auto worker count must be capped (min(cpus, CLUSTER_WORKERS_MAX)) — F-001");
   const dbts = stripComments(read("server/db.ts"));
-  ok(/POOL_PER_WORKER\s*=\s*Math\.max\(1,\s*Math\.floor\(POOL_PER_WORKER\s*\*\s*scale\)\)/.test(dbts) &&
-     /COPY_POOL_SIZE\s*=\s*Math\.max\(1,\s*Math\.floor\(COPY_POOL_SIZE\s*\*\s*scale\)\)/.test(dbts),
-    "db.ts: connection budget must CLAMP the per-worker pools to fit DB_MAX_CONNECTIONS, not only warn — F-001");
+  // F-001 clamp now lives in the pure resolver (B39-P1-01 refactor): the shares
+  // are scaled down with floors, and the module APPLIES them — both halves must
+  // hold or the budget is advisory again.
+  ok(/main\s*=\s*Math\.max\(1,\s*Math\.floor\(main\s*\*\s*scale\)\)/.test(dbts) &&
+     /copy\s*=\s*Math\.max\(1,\s*Math\.floor\(copy\s*\*\s*scale\)\)/.test(dbts),
+    "db.ts: resolveClusterPoolShares must CLAMP the per-worker shares to fit the node budget, not only warn — F-001");
+  ok(/POOL_PER_WORKER\s*=\s*shares\.main/.test(dbts) && /COPY_POOL_SIZE\s*=\s*shares\.copy/.test(dbts),
+    "db.ts: the module applies the resolver's clamped shares to the real pools — F-001/B39-P1-01");
 }
 
 // ── 422. v13 F-002: agent pre-detection alert/offense must carry source-log evidence ─
@@ -6359,7 +6389,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 455. auditd parser must not store the literal "?" as sourceIp/hostname ─
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // auditd emits addr=? / hostname=? for local (non-network) events; the literal "?" used to
   // land in sourceIp/hostname, polluting IP correlation/enrichment. Must treat "?" as absent.
   ok(/const auditAddr = fields\.addr && fields\.addr !== "\?" \? fields\.addr : undefined;/.test(lp) &&
@@ -6369,7 +6399,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 456. Microsoft DHCP parser column mapping (Date/Time are separate columns) ─
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // The DhcpSrvLog CSV is ID,Date,Time,Description,IP,Host,MAC — fields start at index 3.
   // The prior mapping was shifted one left, dropping destinationIp and mislabeling action.
   ok(/const desc = parts\[3\]\?\.trim\(\);\s*\n\s*const ip\s+= parts\[4\]\?\.trim\(\);\s*\n\s*const host = parts\[5\]\?\.trim\(\);\s*\n\s*const mac\s+= parts\[6\]\?\.trim\(\);/.test(lp),
@@ -6414,7 +6444,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 460. CloudTrail parser must surface semantic markers so the AWS cloud rules fire ─
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // The IAM-privesc / S3-public / Lambda-backdoor / EBS-shared / SCP-removed rules match on
   // tokens (AdministratorAccess, AllUsers, lambda, add+userId, SCP) that live in
   // requestParameters — not in message. Without these markers appended to message the 5 rules
@@ -6435,7 +6465,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 461. GCP audit parser must surface primitive-role / open-firewall / impersonation markers ─
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // GCP-PrimitiveIAM / GCP-Firewall / GCP-SA-Impersonation rules pivot on roles/owner|editor,
   // 0.0.0.0/0 + allowed, and service-account — all of which live in protoPayload.request or are
   // implied by methodName, not in the bare "methodName status" message. Gated on methodName so
@@ -6478,7 +6508,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 464. SonicWall pri= is a syslog severity (lower = more severe), not higher-worse ─
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // normalizeLevel treats digits as a higher-is-worse 0-10 scale; SonicWall pri= is a
   // syslog SEVERITY (0=Emergency…7=Debug), so feeding it straight in inverted the level
   // (pri=1 Alert → "debug"). Must route through parseSeverityFromPRI (severity = pri & 7).
@@ -6750,7 +6780,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 480. Microsoft Defender EDR severity enum must map, not fall through to info ─
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // Defender Severity is Informational|Low|Medium|High, not a syslog severity; normalizeLevel
   // only handled "high" and let Medium/Low fall through to "info" (under-triage). Map explicitly.
   ok(/const defenderLevel:[^\n]*\n\s*dsev === "high" \? "error"\s*\n\s*: dsev === "medium" \? "warn"/.test(lp),
@@ -6796,15 +6826,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const rt = stripComments(read("server/routes.ts"));
   // log_object_references stores bytes in file_size_bytes (fileSizeBytes) — there is no
   // compressedSize/originalSize column, so the old `(ref as any).compressedSize || ...` always
-  // resolved to 0 and the endpoint reported 0 bytes for every tenant.
-  ok(/const size = Number\(\(ref as any\)\.fileSizeBytes\) \|\| 0;/.test(rt) &&
+  // resolved to 0 and the endpoint reported 0 bytes for every tenant. The endpoint now
+  // aggregates in SQL — SUM(file_size_bytes) over log_object_references — which also
+  // removed the old 5,000-ref iteration cap; the guard accepts either the SQL SUM or
+  // the original JS summation, and the phantom columns stay banned.
+  ok((/SUM\(file_size_bytes\)/i.test(rt) ||
+      /const size = Number\(\(ref as any\)\.fileSizeBytes\) \|\| 0;/.test(rt)) &&
      !/\(ref as any\)\.compressedSize/.test(rt),
     "routes /api/storage/usage: must sum fileSizeBytes (not the non-existent compressedSize/originalSize)");
 }
 
 // ── 485. Trend Micro / Sophos EDR severity enums must map explicitly (not normalizeLevel fall-through) ─
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // Both are EDR word-enums (Trend: Critical|High|Medium|Low|Informational; Sophos: low|medium|high)
   // that normalizeLevel under-triages (medium→info). Map explicitly like the Defender/SentinelOne paths.
   ok(/const trendLevel:[^\n]*\n\s*tmSevRaw === "critical" \|\| tmSevRaw === "high" \? "error"\s*\n\s*: tmSevRaw === "medium" \? "warn"/.test(lp),
@@ -6815,7 +6849,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 486. Bomgar privileged-access level must escalate denied/failed to warn (no dead ternary) ─
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // The old ternary returned "info" on BOTH arms, so a denied privileged-remote-access attempt was
   // tagged like a routine session. A denied/failed/blocked/unauthorized event must be warn.
   ok(/level: \/denied\|failed\|blocked\|unauthorized\/i\.test\(evType \|\| ""\) \? "warn" : "info"/.test(lp),
@@ -7064,7 +7098,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 505. PRI-prefixed RFC3164 auth lines get user/action normalization (F-006) ──
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // parseSyslog3164 must dispatch auth-daemon program tags (sshd/sudo/pam/…) to the
   // auth normalizer so a `<PRI>… sshd: Failed password …` line isn't stamped as a
   // generic category:"syslog" with user/action NULL (weakening brute-force detection).
@@ -7154,7 +7188,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Per-source sticky parser cache: remembers which parser claims each source's
   // lines and tries it first. The contract that keeps it a pure optimization —
   // results NEVER differ from cold dispatch — is enforced structurally here.
-  const lp = read("server/logParsers.ts"); // raw read: some anchors live in comments
+  const lp = readParserSource(); // raw read: some anchors live in comments
   // (a) The memo consult sits AFTER the custom hook + structural gates
   // (JSON/CEF/LEEF/syslog) and BEFORE the vendor chain (Sysmon is vendor gate #6a).
   const iHook = lp.indexOf("_customParserHook(trimmed, tenantId)");
@@ -7282,7 +7316,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 517. RFC3164 timestamps: deterministic UTC, never server-local ──
 {
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // The UTC construction now lives in the shared year-less helper that
   // _parseRfc3164Utc delegates to; the guarantee is unchanged — the instant is
   // built from numeric UTC components, never by parsing a date STRING (which V8
@@ -7333,7 +7367,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/_joinMultiline\(rawLines, srcCfg, sourceIp\)/.test(ss) && /flushMs/.test(ss),
     "syslogServer: opt-in multi-line joining with a flush timer (trailing event never lost)");
   // Per-source tz override in the shared RFC3164 parser, bounded.
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   ok(/tzOffsetMinutes !== undefined && Number\.isFinite\(tzOffsetMinutes\) && Math\.abs\(tzOffsetMinutes\) <= 14 \* 60/.test(lp),
     "logParsers: per-source tz override must be range-validated before use");
   // Header-CSV: header row binds columns; refusal heuristics prevent data rows
@@ -7448,7 +7482,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // wired (late-chain, before kv-generic — adds coverage, can never steal).
   // This invariant re-runs the reachability scan so dead parsers can never
   // silently accumulate again: a parser that isn't dispatched doesn't exist.
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   const defs = [...lp.matchAll(/^function (parse\w+)\(/gm)].map(m => m[1]);
   const callCounts: Record<string, number> = {};
   for (const m of lp.matchAll(/\b(parse\w+)\(/g)) callCounts[m[1]] = (callCounts[m[1]] ?? 0) + 1;
@@ -7465,7 +7499,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Five documented parser-shadowing collisions: each generic-shape gate now
   // requires a vendor-distinctive signal, and the specific-vendor Microsoft
   // batch dispatches BEFORE the generic SIEM/ITSM alert batches.
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   ok(!/action=\(DROP\|ALLOW\|DISCARD\|REFUSE\)\/i\.test\(line\)\) return null;\n\s+if \(!\/src_ip=/.test(lp)
      && /forcepoint|stonesoft|\\bSMC\\b|NodeId=|situation=/.test(lp),
     "forcepoint: bare action=DROP/ALLOW no longer claims — vendor token required");
@@ -7582,7 +7616,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // AFTER every specific vendor gate, INCLUDING the late-chain block, and still
   // BEFORE the kv-generic fallback. Lock that ordering so no future edit re-hoists
   // the catch above the late-chain vendors and silently re-shadows them.
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   const firstLate = lp.indexOf("_memoHit(parseHAProxyLog, parsed)");   // first late-chain dispatch
   const semperis  = lp.indexOf("_memoHit(parseSemperisADFRSyslog");    // representative shadowed vendor
   const bsdCatch  = lp.indexOf('parserUsed: "syslog3164-bsd"');        // the generic BSD catch return
@@ -8539,7 +8573,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // security signal in properties.targetResources[].modifiedProperties — but the
   // normalized message was only "<operationName> <result>", so content rules that
   // regex for a granted scope / disabled state could never match. Surface them.
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/modifiedProperties\) \? tr\.modifiedProperties : \[\]\)/.test(lp) &&
      /\$\{mp\?\.displayName \?\? ""\}=\$\{mp\?\.newValue \?\? mp\?\.oldValue \?\? ""\}/.test(lp),
     "logParsers.ts: parseAzureLog must fold modifiedProperties (changed values) into the normalized message");
@@ -8555,7 +8589,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // `category contains "AuditLogs"`, which the parser emits for consent AND
   // conditional-access events across both export shapes. Runtime-proven: both rules
   // fire on a resourceId-bearing consent/CA log.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   ok(/name: "Azure Suspicious OAuth Application Consent"[\s\S]{0,700}field: "category", operator: "contains", value: "AuditLogs" \}/.test(ob),
     "outOfBoxRules.ts: OAuth-consent rule must gate on category 'AuditLogs' (not the broken source 'azure')");
   ok(/name: "Azure AD Conditional Access Policy Disabled"[\s\S]{0,700}field: "category", operator: "contains", value: "AuditLogs" \}/.test(ob),
@@ -8671,7 +8705,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // routine success — below the `warn` floor MFA-fraud / auth-failure detection keys
   // on. Must lowercase-fold and include denied/failure/fraud. Runtime-proven via
   // parseLogLine (12/12): lowercase fraud/failure/denied → warn, success/error → info.
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/const resultLc = String\(obj\.result \|\| ""\)\.toLowerCase\(\);/.test(lp) &&
      /resultLc === "failure" \|\| resultLc === "fraud" \|\| resultLc === "denied" \? "warn" : "info"/.test(lp),
     "logParsers.ts: parseDuo must lowercase-fold Duo v2 result and warn on failure/denied/fraud");
@@ -8897,7 +8931,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // `info` in the Node lane (a top-severity collapse, the exact class Node's own
   // comment guards against). The two functions are meant to be in lockstep.
   // Runtime-proven: a "Very-High" CEF line now parses to level=warn (pre-fix info).
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   ok(/\/\^\(warn\|warning\|notice\|notification\|high\|very-high\|7\|6\|5\|4\)\$\//.test(lp),
     "logParsers.ts: normalizeLevel warn-tier regex must include very-high (lockstep with Go)");
   const gp2 = read("go-processor/internal/parser/parser.go");
@@ -8961,7 +8995,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // parseSnort must parse the leading fast.log timestamp locally (UTC, year inferred),
   // falling back to extractTimestamp. Runtime-proven: `07/20-10:15:30.123456` → event
   // time 2026-07-20T10:15:30.123Z (not ingest time).
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/const fastTs = line\.match\(\/\^\(\\d\{2\}\)\\\/\(\\d\{2\}\)-/.test(lp),
     "logParsers.ts: parseSnort must parse the fast.log MM/DD-HH:MM:SS timestamp locally");
   ok(/timestamp = isNaN\(d\.getTime\(\)\) \? extractTimestamp\(line\) : d\.toISOString\(\)/.test(lp),
@@ -9826,7 +9860,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const dbsrc = stripComments(read("server/db.ts"));
   ok(/let INTERACTIVE_POOL_SIZE = Math\.max\(2,/.test(dbsrc),
     "db.ts: a dedicated interactive pool size is defined (floored so it is never starved)");
-  ok(/POOL_PER_WORKER \* replicaFactor \+ COPY_POOL_SIZE \+ INTERACTIVE_POOL_SIZE/.test(dbsrc),
+  // B39-P1-01 refactor: the budget arithmetic lives in resolveClusterPoolShares
+  // (main × replicaFactor + copy + inter), fed the interactive size — the pool
+  // must stay counted in the fit computation, not ride along uncounted.
+  ok(/main \* i\.replicaFactor \+ copy \+ inter/.test(dbsrc) && /interactivePoolSize: INTERACTIVE_POOL_SIZE/.test(dbsrc),
     "db.ts: the interactive pool is counted in the F-001 connection budget (not an uncounted extra pool)");
   ok(/export \{ pool, db, copyPool, replicaPool, interactivePool, interactiveDb \}/.test(dbsrc),
     "db.ts: the interactive pool + drizzle instance are exported");
@@ -10758,7 +10795,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 655. Every parser's output is a legal event, and coverage only grows ──
 {
   console.log("\n[655] Parser universe — dispatch-level shape guarantees + coverage ratchet");
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
 
   // Dozens of parsers returned the vendor's raw ISO STRING as `timestamp` —
   // NormalizedLog.timestamp was a type lie at runtime, and the first consumer
@@ -10783,7 +10820,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 656. No parser emits a NaN or out-of-range port (systemic safePort) ──
 {
   console.log("\n[656] Parser port fields are NaN/range-safe across the universe");
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // netflow-json shipped `parseInt(dst_port || 0)` — NaN on an empty or
   // service-name port, which flow collectors emit routinely, poisoning range
   // queries and the ClickHouse UInt16 column. The fuzz found 12 more parsers
@@ -10802,7 +10839,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 657. The parser dispatch prefilter is present and sound ──
 {
   console.log("\n[657] Parser dispatch prefilter — necessary-literal 3-gram index");
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // Two linear chains (~2,741 vendor sites + ~800 object-parser sites) ran
   // EVERY gate on a line matching no vendor: 736 lines/sec measured. Each site
   // now carries a necessary-literal precheck against a per-line 3-gram index.
@@ -10829,7 +10866,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 658. Parser identity fields hold real values, not placeholders ──
 {
   console.log("\n[658] Parser field quality — IP / user funnels");
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   // source_ip / destination_ip are text columns, so a non-address flows into
   // storage silently and poisons every IP-keyed feature at once: threat intel,
   // geo, correlation, UEBA entities, watchlists. And a placeholder username
@@ -10855,7 +10892,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 659. Year-less timestamps infer the most recent year, never a future one ─
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // RFC-3164 (and Snort fast-alert, and klog) carry no year. Stamping the CURRENT
   // year is wrong whenever the month/day is later in the year than today — an
   // "Oct 15" line read on Aug 1 is from LAST October. The old rule special-cased
@@ -10885,7 +10922,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 660. `source` stays a low-cardinality origin label ───────────────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // `source` is a groupBy dimension on the analytics endpoints (routes.ts
   // ?groupBy=source). The Azure parser emitted the full ARM resource path — a
   // ~120-char per-VM/per-vault/per-tenant string — so every Azure resource became
@@ -10899,7 +10936,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 661. The JSON dispatch prefilter must not be defeated by a \u-escaped key ─
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // The JSON lane is the one place where the prefilter and the real gate read
   // DIFFERENT text: the gates inspect the PARSED object, the 3-gram index is
   // built from the RAW line. JSON permits any key character as a \u escape,
@@ -10925,7 +10962,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 662. Windows specialist parsers must not be shadowed by the generic one ──
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // Dispatch is source-ordered. parseWindowsEventLog sits near the TOP of the chain
   // and claims ANY line carrying a recognizable EventID; every richer Windows parser
   // is defined thousands of lines later, so for text/XML input they were structurally
@@ -10962,7 +10999,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 663. Protocol is normalised to one canonical spelling on BOTH lanes ──────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // Every parser passed the vendor's raw protocol token through, so the same
   // protocol was stored as "tcp", "TCP" and "Tcp", and FortiGate/CEF/LEEF/OPNsense
   // stored the raw IANA number ("6"). A rule written `protocol=tcp` matched only
@@ -10988,7 +11025,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 664. Identity: a failed sign-in must not be shaped like a successful one ──
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // Azure AD writes resultType as a NUMERIC error-code string ("0" success,
   // "50126" bad password); comparing it against the literal "Failure" never
   // matched, so every sign-in — success and failure alike — came out info with
@@ -11014,7 +11051,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 665. Vendor gates must not key on universal field names ─────────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // `Type` and `HostName` are universal field names, not One Identity markers.
   // Accepting them meant any JSON carrying Type + User was claimed as Safeguard —
   // observed on a real CyberArk PAS record, which was filed under the wrong PAM
@@ -11030,7 +11067,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 666. Shorthand object properties must not bypass the identity funnels ────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // The safeIp/safeUser/safePort/safeProto funnels were applied to the
   // `field: expression` form only. JavaScript shorthand — a bare `user,` meaning
   // `user: user` — looks nothing like that pattern, so 199 emission sites inside
@@ -11052,7 +11089,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 667. EDR: the process command line must reach the event ─────────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // `endpoint_id` was listed as a Sophos-distinctive marker. It is Cortex XDR's
   // PRIMARY field, and parseSophosCentral sits ~47,000 lines ahead of
   // parseCortexXDR, so every Cortex telemetry record was claimed as Sophos —
@@ -11090,7 +11127,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 668. Product gates must require a marker of THAT product ────────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // Four gates claimed on shapes that many products share, so a single
   // BeyondTrust ProcessLaunch denial was in turn rendered as Carbon Black App
   // Control, then Jamf, then Prisma Cloud — each time under the wrong vendor with
@@ -11108,7 +11145,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers jamf: requires an Apple device id or Jamf marker, not a bare policyName");
   ok(/if \(!jamfMarker && !\/jamf\/i\.test/.test(lp),
     "logParsers jamf: a bare serialNumber no longer satisfies the gate on its own");
-  ok(/A Prisma Cloud alert ALWAYS names a cloud resource/.test(read("server/logParsers.ts")),
+  ok(/A Prisma Cloud alert ALWAYS names a cloud resource/.test(readParserSource()),
     "logParsers prismaCloud: requires a cloud resource, not policyName+status");
   ok(/const jcUser = obj\?\.username \|\| obj\?\.initiated_by\?\.username \|\| obj\?\.initiated_by\?\.email/.test(lp),
     "logParsers jumpcloud: Directory Insights names the principal initiated_by.email");
@@ -11159,7 +11196,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 670. A security control's BLOCK must never be stored as a success ───────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // The worst thing a parser can do is record a block as a success: the alert
   // never fires, and the event that IS recorded says the traffic was allowed.
   ok(/\/DENIED\|DENY\/i\.test\(m\[3\]\)/.test(lp),
@@ -11186,7 +11223,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 671. Shadowed specialists must be reachable and keep their payload ──────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // objectRef.subresource is what separates a routine API call from the dangerous
   // one: `kubectl exec` is verb=create on pods/EXEC, a token mint is
   // serviceaccounts/TOKEN. Dropping it made both byte-identical to a pod create.
@@ -11203,7 +11240,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Azure Monitor ships diagnostics inside {"records":[…]}.
   ok(/Array\.isArray\(obj\.records\) && obj\.records\.length === 1/.test(lp),
     "logParsers: the single-record Azure Monitor envelope is unwrapped");
-  ok(/a multi-record blob is genuinely N/.test(read("server/logParsers.ts")),
+  ok(/a multi-record blob is genuinely N/.test(readParserSource()),
     "…and the multi-record case is left to the ingest path rather than silently taking records[0]");
   ok(/k8s-audit \/ zscaler-web \/ azure-nsg reach their own parser/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block proving each specialist runs and keeps its payload");
@@ -11211,7 +11248,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 672. Cloud audit must keep the OTHER party, not just the actor ──────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // `user` is the ACTOR. Without the TARGET, CreateAccessKey for a backdoor
   // principal is indistinguishable from a user rotating their own key, and a
   // cross-account AssumeRole shows only the caller.
@@ -11277,7 +11314,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 673. Database logs must distinguish a failed logon from a successful one ─
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // Oracle's STATUS is the return code (0 success, 1017 invalid credentials).
   ok(/const oraFailed = !!oraStatus && oraStatus !== "0";/.test(lp),
     "logParsers oracle: STATUS decides the outcome — a failed SYSDBA logon must not look like a success");
@@ -11300,7 +11337,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 674. Mail/DLP: the verdict, the payload and every recipient ─────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // `route` is inbound/outbound — a DIRECTION. Testing it before `status` meant a
   // policy-HELD message was indistinguishable from a delivered one.
   ok(/reject\|held\|bounce\|block\|quarantin\/i\.test\(String\(obj\.status \?\? ""\)\)/.test(lp),
@@ -11400,18 +11437,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 739. Web proxies must keep the request AND the verdict ──────────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // ELFF splits the URL across cs-uri-scheme / cs-host / cs-uri-path /
   // cs-uri-query, so a regex hunting for "https?://…" can never match it.
   ok(/const elff = \(\(\) => \{/.test(lp) && /const uriQuery = elff\?\.\[18\]/.test(lp),
     "logParsers bluecoat: the positional ELFF columns are read, including the query string");
   // OBSERVED is a monitoring disposition, not an allow.
-  ok(/OBSERVED is a monitoring disposition, not an allow/.test(read("server/logParsers.ts")),
+  ok(/OBSERVED is a monitoring disposition, not an allow/.test(readParserSource()),
     "…and the verdict comes from sc-filter-result / status, not a keyword scan that matches OBSERVED");
   // Envoy's access-log field names are operator-chosen; there is no vendor tag.
   ok(/const envoyShape = \(obj\.downstream_remote_address !== undefined/.test(lp),
     "logParsers envoy: the access-log shape is recognised without a vendor tag");
-  ok(/behind a load balancer the true/.test(read("server/logParsers.ts")),
+  ok(/behind a load balancer the true/.test(readParserSource()),
     "…and the true client is taken from the FIRST x-forwarded-for entry");
   // ClientRequestURI carries the query; ClientRequestPath does not.
   ok(/obj\.ClientRequestURI \|\| obj\.ClientRequestPath/.test(lp),
@@ -11448,7 +11485,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // And it must actually be exercised by the seeder — a resolver nothing calls is
   // a resolver that will rot. Both the refresh map and the insert loop must read
   // the resolved list, not the raw array.
-  const oob = read("server/outOfBoxRules.ts");
+  const oob = readRuleSource();
   ok(/getResolvedRules\(\)/.test(oob) && /RESOLVED_RULES\.map\(r => \[r\.name/.test(oob) && /for \(const rule of RESOLVED_RULES\)/.test(oob),
     "outOfBoxRules: the seeder's refresh map AND insert loop must use RESOLVED_RULES, not raw OUT_OF_BOX_RULES");
 
@@ -11568,8 +11605,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 677. A rejected VPN credential must be attributable ─────────────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // openvpn-server's real credential-failure lines carry none of the tokens the
   // dispatch gate looked for, so every failed VPN login reached the raw parser.
   ok(/AUTH-PAM\\b/.test(lp) && /Auth Username\\\/Password verification failed/.test(lp),
@@ -11596,8 +11633,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 678. Forwarded Linux host telemetry must normalize like local files ─────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // The inner re-parse exists to rescue a GENERIC envelope. Letting it override
   // an already-specialised outer parse discarded the auth normalization.
   ok(/if \(parsed\.parserUsed === "syslog3164"\) \{/.test(lp),
@@ -11625,8 +11662,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 679. SaaS collaboration events must name the object and the recipient ───
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // change/from/to is the triple that says WHAT changed on a GitLab audit event.
   ok(/const change = obj\?\.change \?\? d\.change;/.test(lp) && /previousValue: String\(from\)/.test(lp),
     "logParsers gitlab: the change/from/to triple is read, so a repo made Public differs from a rename");
@@ -11653,8 +11690,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 680. Falco alerts must identify the workload and the far end ────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // Falco's k8saudit plugin names its actor under ka.*, and none of it was read.
   ok(/const kaUser = fields\["ka\.user\.name"\];/.test(lp)
      && /fields\["ka\.target\.namespace"\]/.test(lp),
@@ -11678,8 +11715,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 681. Flow records keep the 5-tuple; NDR alerts keep their identity ──────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // nfdump's DEFAULT output puts Proto BEFORE the arrow; the gate demanded it after.
   ok(/&& trimmed\.includes\("->"\)\s*\n\s*&& \/\\b\(\?:TCP\|UDP\|ICMP\|GRE\|ESP\)\\b\/i\.test\(trimmed\)\) \{/.test(lp),
     "logParsers dispatch: the NetFlow text gate requires the three tokens, not their order");
@@ -11738,8 +11775,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 682. EDR: the command line, the device and the prevention verdict ───────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // `(?:\b|")CommandLine` cannot match inside ProcessCommandLine — no word
   // boundary between "Process" and "CommandLine" — so each vendor spelling must
   // be listed in full or it is simply never found.
@@ -11775,8 +11812,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 684. Cloud audit and NDR keep the object, the caller and the destination ─
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // Flat dotted keys are the ONLY shape <cluster>_audit.json is written in.
   ok(/const evtType = obj\["event\.action"\] \|\| obj\["event\.type"\]/.test(lp)
      && /const esUser = obj\["user\.name"\]/.test(lp),
@@ -11807,8 +11844,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 685. Exchange message tracking names the sender and every recipient ─────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // MSGTRK is a positional 25-column schema; the message-trace CSV is not.
   ok(/function _isMsgtrkRow\(line: string\): boolean \{/.test(lp)
      && /const _MSGTRK_EVENTS = new Set\(/.test(lp) && /const _MSGTRK_SOURCES = new Set\(/.test(lp),
@@ -11831,8 +11868,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 686. No parser gate may rest on a universal field name alone ────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // The two that were reachable and provably mis-attributing.
   ok(/const trellixUser = obj\?\.source_user \?\? obj\?\.SourceUser;/.test(lp)
      && /&& !\(policyName && \(obj\?\.trellix \|\| obj\?\.mcafee \|\| obj\?\.epo_event/.test(lp),
@@ -11901,7 +11938,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and the rawPayload fallback is own-property only (no Object.prototype walk)");
 
   // The DHCP starvation rule counts DISTINCT client MACs — the parser must emit one.
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/const clientMac = \[m\[2\], m\[3\]\]\.find/.test(lp),
     "logParsers dhcp: the client MAC is extracted from BOTH wire shapes (DISCOVER from / ACK to)");
   ok(/\.replace\(\/\\bnetwork\\s\+/.test(lp),
@@ -11940,8 +11977,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 688. No parser claims a line and stores an empty message ────────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   ok(/function _msgOrSummary\(obj: any\): string \{/.test(lp)
      && /const _MSG_DIRECT = \[/.test(lp) && /const _MSG_PRIORITY = \[/.test(lp),
     "logParsers: a shared message-of-last-resort renders the record's own fields when the conventional keys are absent");
@@ -11950,7 +11987,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/invisible to the\s*\n\/\/ post-parse IOC sweep/.test(raw),
     "…including that the IOC sweep scans `message` and so finds nothing to scan");
   // The literal that caused it must be gone from the file entirely.
-  const blanks = (read("server/logParsers.ts")
+  const blanks = (readParserSource()
     .match(/message: obj\.message \|\| obj\.msg \|\| obj\.description \|\| "",/g) || []).length;
   ok(blanks === 0,
     `logParsers: the "|| \\"\\"" message boilerplate is gone from every parser (${blanks} left)`);
@@ -11974,7 +12011,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // broken definition (now unreachable by the refresh, forever) and the repaired
   // one. Observed live while fixing "SSH Brute Force Attack", a threshold-1 rule
   // that paged HIGH on one mistyped password.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   ok(/export const RETIRED_RULE_NAMES: Record<string, string \| null>/.test(ob),
     "outOfBoxRules: renames/withdrawals are declared (a rename cannot be inferred from a diff)");
   const idxRetire = ob.indexOf("const retirements = Object.entries(RETIRED_RULE_NAMES)");
@@ -12047,13 +12084,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Cobalt Strike fired three Cobalt Strike rules. Event-level response dedup
   // already collapses the automated RESPONSE, but the analyst still saw N
   // identical criticals in the queue.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   const gone = [
     "APT41 Dual-Use Tool Activity", "APT41 Double Dragon - POISONPLUG Malware",
     "APT29 Cozy Bear TTP Cluster", "Midnight Blizzard (Russian APT) Tactics",
     "Cobalt Strike Beacon Activity", "Cobalt Strike Beacon Detected",
   ];
-  const obRaw = read("server/outOfBoxRules.ts");
+  const obRaw = readRuleSource();
   for (const n of gone) {
     ok(!ob.includes(`name: "${n}"`), `outOfBoxRules: alias-duplicate "${n}" is no longer shipped`);
     // Substring, not regex: these names carry (), - and other metacharacters.
@@ -12076,8 +12113,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 695. A text parser never claims a JSON document ─────────────────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   ok(/function _isJsonDoc\(line: string\): boolean \{\s*\n\s*return line\.charCodeAt\(0\) === 123/.test(lp),
     "logParsers: a shared guard identifies a JSON document by its opening brace");
   ok(/`\{` only: `\[` is NOT a usable marker/.test(raw),
@@ -12129,8 +12166,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 701. Gate distinctiveness is measured, not judged by eye ────────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // Suricata EVE's event_type vocabulary is closed; membership is the discriminator.
   ok(/const _SURICATA_EVENT_TYPES = new Set\(\[/.test(lp)
      && /if \(!_SURICATA_EVENT_TYPES\.has\(String\(obj\.event_type\)\.toLowerCase\(\)\)\) return null;/.test(lp),
@@ -12165,8 +12202,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 699. The JSON short-circuit no longer makes 800 parsers dead code ───────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // Only a GENERIC parseJSON result may be displaced; a specific vendor branch
   // still returns immediately.
   ok(/if \(parsed && parsed\.parserUsed !== "json"\) return _memoHit\(parseJSON, parsed\);/.test(lp)
@@ -12220,7 +12257,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Dual-use tooling is not an actor indicator. The Scattered Spider rule listed
   // anydesk/teamviewer/screenconnect/rclone as bare literals, so every sanctioned
   // helpdesk session and nightly backup raised a CRITICAL — 300/300 measured.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   const ss = ob.slice(ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"'),
                       ob.indexOf("\n  },", ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"')));
   ok(!/anydesk|teamviewer|screenconnect/i.test(ss),
@@ -12445,7 +12482,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // fingerprint to be compared against FILE-hash intel feeds, where a
   // coincidental hit reads as "known malware on this host". Only the label
   // distinguishes them.
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/ja3s\?\\\\s\*\[=:\]/.test(lp) || /ja3s\?/.test(lp),
     "logParsers IOC sweep: JA3/JA3S fingerprints are excluded from md5 IOC extraction");
   // The same rule for the audit that HUNTS dropped hashes: a bare hex run also
@@ -12489,7 +12526,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // MFA denial raised two CRITICALs naming two unrelated actors: a small business
   // told that Russian APT29 AND Scattered Spider were in their network because
   // someone tapped "Deny" on their phone.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   ok(!/500121/.test(ob.slice(ob.indexOf('name: "Midnight Blizzard Russia-Nexus Credential Attack"'),
        ob.indexOf("\n  },", ob.indexOf('name: "Midnight Blizzard Russia-Nexus Credential Attack"')))),
     "outOfBoxRules: the Midnight Blizzard rule no longer attributes a generic MFA-denial code");
@@ -12515,7 +12552,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
                    "DNS Tunneling or Exfiltration Detected", "Directory Traversal Attack Detected",
                    "MFA Fatigue Attack (Push Bombing)"]) {
     ok(!ob.includes(`name: "${n}",`), `outOfBoxRules: duplicate "${n}" is no longer shipped`);
-    ok(read("server/outOfBoxRules.ts").includes(`"${n}":`),
+    ok(readRuleSource().includes(`"${n}":`),
       `…and "${n}" is declared in RETIRED_RULE_NAMES`);
   }
 
@@ -12555,12 +12592,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 704. A CRITICAL alert must carry a level the platform can rank ──────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // Only error/warn/info/debug are legal. Fifteen parsers mapped critical ->
   // "critical", so the HIGHEST-severity record each of those sources emits was
   // stored with a level nothing downstream can rank, filter or alert on.
-  const illegal = (read("server/logParsers.ts").match(/critical: "critical"/g) || []).length;
+  const illegal = (readParserSource().match(/critical: "critical"/g) || []).length;
   ok(illegal === 0,
     `logParsers: no severity map emits the illegal level "critical" (${illegal} left)`);
   ok(/"critical" is NOT one of the four legal levels/.test(raw),
@@ -12583,8 +12620,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 705. A parser must emit the payload its detection rules match on ────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // Zeek's per-log-type payload IS the detection value.
   ok(/obj\.ja3 \? `ja3=\$\{String\(obj\.ja3\)/.test(lp)
      && /obj\.server_name \? `sni=/.test(lp)
@@ -12654,7 +12691,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 706. A rule must not claim an attack it has no evidence for ────────────
 {
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
 
   // "Local File Inclusion (LFI) Attempt" listed /etc/shadow and /proc/self as
   // BARE literals, so an auditd type=PATH record and a monitoring agent reading
@@ -12680,7 +12717,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
                    "BITS Job Used for Download/Persistence", "BITS Job Used for Download and Persistence",
                    "LOLBin - Certutil Download", "CertUtil Used for Download or Decode"]) {
     ok(!ob.includes(`name: "${n}",`), `outOfBoxRules: duplicate "${n}" is no longer shipped`);
-    ok(read("server/outOfBoxRules.ts").includes(`"${n}":`), `…and "${n}" is declared in RETIRED_RULE_NAMES`);
+    ok(readRuleSource().includes(`"${n}":`), `…and "${n}" is declared in RETIRED_RULE_NAMES`);
   }
   ok(ob.includes("CreatePolicyVersion|SetDefaultPolicyVersion"),
     "…the surviving IAM rule covers every privesc API, not just AttachUserPolicy");
@@ -12698,8 +12735,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 742. Endpoint and asset vocabulary is not a vendor identity ─────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   // `processName`/`containerName` alone are generic endpoint vocabulary.
   ok(/\(obj\.processName && \(obj\.eventName \|\| obj\.processId != null \|\| obj\.hostName/.test(lp),
     "logParsers tracee: processName alone no longer claims the record — it needs the syscall or pid alongside");
@@ -12745,7 +12782,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 712. A malware-family name must be anchored, and remediation is not attack ─
 {
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
 
   // UNANCHORED "emotet" is a substring of "CreateRemoteThread" —
   // Creat-eRemoteT-hread. Every process-injection event on every Windows host,
@@ -12806,7 +12843,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
                    "Process Hollowing or Injection Detected", "Remote Thread Creation in Sensitive Process",
                    "AWS Root Account Login", "AWS Root Account Login Detected"]) {
     ok(!ob.includes(`name: "${n}",`), `outOfBoxRules: duplicate "${n}" is no longer shipped`);
-    ok(read("server/outOfBoxRules.ts").includes(`"${n}":`), `…and "${n}" is declared in RETIRED_RULE_NAMES`);
+    ok(readRuleSource().includes(`"${n}":`), `…and "${n}" is declared in RETIRED_RULE_NAMES`);
   }
   ok(ob.includes("NtCreateThreadEx") && ob.includes("QueueUserAPC"),
     "…the surviving injection rule covers APIs none of its family matched");
@@ -12816,8 +12853,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 714. The empty-message class is closed at a choke point, not per parser ──
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   ok(/if \(result\.parserUsed !== "raw" && !String\(result\.message \?\? ""\)\.trim\(\)\) \{/.test(lp),
     "logParsers: a claimed line with a blank message is rescued after parsing, whatever expression produced it");
   ok(/Chasing expressions cannot close a\s*\n\s*\/\/ class — this single choke point can/.test(raw),
@@ -12836,7 +12873,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // and 7 of the remaining 9 were stemming doing its job (a FIM alert on
   // /etc/passwd, an EDR "Webshell_Dropper", "Volatility3"). Two were real, and
   // both are pinned here.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   const ts = ob.slice(ob.indexOf('name: "Typosquatted Package Installed"'),
                       ob.indexOf("\n  },", ob.indexOf('name: "Typosquatted Package Installed"')));
   // Unanchored, "boto" matched boto3 — the actual AWS SDK, one of the most
@@ -12885,8 +12922,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 716. Emission-derived self-routing is a standing measurement ────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   const uni = read("tests/parser-universe.test.ts");
   ok(/emission-derived records: does each parser claim its own shape/.test(uni),
     "parser-universe: every object parser is given a record built from the fields it READS, and must claim it back");
@@ -12959,7 +12996,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // INVERTED, counting distinct source IPs against one account at threshold 3,
   // so an ordinary person mistyping a password on laptop, phone and VPN raised a
   // HIGH "Password Spraying".
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   const lns = ob.slice(ob.indexOf('name: "Low-and-Slow Password Spraying"'),
                        ob.indexOf("\n  },", ob.indexOf('name: "Low-and-Slow Password Spraying"')));
   ok(/groupBy: "sourceIp", uniqueField: "user"/.test(lns),
@@ -12972,7 +13009,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 717. AI security pack: reachable ingest, honest coverage ────────────────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   const ai = read("server/aiSecurityRules.ts");
 
   // THE DEFECT THIS REPLACED. Every previous "AI platform" parser was gated on
@@ -12995,7 +13032,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // An address is not an identity. Falling back to callerIpAddress would make
   // every "which identity called this model" answer quietly wrong.
-  ok(/an address is not an\s*\n?\s*\/\/ identity|Deliberately NOT falling back to callerIpAddress/.test(read("server/logParsers.ts")),
+  ok(/an address is not an\s*\n?\s*\/\/ identity|Deliberately NOT falling back to callerIpAddress/.test(readParserSource()),
     "AI ingest: the Azure branch never substitutes a caller IP for a principal");
 
   // The AI parsers run BEFORE the generic cloud parsers on purpose — otherwise
@@ -13059,8 +13096,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 720. Minimal-distinctive self-routing: the sharper of the two sweeps ────
 {
-  const lp = stripComments(read("server/logParsers.ts"));
-  const raw = read("server/logParsers.ts");
+  const lp = stripComments(readParserSource());
+  const raw = readParserSource();
   const tool = read("tools/synth-distinctive-records.mjs");
   // The first sweep built 24-key grab-bags, which legitimately look like several
   // products at once — so its 330 cross-claims mixed signal with artifact. This
@@ -13090,15 +13127,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // detection-loss shape as the case-folding bug already fixed in resolveGroupKey.
   // Normalised once at the end of parseLogLine so every one of the ~900 parsers
   // inherits it, including ones added later.
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/const stripEdges = \(v: unknown\): string \| undefined/.test(lp),
     "logParsers: extracted identities are stripped of wrapping punctuation once, centrally");
   ok(/for \(const k of \["user", "targetUser", "hostname"\] as const\)/.test(lp),
     "…across every identity field a rule can group by");
-  ok(/Interior characters\s*\n\s*\/\/ are never touched/.test(read("server/logParsers.ts")),
+  ok(/Interior characters\s*\n\s*\/\/ are never touched/.test(readParserSource()),
     "…and only the EDGES, so CORP\\\\bob and bob@corp.com survive intact");
 
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   // Reading an admin share is what every Windows backup product, SCCM push and
   // remote admin tool does. 100/100 on the benign corpus, at HIGH, threshold 1.
   const smb = ob.slice(ob.indexOf('name: "SMB Lateral Movement with Admin Shares"'),
@@ -13152,7 +13189,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 722. A universal field name is not a vendor marker ─────────────────────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // Eight gates, one shape: a parser keyed on a word every product in its
   // category emits, so it claimed its neighbours' records and re-sourced them.
@@ -13269,7 +13306,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // never disprove the gate. Coverage counts, the parser-universe sweep and the
   // fidelity audit all stayed green because each measures a parser against input
   // shaped like what the parser expects.
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
 
   // The hard form is `if (!obj?.x || !/^ABC-/…) return null;` — an OR of
   // negations, so BOTH are required and any record lacking the prefix dies.
@@ -13303,7 +13340,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 724. A record carrying its own vendor's marker is not claimed by another ─
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // Eight more gates of the shape 722 named, found by the same sweep. These are
   // the ones where the record LITERALLY CONTAINED the wronged parser's own
@@ -13370,7 +13407,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // emits. Real sshd says "Local forwarding listening on 127.0.0.1 port 5432",
   // or logs the channel type "direct-tcpip"; "-L" appears only in a captured
   // command line, and even there "port" and "forward" do not follow it.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   const t = ob.slice(ob.indexOf('name: "SSH Tunneling for Internal Pivoting"'),
                      ob.indexOf("\n  },", ob.indexOf('name: "SSH Tunneling for Internal Pivoting"')));
   ok(/local forwarding listening/i.test(t) && /direct-tcpip/.test(t),
@@ -13697,7 +13734,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   //
   // These three were real, and each removed the single most important field in
   // its record.
-  const parsers = read("server/logParsers.ts");
+  const parsers = readParserSource();
 
   // Log4Shell's canonical vector is `${jndi:ldap://…}` in the User-Agent. The
   // combined-format regex stopped at the response size, so the message was
@@ -13926,7 +13963,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // added) and 4740 (locked out) were all covered; DELETION was not — the event
   // an intruder generates removing the account they burned, and a disgruntled
   // insider generates disrupting the business.
-  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  const ob = stripComments(readRuleSource());
   const r = ob.slice(ob.indexOf('name: "Service Account Removal - Identity Disruption"'),
                      ob.indexOf("\n  },", ob.indexOf('name: "Service Account Removal - Identity Disruption"')));
   ok(/4726\|4743/.test(r),
@@ -13954,7 +13991,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 751. The category's shared words: threatName, DeviceId, db_user ─────────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // Third batch of the same defect. `threatName` alone accounts for two of
   // these: it is what every anti-malware product calls its verdict, so it is
@@ -14002,7 +14039,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 752. `action` is the VERDICT field, and a denial must look like one ─────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // The schema says so in its own words: the CSV synonym map reads
   // `outcome: "action"`, normalizeAction's vocabulary is allow/block/detect/
@@ -14044,7 +14081,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 753. A generic batch stub must not shadow the vendor's real parser ─────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // Structural, not per-vendor: 37 auto-generated batch stubs were dispatched
   // EARLIER in the chain than the parser written to read that vendor's actual
@@ -14132,9 +14169,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 755. A rule written against an unchecked assumption fired for nothing ───
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
-  const rules = read("server/outOfBoxRules.ts");
+  const rules = readRuleSource();
   // "Endpoint Security Product Blocked Malware" was written to read the
   // platform's own normalization rather than a vendor allowlist — the right
   // design — but its category list came from an assumption about what the
@@ -14200,7 +14237,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 757. The event's own timestamp must survive the parse ──────────────────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // A wrong timestamp is not a cosmetic error: it moves the event into a
   // different correlation window, a different threshold bucket and a different
@@ -14265,7 +14302,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 759. A numeric-unit assumption on a field that also arrives as a string ─
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // Same shape as the Cloudflare fix: a vendor field that is epoch seconds in
   // one export configuration and an ISO string in another, multiplied blindly.
@@ -14376,7 +14413,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 762. A blocked WAF event was DISCARDED, not degraded ───────────────────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // `action` is typed string and nothing enforces it. Akamai's SIEM connectors
   // emit attackData.ruleActions as a parallel ARRAY; parseAkamai passed it
@@ -14404,7 +14441,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 763. A gate that is a SUBSET of an earlier one is dead for every input ──
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // Two parsers were unreachable not for some inputs but for ALL of them,
   // because an earlier parser's gate is a strict superset of theirs. This is
@@ -14497,7 +14534,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 765. FortiOS never emits `timestamp` — every record got ingest time ────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // parseFortiGateJson read `obj.timestamp`. FortiOS JSON syslog does not have
   // that key: it emits `eventtime` (nanoseconds on 6.2+, seconds on older
@@ -14540,7 +14577,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 767. GELF severity was INVERTED: Emergency read as debug ───────────────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // normalizeLevel's numeric arms are CEF/ArcSight severity, where 10 is the
   // worst. GELF `level` is the SYSLOG number, where 0 is the worst. Feeding one
@@ -14567,7 +14604,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 768. Gates written for a shape the vendor does not POST ────────────────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // Meraki's webhook v0.1 — the shape Meraki actually POSTs — names the network
   // FLAT (`networkName`) and the event `alertType` ("IDS alert"), not
@@ -14654,7 +14691,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 769. One generic gate shadowed every resource-specific Azure parser ────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // EVERY Azure Monitor diagnostic record carries a `/subscriptions/...`
   // resourceId, so parseAzureLog's own gate matches all of them — and it is
@@ -14771,7 +14808,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 772. Routine credential-READ events keep their canonical warn severity ───
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   // parseWindowsCredentialAccess is the high-fidelity credential-THEFT specialist:
   // Sysmon 10 (LSASS handle), 4661/4662 (SAM handle / DCSync replication). It
   // hardcodes level:"error" and a generic "credential access" message, which is
@@ -14865,7 +14902,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 776. Five parsers unreachable for their vendor's real shape ────────────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   ok(/`detection` is a\s*\n?\s*\/\/ REPEATED field — a JSON ARRAY/.test(raw)
      && /const det = Array\.isArray\(obj\?\.detection\) \? obj\.detection\[0\]/.test(lp),
@@ -14893,7 +14930,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 777. The only feed a SIEM receives was the one shape not accepted ──────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // parseTines required type + status + a story/agent/team name. Tines' AUDIT
   // LOG — GET /api/v1/audit_logs, the feed Panther, Google SecOps and Hunters
@@ -14973,7 +15010,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 780. jsonb key order made "is this rule current?" always answer no ────────
 {
-  const oob = read("server/outOfBoxRules.ts");
+  const oob = readRuleSource();
   const eff = read("tests/detection-efficacy.test.ts");
 
   // `conditions` is jsonb. Postgres stores jsonb in its OWN canonical key order
@@ -15010,7 +15047,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 781. A SAST finding reported as an EDR threat detection ────────────────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // parseSentinelOneJson accepted id + name + confidence. That is universal
   // VULNERABILITY vocabulary: a GitLab SAST report-schema object carries all
@@ -15037,7 +15074,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 782. A mandatory Sentinel column treated as a Trend Micro marker ───────
 {
-  const raw = read("server/logParsers.ts");
+  const raw = readParserSource();
   const lp = stripComments(raw);
   // parseTrendMicro short-circuited on the bare presence of `ProductName`.
   // That is a MANDATORY column of the Microsoft Sentinel SecurityAlert table,
@@ -15274,7 +15311,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // closing bracket produced `dependabot[bot` — a key no other system uses. A
 // closer that BALANCES an opener still inside the value is part of the name.
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(!/\.replace\(\/\[\\s'"`\)\\\]\}>,;:\.\]\+\$\/, ""\)/.test(lp),
     "logParsers stripEdges: the blanket trailing-bracket regex is gone");
   ok(/const OPENER: Record<string, string> = \{ "\)": "\("/.test(lp),
@@ -15292,7 +15329,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // not a key in the severity map, so it fell through to the open-alert default
 // and a critical injection finding was filed as a warning.
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/const secSeverity = String\(alert\.rule\?\.security_severity_level/.test(lp),
     "logParsers ghas: the security rating is read first");
   ok(/const ruleSeverity = secSeverity \|\| analysisSeverity;/.test(lp),
@@ -15311,7 +15348,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // what Kerberoasting looks like, so the detection lost its evidence, not its
 // formatting.
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/const _hex = \(v: unknown\): string \| undefined =>/.test(lp),
     "logParsers kerberos: encryption type and status are coerced before use");
   ok(/typeof v === "number" \? `0x\$\{v\.toString\(16\)\}`/.test(lp),
@@ -15327,7 +15364,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // all — invisible to every outcome filter, which is the one question anyone asks
 // of a privilege-management product.
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/const verdict = String\(obj\.action \?\? obj\.result \?\? obj\.status \?\? obj\.decision \?\? ""\);/.test(lp),
     "logParsers cyberark-epm: the verdict is read from the verdict fields");
   ok(/isDenied = \/\\b\(Denied\|Blocked\|Rejected\|Deny\|Block\)\\b\/i\.test\(event \+ " " \+ verdict\)/.test(lp),
@@ -15631,7 +15668,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // filed as `info` with no source IP, leaving the brute-force threshold rule with
 // no group key to accumulate against.
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/const _name = \(v: unknown\): string =>/.test(lp),
     "logParsers vsphere: managed objects are unwrapped to their name");
   ok(/BadUsername\|NoAccess\|NoPermission\|InvalidLogin\|AccountLocked/.test(lp),
@@ -15646,7 +15683,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // shape: it takes the cap off what a role may do, succeeds quietly, and was the
 // quietest possible entry for the step that makes the next step invisible.
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   for (const verb of ["DeleteRolePermissionsBoundary", "DeleteUserPermissionsBoundary",
                       "StopConfigurationRecorder", "DeleteLogGroup", "ScheduleKeyDeletion"]) {
     ok(new RegExp(`CT_EVASION[\\s\\S]{0,900}${verb}`).test(lp),
@@ -15708,7 +15745,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // `compromisedEntity` (a RESOURCE NAME) was the severity default, so the level
 // depended on whether a VM happened to be called "vm-high-01".
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/const alertType = obj\.alertType \?\? obj\.properties\?\.alertType \?\? obj\.name/.test(lp),
     "logParsers mdfc: the alert TYPE is read before the alert number");
   ok(!/obj\.properties\?\.severity \?\? obj\.properties\?\.compromisedEntity/.test(lp),
@@ -15725,7 +15762,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // PUP. It also carried no `action`, so "quarantined" and "detected but still
 // running" — opposite operational states — produced identical rows.
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(!/source: "trellix-edr", level: "warn"/.test(lp),
     "logParsers trellix-edr: the hardcoded warn level is gone");
   ok(/const contained = \/quarantin\|block\|clean\|delet\|remov\|kill\|terminat\/i\.test\(remediation\)/.test(lp),
@@ -15739,7 +15776,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // 100, so a STIG report carrying only counts — 41 rules failed, the worst of them
 // high severity — was filed as routine `info`.
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/\/high\|critical\/\.test\(worst\) && \(nFail \?\? 0\) > 0/.test(lp),
     "logParsers openscap: a high-severity failure raises the level even with no score");
   ok(/3aj: 41 failed rules with a high-severity failure is not info/.test(read("tests/parser-universe.test.ts")),
@@ -15751,7 +15788,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // "risk=critical" into `action` put a risk score where every allow/deny filter
 // reads it as neither, and critical and high both landed on `warn`.
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(!/action: `risk=\$\{riskLevel\}`/.test(lp),
     "logParsers s1-ranger: the risk score is out of the verdict field");
   ok(/3al: the verdict field does not hold a risk score/.test(read("tests/parser-universe.test.ts")),
@@ -15761,7 +15798,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 814. Azure Key Vault: the deferral and the specialist agree, and `action`
 //         carries the operation the rules read ────────────────────────────────
 {
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   const cdr = read("server/cloudDetectionRules.ts");
 
   // parseAzureLog hands EVERY MICROSOFT.KEYVAULT record to the specialist. When
@@ -15820,9 +15857,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 817. A CloudTrail grant and its revoke are not the same event ────────────
 {
-  const lp = read("server/logParsers.ts");
+  const lp = readParserSource();
   const cdr = read("server/cloudDetectionRules.ts");
-  const oob = read("server/outOfBoxRules.ts");
+  const oob = readRuleSource();
 
   // cloudTrailReqMarkers walked requestParameters and emitted bare LEAF VALUES,
   // discarding every key. ModifyDBSnapshotAttribute carries the grant in
@@ -15882,8 +15919,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 818b. A rule condition must be satisfiable by TELEMETRY, not by prose ───
 {
-  const lp = read("server/logParsers.ts");
-  const oob = read("server/outOfBoxRules.ts");
+  const lp = readParserSource();
+  const oob = readRuleSource();
   // The cap is READ FROM SOURCE rather than imported: importing
   // customParserEngine pulls in server/db.ts, and this gate must run with no
   // database. Reading it also means lowering the cap in source is reflected here
@@ -16153,7 +16190,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 824. An alert must name the file that was actually touched ───────────────
 {
-  const oob = read("server/outOfBoxRules.ts");
+  const oob = readRuleSource();
   const ruleBody = (name: string) => {
     const i = oob.indexOf(`name: "${name}"`);
     return i < 0 ? "" : oob.slice(i, oob.indexOf("alertTitle", i));
@@ -16220,7 +16257,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // A PASS-LIST, deliberately: an unrecognised value falls back to the caller's
 // default rather than being written through.
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/const _HOUSE_CATEGORIES = new Set\(\[/.test(lp),
     "logParsers: the house category vocabulary is defined");
   ok(/return _HOUSE_CATEGORIES\.has\(k\) \? k : undefined;/.test(lp),
@@ -16238,7 +16275,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // claimed by Ranger and reported under the wrong vendor with Ranger's own fields
 // empty. Same over-broad-gate shape as the Ivanti/Jamf MDM collisions.
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(!/const hasRangerMarker = !!\(obj\.macAddress/.test(lp),
     "logParsers s1-ranger: a bare macAddress is no longer a Ranger marker");
   ok(/3ap: an Armis medical device is not reported as a SentinelOne Ranger record/.test(read("tests/parser-universe.test.ts")),
@@ -16303,7 +16340,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // corpus traced 118 discard sites across 105 parsers back to this one function.
 // normalizeAction was hardened for exactly this earlier; this one was missed.
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/function normalizeLevel\(level: unknown\)/.test(lp),
     "logParsers: normalizeLevel accepts unknown and coerces, rather than trusting a `string` annotation");
   ok(!/const l = \(level \|\| ""\)\.toLowerCase\(\);/.test(lp),
@@ -16322,11 +16359,63 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // user. It cannot mask a regression: invariant 827's fuzz asserts nothing reaches
 // this path at all.
 {
-  const lp = stripComments(read("server/logParsers.ts"));
+  const lp = stripComments(readParserSource());
   ok(/try \{ return _buildGenericJsonResult\(obj, line\); \} catch/.test(lp),
     "logParsers parseJSON: a throwing parser falls back to the generic reader instead of discarding the record");
   ok(/let obj: any = null;\n  try \{\n    obj = JSON\.parse\(candidate\);/.test(lp),
     "…with obj hoisted so the catch can still see the parsed record");
+}
+
+// ── 830. An Azure AD audit event must name the account it was done TO ────────
+// `initiatedBy` gave the admin; `targetResources[].userPrincipalName` — the
+// account acted ON — was never read, so every "Add user success" in a tenant was
+// the identical string and "which accounts were created last week" was
+// unanswerable. Worse for role grants: the modifiedProperties fix already put
+// `Role.DisplayName="Global Administrator"` in the message, so the record said
+// someone had become Global Administrator without saying who. The Okta parser
+// already applies this reasoning to its own `target` array.
+{
+  const lp = stripComments(readParserSource());
+  ok(/function _aadTargets\(obj: any\): string\[\]/.test(lp),
+    "logParsers azure: the audit target principals are extracted");
+  ok(/if \(t && !\/\^\(User\|ServicePrincipal\|Group\|Application\|Device\)\$\/i\.test\(t\)\) continue;/.test(lp),
+    "logParsers azure: only principal-shaped targets count — policies and directory objects would bury the account");
+  ok(/target=\$\{_aadTargets\(obj\)\.join\(","\)\}/.test(lp),
+    "logParsers azure: the target reaches the message, which is what the detection rules regex");
+  ok(/tgts\.length \? \{ targetUser: tgts\.join\(","\) \} : undefined/.test(lp),
+    "logParsers azure: …and the established targetUser key, so a rule can group by whose account changed");
+  ok(/3as: two Add-user events by one admin do not produce identical records/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving a Policy target is not recorded as a target USER");
+}
+
+// ── 831. A severity map that grades HIGH must also grade CRITICAL ───────────
+// `critical` had no arm in eight parsers, so the vendor's HIGHEST severity fell
+// past `high` into the default and scored BELOW it — a CRITICAL Microsoft Graph
+// security alert, a CRITICAL Azure Sentinel incident and a CRITICAL Defender for
+// Identity alert each came out `info` while a HIGH one came out `error`. The
+// worst records were filed as the least important. normalizeLevel's own comment
+// already describes this shape for "emergency"; the per-parser maps repeated it.
+{
+  // Reads the pack modules too. Scanning only server/logParsers.ts found ZERO
+  // maps after the parser split, and the vacuity guard below is the only reason
+  // that showed up as a failure rather than as a green scan over nothing.
+  const parserSrc = [
+    "server/logParsers.ts",
+    ...readdirSync(join(ROOT, "server/parsers"))
+      .filter((f) => f.endsWith(".ts"))
+      .map((f) => `server/parsers/${f}`),
+  ].map((f) => stripComments(read(f))).join("\n");
+  const upper = [...parserSrc.matchAll(/^.*\bHIGH: "error".*$/gm)].map((m) => m[0]);
+  const lower = [...parserSrc.matchAll(/^.*\bhigh: "error".*$/gm)].map((m) => m[0]);
+  ok(upper.length + lower.length > 20,
+    `831: severity maps were actually found (${upper.length + lower.length}) — a scan over nothing passes vacuously`);
+  const gapsUpper = upper.filter((l) => !/CRITICAL:/.test(l));
+  const gapsLower = lower.filter((l) => !/critical:/.test(l));
+  ok(gapsUpper.length === 0 && gapsLower.length === 0,
+    `831: every severity map that grades HIGH also grades CRITICAL ` +
+    `(${gapsUpper.length + gapsLower.length} gap(s): ${[...gapsUpper, ...gapsLower].slice(0, 2).map((l) => l.trim().slice(0, 60)).join(" | ")})`);
+  ok(/3at: no parser grades a lower severity above a higher one/.test(read("tests/parser-universe.test.ts")),
+    "…with a live severity ladder proving no parser grades a lower severity above a higher one");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

@@ -38,7 +38,8 @@
  */
 
 import { db } from './db';
-import { randomBytes, pbkdf2Sync, createCipheriv, createDecipheriv, createHash, timingSafeEqual } from "crypto";
+import { randomBytes, pbkdf2, createCipheriv, createDecipheriv, createHash, timingSafeEqual } from "crypto";
+import { promisify } from "util";
 import { createChildLogger } from "./logger";
 const secureLog = createChildLogger("secure-backup");
 import {
@@ -50,7 +51,7 @@ import { eq, sql, getTableColumns } from 'drizzle-orm';
 import { ensureBackupTable, type BackupTruncation } from './backupService';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { writeBackupFile } from './backupStorage';
+import { writeBackupFile, resolveBackupDir, assertBackupDirWritable } from './backupStorage';
 
 // Algorithm constants — DO NOT CHANGE without bumping backup format version
 const ALGORITHM = "aes-256-gcm";
@@ -144,11 +145,16 @@ async function persistSecureBackup(m: SecureBackupMetadata): Promise<void> {
 // KEY DERIVATION
 // ─────────────────────────────────────────────────────────────────────────────
 
-function deriveKey(passphrase: string, salt: Buffer): Buffer {
+// Async pbkdf2: at 600k iterations the sync variant blocked the shared event
+// loop for hundreds of ms per backup/verify/restore request; the promisified
+// form runs in libuv's threadpool with identical parameters and output.
+const pbkdf2Async = promisify(pbkdf2);
+
+async function deriveKey(passphrase: string, salt: Buffer): Promise<Buffer> {
   if (passphrase.length < 12) {
     throw new Error("Backup passphrase must be at least 12 characters");
   }
-  return pbkdf2Sync(passphrase, salt, PBKDF2_ITERATIONS, KEY_LENGTH, "sha256");
+  return pbkdf2Async(passphrase, salt, PBKDF2_ITERATIONS, KEY_LENGTH, "sha256");
 }
 
 function verificationHashOf(key: Buffer): string {
@@ -230,7 +236,7 @@ export async function createSecureBackup(
 
   // Derive encryption key from passphrase
   const salt = randomBytes(SALT_LENGTH);
-  const key = deriveKey(passphrase, salt);
+  const key = await deriveKey(passphrase, salt);
   const verificationHash = verificationHashOf(key);
 
   const metadata: SecureBackupMetadata = {
@@ -265,6 +271,13 @@ export async function createSecureBackup(
   await persistSecureBackup(metadata);
 
   try {
+    // Prove the backup directory is writable BEFORE exporting anything — a
+    // permissions problem fails fast here with an error naming BACKUP_DIR
+    // (recorded on the backup row by the catch below) instead of a raw EACCES
+    // after minutes of export work.
+    const backupDir = resolveBackupDir();
+    await assertBackupDirWritable(backupDir);
+
     const tableExports: Record<string, any[]> = {};
     // Per-table row cap. See notes in backupService.ts — when a table
     // actually hits the cap we record it in metadata so the operator sees
@@ -384,10 +397,7 @@ export async function createSecureBackup(
     const jsonData = JSON.stringify(backupData, null, 2);
     metadata.sizeBytes = Buffer.byteLength(jsonData, "utf8");
 
-    const storagePath = path.join(
-      process.env.BACKUP_DIR || "/opt/exsiem-backups",
-      `${backupId}.json`,
-    );
+    const storagePath = path.join(backupDir, `${backupId}.json`);
     // Restrictive permissions — this file still contains encrypted secrets plus
     // a large amount of UNENCRYPTED operational data.
     //
@@ -448,7 +458,7 @@ export async function verifyBackupPassphrase(
     }
 
     const salt = Buffer.from(parsed.metadata.encryption.salt, "hex");
-    const key = deriveKey(passphrase, salt);
+    const key = await deriveKey(passphrase, salt);
     const hash = verificationHashOf(key);
     key.fill(0);
 
@@ -492,7 +502,7 @@ export async function decryptBackup(
     }
 
     const salt = Buffer.from(parsed.metadata.encryption.salt, "hex");
-    const key = deriveKey(passphrase, salt);
+    const key = await deriveKey(passphrase, salt);
 
     // Verify passphrase before doing work (timing-safe comparison)
     const computedHash = verificationHashOf(key);

@@ -107,17 +107,28 @@ ok(after(signIn, buildLowerCache(signIn)) === false,
    "POST-FIX rule does NOT fire on a benign Azure AD sign-in (category-scoped, not over-broad)");
 
 // ── Assert the shipped source-of-truth actually carries the fixed condition ──
-import { readFileSync } from "fs";
+import { readFileSync, readdirSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 const here = dirname(fileURLToPath(import.meta.url));
-const src = readFileSync(join(here, "..", "server", "outOfBoxRules.ts"), "utf8");
+// Rule definitions live in the server/rules/packNN-*.ts split of outOfBoxRules.ts.
+const src = [join(here, "..", "server", "outOfBoxRules.ts"),
+  ...readdirSync(join(here, "..", "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+    .map((f) => join(here, "..", "server", "rules", f))]
+  .map((p) => readFileSync(p, "utf8")).join("\n");
 const ruleBlock = src.slice(src.indexOf('name: "Azure Global Administrator Role Assigned"'));
 const ruleDef = ruleBlock.slice(0, ruleBlock.indexOf("},\n  {"));
 ok(!/operator: "contains", value: "azure-ad"/.test(ruleDef),
    "shipped rule no longer carries the dead `source contains azure-ad` gate");
-ok(/field: "category", operator: "contains", value: "AuditLogs"/.test(ruleDef),
-   "shipped rule now gates on `category contains AuditLogs`");
+// The category gate was subsequently removed too (see the rule's own comment):
+// a tenant shipping Entra audit as raw JSON lands in category "raw", and a
+// category gate silenced a Global Administrator grant there. The invariant now
+// is that the message regex is the SOLE discriminator — no source gate, no
+// category gate — and it still names the operation and the role.
+ok(!/field: "category", operator: "contains", value: "AuditLogs"/.test(ruleDef),
+   "shipped rule carries no category gate (raw-category Entra audit must still fire)");
+ok(/Global Administrator/.test(ruleDef) && /Add member to role/.test(ruleDef),
+   "the message regex remains the sole discriminator, naming the operation and role");
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }

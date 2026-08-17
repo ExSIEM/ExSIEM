@@ -43,7 +43,9 @@ function goClassifier(): (t: string) => string {
 
 // ── Extract the Node normalizeLevel: ordered [regex, bucket] (default "info") ──
 function nodeClassifier(): (t: string) => string {
-  const src = read("server/logParsers.ts");
+  // normalizeLevel is a shared parser helper — since the mechanical split of
+  // logParsers.ts it lives in server/parsers/common.ts.
+  const src = read("server/parsers/common.ts");
   const start = src.indexOf("function normalizeLevel(");
   const fn = src.slice(start, src.indexOf("\n}", start) + 2);
   const rules: Array<{ alts: string[]; bucket: string }> = [];

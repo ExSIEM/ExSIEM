@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -837,13 +838,13 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
 
               <div className="space-y-2">
                 <Label className="text-xs text-gray-400">Timeout (seconds)</Label>
-                <Input
-                  type="number"
+                <NumberInput
                   min={1}
                   value={selectedStep.timeoutSeconds}
-                  onChange={(e) =>
-                    updateStep({ ...selectedStep, timeoutSeconds: parseInt(e.target.value) || 60 })
+                  onValueChange={(v) =>
+                    updateStep({ ...selectedStep, timeoutSeconds: v })
                   }
+                  fallback={60}
                   className="bg-gray-800 border-gray-600 text-gray-200 text-sm"
                 />
               </div>
@@ -1273,12 +1274,12 @@ export default function SoarPlaybooksPage() {
                   </div>
                   <div className="space-y-2">
                     <Label>Priority (1-10)</Label>
-                    <Input
-                      type="number"
+                    <NumberInput
                       min={1}
                       max={10}
                       value={newPlaybook.priority}
-                      onChange={(e) => setNewPlaybook({ ...newPlaybook, priority: parseInt(e.target.value) })}
+                      onValueChange={(v) => setNewPlaybook({ ...newPlaybook, priority: v })}
+                      fallback={5}
                     />
                   </div>
                 </div>
@@ -1361,12 +1362,12 @@ export default function SoarPlaybooksPage() {
                 </div>
                 <div className="space-y-2">
                   <Label>Priority (1-10)</Label>
-                  <Input
-                    type="number"
+                  <NumberInput
                     min={1}
                     max={10}
                     value={editPlaybook.priority}
-                    onChange={(e) => setEditPlaybook({ ...editPlaybook, priority: parseInt(e.target.value) })}
+                    onValueChange={(v) => setEditPlaybook({ ...editPlaybook, priority: v })}
+                    fallback={5}
                   />
                 </div>
               </div>

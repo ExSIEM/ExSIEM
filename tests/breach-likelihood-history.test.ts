@@ -153,8 +153,14 @@ console.log("\n=== the source still says what it does ===");
 
   // Do not over-claim: the CURRENT-score endpoint was already correct because it
   // recomputes on a miss. Only the history lacked a fallback.
-  ok(/const cached = latestScores\.get\(tenantId\);[\s\S]{0,220}return computeBreachLikelihood\(tenantId\);/.test(code),
+  // getLatestScore is now three-tier (per-worker map → newest persisted row →
+  // recompute): the DB read was inserted between the cache probe and the
+  // recompute so non-leader workers stop re-running the full feature pipeline.
+  // Assert the invariant chain, not the old two-tier proximity.
+  ok(/const cached = latestScores\.get\(tenantId\);[\s\S]{0,2500}?return computeBreachLikelihood\(tenantId\);/.test(code),
     "getLatestScore still falls back to recomputing — that endpoint was never the broken one");
+  ok(/latestScores\.get\(tenantId\);[\s\S]{0,2500}?FROM breach_likelihood_scores[\s\S]{0,1200}?return computeBreachLikelihood\(tenantId\);/.test(code),
+    "…and consults the persisted score between the worker-local cache and the expensive recompute");
 }
 
 await db.execute(sql`DELETE FROM breach_likelihood_scores WHERE tenant_id IN (${T1}, ${T2})`);

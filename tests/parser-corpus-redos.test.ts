@@ -36,13 +36,20 @@ if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgresql://test:tes
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "x".repeat(32);
 if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".repeat(64);
 
-import { readFileSync } from "fs";
+import { readFileSync, readdirSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, resolve } from "path";
 import ts from "typescript";
 
 const __dirname_ = dirname(fileURLToPath(import.meta.url));
-const PARSER_FILE = resolve(__dirname_, "../server/logParsers.ts");
+// The parser corpus is the dispatch barrel plus the mechanically-split pack
+// modules under server/parsers/ — every regex literal in any of them ships.
+const PARSER_FILES = [
+  resolve(__dirname_, "../server/logParsers.ts"),
+  ...readdirSync(resolve(__dirname_, "../server/parsers"))
+    .filter((f) => f.endsWith(".ts")).sort()
+    .map((f) => resolve(__dirname_, "../server/parsers", f)),
+];
 
 let passed = 0, failed = 0;
 const failures: string[] = [];
@@ -77,32 +84,38 @@ async function main() {
   // shipped detector rather than a drifting copy.
   const { hasNestedQuantifier } = await import("../server/customParserEngine");
 
-  const src = readFileSync(PARSER_FILE, "utf8");
-  const sf = ts.createSourceFile(PARSER_FILE, src, ts.ScriptTarget.Latest, true);
+  // The barrel (PARSER_FILES[0]) holds the dispatch machinery whose anchors
+  // sections B+ inspect; the regex-literal scan walks every parser source file.
+  const src = readFileSync(PARSER_FILES[0], "utf8");
 
   // ── A. Deterministic corpus scan ──────────────────────────────────────────
   console.log("\n── A. Built-in regex corpus: exponential/overlap signature scan ──");
-  const nestedHits: { line: number; body: string }[] = [];
-  const overlapHits: { line: number; body: string }[] = [];
+  const nestedHits: { line: string; body: string }[] = [];
+  const overlapHits: { line: string; body: string }[] = [];
   let regexCount = 0;
   // Narrow adjacent same-set overlap: \d+\d+, \w+\w+, \S+\S+ (same shorthand repeated
   // with no separating literal) or adjacent .* — genuinely polynomial, no false
   // positive from conservative class masking.
   const NARROW_OVERLAP = /(\\[dwsSDW])[+*]\1[+*]|\.\*\.\*/;
-  const walk = (node: ts.Node) => {
-    if (node.kind === ts.SyntaxKind.RegularExpressionLiteral) {
-      const m = (node as ts.RegularExpressionLiteral).text.match(/^\/(.*)\/([a-z]*)$/s);
-      if (m) {
-        regexCount++;
-        const body = m[1];
-        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-        if (hasNestedQuantifier(body)) nestedHits.push({ line, body });
-        if (NARROW_OVERLAP.test(body)) overlapHits.push({ line, body });
+  for (const file of PARSER_FILES) {
+    const fileSrc = file === PARSER_FILES[0] ? src : readFileSync(file, "utf8");
+    const sf = ts.createSourceFile(file, fileSrc, ts.ScriptTarget.Latest, true);
+    const tag = file.replace(/^.*\/server\//, "server/");
+    const walk = (node: ts.Node) => {
+      if (node.kind === ts.SyntaxKind.RegularExpressionLiteral) {
+        const m = (node as ts.RegularExpressionLiteral).text.match(/^\/(.*)\/([a-z]*)$/s);
+        if (m) {
+          regexCount++;
+          const body = m[1];
+          const line = `${tag}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`;
+          if (hasNestedQuantifier(body)) nestedHits.push({ line, body });
+          if (NARROW_OVERLAP.test(body)) overlapHits.push({ line, body });
+        }
       }
-    }
-    ts.forEachChild(node, walk);
-  };
-  walk(sf);
+      ts.forEachChild(node, walk);
+    };
+    walk(sf);
+  }
   console.log(`  scanned ${regexCount} regex literals`);
   ok(regexCount > 5000, `corpus scan reached the full parser set (${regexCount} literals)`);
 

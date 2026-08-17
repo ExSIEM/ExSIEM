@@ -65,9 +65,22 @@ async function main() {
     const src = readFileSync(join(process.cwd(), "server/logGate.ts"), "utf8");
     const start = src.indexOf("async function classifyBatchWithAI");
     ok(start > 0, "found classifyBatchWithAI");
-    const fn = src.slice(start, start + 3500);
-    ok(/guardedFetch\(/.test(fn), "classifyBatchWithAI calls guardedFetch");
-    ok(!/\bawait\s+fetch\(`\$\{base\}\/v1\/chat\/completions`/.test(fn) && !/=\s*await\s+fetch\(/.test(fn),
+    // Take the WHOLE function, not a fixed-size window — a previous 3500-char
+    // slice went stale as the function's SSRF commentary grew and the
+    // guardedFetch call moved past the cutoff, failing on code that was
+    // correct. The function ends where the next top-level section starts.
+    let end = src.indexOf("\n// ── Gate stats", start);
+    if (end < 0) end = src.indexOf("\nasync function ", start + 1);
+    if (end < 0) end = src.length;
+    const fn = src.slice(start, end);
+    // Semantic assertion: the fetch of the model endpoint goes through
+    // guardedFetch, whatever the options form (init object, per-call guard
+    // options like { allowPrivateExceptMetadata: … }, or none).
+    ok(/await\s+guardedFetch\(\s*endpoint\b/.test(fn),
+      "classifyBatchWithAI calls guardedFetch on the model endpoint");
+    // Negative: no bare `fetch(` anywhere in the classify path (the lookbehind
+    // keeps `guardedFetch(` from matching).
+    ok(!/(?<![A-Za-z0-9_$.])fetch\(/.test(fn),
       "no raw `fetch(` to the model endpoint remains in the classify path");
     ok(!/const privateRanges = \[/.test(fn),
       "the old hand-rolled `privateRanges` lexical list is gone");
@@ -76,6 +89,10 @@ async function main() {
     // The operator-only (not tenant-controllable) local-LLM allowlist is preserved.
     ok(/AI_ALLOWED_LOCAL_HOSTS|OLLAMA_BASE_URL/.test(fn),
       "a self-hosted local LLM stays reachable only via the operator-set allowlist");
+    // Fail-safe branch: a guard rejection (or unreachable endpoint) must KEEP
+    // the logs, never drop them because the classifier was blocked.
+    ok(/ssrf-blocked/.test(fn) && /keep:\s*true/.test(fn),
+      "a blocked/unreachable model endpoint fails safe — unknown logs are kept, not dropped");
   }
 
   console.log("");

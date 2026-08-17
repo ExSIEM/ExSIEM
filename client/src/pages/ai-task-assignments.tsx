@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
@@ -920,12 +921,12 @@ export default function AiTaskAssignmentsPage() {
             <div className="grid gap-4 sm:grid-cols-3">
               <div className="space-y-2">
                 <Label>Priority (1-10)</Label>
-                <Input
-                  type="number"
+                <NumberInput
                   min={1}
                   max={10}
                   value={priority}
-                  onChange={(e) => setPriority(parseInt(e.target.value) || 1)}
+                  onValueChange={setPriority}
+                  fallback={1}
                   data-testid="input-priority"
                 />
                 <p className="text-xs text-gray-500 dark:text-gray-400">Higher priority models are used first</p>
@@ -933,25 +934,26 @@ export default function AiTaskAssignmentsPage() {
 
               <div className="space-y-2">
                 <Label>Max Tokens</Label>
-                <Input
-                  type="number"
+                <NumberInput
                   min={100}
                   max={128000}
                   value={maxTokens}
-                  onChange={(e) => setMaxTokens(parseInt(e.target.value) || 4096)}
+                  onValueChange={setMaxTokens}
+                  fallback={4096}
                   data-testid="input-max-tokens"
                 />
               </div>
 
               <div className="space-y-2">
                 <Label>Temperature</Label>
-                <Input
-                  type="number"
+                <NumberInput
                   min={0}
                   max={2}
                   step={0.1}
+                  integer={false}
                   value={temperature}
-                  onChange={(e) => setTemperature(parseFloat(e.target.value) || 0.7)}
+                  onValueChange={setTemperature}
+                  fallback={0.7}
                   data-testid="input-temperature"
                 />
               </div>

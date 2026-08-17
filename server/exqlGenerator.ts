@@ -269,7 +269,13 @@ export async function generateExQL(nl: string, tenantId: string, userId?: string
   try {
     resp = await aiModelProvider.chat(
       [{ role: "system", content: sys }, { role: "user", content: nl }],
-      { tenantId, userId, taskType: "log_search", temperature: 0.1, maxTokens: 200 });
+      // maxTokens 600 (was 200) + reasoningEffort 'low': GPT-5/o-series models
+      // count hidden reasoning tokens against the completion budget — at 200
+      // they spent it all reasoning and returned finish_reason:"length" with
+      // no content (measured live: 3 of 4 prompts produced nothing, starving
+      // the learned cache). 600 survives low-effort reasoning; non-reasoning
+      // models simply get more headroom on a short structured output.
+      { tenantId, userId, taskType: "log_search", temperature: 0.1, maxTokens: 600, reasoningEffort: "low" });
   } catch (e: any) { log.warn(`generateExQL chat failed: ${e?.message ?? String(e)}`); return null; }
   if (!resp?.content) return null;
 
@@ -286,7 +292,7 @@ export async function generateExQL(nl: string, tenantId: string, userId?: string
         { role: "user", content: nl },
         { role: "assistant", content: exql },
         { role: "user", content: `That query was invalid: ${v.warnings.join(" ")} Output a corrected ExQL query using only documented commands and fields.` },
-      ], { tenantId, userId, taskType: "log_search", temperature: 0, maxTokens: 200 });
+      ], { tenantId, userId, taskType: "log_search", temperature: 0, maxTokens: 600, reasoningEffort: "low" });
       if (fix?.content) { exql = _clean(fix.content); v = validateExQL(exql); }
     } catch (e: any) { log.warn(`generateExQL self-correct failed: ${e?.message ?? String(e)}`); }
   }
@@ -301,16 +307,31 @@ export async function generateExQL(nl: string, tenantId: string, userId?: string
  * an explicit time window, a comparison/shortcut operator, or starts with a
  * known source keyword.
  */
+// The query sources the ExQL grammar accepts — used both for the
+// starts-with-a-source rule and as the FROM target of SQL-style SELECTs.
+const EXQL_SOURCES =
+  "logs?|alerts?|offenses?|iocs?|assets?|users?|agents?|rules?|playbooks?|tenants?|anomalies|profiles|firewall|ssh|dns|auth|web|proxy|endpoint|edr|cloud|vpn|database|waf|dlp|vuln|container|windows|sysmon|linux|netflow|iam|audit|api|osquery";
+
 export function looksLikeExQL(query: string): boolean {
   const q = query.trim();
   if (!q) return false;
   // Strong, unambiguous ExQL structure — always run these directly.
+  // SQL-style ExQL: SELECT <cols> FROM <known source> …. The engine parses
+  // this grammar directly, but the classifier never recognized it — a bare
+  // SELECT without a WHERE clause (SELECT * FROM logs LIMIT 10, SELECT
+  // COUNT(*) FROM logs, GROUP BY aggregates) fell through to the
+  // natural-language path, got rewritten by the heuristic translator, and
+  // consumed the 10-per-5-minutes AI budget instead of the 300/min ExQL
+  // budget (v2.1002 audit DEF-002). Anchored on ^SELECT AND a known FROM
+  // source so prose like "select all failed logins from last week" still
+  // routes to the translator.
+  if (new RegExp(String.raw`^select\b[\s\S]+?\bfrom\s+(${EXQL_SOURCES})\b`, "i").test(q)) return true;
   if (q.includes("|")) return true;                             // has a pipe
   if (/\bstats\s+\w+\s*\(/i.test(q)) return true;               // stats avg(field)
   if (/\b\w+\s*(=|!=|>=|<=|>|<)\s*\S/.test(q)) return true;     // field op value
   if (/\b(port|net|cidr|cve|hash|md5|sha1|sha256|asn|process|hostname|user|ip|src|dst|source_ip|src_ip|dest_ip|dst_ip|destination_ip|sourceip|destinationip|severity|category|action|domain|proto|host|file|filename|cmd|url|status|method|mitre|technique|tactic):\S/i.test(q)) return true; // field:value shortcut (incl. explicit source_ip/dest_ip/hash-type aliases)
   if (/^blade:(anomalies|profiles|\w+)\b/i.test(q)) return true; // BLADE/UEBA + vendor shortcuts
-  if (/^(logs?|alerts?|offenses?|iocs?|assets?|users?|agents?|rules?|playbooks?|tenants?|anomalies|profiles|firewall|ssh|dns|auth|web|proxy|endpoint|edr|cloud|vpn|database|waf|dlp|vuln|container|windows|sysmon|linux|netflow|iam|audit|api|osquery)\b/i.test(q)) return true; // starts with a source
+  if (new RegExp(String.raw`^(${EXQL_SOURCES})\b`, "i").test(q)) return true; // starts with a source
 
   // Weak signals — a bare time window or agg keyword. These also appear in plain
   // natural language ("average X over the last 7d"), so only treat the query as

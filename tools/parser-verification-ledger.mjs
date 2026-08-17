@@ -59,7 +59,8 @@ const USEFUL_FIELDS = ["user", "targetUser", "hostname", "sourceIp", "destinatio
                        "action", "port", "protocol", "eventId", "url", "fileHash", "process"];
 
 export function buildParserLedger(parseLogLine) {
-  const src = readFileSync(`${ROOT}server/logParsers.ts`, "utf8");
+  const src = [`${ROOT}server/logParsers.ts`, ...readdirSync(`${ROOT}server/parsers`).filter((f) => f.endsWith(".ts")).sort().map((f) => `${ROOT}server/parsers/${f}`)]
+    .map((f) => readFileSync(f, "utf8")).join("\n"); // barrel + mechanically-split packs
   const declared = new Set([...src.matchAll(/parserUsed:\s*"([^"]+)"/g)].map((m) => m[1]));
 
   const dir = `${ROOT}tests/fixtures/parser-corpus`;

@@ -810,10 +810,40 @@ export async function getScoreHistory(
 export async function getLatestScore(
   tenantId: string,
 ): Promise<BreachLikelihoodScore | null> {
+  const FRESH_MS = 5 * 60 * 1000;
   const cached = latestScores.get(tenantId);
   if (cached) {
     const ageMs = Date.now() - new Date(cached.computedAt).getTime();
-    if (ageMs < 5 * 60 * 1000) return cached;
+    if (ageMs < FRESH_MS) return cached;
+  }
+  // latestScores is per-worker: the scheduler fills it on the leader only, so
+  // on every other worker the map entry is absent/stale and each of them
+  // independently re-ran the full ~10-query feature pipeline. The scheduler
+  // already persists every score (persistScore) — read the newest persisted
+  // row first and only recompute when THAT is also >5 min old.
+  try {
+    await ensureBreachScoreTable();
+    const r: any = await db.execute(sql`
+      SELECT score FROM breach_likelihood_scores
+      WHERE tenant_id = ${tenantId}
+      ORDER BY computed_at DESC
+      LIMIT 1
+    `);
+    const row = (r.rows ?? r)[0];
+    if (row) {
+      const persisted = row.score as BreachLikelihoodScore;
+      const ageMs = Date.now() - new Date(persisted.computedAt).getTime();
+      if (ageMs < FRESH_MS) {
+        // Refresh this worker's fast path so the next poll within the window
+        // doesn't even hit the DB.
+        latestScores.set(tenantId, persisted);
+        return persisted;
+      }
+    }
+  } catch (e: any) {
+    log.warn("[breach-likelihood] Could not read persisted score, recomputing", {
+      error: e?.message ?? String(e),
+    });
   }
   return computeBreachLikelihood(tenantId);
 }
@@ -828,9 +858,12 @@ export function startBreachLikelihoodScheduler(): void {
     try {
       // Paginate over ALL tenants (a single .limit(200) silently skipped breach
       // scoring for every tenant beyond the cap → their risk stayed uncomputed).
-      // Each page runs concurrently (bounded to PAGE) so overall concurrency is
-      // capped the same as before while covering the full tenant set.
+      // Within each page, tenants are processed in slices of CONCURRENCY — a full
+      // page of 200 run via one Promise.allSettled fired ~2400 queries in a single
+      // burst every 5 min (computeBreachLikelihood is ~a dozen queries per tenant),
+      // saturating the shared pool and starving foreground requests.
       const PAGE = 200;
+      const CONCURRENCY = 8;
       for (let offset = 0; ; offset += PAGE) {
         const page = await db
           .select({ id: tenants.id })
@@ -840,19 +873,21 @@ export function startBreachLikelihoodScheduler(): void {
           .offset(offset);
         if (page.length === 0) break;
 
-        await Promise.allSettled(
-          page.map(async (t: { id: string }) => {
-            try {
-              const score = await computeBreachLikelihood(t.id);
-              wsManager.broadcastToTenant(t.id, "BREACH_LIKELIHOOD_UPDATE", score);
-            } catch (err) {
-              log.warn("[breach-likelihood] Failed for tenant", {
-                tenantId: t.id,
-                error: (err as Error)?.message,
-              });
-            }
-          }),
-        );
+        for (let i = 0; i < page.length; i += CONCURRENCY) {
+          await Promise.allSettled(
+            page.slice(i, i + CONCURRENCY).map(async (t: { id: string }) => {
+              try {
+                const score = await computeBreachLikelihood(t.id);
+                wsManager.broadcastToTenant(t.id, "BREACH_LIKELIHOOD_UPDATE", score);
+              } catch (err) {
+                log.warn("[breach-likelihood] Failed for tenant", {
+                  tenantId: t.id,
+                  error: (err as Error)?.message,
+                });
+              }
+            }),
+          );
+        }
         if (page.length < PAGE) break;
       }
     } catch (err) {

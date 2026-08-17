@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -321,11 +322,11 @@ export default function SavedSearchesPage() {
                       </div>
                       <div>
                         <Label>Minimum Results to Trigger</Label>
-                        <Input
-                          type="number"
+                        <NumberInput
                           min={1}
                           value={formData.alertMinResults}
-                          onChange={(e) => setFormData({ ...formData, alertMinResults: parseInt(e.target.value) || 1 })}
+                          onValueChange={(v) => setFormData({ ...formData, alertMinResults: v })}
+                          fallback={1}
                         />
                       </div>
                     </>

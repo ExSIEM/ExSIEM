@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
@@ -1505,14 +1506,14 @@ export default function LogSources() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <Label htmlFor="listenPort">Syslog Listener Port</Label>
-                  <Input
+                  <NumberInput
                     id="listenPort"
-                    type="number"
                     value={formData.listenPort || 5514}
-                    onChange={(e) => setFormData({
+                    onValueChange={(v) => setFormData({
                       ...formData,
-                      listenPort: parseInt(e.target.value) || 5514,
+                      listenPort: v,
                     })}
+                    fallback={5514}
                     data-testid="input-port"
                   />
                   <p className="text-xs text-muted-foreground mt-1">
@@ -1634,14 +1635,14 @@ export default function LogSources() {
                   <>
                     <div>
                       <Label htmlFor="pollInterval">Poll Interval (minutes)</Label>
-                      <Input
+                      <NumberInput
                         id="pollInterval"
-                        type="number"
                         min={1}
                         max={1440}
                         placeholder="5"
                         value={(formData as any).pollIntervalMinutes || 5}
-                        onChange={(e) => setFormData({ ...formData, pollIntervalMinutes: parseInt(e.target.value) || 5 })}
+                        onValueChange={(v) => setFormData({ ...formData, pollIntervalMinutes: v })}
+                        fallback={5}
                       />
                     </div>
                     <div>
@@ -2529,7 +2530,7 @@ function CustomParsersSection() {
           <div className="border rounded-lg p-4 mb-4 space-y-3 bg-muted/30">
             <div className="grid grid-cols-2 gap-3">
               <div><label className="text-sm font-medium">Name</label><Input value={formData.name} onChange={e => setFormData(f => ({...f, name: e.target.value}))} placeholder="My Custom Parser" /></div>
-              <div><label className="text-sm font-medium">Priority (lower = first)</label><Input type="number" value={formData.priority} onChange={e => setFormData(f => ({...f, priority: parseInt(e.target.value) || 100}))} /></div>
+              <div><label className="text-sm font-medium">Priority (lower = first)</label><NumberInput value={formData.priority} onValueChange={v => setFormData(f => ({...f, priority: v}))} fallback={100} /></div>
             </div>
             <div><label className="text-sm font-medium">Detection Regex (must match for parser to activate)</label><Input value={formData.detectRegex} onChange={e => setFormData(f => ({...f, detectRegex: e.target.value}))} placeholder="logid=\\d+.*devname=" className="font-mono text-sm" /></div>
             <div><label className="text-sm font-medium">Detection Contains (fast pre-check, optional)</label><Input value={formData.detectContains} onChange={e => setFormData(f => ({...f, detectContains: e.target.value}))} placeholder="logid=" className="font-mono text-sm" /></div>
