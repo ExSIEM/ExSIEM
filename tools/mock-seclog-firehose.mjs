@@ -627,6 +627,15 @@ function parseArgs(argv) {
     if (bad.length) die(`unknown --malformed-kinds: ${bad.join(", ")}\n  known kinds: ${ALL_MALFORMED.join(", ")}`);
     if (cfg.malformedRate === 0) cfg.malformedRate = DEFAULTS.malformedRate;
   }
+  // Validated here rather than at first use: --pool only takes effect on the
+  // send path, so a typo checked there would sail through --sample/--dry-run
+  // and only surface once a long run had already started.
+  if (cfg.pool != null && cfg.pool !== "auto" && cfg.pool !== "off") {
+    const n = parseInt(cfg.pool, 10);
+    if (!Number.isFinite(n) || n < 0 || String(n) !== String(cfg.pool)) {
+      die(`--pool must be auto, off, or a size (got "${cfg.pool}")`);
+    }
+  }
   if (cfg.formats) {
     const known = ["syslog", "cef", "leef", "json", "kv", "csv", "tsv", "raw"];
     const bad = cfg.formats.filter((f) => !known.includes(f));
@@ -943,18 +952,23 @@ function buildSource(cfg, ctx, log) {
 
   const pri = cfg.facility * 8 + cfg.severity;
 
-  // A line that already carries a PRI, or a BSD/ISO timestamp + host at the
-  // very front, IS a syslog message — a fixture captured off the wire. Wrapping
-  // it again produces a double header no collector would ever emit and pushes
-  // the real fields past the offset the vendor parsers anchor on.
-  const HEADERED = /^(?:<\d{1,3}>|[A-Z][a-z]{2}\s+\d{1,2}\s\d{2}:\d{2}:\d{2}\s\S|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\S*\s\S)/;
+  // A line that already carries a BSD/ISO timestamp + host at the very front IS
+  // a syslog message — a fixture captured off the wire. Giving it a SECOND full
+  // header produces something no collector would ever emit, and pushes the real
+  // fields past the offset the vendor parsers anchor on. Such a line gets the
+  // PRI alone when wrapping is asked for (exactly what a relay adds), and is
+  // left untouched otherwise.
+  const HEADERED = /^(?:[A-Z][a-z]{2}\s+\d{1,2}\s\d{2}:\d{2}:\d{2}\s\S|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\S*\s\S)/;
 
   const wrapSyslog = (line, format) => {
-    if (HEADERED.test(line)) return line;
+    if (/^<\d{1,3}>/.test(line)) return line;                         // already framed, PRI and all
+    const headered = HEADERED.test(line);
     let doWrap;
     if (wrapRate != null) doWrap = ctx.rnd() < wrapRate;
+    else if (headered) doWrap = false;                                // auto: leave captured syslog alone
     else doWrap = format !== "json" && format !== "tsv";              // auto: text yes, JSON no
     if (!doWrap) return line;
+    if (headered) return `<${pri}>${line}`;
     const tag = format === "cef" || format === "leef" ? "CEF" : "exsiem";
     return `<${pri}>${ctx.ts.bsd()} ${ctx.host()} ${tag}: ${line}`;
   };
@@ -1344,9 +1358,18 @@ async function runEngine(cfg, { quiet } = {}) {
     return b;
   };
 
+  // Fractional refresh is CARRIED, not rounded up. Rounding up meant at least
+  // one entry was re-rendered every single tick — 50/s at the default tick —
+  // so a 20-entry pool turned over twice a second no matter what --pool-ttl
+  // said, burning exactly the CPU the pool exists to save. Carrying the debt
+  // makes the pool turn over once per --pool-ttl, as documented.
+  let refreshDebt = 0;
   const refreshPool = (dtSec) => {
     if (!pool) return;
-    const n = Math.ceil((poolSize * dtSec) / Math.max(1, cfg.poolTtl));
+    refreshDebt += (poolSize * dtSec) / Math.max(1, cfg.poolTtl);
+    const n = Math.floor(refreshDebt);
+    if (n <= 0) return;
+    refreshDebt -= n;
     for (let i = 0; i < n; i++) pool[refreshCursor++ % poolSize] = renderOne();
   };
 
