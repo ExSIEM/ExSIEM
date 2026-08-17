@@ -3,6 +3,27 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1008.0] - 2026-08-17
+
+### Fixed — B39-P1-01: the connection budget is deployment-global (`DB_CLUSTER_NODE_COUNT`)
+
+The Build 39 audit ran the first live multi-node test of the line — two application nodes sharing one PostgreSQL 16 server with 97 usable slots — and exhausted it under a 25,000-event distributed HTTP ingest. Each node's F-001 clamp sized its own pools against the whole 85% budget: the arithmetic divided by the local process's workers and never by the number of nodes, so both nodes "fit" individually and jointly oversubscribed the server (`sorry, too many clients already`; 19 ingest batches answered 5xx with no per-event disposition; threshold checks starved). Accepted events persisted exactly — no silent loss — making this an availability and retry-contract defect at the topology boundary.
+
+- `DB_CLUSTER_NODE_COUNT` (default 1) declares how many application nodes share the database. Each node now sizes inside `usable_ceiling × 0.85 ÷ nodes`, on top of the existing per-worker division, via the pure exported `resolveClusterPoolShares()`.
+- The boot-time budget report and its exceeds-ceiling error compare the **deployment** total (all nodes' pools), not one node's.
+- An **explicitly declared** multi-node topology whose per-worker floors cannot fit its slice refuses to start in production — a clear boot-time failure instead of connection exhaustion mid-ingest. The implicit single-node default keeps the loud error and boots.
+- Remediation advice and `docs/CONFIGURATION.md` / `docs/DEPLOYMENT.md` now cover the knob and name PgBouncer (transaction pooling) as the path beyond a handful of nodes.
+- New `tests/cluster-connection-budget.test.ts` (18/18): reproduces the audit's exact topology (each node fits alone at `nodeCount=1` yet A+B oversubscribes 97; both fit jointly at `nodeCount=2`), resolver floor/degenerate/replica properties, live boots of the real module (2-node fits the measured ceiling; a declared 64-node topology exits 1 in production; the implicit default still boots), and docs coverage.
+
+### Verified (by the Build 39 auditors, against 2.1004.0)
+
+- All five Build 38 findings confirmed closed at source; ExQL preflight and ingest rejection classification confirmed present with their regressions.
+- 400,000/400,000 events accounted across two parallel direct writers at a combined 12,919 EPS; single-writer 200,000/200,000 at 7,475 EPS.
+- Tuned two-node HTTP calibration balanced to the event: 10,000 offered = 9,809 accepted + 191 policy-dropped, all accepted events persisted, zero backpressure, zero transport errors.
+- 158/158 API sweep, 93/93 UI routes, 89 agent suites, secure-backup round-trip 10/0, security gate 2,981/0 (2,986 on the merged tree, including the parallel 2.1005.0–2.1007.0 severity and rule-audit rounds), strict TypeScript clean.
+
+Full suite after the fix: 607/607 files, 0 failures (51 container-suspend wall-clock timeouts all passed on sequential rerun).
+
 ## [2.1007.0] - 2026-08-12
 
 ### Fixed — sixteen rules read two unrelated facts as one phrase
