@@ -20,6 +20,7 @@
  */
 
 import type { Express, Request, Response } from "express";
+import { randomUUID } from "crypto";
 import { z } from "zod";
 import { createChildLogger } from "./logger";
 import {
@@ -318,8 +319,13 @@ export function registerPurpleTeamRoutes(
           user: (req as any).user?.email,
         });
 
-        // Run asynchronously so we can return 202 quickly (simulations can take delayMs × N seconds)
-        const simulationPromise = runSimulation(tenantId, resolvedIds, { dryRun, delayMs });
+        // Run asynchronously so we can return 202 quickly (simulations can take
+        // delayMs × N seconds). B41 P3-01: allocate the run identifier HERE,
+        // synchronously, and hand it to the engine — the 202 below must carry
+        // the id the client needs to poll, which previously existed only inside
+        // the promise and surfaced after the response had already been sent.
+        const runId = randomUUID();
+        const simulationPromise = runSimulation(tenantId, resolvedIds, { dryRun, delayMs, runId });
 
         // Return 202 Accepted with the preliminary run object.
         // The client should poll GET /api/purple-team/runs/:id to get results.
@@ -348,9 +354,13 @@ export function registerPurpleTeamRoutes(
           // Run finished within the 200 ms window (e.g. dryRun with few scenarios)
           res.status(200).json({ run: preliminaryRun });
         } else {
-          // Still running — client must poll
+          // Still running — client must poll, and now it CAN: the 202 carries
+          // the canonical run id and the exact poll URL (B41 P3-01).
           res.status(202).json({
-            message: "Simulation started. Poll /api/purple-team/runs/:id for results.",
+            runId,
+            status: "running",
+            pollUrl: `/api/purple-team/runs/${runId}`,
+            message: `Simulation started. Poll /api/purple-team/runs/${runId} for results.`,
             scenarioCount: resolvedIds.length,
             estimatedSeconds: Math.ceil((resolvedIds.length * delayMs) / 1000),
             dryRun,

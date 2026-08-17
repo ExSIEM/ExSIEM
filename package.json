@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.1009.0",
+  "version": "2.1010.0",
   
   "description": "ExSIEM — a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
   "author": "Stump Industries, LLC",
@@ -173,6 +173,7 @@
     "web-push": "^3.6.7",
     "winston": "^3.17.0",
     "winston-daily-rotate-file": "^5.0.0",
+    "winston-transport": "^4.9.0",
     "wouter": "^3.3.5",
     "ws": "^8.19.0",
     "zod": "^3.24.2",

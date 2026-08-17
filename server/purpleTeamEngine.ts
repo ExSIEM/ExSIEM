@@ -807,7 +807,11 @@ export function isSimulationRunning(tenantId: string): boolean {
 export async function runSimulation(
   tenantId: string,
   scenarioIds: string[],
-  options: { dryRun?: boolean; delayMs?: number } = {}
+  // B41 P3-01: the ROUTE may pre-allocate runId so its 202 Accepted can carry
+  // the identifier the client needs to poll /api/purple-team/runs/:id — the
+  // id used to exist only inside this promise, resolving after the client had
+  // already received a 202 with no way to follow the run.
+  options: { dryRun?: boolean; delayMs?: number; runId?: string } = {}
 ): Promise<SimulationRun> {
   const { dryRun = false, delayMs = 2000 } = options;
 
@@ -828,7 +832,7 @@ export async function runSimulation(
 
   pruneRunStore();
 
-  const runId = randomUUID();
+  const runId = options.runId ?? randomUUID();
   const run: SimulationRun = {
     id: runId,
     tenantId,

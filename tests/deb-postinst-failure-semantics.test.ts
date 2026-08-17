@@ -108,8 +108,12 @@ async function main(): Promise<void> {
         env: {
           ...process.env,
           PATH: `${bin}:${process.env.PATH}`,
-          // The script consults /run/systemd/system directly; mirror the state
-          // onto the real path for the duration of the check.
+          // B41 P4-01: the script's sd_booted() check reads this injectable
+          // marker (default /run/systemd/system in real installs), so BOTH
+          // branches are faithfully simulated on any host — the no-systemd
+          // case previously could not be tested on a systemd host because the
+          // real /run/systemd/system pre-existed and could not be removed.
+          EXSIEM_SYSTEMD_MARKER_DIR: sdDir,
         },
         encoding: "utf8",
         timeout: 60_000,
@@ -122,8 +126,6 @@ async function main(): Promise<void> {
     const realAgentDir = "/opt/exsiem-agent";
     const createdAgentDir = !existsSync(realAgentDir);
     if (createdAgentDir) mkdirSync(realAgentDir, { recursive: true });
-    const realSdDir = "/run/systemd/system";
-    const createdSdDir = !existsSync(realSdDir);
 
     const ALL_FAIL = "#!/bin/sh\nexit 1\n";
     const ALL_OK = "#!/bin/sh\nexit 0\n";
@@ -132,8 +134,6 @@ async function main(): Promise<void> {
     const LIES = "#!/bin/sh\ncase \"$1\" in\n  is-active) exit 3 ;;\n  *) exit 0 ;;\nesac\n";
 
     try {
-      if (createdSdDir) mkdirSync(realSdDir, { recursive: true });
-
       {
         const r = run(ALL_FAIL, true);
         ok(r.code !== 0,
@@ -158,15 +158,15 @@ async function main(): Promise<void> {
       {
         // Containers and chroots have no systemd. Installing the files there is
         // legitimate and must not fail the package — but it must SAY the agent
-        // was not started, rather than implying it was.
-        if (createdSdDir) rmSync(realSdDir, { recursive: true, force: true });
+        // was not started, rather than implying it was. run(…, false) removes
+        // the injected marker dir, so this branch is exercised faithfully even
+        // on a systemd host (B41 P4-01).
         const r = run(ALL_FAIL, false);
         ok(r.code === 0, `no systemd (container/chroot) → zero (got ${r.code})`);
         ok(/NOT started/.test(r.out),
           "…and it states plainly that the agent was not started");
       }
     } finally {
-      if (createdSdDir) rmSync(realSdDir, { recursive: true, force: true });
       if (createdAgentDir) rmSync(realAgentDir, { recursive: true, force: true });
     }
   } finally {

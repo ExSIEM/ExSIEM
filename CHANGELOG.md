@@ -3,6 +3,26 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1010.0] - 2026-08-17
+
+### Fixed — Build 41 audit findings (P1 through P4, all five closed)
+
+The tenth external round: a 1,375-file review plus live two-node capacity testing that first **verified the Build 39 multi-node fix under load** — 100,000 events at 9,061 offered EPS across two nodes, every batch answered 200 with a classified ledger, exact accounting (33,722 accepted = 33,722 persisted; the rest explicit policy drops), 23 database sessions, zero connection exhaustion.
+
+- **P1-01 — the optional AI analysis service fabricated structured threat findings.** `deploy/ai-service` kept the model's prose but hardcoded every operational field: `threat_level` "medium", confidence 0.7, the indicator literal `192.168.1.100`, fixed recommendations — identical "evidence" for unrelated inputs. The model is now instructed to respond in strict JSON, the response is schema-validated (`low|medium|high|critical`, 0–1 confidence bounds, typed indicators), and failed extraction fails closed: `available: false`, `threat_level "unknown"`, no indicators, no recommendations, raw text preserved as prose only.
+- **P2-01 — global IOC detection telemetry never moved.** The post-match counter bump ran `WHERE tenant_id = <event-tenant>`, which a global indicator row (`tenant_id IS NULL`) can never satisfy — global IOCs alerted forever with `detection_count` 0 and stale `last_seen`. The update now scopes by the matched row's own scope, so a tenant IOC and a global IOC sharing one value each keep an honest counter. New live regression `ioc-global-detection-count` (6/6): global bump, tenant bump, and shared-value exact-scope.
+- **P3-01 — the purple-team 202 withheld the run identifier** its own message told clients to poll. The route now allocates `runId` synchronously, hands it to the engine, and returns `{ runId, status: "running", pollUrl }`.
+- **P3-02 — `winston-transport` was imported by a test but undeclared**, failing strict pnpm clean installs; now an explicit dependency carried by the lockfile.
+- **P4-01 — the deb postinst's no-systemd branch was untestable on systemd hosts.** The `sd_booted()` marker directory is injectable (`EXSIEM_SYSTEMD_MARKER_DIR`, defaulting to `/run/systemd/system` in real installs); the packaging test injects its sandbox and now exercises all seven cases on any host.
+
+All five pinned by `tests/b41-audit-findings.test.ts` (17/0).
+
+### Verified (by the Build 41 auditors, against 2.1004.0)
+
+- Multi-node capacity: 25k @ 6,670 EPS and 100k @ 9,061 EPS, both with `accountingIdentity: true`, zero 429/5xx/transport errors, zero backpressure, zero unexplained loss.
+- 0 production dependency advisories across 796 packages; security gate 2,983/0 on their snapshot (2,986/0 here); 607-file suite green after environment-prerequisite reruns; the two migration static candidates re-rejected by deployment tracing.
+- Readiness 92/100, gated on exactly the P1 fixed in this release.
+
 ## [2.1009.0] - 2026-08-17
 
 ### Added — the B39 required re-test, live and green

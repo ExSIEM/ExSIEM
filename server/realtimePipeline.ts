@@ -772,11 +772,20 @@ export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind:
   // LOG, which for an IPv6 indicator may be a canonical variant that differs from the
   // stored spelling — `lower(value) = <log-variant>` would then match no row and the
   // counter would silently stay 0. matchedIoc.value is the row's own (lowercased)
-  // spelling, so it always resolves the indicator. Fire-and-forget, tenant/active-scoped.
+  // spelling, so it always resolves the indicator.
+  //
+  // B41 P2-01: scope by the MATCHED row's OWN scope. A GLOBAL indicator is a
+  // row with tenant_id IS NULL (cached with tenantId "") — the old
+  // `tenant_id = ${tenantId}` predicate could never match it, so global IOCs
+  // fired alerts forever while their detection_count/last_seen stayed frozen.
+  // The exact matched scope (not an OR over both) also means a tenant IOC and
+  // a global IOC sharing one value each keep their own honest counter.
+  // Fire-and-forget, active-scoped.
   db.execute(sql`
     UPDATE ioc_entries
     SET detection_count = COALESCE(detection_count, 0) + 1, last_seen = NOW()
-    WHERE tenant_id = ${tenantId} AND lower(value) = ${(matchedIoc.value || "").toLowerCase()} AND is_active = true
+    WHERE ${matchedIoc.tenantId ? sql`tenant_id = ${matchedIoc.tenantId}` : sql`tenant_id IS NULL`}
+      AND lower(value) = ${(matchedIoc.value || "").toLowerCase()} AND is_active = true
   `).catch((err: any) => plog.debug(`IOC detection_count bump failed: ${err?.message ?? String(err)}`));
 }
 
