@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# mock_seclogs — EPS-adjustable mock security-log firehose for ExSIEM.
+#
+#   ./mock_seclogs --host 10.0.0.10 --port 514          # 100 EPS until Ctrl-C
+#   ./mock_seclogs --2h --eps 50000 --proto tcp --workers 4
+#   ./mock_seclogs --eps 2000 --malformed-rate 0.2      # parser chaos testing
+#   ./mock_seclogs --sample 20                          # see what it emits
+#
+# Run ./mock_seclogs -h for the full option list.
+#
+# This wrapper only locates a usable Node.js and hands off to
+# tools/mock-seclog-firehose.mjs, which holds the generator itself. The .mjs
+# extension keeps it unambiguously an ES module regardless of the package.json
+# "type" field, and an extensionless entry point here keeps the command short.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GEN="${SCRIPT_DIR}/tools/mock-seclog-firehose.mjs"
+
+if [[ ! -f "$GEN" ]]; then
+    echo "mock_seclogs: missing ${GEN}" >&2
+    echo "  Run this from a complete ExSIEM checkout (tools/ must be present)." >&2
+    exit 1
+fi
+
+# Prefer whatever node is on PATH, then the locations install.sh may have used.
+NODE_BIN=""
+for candidate in \
+    "$(command -v node 2>/dev/null || true)" \
+    /usr/local/bin/node /usr/bin/node /opt/node22/bin/node /snap/bin/node
+do
+    [[ -n "$candidate" && -x "$candidate" ]] || continue
+    major="$("$candidate" --version 2>/dev/null | sed 's/^v//' | cut -d. -f1)"
+    # Node 20+: the generator uses structuredClone-era APIs and modern syntax.
+    if [[ "${major:-0}" -ge 20 ]]; then
+        NODE_BIN="$candidate"
+        break
+    fi
+done
+
+if [[ -z "$NODE_BIN" ]]; then
+    echo "mock_seclogs: no Node.js 20+ found." >&2
+    echo "  ExSIEM's installer puts Node 22 on this host; if you are running before" >&2
+    echo "  install, install Node 22 first (e.g. sudo bash install.sh)." >&2
+    exit 1
+fi
+
+exec "$NODE_BIN" "$GEN" "$@"
