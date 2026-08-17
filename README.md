@@ -6166,6 +6166,70 @@ lost data.
 
 ---
 
+## Load & Chaos Testing — `mock_seclogs`
+
+`generate_seclogs` is a soak tool, deliberately capped at 100 EPS so it never
+competes with the SIEM it is measuring. `mock_seclogs` is the opposite tool: an
+EPS-adjustable firehose for **capacity, backpressure and parser-robustness**
+testing, with a malformed-input generator attached. It runs as a service until
+you stop it, or for a duration you set.
+
+```bash
+./mock_seclogs -h                                   # every setting, with defaults
+./mock_seclogs --host 10.0.0.10                     # 100 EPS until Ctrl-C
+./mock_seclogs --2h --eps 50000 --proto tcp --workers 4
+./mock_seclogs --host 10.0.0.21,10.0.0.22 --eps 30000   # two collector nodes
+./mock_seclogs --eps 2000 --malformed-rate 0.2      # 20% of events corrupted
+./mock_seclogs --duration 10m --profile ramp --eps 100 --ramp-to 100000
+./mock_seclogs --sample 20                          # see what it emits, send nothing
+```
+
+The default port is **5514** — the port ExSIEM itself binds (`SYSLOG_PORT`), so
+a stock standalone install needs no `--port` at all. Use `--port 514` for a
+collector or relay on the well-known syslog port. Run `--check` first if you are
+unsure which one is open: a wrong UDP port sends perfectly and lands nowhere.
+
+| Area | Flags |
+|------|-------|
+| Target | `--host <ip[,ip...]>` `--port` `--target host:port` `--proto udp\|tcp` `--balance rr\|random` `--connections` `--framing lf\|octet` `--mtu` `--check` `--dry-run` `--sample <n>` |
+| Rate | `--eps <n>` `--max-rate` `--workers <n\|auto>` `--profile constant\|ramp\|sine\|burst\|step` `--ramp-to` `--ramp-time` `--steps` `--wave-min` `--wave-period` `--burst-every` `--burst-for` `--burst-mult` `--jitter` `--max-events` `--tick-ms` |
+| Duration | `--forever` (default) `--duration 90m` `--30s` `--2h` `--7d` `--1w` |
+| Content | `--families` `--exclude-families` `--formats` `--parsers` `--corpus` `--no-corpus` `--mutate full\|light\|none` `--hosts` `--users` `--attack-rate` `--wrap` `--wrap-rate` `--facility` `--severity` `--seed` |
+| Malformed | `--malformed-rate <0..1>` `--malformed-kinds <a,b>` `--malformed-size` `--malformed-only` |
+| Performance | `--pool auto\|off\|<n>` `--pool-ttl` `--no-pool` `--max-inflight` |
+| Service | `--stats-interval` `--json-stats` `--quiet` `--log-file` `--pidfile` `--print-systemd` |
+
+**What it sends.** Every event is drawn at random from the fixture corpus
+(~3,150 labelled vendor lines covering the whole parser library, re-timestamped
+and re-addressed on every send) and ~80 built-in vendor templates that render
+from scratch — so it still works with no corpus present. Measured with the real
+`parseLogLine()`: **100% of generated events reach a real parser, across ~1,290
+distinct parsers per 3,000 events.** Firewall, EDR, cloud, identity, IDS, email,
+container, OT, DLP, WAF, VPN, database, DNS, SaaS, vuln, threat-intel and AI
+control-plane logs, in syslog/CEF/LEEF/JSON/KV/CSV/TSV shapes.
+
+**Malformed logs, on purpose.** 17 individually selectable corruption kinds —
+`truncate`, `overlong`, `bad-pri`, `bad-timestamp`, `json-broken`, `kv-broken`,
+`csv-broken`, `huge-field`, `null-bytes`, `invalid-utf8`, `newline-injection`,
+`empty`, `unicode-abuse`, `ansi-escapes`, `dup-delims`, `header-only`,
+`binary-blob` — applied to the finished wire bytes, so the syslog header is in
+scope too. `./mock_seclogs --list-malformed` explains each one.
+
+**Run it as a service.** It writes its own systemd unit, options included:
+
+```bash
+./mock_seclogs --eps 5000 --host 10.0.0.10 --forever --print-systemd \
+  > /etc/systemd/system/mock-seclogs.service
+systemctl enable --now mock-seclogs
+```
+
+Measured on a 4-vCPU container against a local sink: **40k EPS with 2 workers,
+zero loss end to end** (319,420 sent = 319,420 received), and **297k EPS from a
+single worker** with `--max-rate`. Full guide:
+[docs/MOCK-SECLOGS.md](docs/MOCK-SECLOGS.md).
+
+---
+
 ## The ExSIEM Endpoint Agent is XDR
 
 Yes — technically ExSIEM's endpoint agent is **XDR** (Extended Detection &
