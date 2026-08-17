@@ -3,6 +3,13 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1012.0] - 2026-08-17
+
+- **Windows parsers read NXLog's `Hostname`.** Five event shapes (Sysmon, logon, process-create, service-install, scheduled-task) and 23 read sites in total had `hostname` NULL for the most common Windows shipper, collapsing `source` to a literal and leaving per-host threshold rules unable to fill their window.
+- **Six parsers stopped dropping fields they already computed:** Stamus NDR (`destinationIp`, `protocol`, `port`), Cisco Meraki (the `:port` it split off its endpoints, plus `protocol`), Twingate and AWS Route53 Resolver (`protocol`), Palo Alto Panorama and AlgoSec (the reporting device as `hostname`).
+- **New live gate (parser-universe 3au): a canonical-slot completeness sweep** — 544 candidates checked against `sourceIp`/`destinationIp`/`user`/`port`/`hostname`/`protocol`, ratcheted at 16 known false positives with the adjudication recorded inline.
+- **New gate invariant:** every Windows computer read must also accept NXLog's `Hostname`. It immediately found a text-based site the corpus sweep could not reach.
+
 ## [2.1011.0] - 2026-08-17
 
 ### Fixed — Build 42 audit: all fourteen register findings
