@@ -3,6 +3,34 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1011.0] - 2026-08-17
+
+### Fixed — Build 42 audit: all fourteen register findings
+
+- **B42-P1-01 — acknowledged events could die on SIGTERM.** Under sustained load, a terminated node acked 65,697 events and persisted 65,497: `flushAll()`'s bounded drain expired and `spillAllLanes()` was a no-op with the spool off. The durable ingest spool now **defaults ON in production** (`INGEST_SPOOL_ENABLED=false` opts out; dev/test defaults unchanged), and the graceful-shutdown path measures the residual buffered backlog after flush+spill — a shutdown that would lose acked events logs `SHUTDOWN LOSS: N acknowledged event(s)…` and **exits unclean** instead of reporting a clean stop.
+- **B42-P1-02 — `watch_seclogs` SQL injection + credential exposure.** `--top`/`--timeout`/`--interval` are validated as bounded positive integers before any SQL string is built, and the DB URL travels via libpq's `PGDATABASE` conninfo expansion instead of `psql` argv (no password in `ps`).
+- **B42-P2-01** — the AI-transcript tail commits offsets only past complete lines; a record split across the 4 MiB boundary is re-read, not lost (over-window single lines are skipped, never a stall).
+- **B42-P2-02** — container risks are marked reported only after cap admission; a capped risk retries next cycle instead of being suppressed forever.
+- **B42-P2-03** — 429 no longer takes the 401 null-session path (no logout for rate-limited users); `queryRetry` backs 429s off like transient failures.
+- **B42-P2-04** — `deploy/entrypoint.sh` defaults `PGHOST` to `postgres`, the service its own Compose file ships.
+- **B42-P2-05** — the support bundle coerces `hours` to a bounded integer at the single choke point where all `/bin/sh` command strings are built.
+- **B42-P3-01…P3-06, P4-01** — agent-collect `--hours` windows the journald collection; AI-investigation errors are classified (permission/timeout/server/config) instead of uniformly blamed on configuration; the stream classifier's gate and call path share one resolved Ollama URL (the localhost default is live, the circuit breaker handles hosts without Ollama); purple-team scoring orders from the injection instant with a 500 bound; graph coordinates use `??` so 0 is a position; collect-logs honors UTC markers and renames its gzip fallback to `.tar.gz`; `MenubarShortcut.displayName` is spelled correctly.
+
+### Fixed — verified from the unpromoted candidate list
+
+- **Agent revocation never worked**: `apiRequest("POST", path, body)` had the url/method arguments swapped, fetching a URL literally named "POST". 
+- `copyText` cleans its fallback textarea in `finally` (no DOM leak when `execCommand` throws); `loadgen` clamps `-workers` to ≥ 1 (no division-by-zero panic); `ui-crud-smoke` defaults to the real app port with `EXSIEM_BASE`/`PORT` resolution; the service-health recorder bounds its first read to 16 MiB and reports `skippedBytes`.
+- Rejected after verification (matching the auditors): the Go parity nil-dereference (top-level `Parse` never returns nil — all nil-able sub-parsers are call-site-guarded), and the etw-windows "missing func main" (it lives in `main.go`, same package).
+
+All pinned by `tests/b42-audit-findings.test.ts` (26/0).
+
+### Verified (by the Build 42 auditors, against 2.1004.0)
+
+- Clean two-node run: 10,000 events, 9,997 accepted + 3 explicit policy drops, zero 429/transport/backpressure/unexplained-loss; the failure-mode runs (25k over-committed pools, 100k with a SIGTERM mid-run) defined the exact behaviors fixed in this release.
+- 0 production dependency advisories across 796 packages; 1,561-file review ledger; core parser/rule/ExQL/agent/BLADE/storage regressions green.
+
+Gate 2,986/0 · strict tsc clean · `go build ./...` clean · agent-bundle 460 and support-bundle 2,949 assertions green · crash-drain-spool, commit-durability, purple-team, aiclient, container suites green.
+
 ## [2.1010.0] - 2026-08-17
 
 ### Fixed — Build 41 audit findings (P1 through P4, all five closed)

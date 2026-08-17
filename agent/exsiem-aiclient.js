@@ -282,6 +282,7 @@ function createAiClientCollector(options = {}) {
     });
   }
 
+  const READ_CHUNK = 4 * 1024 * 1024;
   function readNewTranscriptLines(file) {
     let stat;
     try { stat = fs.statSync(file); } catch { return []; }
@@ -289,16 +290,31 @@ function createAiClientCollector(options = {}) {
     // Truncation / rotation: start over rather than seek past the end.
     const start = stat.size < prev ? 0 : prev;
     if (stat.size === start) return [];
-    let buf;
+    let buf, len;
     try {
       const fd = fs.openSync(file, "r");
-      const len = Math.min(stat.size - start, 4 * 1024 * 1024);
+      len = Math.min(stat.size - start, READ_CHUNK);
       buf = Buffer.alloc(len);
       fs.readSync(fd, buf, 0, len, start);
       fs.closeSync(fd);
-      offsets.set(file, start + len);
     } catch { return []; }
-    return buf.toString("utf8").split("\n").filter((l) => l.trim());
+    // B42-P2-01: commit the offset only past COMPLETE lines. The old shape
+    // advanced past the whole chunk, so a JSONL record split across the 4MiB
+    // boundary (or still being written) was parsed as a fragment, failed
+    // JSON.parse, and was never revisited — silent event loss exactly at the
+    // read boundary. Bytes after the last newline stay un-committed and are
+    // re-read on the next tick once the record completes.
+    const lastNl = buf.lastIndexOf(0x0a);
+    if (lastNl === -1) {
+      // No complete line in the whole chunk. A full-window chunk means one
+      // record is larger than the window and can never complete — skip it
+      // rather than stalling this file's tail forever (counted as unparseable
+      // by the JSON.parse guard downstream on ordinary files).
+      if (len === READ_CHUNK) offsets.set(file, start + len);
+      return [];
+    }
+    offsets.set(file, start + lastNl + 1);
+    return buf.toString("utf8", 0, lastNl + 1).split("\n").filter((l) => l.trim());
   }
 
   function tick() {

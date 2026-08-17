@@ -85,7 +85,10 @@ export default function AgentIdentityPage() {
       const body = revokeWholeType
         ? { agentType: revoking.agentType, reason }
         : { instanceId: revoking.instanceId, reason };
-      const res = await apiRequest("POST", path, body);
+      // B42 (bundle-023 candidate, verified real): apiRequest's signature is
+      // (url, method, data) — the swapped call fetched a URL literally named
+      // "POST", so agent revocation ALWAYS failed.
+      const res = await apiRequest(path, "POST", body);
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "revocation failed");
       return res.json();
     },

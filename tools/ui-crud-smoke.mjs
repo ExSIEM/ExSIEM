@@ -18,7 +18,9 @@ import { mkdirSync } from "fs";
 
 const EMAIL    = process.argv[2] ?? "admin@exsiem.local";
 const PASSWORD = process.argv[3] ?? "TestPassword123!";
-const BASE     = process.argv[4] ?? "http://localhost:5050";
+// B42 (bundle-155 candidate, verified): the old default port 5050 pointed at
+// nothing — the app serves 5000. Same env-aware resolution as page-crash-scan.
+const BASE     = process.argv[4] ?? process.env.EXSIEM_BASE ?? `http://localhost:${process.env.PORT || "5000"}`;
 const SS       = "/tmp/ui-crud-smoke";
 mkdirSync(SS, { recursive: true });
 

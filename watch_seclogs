@@ -81,8 +81,30 @@ while [[ $# -gt 0 ]]; do
 done
 [[ "$JSON" == true && "$INTERVAL" == 2 ]] && ONCE=true
 
+# ── Numeric option validation (B42-P1-02) ────────────────────────────────────
+# TOPN, QUERY_TIMEOUT and INTERVAL are interpolated into SQL (LIMIT / SET
+# statement_timeout) and into arithmetic. Unvalidated, `--top "5; DROP TABLE
+# security_logs;"` rode straight into psql -c. Every numeric option must be a
+# bounded positive integer BEFORE any SQL string is built.
+require_int() { # name value min max
+    local name="$1" val="$2" min="$3" max="$4"
+    if ! [[ "$val" =~ ^[0-9]+$ ]] || (( val < min || val > max )); then
+        echo "watch_seclogs: $name must be an integer between $min and $max (got: $val)" >&2
+        exit 2
+    fi
+}
+require_int "--top"      "$TOPN"          1 100
+require_int "--interval" "$INTERVAL"      1 3600
+require_int "--timeout"  "$QUERY_TIMEOUT" 1 600
+
 command -v psql >/dev/null 2>&1 || {
     echo "watch_seclogs: psql not found — install postgresql-client." >&2; exit 1; }
+
+# ── Keep the DB URL (and its password) out of process arguments ──────────────
+# `psql "$DB_URL"` published the full connection string — password included —
+# in every `ps aux` for the life of each query. libpq expands PGDATABASE as a
+# conninfo/URI, so passing it through the environment keeps argv clean.
+run_psql() { PGDATABASE="$DB_URL" psql "$@"; }
 
 # ── Resolve DATABASE_URL ──────────────────────────────────────────────────────
 # Only the DATABASE_URL line is read, and via a targeted grep rather than
@@ -190,7 +212,7 @@ top_sql() {
 
 # psql prints a "SET" status line for the statement_timeout above; keep only
 # real data rows (they always carry the '|' separator).
-top_rows() { psql "$DB_URL" -tAF'|' -c "$(top_sql "$1")" 2>/dev/null | grep '|' || true; }
+top_rows() { run_psql -tAF'|' -c "$(top_sql "$1")" 2>/dev/null | grep '|' || true; }
 
 # Group digits without depending on a thousands-separator locale being
 # installed: printf "%'d" silently emits no separators under LC_ALL=C, which
@@ -240,7 +262,7 @@ trap on_exit INT TERM
 # ── Main loop ─────────────────────────────────────────────────────────────────
 while true; do
     err_file="${TMPDIR:-/tmp}/watch_seclogs.$$.err"
-    row=$(psql "$DB_URL" -tAF'|' -c "$SCALAR_SQL" 2>"$err_file" | tail -1)
+    row=$(run_psql -tAF'|' -c "$SCALAR_SQL" 2>"$err_file" | tail -1)
     if [[ -z "$row" || "$row" != *"|"* ]]; then
         DB_OK=false
         err_txt=$(tr -d '\r' < "$err_file" 2>/dev/null | grep -v '^SET$' | head -3)
@@ -285,7 +307,7 @@ while true; do
     esac
     c5m="-"; c1h="-"; c24h="-"
     if [[ "$heavy_on" == true ]]; then
-        hrow=$(psql "$DB_URL" -tAF'|' -c "$HEAVY_SQL" 2>/dev/null | tail -1)
+        hrow=$(run_psql -tAF'|' -c "$HEAVY_SQL" 2>/dev/null | tail -1)
         if [[ "$hrow" == *"|"* ]]; then
             IFS='|' read -r c5m c1h c24h <<<"$hrow"
         else

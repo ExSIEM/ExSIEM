@@ -303,7 +303,13 @@ export function extraLogLocations(logDir) {
 // found" noise.
 
 export function commandRegistry({ hours, all = false }) {
-  const since = `${hours} hours ago`;
+  // B42-P2-05: `hours` is interpolated into shell strings executed via
+  // /bin/sh -c (journalctl --since, docker --since). A crafted value from a
+  // programmatic caller could break the quote context and execute shell
+  // fragments. Coerce to a bounded positive integer at THIS choke point — the
+  // one place every command string is built — so no caller can smuggle text.
+  const hoursInt = Math.max(1, Math.min(8760, Math.floor(Number(hours)) || 24));
+  const since = `${hoursInt} hours ago`;
   // In --all mode journald is taken from the beginning of its retention rather
   // than the window, and the per-command line caps come off.
   const jSince = all ? "" : `--since '${since}' `;

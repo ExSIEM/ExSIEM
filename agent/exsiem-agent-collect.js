@@ -393,7 +393,12 @@ async function probeConnectivity(managerUrl) {
 // ── Per-OS diagnostics ───────────────────────────────────────────────────────
 // Read-only and self-terminating, same as the platform registry.
 
-function commandRegistry(installDir) {
+function commandRegistry(installDir, hours) {
+  // B42-P3-01: --hours now actually narrows the collected window. It is bound
+  // to a positive integer at the parse site, and applied here to the log-window
+  // commands (journald on Linux); other diagnostics are point-in-time state
+  // where a window has no meaning.
+  const sinceH = Math.max(1, Math.min(8760, Math.floor(Number(hours)) || 24));
   if (IS_WINDOWS) {
     return [
       { name: "os", cmd: "ver & systeminfo | findstr /B /C:\"OS Name\" /C:\"OS Version\" /C:\"System Type\"", why: "Windows edition and build" },
@@ -418,7 +423,7 @@ function commandRegistry(installDir) {
     { name: "processes", cmd: "ps aux 2>/dev/null | head -60", why: "is the agent process actually running" },
     { name: "agent-process", cmd: "ps auxww 2>/dev/null | grep '[e]xsiem-agent' || ps -ef 2>/dev/null | grep '[e]xsiem-agent'", why: "the agent process with its arguments and uptime" },
     { name: "agent-service", cmd: "systemctl status exsiem-agent --no-pager -l 2>/dev/null | head -30; launchctl list 2>/dev/null | grep -i exsiem", why: "service state under systemd or launchd" },
-    { name: "agent-journal", cmd: "journalctl -u exsiem-agent --no-pager --lines=3000 2>/dev/null", why: "the agent's own stdout/stderr as captured by the service manager", timeoutMs: 45000, maxBytes: 4 * MB },
+    { name: "agent-journal", cmd: "journalctl -u exsiem-agent --no-pager --since '" + sinceH + " hours ago' --lines=3000 2>/dev/null", why: "the agent's own stdout/stderr as captured by the service manager (windowed by --hours)", timeoutMs: 45000, maxBytes: 4 * MB },
     { name: "listening-ports", cmd: "ss -tulpn 2>/dev/null || netstat -an 2>/dev/null | head -60", why: "the syslog listener, and port conflicts" },
     { name: "network", cmd: "ip addr 2>/dev/null || ifconfig 2>/dev/null; echo; cat /etc/resolv.conf 2>/dev/null", why: "addressing and DNS" },
     { name: "limits", cmd: "ulimit -a", why: "file descriptor limits — a busy tailer hits these" },
@@ -583,7 +588,7 @@ async function main(argv) {
     : "✓ reachable (" + (connectivity.http ? connectivity.http.status : "?") + ")");
 
   // ── diagnostics ──
-  const registry = commandRegistry(installDir);
+  const registry = commandRegistry(installDir, hours);
   process.stdout.write("  diagnostics    ");
   let ran = 0;
   for (const entry of registry) {

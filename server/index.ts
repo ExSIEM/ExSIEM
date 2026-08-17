@@ -1333,17 +1333,30 @@ async function startServer(): Promise<void> {
       } catch (e: any) { log(`AI enrichment flush failed: ${e?.message ?? String(e)}`); }
 
       // Flush and stop log writer last (it needs DB connection)
+      let ackedEventsLost = 0;
       try {
         await batchLogWriter.flushAll();
         // Zero-drop: anything that couldn't be flushed (DB down at shutdown) is
         // spilled to the durable spool so it survives the restart and replays at
-        // boot. No-op when INGEST_SPOOL_ENABLED is unset.
+        // boot. No-op when the spool is disabled (production defaults it ON —
+        // see batchLogWriter's SPOOL_ENABLED, B42-P1-01).
         const spilled = batchLogWriter.spillAllLanes();
         if (spilled > 0) log(`Spilled ${spilled} unflushed events to the durable ingest spool`);
+        // B42-P1-01: whatever is STILL buffered here was acknowledged to a
+        // sender and is about to die with the process. That must never look
+        // like a clean shutdown — report the backlog and exit unclean so
+        // supervisors and operators see the loss instead of a green restart.
+        ackedEventsLost = batchLogWriter.pendingBufferedCount();
         batchLogWriter.stop();
       } catch (e: any) { log(`batchLogWriter flush failed: ${e?.message}`); }
 
       clearTimeout(shutdownTimer);
+      if (ackedEventsLost > 0) {
+        log(`SHUTDOWN LOSS: ${ackedEventsLost} acknowledged event(s) could not be persisted or spooled ` +
+          `(DB unreachable and spool disabled/full) — exiting UNCLEAN so this is never mistaken for a clean stop. ` +
+          `Enable INGEST_SPOOL_ENABLED (production default) to make shutdown lossless.`);
+        process.exit(1);
+      }
       log("All engines stopped — exiting");
       process.exit(0);
     };

@@ -160,9 +160,12 @@ export default function AttackPathGraph({ nodes: pathNodes, edges: pathEdges, on
     cappedNodes.map((node, idx) => ({
       id: node.id,
       type: 'custom',
+      // B42-P3-05: nullish, not ||. A stored coordinate of 0 is a VALID
+      // position (top/left edge); `||` treated it as absent and flung the node
+      // to the fallback layout.
       position: {
-        x: node.positionX || idx * 250 + 50,
-        y: node.positionY || Math.sin(idx * 0.5) * 100 + 150
+        x: node.positionX ?? idx * 250 + 50,
+        y: node.positionY ?? Math.sin(idx * 0.5) * 100 + 150
       },
       data: { ...node },
     })),
