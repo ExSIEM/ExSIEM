@@ -3,6 +3,29 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1003.0] - 2026-08-17
+
+### Fixed — eight external audit rounds (Builds 34–38), every finding closed
+
+- **Direct structured ExQL endpoints enforce the same strict validation as AI search.** `POST /api/exql/execute` and `POST /api/logs/exql` run a shared `structuredExQLPreflight()` (unknown SQL sources, unknown pipe commands, invalid pipe arguments → machine-readable HTTP 400 with a correction suggestion) before execution, and the ExQL Explorer renders every engine warning as a visible banner instead of silently discarding it. A malformed hunt is no longer indistinguishable from a clean empty result.
+- **Structured ExQL routes moved off the AI limiter.** Both direct routes now sit behind the 300/min structured limiter instead of the 10-per-5-minutes AI budget they never consumed inference from.
+- **`POST /api/logs/ingest` classifies its rejections.** The response carries `policyDropped` (gate judged the event — never re-send), `backpressureDropped` (writer refused the event — re-send or it is lost), and an explicit `retryAdvised` boolean, alongside the back-compat aggregate `rejected`. Pinned by a regression that independently forces one drop of each class through the shared pipeline.
+- **Multi-worker cold start no longer races its own DDL.** Startup migrations run under a Postgres advisory lock, are awaited before workers serve traffic, the session table is pre-created with its exact artifact names, and the cluster forks slot 1 first, the rest on its readiness.
+- **`pnpm audit --prod` reports zero advisories, matching npm.** Dependency pins moved to `pnpm-workspace.yaml` — the only file pnpm ≥ 10 reads — with a parity gate so the two managers' override sets can never drift.
+- **Parser defect ledger: 4 open → 0 (52 fixed).** The Ruckus SmartZone, Armis OT, and Claroty xDome gates demanded literal markers no real vendor record carries; they now fingerprint the vendors' own schemas, with realistic fixtures proving each parse end-to-end.
+- **Rule prefilter's always-evaluate floor is per-tenant.** 71.8 % of every event's candidate set was other tenants' literal-less rules, discarded unmatched at match time; candidates now include only the log's own tenant's rules, with a 0-mismatch equivalence proof against the previous behavior.
+- **Production startup refuses placeholder credentials** (`change_me`, `placeholder`, URL-embedded default passwords) instead of passing a mere presence check.
+- **Three purple-team scenarios that could never score "detected" got real threshold-1 rules** — efficacy floor 378 → 381/381.
+- **OpenAPI regenerated from the live route table**: 1,072 routes documented, stale Replit auth paths removed; the live-vs-documented sweep passes 158/158.
+- **Build 38 static-review quality closures:** the admin-gated `/api/_debug/parse-log` endpoint returns a generic error while the raw exception stays in the server log; the IP-enrichment and backtest catch blocks `return` their 500s so a future edit cannot double-respond; the observability page's AI-resource-mode mutation surfaces the server's real error message instead of HTTP/2's empty `statusText`.
+- **Doc numbers are generated or asserted against source** (parser count, agent version, the README's own "Latest" label) so they cannot drift again.
+
+### Verified
+
+- Full suite **603/603 files, 0 failures**; security gate **2,981/0**; strict tsc clean.
+- Build 37 independent clean-install audit: fresh database, two-worker start with no catalog race, 0 dependency advisories, 158/158 API contract checks, 93/93 UI routes, 88/88 agent suites, 47/47 resilience suites, and a 240,000-event ingest soak with every event accounted for.
+- Live two-worker acceptance: 100/100 structured ExQL queries return 200 under the structured limiter while the NL budget stays enforced.
+
 ## [2.1002.0] - 2026-08-13
 
 - **Azure AD audit events name the account they were done to.** `targetResources[].userPrincipalName` reaches both the message and `fields.targetUser`, so two "Add user" events by one admin are no longer byte-identical and a Global Administrator grant says who received it. Only principal-shaped targets count — policies and directory objects would bury the account.
