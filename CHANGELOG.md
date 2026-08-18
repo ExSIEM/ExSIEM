@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1025.0] - 2026-08-18
+
+### Parsers
+- **A finding is not a verdict.** AWS Inspector, AWS Macie, GCP Security Command Center, Sumo Logic CSE and Panther computed `action` from the record's severity, or hardcoded it. None of them enforce anything. Every CRITICAL finding asserted a block that never happened; every MEDIUM one asserted that something had been *allowed*, which is worse — it states a permission as fact. The severity was already in `level`. Two corpus fixtures asserted the fabricated verdict as their expectation and were corrected; the expectation encoded the defect.
+- **Two findings claimed by the wrong product.** A bare `findingId` — emitted by Detective, Security Hub, GuardDuty and a long tail of vendors — made all of them arrive labelled "AWS IAM Access Analyzer", so Detective's own parser never ran and the entity a finding is *about* was never read. Any two of `scan_id`/`vuln_id`/`cvss_score`/`asset_id`, the shared vocabulary of every scanner on the market, made an Acunetix DAST finding arrive as "rapid7-insightvm" under Rapid7's message template. A competing vendor's own marker is now decisive.
+- **CA ACF2** states its outcome as the documented phrase `ACCESS DENIED` rather than key=value, so a refused access to a payroll dataset arrived at `info` with no verdict — on the product whose whole purpose is recording refusals. That phrase read is deliberately confined to this parser: the global helper still refuses to infer a verdict from free text, where the same latitude would apply to 896 sources at once. `LOGONID`/`USERID`/`ACID` joined the global actor keys, which is an explicit key and safe everywhere.
+- **AWS SSM SendCommand** names its targets in `instanceIds` (an array) and never `instanceId`, so remote command execution across a fleet surfaced no resource at all; the document name that separates `AWS-RunShellScript` from ordinary patch automation was dropped too, as were the policy and target of an Organizations `DetachPolicy` — a guardrail removal. The caller-supplied `parameters.commands` body is deliberately **not** surfaced: it is free text people pass credentials through, and the fixed key list exists precisely so nothing secret-valued rides into a message.
+- **Abnormal Security**'s gate accepted `senderAddress`/`recipientAddress` but not the vendor's own `fromAddress`/`toAddresses`, so a Business Email Compromise in its real shape fell through to the generic JSON handler — an auto-remediated wire-transfer impersonation stored with no sender, recipient, attack type or severity.
+- **AWS Inspector** read `cvss[0].score` where the v2 API emits `baseScore`, so the CVSS was blank on every real finding; the instance a finding is about now reaches `hostname`. **Acunetix**'s own severity scale tops out at "high", so a CVSS 9.8 SQL injection under-read to `warn`.
+
+### Tests
+- Blocks 3bb, 3bc and 3bd pin all eight, including that a genuine Rapid7 InsightVM record still routes to Rapid7, that the SSM command body stays out of the message, and that "denied" in another vendor's prose is still not a verdict.
+- Defect ledger: 73 fixed, 0 open, 3 dismissed of 76 confirmed.
+
 ## [2.1024.0] - 2026-08-18
 
 ### Release tooling
