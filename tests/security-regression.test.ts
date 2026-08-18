@@ -16445,6 +16445,66 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a behavioural block proving all five NXLog-shipped Windows event shapes name their host");
 }
 
+// ── 833. Build-45 adversarial audit: the six findings stay fixed ─────────────
+// An external audit of Build 45 reported six parser defects, one P1. All six
+// were already fixed on main (bebeb2d, 5e6ea56) — and NEITHER fix commit
+// shipped a regression test, so every one of them could have come back
+// unnoticed. The audit's own remediation text asks for exactly this.
+{
+  const pack01 = stripComments(read("server/parsers/pack01-cef.ts"));
+  // B45-ADV-01 (P1). A non-Windows line that merely CONTAINS a well-known Event
+  // ID was classified as an authoritative Windows Security event, with the
+  // Windows meaning invented on top: a network appliance reporting "port state
+  // changed" became "User account locked out" at level error. Fabricated
+  // security telemetry — false logons, false lockouts, poisoned UEBA profiles.
+  ok(/export const WIN_PROVENANCE = new RegExp\(\[/.test(pack01),
+    "833: the Windows parser has an explicit provenance discriminator");
+  ok(/if \(!WIN_PROVENANCE\.test\(line\)\) return null;/.test(pack01),
+    "833: …and refuses the line outright when no Windows provenance is present");
+  ok(/3av: a \$\{what\} line carrying a bare Event ID is not claimed as Windows/
+      .test(read("tests/parser-universe.test.ts"))
+     && /3av: a genuine Windows event \(\$\{what\}\) still parses/.test(read("tests/parser-universe.test.ts")),
+    "…with the audit's three negative examples held down behaviourally, plus three positive Windows shapes");
+
+  // B45-ADV-04 (P2). These four hardcoded `timestamp: new Date()`, stamping
+  // INGEST time onto SOC/threat-intel feeds that are batched and replayed by
+  // design. Pinned HERE rather than only behaviourally, because parseLogLine's
+  // clamp salvage independently recovers a leading ISO timestamp — so an
+  // end-to-end assertion passes even with the parser defect present. Only the
+  // source can show the parser reads the envelope itself.
+  const pack08 = stripComments(read("server/parsers/pack08-stellar-cyber-hunters-ai-code42-incydr-threa.ts"));
+  for (const fn of ["parseHuntersSyslog", "parseCode42IncydrSyslog",
+                    "parseThreatConnectSyslog", "parseArcticWolfSyslog"]) {
+    const body = pack08.slice(pack08.indexOf(`export function ${fn}(`));
+    const upToReturn = body.slice(0, body.indexOf("parserUsed"));
+    ok(/const ts = extractTimestamp\(line\)/.test(upToReturn),
+      `833: ${fn} reads the source event time instead of stamping ingest time`);
+    ok(!/timestamp: new Date\(\),/.test(upToReturn),
+      `833: …and no longer hardcodes timestamp: new Date()`);
+  }
+
+  // B45-ADV-05 (P2). Identifier prefixes lifted from sample data — `P81-`,
+  // `WS1-`, `M360-` — rejected real vendor records whose ids do not happen to
+  // start that way, dropping them to generic parsing.
+  const pack11 = stripComments(read("server/parsers/pack11-batch-105-json-parsers.ts"));
+  for (const [fn, prefix] of [["parsePerimeter81Json", "P81-"],
+                              ["parseWorkspaceONEJson", "WS1-"],
+                              ["parseMaaS360Json", "M360-"]] as const) {
+    const body = pack11.slice(pack11.indexOf(`export function ${fn}(`), pack11.indexOf(`export function ${fn}(`) + 900);
+    ok(!new RegExp(`\\^${prefix.replace("-", "-")}`).test(body) || !body.includes("return null"),
+      `833: ${fn} does not gate on the fixture id prefix ${prefix}`);
+  }
+
+  // B45-ADV-03 (P2). Pulsar tenancy is arbitrary; `PPL-` was a tenant name
+  // invented by this parser's own sample line.
+  const pack06 = stripComments(read("server/parsers/pack06-pam-secrets-extended.ts"));
+  // A plain substring check: the gate embeds the tenant prefix as
+  // `topic=persistent:\/\/PPL-` inside a regex literal, and comments carrying the
+  // sample line are stripped above, so any remaining occurrence is a live gate.
+  ok(!pack06.includes("PPL-"),
+    "833: the Apache Pulsar gate no longer requires a PPL- tenant prefix");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
