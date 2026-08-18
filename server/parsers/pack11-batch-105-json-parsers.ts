@@ -185,10 +185,16 @@ export function parseApachePulsarJson(obj: any): NormalizedLog | null {
   // `persistent://<tenant>/<namespace>/<topic>`, so a broker's own
   // `persistent://tenant/ns/orders` failed the regex and every real record was
   // rejected before the vendor-evidence gate below could run. The field must
-  // still be present; the discriminating work is done by that gate —
-  // `pulsar_version` is Pulsar's own key, and parseRedpandaJson (the only other
-  // parser keyed on `topic`, dispatched immediately before this one) requires
-  // `redpanda_version` — which is unchanged.
+  // still be present; the discriminating work is done by that gate.
+  //
+  // `topic` is far from exclusive to the two brokers — parseGCPPubSubJson and
+  // parseAWSSNSJson key on it and dispatch before this gate, parseRedpandaJson
+  // immediately before it, and parseContainerdJson and parseZoomJson after it.
+  // What keeps this gate off their records is not that ordering but the
+  // `pulsar_version` requirement below: it is Pulsar's own key and none of
+  // those products emit it. Probed through parseLogLine with Pub/Sub, SNS,
+  // containerd, Zoom, Redpanda and a bare Kafka-shaped `{topic, partition,
+  // offset}` record: none is claimed here.
   if (!obj?.topic) return null;
   if (!obj?.pulsar_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
@@ -1541,15 +1547,28 @@ export function parseMenloSecurityJson(obj: any): NormalizedLog | null {
 // Perimeter 81 / NordLayer JSON event
 //   { "tunnel_id": "P81-tun001", "user": "bob@corp.com", "src_ip": "192.168.1.100", "network": "Engineering", "action": "connected", "vpn_protocol": "WireGuard", "p81_version": "5.3" }
 export function parsePerimeter81Json(obj: any): NormalizedLog | null {
-  // The `P81-` prefix was INVENTED by a fixture, not emitted by the product —
-  // a real Perimeter 81 tunnel id is opaque ("tun-001") — so requiring it
-  // rejected every real record before the vendor-evidence gate below could
-  // run. The field must still be present; the discriminating work is done by
-  // that gate, which is unchanged. `tunnel_id` is read by no other JSON gate
-  // in the tree, so requiring presence alone cannot take another vendor's
-  // record.
+  // The `P81-` tunnel-id prefix was INVENTED by a fixture, not emitted by the
+  // product — a real Perimeter 81 tunnel id is opaque ("tun-001") — so
+  // requiring it rejected every real record. But `tunnel_id` plus a bare
+  // `network` is not Perimeter 81 evidence either. What matters is not whether
+  // some other GATE reads a field, it is whether another vendor's RECORD
+  // carries it: a Versa Networks SD-WAN log carries both, and this gate
+  // dispatches two lines ahead of parseVersaNetworksJson, so it took them. A
+  // Versa `deny` was re-sourced to Perimeter 81, downgraded from warn to info,
+  // its `tenant`/`site` dropped, and its `dst_ip` lost entirely because this
+  // parser emits no destinationIp — an SD-WAN egress block arriving as an
+  // informational ZTNA connect, with nothing left to say what was blocked.
+  // Generic IPsec tunnel records carrying both keys were claimed the same way.
+  // Claim only on a name the product puts in its own records; a record with
+  // none of these is left to the vendor that owns it, or to the generic JSON
+  // parser, which keeps every field rather than dropping two of them.
   if (!obj?.tunnel_id) return null;
-  if (!obj?.network && !obj?.p81_version) return null;
+  const p81Evidence = obj.p81_version !== undefined
+    || obj.perimeter81 !== undefined || obj.perimeter_81 !== undefined
+    || obj.nordlayer !== undefined
+    || /^P81-/i.test(String(obj.tunnel_id))
+    || /perimeter.?81|nordlayer/i.test(`${obj.vendor ?? ""} ${obj.source ?? ""}`);
+  if (!p81Evidence) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const user = obj.user;
   const srcIp = obj.src_ip;
@@ -1724,18 +1743,35 @@ export function parseMobileIronJson(obj: any): NormalizedLog | null {
 export function parseWorkspaceONEJson(obj: any): NormalizedLog | null {
   // The `WS1-` prefix was INVENTED by a fixture, not emitted by the product —
   // a real Workspace ONE device id is an opaque UDID/serial — so requiring it
-  // rejected every real record before the vendor-evidence gate below could
-  // run. The field must still be present; the discriminating work is done by
-  // that gate, which is unchanged.
+  // rejected every real record.
   if (!obj?.device_id) return null;
   if (!obj?.compliance_status && !obj?.enrollment_status) return null;
-  // parseMaaS360Json keys on `device_id` too, so with both invented prefixes
-  // gone the two MDM gates are kept apart by product vocabulary alone rather
-  // than by dispatch order. `maas360_version` is IBM naming itself: a record
-  // that carries it is MaaS360's even when it also reports a compliance or
-  // enrollment status, and re-sourcing it to VMware here would put the wrong
-  // vendor on the device in every MDM view.
+  // `ws1_device_uuid` and `vmware_ws1` are parseWorkspaceONEB215Json's keys.
+  // That parser emits source="Workspace ONE (VMware)" / category=endpoint;
+  // this one emits "workspace-one" / mdm. Claiming those records here split
+  // ONE product across two source names purely on whether the record also
+  // happened to carry `device_id`, so a saved query or dashboard filter pinned
+  // to either name silently reported on half the fleet. Defer to the parser
+  // that already owns those keys.
+  if (obj.ws1_device_uuid !== undefined || obj.vmware_ws1 !== undefined) return null;
+  // parseMaaS360Json keys on `device_id` too. `maas360_version` is IBM naming
+  // itself: a record that carries it is MaaS360's even when it also reports a
+  // compliance or enrollment status, and re-sourcing it to VMware here would
+  // put the wrong vendor on the device in every MDM view.
   if (obj.maas360_version !== undefined) return null;
+  // `device_id` + a compliance/enrollment status is the shape of most of the
+  // MDM, NAC and posture market, not a Workspace ONE signature — and this gate
+  // dispatches ~9500 lines ahead of Forescout eyeControl and Qualys Policy
+  // Compliance. On that pair alone it took a Forescout NAC quarantine and a
+  // Qualys control failure. The quarantine was the worse loss: this parser
+  // emits no sourceIp, so a containment event arrived with no endpoint address
+  // to pivot on, under the wrong vendor and the wrong category. Require a name
+  // only a Workspace ONE / AirWatch record carries.
+  const ws1Evidence = /^WS1-/i.test(String(obj.device_id))
+    || obj.ws1_version !== undefined || obj.workspace_one !== undefined
+    || obj.airwatch_version !== undefined || obj.airwatch_device_id !== undefined
+    || /workspace.?one|airwatch/i.test(`${obj.vendor ?? ""} ${obj.source ?? ""}`);
+  if (!ws1Evidence) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const deviceId = obj.device_id;
   const deviceModel = obj.device_model;
@@ -1761,33 +1797,37 @@ export function parseWorkspaceONEJson(obj: any): NormalizedLog | null {
 export function parseMaaS360Json(obj: any): NormalizedLog | null {
   // The `M360-` prefix was INVENTED by a fixture, not emitted by the product —
   // a real MaaS360 device id is opaque — so requiring it rejected every real
-  // record before the vendor-evidence gate below could run. The field must
-  // still be present; the discriminating work is done by that gate, which is
-  // unchanged.
+  // record.
   if (!obj?.device_id) return null;
   if (!obj?.event && !obj?.maas360_version) return null;
-  // The mirror of the deferral in parseWorkspaceONEJson: `event` is generic
-  // MDM vocabulary, so on its own `device_id` + `event` also matches a
-  // Workspace ONE compliance record that spells its event `event` rather than
-  // `event_type`, and a VMware enrollment would be reported as IBM. WS1's
-  // compliance/enrollment pair therefore wins unless the record names MaaS360
-  // by version. The two gates are now disjoint whatever order they run in.
-  if (!obj.maas360_version
-      && (obj.compliance_status !== undefined || obj.enrollment_status !== undefined)) return null;
-  // Same problem one dispatch hop wider, and this one was caught by the corpus:
-  // `event` is a word every product uses, so with `M360-` gone this gate
-  // claimed the Absolute Security record — `device_id` + `event` carried
-  // alongside `freezeType`/`absoluteAgent`/`deviceFreezeStatus` — roughly 700
-  // dispatch lines before parseAbsoluteSecurityJson runs, and a stolen-laptop
-  // device freeze was re-sourced from endpoint to mdm. When the only evidence
-  // is that generic `event`, defer to a record that names a different product,
-  // whether by one of its own feature keys or by its own vendor/source field.
-  if (!obj.maas360_version
-      && (obj.freezeType !== undefined || obj.freeze_type !== undefined
-          || obj.firmwarePersistence !== undefined || obj.absoluteAgent !== undefined
-          || obj.deviceFreezeStatus !== undefined
-          || (typeof obj.vendor === "string" && !/maas360/i.test(obj.vendor))
-          || (typeof obj.source === "string" && !/maas360/i.test(obj.source)))) return null;
+  // `event` is a word every product uses, so `device_id` + `event` is not a
+  // MaaS360 signature — it is the shape of much of the MDM and endpoint
+  // market, and this gate dispatches ~700 lines ahead of both Ivanti EPMM and
+  // Absolute Security.
+  //
+  // It took an Ivanti EPMM jailbreak block — `complianceState` /
+  // `policyViolation`, camelCase and carrying no vendor field — and the damage
+  // was not just the name: the handset was re-sourced to IBM, downgraded from
+  // warn to info, lost its `action` ("DeviceBlocked"), and had both the
+  // compliance state and the violation dropped from the message. A blocked,
+  // jailbroken handset arrived as an informational MDM line with nothing in it
+  // to triage. It took an Absolute Security stolen-laptop freeze the same way,
+  // and any `{device_id, event}` pair from a vendor nobody had tripped over
+  // yet.
+  //
+  // The previous attempt enumerated Absolute's feature keys and rejected any
+  // foreign vendor/source string. A blocklist can only ever cover the victims
+  // already discovered — Ivanti carries none of those keys and no vendor field
+  // at all, so it walked straight through. Claim on positive evidence instead:
+  // a field whose NAME carries the product name (`maas360_version`,
+  // `maas360DeviceID`, …), the synthetic `M360-` device id the fixtures use,
+  // or a vendor/source that names the product. A genuine MaaS360 record has
+  // one of these; a rival's record has none of them, whatever it is called.
+  const maas360Evidence = obj.maas360_version !== undefined
+    || /^M360-/i.test(String(obj.device_id))
+    || /maas.?360/i.test(`${obj.vendor ?? ""} ${obj.source ?? ""}`)
+    || Object.keys(obj).some((k) => /maas360/i.test(k));
+  if (!maas360Evidence) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const deviceId = obj.device_id;
   const deviceName = obj.device_name;
