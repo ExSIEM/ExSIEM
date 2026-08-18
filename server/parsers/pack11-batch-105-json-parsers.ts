@@ -798,12 +798,26 @@ export function parseJamfWebhookJson(obj: any): NormalizedLog | null {
   const ev = obj.event, comp = ev?.computer ?? ev?.mobileDevice;
   const failed = ev?.successful === false;
   const tsN = typeof ev?.timestamp === "number" ? ev.timestamp : undefined;
+  // An inventory event carries the device's SECURITY POSTURE, and every one of
+  // those fields was discarded: a MacBook reporting FileVault off, Gatekeeper
+  // disabled and System Integrity Protection disabled produced the same line
+  // as a fully hardened one — "Jamf ComputerInventoryCompleted device=…" at
+  // level info. Encryption and SIP being off is the whole reason an MDM
+  // inventory record is worth ingesting.
+  const posture: string[] = [];
+  const off = (v: unknown) => v === false || /^(?:disabled|off|not[ _]?enabled|false)$/i.test(String(v ?? ""));
+  const fv = ev?.fileVaultEnabled ?? comp?.fileVaultEnabled ?? ev?.fileVault2Status ?? comp?.fileVault2Status;
+  const gk = ev?.gatekeeperStatus ?? comp?.gatekeeperStatus;
+  const sip = ev?.systemIntegrityProtectionEnabled ?? comp?.systemIntegrityProtectionEnabled;
+  if (fv !== undefined && off(fv)) posture.push("filevault=off");
+  if (gk !== undefined && off(gk)) posture.push("gatekeeper=off");
+  if (sip !== undefined && off(sip)) posture.push("sip=off");
   return {
     timestamp: tsN ? new Date(tsN > 1e12 ? tsN : tsN * 1000) : new Date(),
     source: "jamf",
-    level: failed ? "warn" : "info",
+    level: failed || posture.length ? "warn" : "info",
     category: "mdm",
-    message: `Jamf ${obj.webhook.webhookEvent}${ev?.policy?.name ? `: ${ev.policy.name}` : ""}${failed ? " FAILED" : ""}${comp?.deviceName ? ` device=${comp.deviceName}` : ""}`,
+    message: `Jamf ${obj.webhook.webhookEvent}${ev?.policy?.name ? `: ${ev.policy.name}` : ""}${failed ? " FAILED" : ""}${comp?.deviceName ? ` device=${comp.deviceName}` : ""}${posture.length ? ` ${posture.join(" ")}` : ""}`,
     user: safeUser(comp?.username),
     hostname: comp?.deviceName,
     sourceIp: safeIp(comp?.ipAddress),

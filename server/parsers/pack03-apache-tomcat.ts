@@ -3299,7 +3299,14 @@ export function parseVaultAudit(obj: any): NormalizedLog | null {
     source: "vault",
     level: obj.error ? "warn" : "info",
     category: "iam",
-    message: `Vault ${obj.type}: ${obj.request.operation} ${obj.request?.path || ""}`,
+    // The refusal reached `action` and `level` but never the MESSAGE, so a
+    // denied read of secret/data/prod/db/master rendered the same sentence as
+    // the successful one. Anyone reading the message — an analyst triaging, a
+    // rule keying on text — could not tell the two apart.
+    message: [`Vault ${obj.type}:`, obj.request.operation, obj.request?.path || "",
+              obj.error ? `DENIED (${String(obj.error).replace(/\s+/g, " ").trim().slice(0, 80)})` : "",
+              Array.isArray(obj.auth?.token_policies) && obj.auth.token_policies.length
+                ? `policies=${obj.auth.token_policies.slice(0, 5).join(",")}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.request?.remote_address),
     // Same defect: a Vault read of secret/data/prod/db that was DENIED reported
     // `action: "read"`, exactly like the one that succeeded. Vault states the

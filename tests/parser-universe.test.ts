@@ -4601,7 +4601,7 @@ const covered = new Set<string>();
     "3t: every defect carries exactly one of the three statuses");
 
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 73;    // may only grow
+  const FIXED_FLOOR = 83;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -4793,6 +4793,165 @@ const covered = new Set<string>();
     `3bd: Abnormal — the vendor's own fromAddress/recipients spelling is recognised (got ${bec?.source})`);
   ok(bec?.user === "cfo@acme.com" && /Impersonation/.test(String(bec?.message ?? "")),
     `3bd: Abnormal — the target and the attack strategy survive (user=${bec?.user})`);
+}
+
+
+// ── 3be. A parser may not under-read the severity the record STATES ────────
+// Two defects in one batch had the same shape: a parser computing `level` from
+// its own heuristics — an outcome flag, a numeric score, a verb list — while
+// ignoring the severity the vendor had written down. Okta filed an account
+// LOCKOUT it had itself marked WARN as `info` because the lock succeeded;
+// Netskope filed a CRITICAL malware detection as `info` because it had merely
+// alerted rather than blocked. Neither would have been found by reading the
+// parser: both look reasonable. This scan asks the corpus instead.
+//
+// It flags only the unambiguous direction — the record says high or critical
+// and the parser says info or debug. An over-read is a different argument and
+// is not in scope here.
+{
+  const dir = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+  const jsonLines: string[] = [];
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith(".json")) continue;
+    let j: any; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+    for (const c of (Array.isArray(j) ? j : (j.cases || j.lines || []))) {
+      const l = typeof c === "string" ? c : c?.line;
+      if (typeof l === "string" && l.trim().startsWith("{")) jsonLines.push(l);
+    }
+  }
+  const SEV_KEYS = /^(?:severity|severity_level|alert_severity|threat_level|risk_level|priority|criticality|sev)$/i;
+  const stated = (o: any, depth = 0): string | undefined => {
+    if (!o || typeof o !== "object" || depth > 2) return undefined;
+    for (const [k, v] of Object.entries(o)) {
+      if (SEV_KEYS.test(k) && (typeof v === "string" || typeof v === "number")) return String(v);
+    }
+    for (const v of Object.values(o)) {
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        const r = stated(v, depth + 1); if (r) return r;
+      }
+    }
+    return undefined;
+  };
+  const HIGH = /^(?:critical|fatal|emergency|severe|high)$/i;
+  let probed = 0;
+  const offenders = new Map<string, string>();
+  for (const l of jsonLines) {
+    let o: any; try { o = JSON.parse(l); } catch { continue; }
+    const said = stated(o);
+    if (said === undefined || !HIGH.test(said)) continue;
+    let r: any; try { r = parseLogLine(l); } catch { continue; }
+    const pu = String(r?.parserUsed ?? "");
+    if (!pu || pu === "raw" || pu === "error") continue;
+    probed++;
+    const lvl = String(r?.level ?? "info");
+    if (lvl === "info" || lvl === "debug") offenders.set(pu, `${said}->${lvl}`);
+  }
+  // Vacuity guard: a scan that probed nothing passes for the wrong reason.
+  ok(probed >= 20,
+    `3be: the stated-severity scan actually ran (${probed} records state high or critical)`);
+  ok(offenders.size === 0,
+    `3be: no parser files a stated high/critical severity as info (${[...offenders].slice(0, 6).map(([p, d]) => `${p} ${d}`).join(", ")})`);
+  console.log(`\n  stated severity: ${probed} high/critical records probed, ${offenders.size} under-read`);
+}
+
+
+// ── 3bf. Eight products from two batches of named-vendor probes ────────────
+{
+  // Okta and Netskope both state a severity their parsers were ignoring.
+  const lock: any = parseLogLine(JSON.stringify({ uuid: "9f2d", published: "2026-08-12T10:10:00.000Z",
+    eventType: "user.account.lock", severity: "WARN", displayMessage: "Max sign in attempts exceeded",
+    outcome: { result: "SUCCESS" }, actor: { id: "00u1", type: "User", alternateId: "jrivera@acme.com" },
+    client: { ipAddress: "203.0.113.44" } }));
+  ok(lock?.level !== "info" && lock?.level !== "debug",
+    `3bf: Okta — a lockout Okta itself marks WARN is not filed as info (got ${lock?.level})`);
+
+  const mal: any = parseLogLine(JSON.stringify({ _id: "9f31", timestamp: 1786223400, type: "alert",
+    alert_type: "Malware", app: "OneDrive", appcategory: "Cloud Storage", activity: "Download",
+    action: "alert", user: "jrivera@acme.com", srcip: "203.0.113.44", object: "invoice.exe",
+    malware_name: "Trojan.GenericKD", severity: "critical" }));
+  ok(mal?.level === "error",
+    `3bf: Netskope — a CRITICAL malware detection is not info just because it was not blocked (got ${mal?.level})`);
+  ok(/invoice\.exe/.test(String(mal?.message ?? "")) && /Trojan\.GenericKD/.test(String(mal?.message ?? "")),
+    `3bf: Netskope — the object and the malware name reach the message (got ${mal?.message})`);
+
+  const dlp: any = parseLogLine(JSON.stringify({ _id: "9f2b", timestamp: 1786222800, type: "nspolicy",
+    policy: "Block Upload to Personal Storage", action: "block", app: "Dropbox",
+    appcategory: "Cloud Storage", activity: "Upload", user: "jrivera@acme.com",
+    srcip: "203.0.113.44", object: "customer_list.csv", dlp_rule: "PII-SSN", severity: "high" }));
+  ok(/Upload/.test(String(dlp?.message ?? "")) && /customer_list\.csv/.test(String(dlp?.message ?? ""))
+    && /PII-SSN/.test(String(dlp?.message ?? "")),
+    `3bf: Netskope — a DLP block names the activity, the object and the rule (got ${dlp?.message})`);
+
+  // Mimecast states its verdict as a three-letter code, in a lowercase key.
+  const held: any = parseLogLine(JSON.stringify({ mimecast: true, eventType: "process",
+    senderAddress: "invoices@acme-billing.example", recipientAddress: "ap@acme.com",
+    subject: "Invoice 88213 overdue", route: "inbound", act: "hld",
+    datetime: "2026-08-12T09:25:00Z", IP: "203.0.113.9", policy: "Impersonation Protect" }));
+  ok(/^(?:block|quarantine)/i.test(String(held?.action ?? "")),
+    `3bf: Mimecast — act=hld is a HELD message, not a delivered one (got ${held?.action})`);
+  ok(held?.level !== "info",
+    `3bf: Mimecast — a held impersonation attempt is not informational (got ${held?.level})`);
+  // …and an accepted message must NOT become a block.
+  const acc: any = parseLogLine(JSON.stringify({ mimecast: true, eventType: "process",
+    senderAddress: "a@acme.com", recipientAddress: "b@acme.com", subject: "hello",
+    route: "inbound", act: "acc", datetime: "2026-08-12T09:26:00Z", IP: "203.0.113.9" }));
+  ok(!/^(?:block|quarantine)/i.test(String(acc?.action ?? "")),
+    `3bf: Mimecast — act=acc is an accepted message (got ${acc?.action})`);
+
+  // Duo's administrator stream — where MFA bypass is granted — did not parse.
+  const bypass: any = parseLogLine(JSON.stringify({ access_device: { ip: "203.0.113.44" },
+    application: { name: "AWS Console" }, event_type: "administrator", action: "user_update",
+    description: '{"status": "bypass"}', object: "jrivera@acme.com",
+    username: "helpdesk@acme.com", timestamp: 1786223400 }));
+  ok(String(bypass?.source ?? "") === "duo",
+    `3bf: Duo — the administrator log parses at all (got ${bypass?.parserUsed})`);
+  ok(bypass?.user === "helpdesk@acme.com" && /jrivera@acme\.com/.test(String(bypass?.message ?? "")),
+    `3bf: Duo — the admin is the actor and the affected account is named (user=${bypass?.user})`);
+  ok(bypass?.level !== "info",
+    `3bf: Duo — granting MFA bypass is not informational (got ${bypass?.level})`);
+
+  // Jamf inventory carries device posture, and dropped all of it.
+  const mac: any = parseLogLine(JSON.stringify({ webhook: { id: 88214, name: "ComputerInventoryCompleted",
+    webhookEvent: "ComputerInventoryCompleted" }, event: { computer: { deviceName: "MBP-ceo",
+      serialNumber: "C02X2", username: "ceo" }, fileVaultEnabled: false,
+      gatekeeperStatus: "Disabled", systemIntegrityProtectionEnabled: false } }));
+  ok(/filevault=off/.test(String(mac?.message ?? "")) && /sip=off/.test(String(mac?.message ?? "")),
+    `3bf: Jamf — disk encryption and SIP being off reach the message (got ${mac?.message})`);
+  ok(mac?.level !== "info",
+    `3bf: Jamf — a host with encryption and SIP disabled is not informational (got ${mac?.level})`);
+  // A hardened machine must stay quiet, or the signal is worthless.
+  const hardened: any = parseLogLine(JSON.stringify({ webhook: { id: 88215, name: "ComputerInventoryCompleted",
+    webhookEvent: "ComputerInventoryCompleted" }, event: { computer: { deviceName: "MBP-ok", username: "ok" },
+      fileVaultEnabled: true, gatekeeperStatus: "Enabled", systemIntegrityProtectionEnabled: true } }));
+  ok(hardened?.level === "info" && !/=off/.test(String(hardened?.message ?? "")),
+    `3bf: Jamf — a hardened machine stays at info (got ${hardened?.level} / ${hardened?.message})`);
+
+  // Vault: the refusal reached action and level but never the message.
+  const denied: any = parseLogLine(JSON.stringify({ time: "2026-08-12T10:00:00Z", type: "response",
+    auth: { display_name: "approle-ci", token_policies: ["default"] },
+    request: { id: "9f2b", operation: "read", mount_type: "kv",
+      path: "secret/data/prod/db/master", remote_address: "10.4.2.19" },
+    error: "1 error occurred:\n\t* permission denied\n\n" }));
+  ok(/DENIED/.test(String(denied?.message ?? "")),
+    `3bf: Vault — a refused read does not read like a successful one (got ${denied?.message})`);
+
+  // GitHub: dismissing a leaked-secret alert is how a finding is made to go away.
+  const dismiss: any = parseLogLine(JSON.stringify({ "@timestamp": 1786223400000,
+    action: "secret_scanning_alert.resolve", actor: "jrivera", actor_ip: "203.0.113.44",
+    org: "acme", repo: "acme/payments", resolution: "false_positive" }));
+  ok(dismiss?.level !== "info",
+    `3bf: GitHub — resolving a secret-scanning alert is not routine traffic (got ${dismiss?.level})`);
+  ok(/false_positive/.test(String(dismiss?.message ?? "")),
+    `3bf: GitHub — HOW the alert was dismissed is the content of the record (got ${dismiss?.message})`);
+
+  // Databricks: which table the credential was minted for.
+  const uc: any = parseLogLine(JSON.stringify({ workspaceId: 88213, serviceName: "unityCatalog",
+    actionName: "generateTemporaryTableCredential", userIdentity: { email: "jrivera@acme.com" },
+    sourceIPAddress: "203.0.113.44",
+    requestParams: { table_full_name: "prod.finance.cardholder", operation: "READ_WRITE" },
+    eventTime: "2026-08-12T09:20:00Z" }));
+  ok(/prod\.finance\.cardholder/.test(String(uc?.message ?? "")),
+    `3bf: Databricks — the table a credential was minted for is named (got ${uc?.message})`);
 }
 
 
