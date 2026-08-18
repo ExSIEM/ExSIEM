@@ -3,6 +3,16 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1022.0] - 2026-08-18
+
+### Parsers
+- 896 parsers share one extended-syslog template that read only `severity=`, `msg=`, `src=` and a hostname. 893 of them set no `action` and 776 set no `user`. The template now reads an explicitly-keyed verdict and actor, and recognises `threat_level`/`risk_level`/`priority`/`criticality` for severity and `client_ip`/`remote_addr` and friends for the source address. Oracle AVDF went from `{level: info}` to `{level: warn, action: block, user: APP_RO, sourceIp: 10.4.2.19}`.
+- The new helpers read explicit keys only and never infer a verdict from free text. Diffing the distinct `action` vocabulary across the whole corpus before and after the change shows zero new values, so 896 sources improved without a single fabricated verdict.
+
+### Tests
+- Block 3ax pins both the gain and the restraint: a line stating no outcome gets no verdict, "blocked"/"allowed" appearing in prose do not become one, and a literal `N/A` actor is dropped.
+- Block 3k compared the endpoint rule's predicates against the *source text* of the rules file rather than the compiled pattern. When word-boundary escapes were added upstream it failed five assertions about a rule that was working correctly; it now reads `OUT_OF_BOX_RULES` directly.
+
 ## [2.1021.0] - 2026-08-12
 
 ### Checked — 100% of shipped rules are now provably able to fire
