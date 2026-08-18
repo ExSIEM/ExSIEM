@@ -80,7 +80,20 @@ async function main() {
   await page.setViewport({ width: 1440, height: 900 });
 
   // Establish session via in-page fetch (same-origin cookie).
-  await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+  //
+  // Land on a STATIC asset, not `/`. `/` boots the SPA, which immediately fires
+  // its protected dashboard queries while still anonymous — so the scan's own
+  // warm-up produced 401s on the very console-error channel the scan exists to
+  // watch. An external Build 46 burn-in reported exactly two console errors and
+  // had to spend a paragraph explaining that both were the harness's own doing.
+  // That is the failure mode that matters here: a gate whose baseline is noisy
+  // teaches its reader to discount the signal, and a genuine 401 during the
+  // sweep would have been indistinguishable from this one. `manifest.json` is
+  // served by the static handler, so it gives the same-origin context the login
+  // fetch needs without executing a line of app code. `waitUntil: "commit"` is
+  // enough for a JSON body and avoids waiting on subresources there are none of.
+  await page.goto(`${BASE}/manifest.json`, { waitUntil: "commit" })
+    .catch(() => page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" }));
   const loginOk = await page.evaluate(async (email, pw) => {
     const r = await fetch("/api/auth/login", {
       method: "POST",
