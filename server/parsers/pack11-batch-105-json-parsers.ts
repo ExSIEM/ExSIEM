@@ -180,7 +180,16 @@ export function parseRedpandaJson(obj: any): NormalizedLog | null {
 // Apache Pulsar JSON event
 //   { "topic": "persistent://PPL-tenant/ns/orders", "subscription": "sub-1", "msg_throughput": 1500, "pulsar_version": "3.2.0" }
 export function parseApachePulsarJson(obj: any): NormalizedLog | null {
-  if (!obj?.topic || !/persistent:\/\/PPL-/i.test(obj.topic)) return null;
+  // The `PPL-` tenant prefix was INVENTED by a fixture, not emitted by the
+  // product: Pulsar's canonical persistent-topic grammar is
+  // `persistent://<tenant>/<namespace>/<topic>`, so a broker's own
+  // `persistent://tenant/ns/orders` failed the regex and every real record was
+  // rejected before the vendor-evidence gate below could run. The field must
+  // still be present; the discriminating work is done by that gate —
+  // `pulsar_version` is Pulsar's own key, and parseRedpandaJson (the only other
+  // parser keyed on `topic`, dispatched immediately before this one) requires
+  // `redpanda_version` — which is unchanged.
+  if (!obj?.topic) return null;
   if (!obj?.pulsar_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const lvl = obj.level ?? (obj.error ? "error" : "info");
@@ -1532,7 +1541,14 @@ export function parseMenloSecurityJson(obj: any): NormalizedLog | null {
 // Perimeter 81 / NordLayer JSON event
 //   { "tunnel_id": "P81-tun001", "user": "bob@corp.com", "src_ip": "192.168.1.100", "network": "Engineering", "action": "connected", "vpn_protocol": "WireGuard", "p81_version": "5.3" }
 export function parsePerimeter81Json(obj: any): NormalizedLog | null {
-  if (!obj?.tunnel_id || !/^P81-/i.test(obj.tunnel_id)) return null;
+  // The `P81-` prefix was INVENTED by a fixture, not emitted by the product —
+  // a real Perimeter 81 tunnel id is opaque ("tun-001") — so requiring it
+  // rejected every real record before the vendor-evidence gate below could
+  // run. The field must still be present; the discriminating work is done by
+  // that gate, which is unchanged. `tunnel_id` is read by no other JSON gate
+  // in the tree, so requiring presence alone cannot take another vendor's
+  // record.
+  if (!obj?.tunnel_id) return null;
   if (!obj?.network && !obj?.p81_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const user = obj.user;
@@ -1706,8 +1722,20 @@ export function parseMobileIronJson(obj: any): NormalizedLog | null {
 // VMware Workspace ONE (AirWatch) JSON event
 //   { "device_id": "WS1-dev002", "device_model": "Samsung_Galaxy", "user": "jane@corp.com", "event_type": "compliance_check", "compliance_status": "non_compliant", "enrollment_status": "enrolled" }
 export function parseWorkspaceONEJson(obj: any): NormalizedLog | null {
-  if (!obj?.device_id || !/^WS1-/i.test(obj.device_id)) return null;
+  // The `WS1-` prefix was INVENTED by a fixture, not emitted by the product —
+  // a real Workspace ONE device id is an opaque UDID/serial — so requiring it
+  // rejected every real record before the vendor-evidence gate below could
+  // run. The field must still be present; the discriminating work is done by
+  // that gate, which is unchanged.
+  if (!obj?.device_id) return null;
   if (!obj?.compliance_status && !obj?.enrollment_status) return null;
+  // parseMaaS360Json keys on `device_id` too, so with both invented prefixes
+  // gone the two MDM gates are kept apart by product vocabulary alone rather
+  // than by dispatch order. `maas360_version` is IBM naming itself: a record
+  // that carries it is MaaS360's even when it also reports a compliance or
+  // enrollment status, and re-sourcing it to VMware here would put the wrong
+  // vendor on the device in every MDM view.
+  if (obj.maas360_version !== undefined) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const deviceId = obj.device_id;
   const deviceModel = obj.device_model;
@@ -1731,8 +1759,35 @@ export function parseWorkspaceONEJson(obj: any): NormalizedLog | null {
 // IBM MaaS360 JSON event
 //   { "device_id": "M360-dev003", "device_name": "iPad-hr", "user": "hr@corp.com", "event": "policy_violation", "policy": "encrypt_storage", "severity": "high", "maas360_version": "10.80" }
 export function parseMaaS360Json(obj: any): NormalizedLog | null {
-  if (!obj?.device_id || !/^M360-/i.test(obj.device_id)) return null;
+  // The `M360-` prefix was INVENTED by a fixture, not emitted by the product —
+  // a real MaaS360 device id is opaque — so requiring it rejected every real
+  // record before the vendor-evidence gate below could run. The field must
+  // still be present; the discriminating work is done by that gate, which is
+  // unchanged.
+  if (!obj?.device_id) return null;
   if (!obj?.event && !obj?.maas360_version) return null;
+  // The mirror of the deferral in parseWorkspaceONEJson: `event` is generic
+  // MDM vocabulary, so on its own `device_id` + `event` also matches a
+  // Workspace ONE compliance record that spells its event `event` rather than
+  // `event_type`, and a VMware enrollment would be reported as IBM. WS1's
+  // compliance/enrollment pair therefore wins unless the record names MaaS360
+  // by version. The two gates are now disjoint whatever order they run in.
+  if (!obj.maas360_version
+      && (obj.compliance_status !== undefined || obj.enrollment_status !== undefined)) return null;
+  // Same problem one dispatch hop wider, and this one was caught by the corpus:
+  // `event` is a word every product uses, so with `M360-` gone this gate
+  // claimed the Absolute Security record — `device_id` + `event` carried
+  // alongside `freezeType`/`absoluteAgent`/`deviceFreezeStatus` — roughly 700
+  // dispatch lines before parseAbsoluteSecurityJson runs, and a stolen-laptop
+  // device freeze was re-sourced from endpoint to mdm. When the only evidence
+  // is that generic `event`, defer to a record that names a different product,
+  // whether by one of its own feature keys or by its own vendor/source field.
+  if (!obj.maas360_version
+      && (obj.freezeType !== undefined || obj.freeze_type !== undefined
+          || obj.firmwarePersistence !== undefined || obj.absoluteAgent !== undefined
+          || obj.deviceFreezeStatus !== undefined
+          || (typeof obj.vendor === "string" && !/maas360/i.test(obj.vendor))
+          || (typeof obj.source === "string" && !/maas360/i.test(obj.source)))) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const deviceId = obj.device_id;
   const deviceName = obj.device_name;

@@ -1003,6 +1003,66 @@ export const WIN_SPECIALIST: Record<string, (line: string) => NormalizedLog | nu
   // Correlation may still elevate a read that is part of a chain.
 };
 
+// The positive Windows-provenance markers parseWindowsEventLog requires before it
+// will claim a line (see the call site for the three lines that were mis-claimed
+// without them). Grouped by the transport that produces them:
+//
+//   1. Native event XML / EVTX export — the envelope elements and the Windows
+//      event schema namespace.
+//   2. Provider — any Microsoft-Windows-* provider, plus Sysmon, whose provider
+//      name omits the prefix in most text renderings.
+//   3. Channel — only when it NAMES a Windows channel. A bare `Channel=6` is a
+//      radio channel on half the wireless gear in an estate, which is exactly the
+//      `network-appliance EventID:4740` shape this gate exists to reject.
+//   4. Collector banner — `MSWinEventLog` is Snare's Windows-only header and
+//      `im_msvistalog` is NXLog's Windows-eventlog input module; winlogbeat ships
+//      nothing but Windows events. The bare product names "Snare" and "NXLog" are
+//      deliberately NOT markers: both ship Linux logs too, so they say who
+//      forwarded the line, not what emitted it.
+//   5. EventData field names — the schema names Windows itself writes next to the
+//      id, in either the `<Data Name='X'>` or the key=value rendering.
+//
+// One flat alternation of literals with no nested quantifiers: this runs on the
+// ingest hot path against attacker-influenced text, and the bounded classes below
+// each sit under a single quantifier. Stump Industries, LLC
+export const WIN_PROVENANCE = new RegExp([
+  // 1. native event XML / EVTX export
+  "<Event[\\s>]", "<EventID>", "<System>", "<Provider\\s", "<Computer>", "<EventRecordID>",
+  "<TimeCreated[\\s>]", "<Data\\s+Name=", "schemas\\.microsoft\\.com/win/2004/08/events/event",
+  // 2. provider
+  "Microsoft-Windows-", "\\bSysmon\\b",
+  // 3. channel, only when it names a Windows channel
+  "<Channel>\\s*(?:Security|System|Application|Setup|ForwardedEvents|Microsoft-Windows-)",
+  "\\b(?:Channel|Log\\s?Name)\\s*[=:]\\s*[\"']?(?:Security|System|Application|Setup|ForwardedEvents|Microsoft-Windows-)",
+  // 4. Windows-only collector banner
+  "\\bMSWinEventLog\\b", "\\bim_msvistalog\\b", "\\bwinlogbeat\\b",
+  // 5. Windows EventData field name written beside the id
+  "\\bComputer(?:Name)?\\s*[=:]", "\\bTimeCreated\\s*[=:]", "\\bEventRecordID\\b",
+  "\\b(?:Target|Subject)User(?:Name|Sid)\\b", "\\b(?:Target|Subject)DomainName\\b",
+  "\\bLogon\\s?Type\\s*[=:]", "\\bLogonProcessName\\b", "\\bAuthenticationPackageName\\b",
+  "\\bWorkstationName\\b", "\\bNewProcessName\\b", "\\bParentProcessName\\b",
+  "\\bProcessCommandLine\\b", "\\bTokenElevationType\\b", "\\bPrivilegeList\\b",
+  "\\bTicket(?:EncryptionType|Options)\\b", "\\bServiceFileName\\b", "\\bScriptBlockText\\b",
+  "\\bSamAccountName\\b", "\\bSourceWorkstation\\b", "\\bRelativeTargetName\\b",
+  "\\bMandatoryLabel\\b", "\\bSubStatus\\b", "\\bPreAuthType\\b",
+  // 6. Sysmon EventData names. Sysmon events often carry no provider string at
+  //    all once forwarded (`EventID=1 Image=… ParentImage=… CommandLine=…`), and
+  //    these names are its schema, not a generic word: bare `Image=` is NOT here
+  //    because every container runtime writes it too.
+  "\\bParentImage\\b", "\\bParentCommandLine\\b", "\\bImageLoaded\\b", "\\bOriginalFileName\\b",
+  "\\bSourceImage\\b", "\\bTargetImage\\b", "\\bGrantedAccess\\b", "\\bCallTrace\\b",
+  "\\bTargetObject\\b", "\\bTargetFilename\\b", "\\bProcessGuid\\b", "\\bLogonGuid\\b",
+  "\\bIntegrityLevel\\b",
+  // 7. Event Viewer / EVTX-to-text rendering labels — the shape this parser's
+  //    `Event ID 4625` + `Account Name:` branches exist to read. Bare
+  //    `Account Name:` is deliberately absent: it is the one label in this
+  //    rendering that other vendors also emit.
+  "\\bSecurity ID\\s*:", "\\bAccount Domain\\s*:", "\\bLogon ID\\s*:",
+  "\\bSource Network Address\\s*:", "\\bNew Process Name\\s*:", "\\bCreator Process Name\\s*:",
+  "\\bLogon Process\\s*:", "\\bAuthentication Package\\s*:", "\\bTask Category\\s*:",
+  "\\bObject Server\\s*:", "\\bAccesses\\s*:", "\\bCreating Scriptblock text\\b",
+].join("|"), "i");
+
 export function parseWindowsEventLog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   // `EventID` is not a Windows-exclusive field name — Trellix/McAfee ePO
@@ -1030,6 +1090,26 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
   const providerEid = line.match(/Microsoft-Windows-[\w-]+\s+(\d{1,5})\b/i)?.[1];
   const eid = eventId || xmlEventId || providerEid;
   if (!eid) return null;
+  // An Event-ID-shaped token is NOT evidence of Windows provenance, and the only
+  // guard against that was the ePO blocklist above — a blocklist can never cover
+  // more than the one vendor somebody already tripped over. Three unrelated
+  // infrastructure lines were therefore claimed as authoritative Windows telemetry:
+  //   `custom-app EventID=4624 session successfully opened for tenant Acme`
+  //     → source "windows", category "authentication", action "logon",
+  //       "[EventID 4624] Account successfully logged on"
+  //   `linux-service Event ID 4688 worker completed job 4688`
+  //     → "[EventID 4688] New process created"
+  //   `network-appliance EventID:4740 port state changed`
+  //     → Windows account lockout at level error
+  // Each then fired the Windows logon / process-creation / lockout rules and sat
+  // in Windows investigation timelines describing an event Windows never emitted.
+  // So require a POSITIVE Windows marker alongside the id. Every transport this
+  // parser documents carries one — the native event XML envelope, a
+  // Microsoft-Windows-* or Sysmon provider, a named Windows channel, a
+  // Windows-only collector banner, or a Windows EventData field name written
+  // beside the id — and a bare id with none of them is declined so the line can
+  // reach the parser that actually owns it.
+  if (!WIN_PROVENANCE.test(line)) return null;
 
   const time = line.match(/TimeCreated[=:\s]+(\S+)/i)?.[1]
     ?? line.match(/<TimeCreated SystemTime=['"]([^'"]+)['"]/)?.[1];
@@ -1214,6 +1294,65 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
   const detail = bits.length ? ` | ${bits.join(" ")}` : "";
   const winTs = time && !isNaN(new Date(time).getTime()) ? new Date(time) : new Date();
 
+  // ── Queryable Windows field surface ─────────────────────────────────────────
+  // Everything above lands in `message` and nowhere else, so a rule had to regex
+  // the rendered text — and that text is not stable across transports. The same
+  // 4624 reads `[EventID 4624] Account successfully logged on — user=administrator
+  // | logonType=10` here, `[Winlogbeat] EventId=4624 channel=Security …` from
+  // parseWinlogbeat and something different again from the NXLog JSON path, so one
+  // event produced different rule decisions depending on how it was shipped. The
+  // sampled Security 4624 exposed no queryable eventId, provider, channel, domain,
+  // sid or logonType at all, and the sampled 4688 no processName, parentProcess or
+  // commandLine — the three fields every process-behaviour rule is written against.
+  //
+  // These are the key names the shared extractor (_extractDetectionFields) and
+  // logNormalizer's alias map already use, so an XML-sourced event now keys
+  // identically to a key=value one. eventId and logonType are NUMBERS there, and a
+  // string here would make `eventId = 4624` match one transport and not the other.
+  //
+  // Every entry comes from a value the record actually carries: nothing is derived
+  // from the event id or defaulted, and Windows' own "no value" placeholders are
+  // treated as absent rather than stored — the same rule the IpPort=0 and user="-"
+  // handling above already follow.
+  const winFields: Record<string, string | number> = { eventId: Number(eid) };
+  const putWin = (k: string, v: string | undefined, max = 500) => {
+    const t = v?.trim();
+    if (!t || t === "-") return;
+    winFields[k] = t.slice(0, max);
+  };
+  // A Defender/WEF line names provider and channel in one token —
+  // `Microsoft-Windows-Windows Defender/Operational` — and the provider half
+  // contains a space, so it cannot be read with the bare-token pattern below.
+  const providerChannel = line.match(/\b(Microsoft-Windows-[\w. -]{1,64})\/(Operational|Admin|Analytic|Debug)\b/i);
+  putWin("provider", line.match(/<Provider\s+Name=["']([^"']{1,128})["']/i)?.[1]
+    // Quoted form first: a provider name legitimately contains spaces
+    // ("Service Control Manager"), and only the quotes say where it ends.
+    ?? line.match(/\bProviderName\s*[=:]\s*"([^"]{1,128})"/i)?.[1]
+    ?? line.match(/\bProviderName\s*[=:]\s*([^\s"',;]{1,128})/i)?.[1]
+    ?? providerChannel?.[1]
+    ?? line.match(/\b(Microsoft-Windows-[\w.-]{1,64})/i)?.[1], 128);
+  putWin("channel", line.match(/<Channel>([^<]{1,128})<\/Channel>/i)?.[1]
+    ?? line.match(/\b(?:Channel|Log\s?Name)\s*[=:]\s*["']?([^\s"',;]{1,128})/i)?.[1]
+    ?? (providerChannel ? `${providerChannel[1]}/${providerChannel[2]}` : undefined), 128);
+  putWin("targetUser", dataOrKv("TargetUserName"), 128);
+  putWin("subjectUser", dataOrKv("SubjectUserName"), 128);
+  putWin("domain", dataOrKv("TargetDomainName") ?? dataOrKv("SubjectDomainName"), 128);
+  // S-1-0-0 is the NULL SID — Windows' literal spelling of "no principal here",
+  // written into the Subject block of every network logon. The sampled 4624
+  // carries exactly that, and storing it would give every anonymous logon in the
+  // estate one shared identity to group and pivot on.
+  const sid = dataOrKv("TargetUserSid") ?? dataOrKv("SubjectUserSid");
+  if (sid !== "S-1-0-0") putWin("sid", sid, 64);
+  const logonTypeRaw = dataOrKv("LogonType");
+  if (logonTypeRaw && /^\d{1,2}$/.test(logonTypeRaw)) winFields.logonType = Number(logonTypeRaw);
+  putWin("processName", newProcess, 300);
+  // NOT `parentProcess` above: that one falls back to ParentProcessId, and a hex
+  // PID filed under a name-keyed field becomes `process.parent.name = 0x1a2c` once
+  // normalized — a value no rule can mean. Only the NAME is promoted here.
+  putWin("parentProcess", xmlData(/<Data\s+Name=["'](?:ParentProcessName|ParentImage)["']\s*>([^<]*)<\/Data>/i)
+    ?? line.match(/\b(?:ParentProcessName|ParentImage)(?:\s*[=:]\s*|\s+)([^\s,;<>]+)/i)?.[1], 300);
+  putWin("commandLine", cmdLine, 500);
+
   // Several Event IDs are owned by a SPECIALIST parser further down the file that
   // extracts fields this generic path does not — PowerShell's ScriptBlockText, the
   // LSASS GrantedAccess mask, the 4662 property GUID. Dispatch is source-ordered and
@@ -1235,6 +1374,11 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
         hostname: sp.hostname ?? computer,
         user: sp.user ?? user,
         action: sp.action ?? action,
+        // Same backfill rule as the envelope fields above, per key: a 4104 or a
+        // DCSync 4662 is no less in need of a queryable eventId/provider/channel
+        // than any other Windows event, and neither specialist extracts them.
+        // Anything the specialist DOES set wins.
+        fields: sp.fields ? { ...winFields, ...sp.fields } : winFields,
       };
     }
   }
@@ -1250,6 +1394,7 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
     action,
     user: safeUser(user),
     hostname: computer,
+    fields: winFields,
     rawLine: line,
     parserUsed: "windows",
   };

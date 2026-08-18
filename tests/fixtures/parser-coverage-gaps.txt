@@ -571,6 +571,7 @@ parseHitachiVantaraAuditSyslog
 parseHoneywellForgeB209Json
 parseHoneywellForgeB209Syslog
 parseHoneywellOneWirelessJson
+parseHumanSecurityJson
 parseHuntersAIJson
 parseHuntersXdrJson
 parseHybridAnalysisB261Json
@@ -842,7 +843,6 @@ parsePaloAltoNgfwIpsB239Json
 parsePanoraysJson
 parsePantherLabsJson
 parsePenteraB317Json
-parsePerimeterXJson
 parsePerimeterXSyslog
 parsePermisoIdentityJson
 parsePermisoIdentitySyslog

@@ -31,8 +31,22 @@ export function parseHuntersSyslog(line: string): NormalizedLog | null {
   const src = line.match(/\bsrc=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const entity = line.match(/\bentity=([^\s,]+)/i)?.[1];
   const lvl = /critical/i.test(severity || "") ? "error" : /high/i.test(severity || "") ? "warn" : "info";
+  // Four of Batch 73's syslog parsers — Hunters.ai, Code42 Incydr,
+  // ThreatConnect and Arctic Wolf — hardcoded `timestamp: new Date()`, which
+  // stamps INGEST time onto the event. A Hunters lead raised at 02:14 and
+  // shipped in the 09:00 collector batch was stored as 09:00: outside every
+  // time-windowed rule that should have matched it, ordered after alerts that
+  // actually preceded it in the investigation timeline, invisible to a
+  // retro-hunt over the night it happened, and un-suppressible because the
+  // duplicate arrived with a different time than the original. These are
+  // SOC/threat-intel feeds — batched and replayed by design, so the gap
+  // between event and ingest is the normal case, not the exception.
+  // Every other parser in this file already reads the envelope first; these
+  // four did not. extractTimestamp supplies ingest time itself, and only when
+  // the line carries no time at all.
+  const ts = extractTimestamp(line);
   return {
-    timestamp: new Date(),
+    timestamp: ts ?? new Date(),
     source: "hunters-ai",
     level: lvl,
     category: "siem",
@@ -58,8 +72,9 @@ export function parseCode42IncydrSyslog(line: string): NormalizedLog | null {
   const file = line.match(/\bfile_name=([^\s,]+)/i)?.[1];
   const dest = line.match(/\b(?:dest|dest_category)=([^\s,]+)/i)?.[1];
   const sev = parseInt(score || "0");
+  const ts = extractTimestamp(line);
   return {
-    timestamp: new Date(),
+    timestamp: ts ?? new Date(),
     source: "code42-incydr",
     level: sev >= 80 ? "error" : sev >= 50 ? "warn" : "info",
     category: "dlp",
@@ -84,8 +99,9 @@ export function parseThreatConnectSyslog(line: string): NormalizedLog | null {
   const confidence = line.match(/\bconfidence=(\d+)/i)?.[1];
   const threat = line.match(/\bthreat=([^\s,]+)/i)?.[1];
   const r = parseInt(rating || "0");
+  const ts = extractTimestamp(line);
   return {
-    timestamp: new Date(),
+    timestamp: ts ?? new Date(),
     source: "threatconnect",
     level: r >= 4 ? "error" : r >= 2 ? "warn" : "info",
     category: "threat-intel",
@@ -110,8 +126,9 @@ export function parseArcticWolfSyslog(line: string): NormalizedLog | null {
   const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
   const lvl = /critical/i.test(severity || "") ? "error" : /high/i.test(severity || "") ? "warn" : "info";
+  const ts = extractTimestamp(line);
   return {
-    timestamp: new Date(),
+    timestamp: ts ?? new Date(),
     source: "arctic-wolf",
     level: lvl,
     category: "mdr",
@@ -1109,7 +1126,16 @@ export function parseDataDomeJsonB141(line: string): NormalizedLog | null {
 export function parseHumanSecurityJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj['human-security'] && obj.vendor !== 'human-security' && obj.vendor !== 'perimeterx') return null;
+    // HUMAN Security acquired PerimeterX, but the two stay DISTINCT product
+    // identifiers in the log stream — and this gate runs immediately BEFORE
+    // the dedicated parsePerimeterXJson in logParsers.ts's dispatch chain,
+    // so `{"vendor":"perimeterx"}` was claimed here and stored as
+    // source="HUMAN Security" / parserUsed="parseHumanSecurityJson". The
+    // PerimeterX parser never saw a single record, and every query, rule and
+    // report scoped to PerimeterX returned nothing while the events sat under
+    // the parent company's name. An acquisition is not a rename: `vendor` says
+    // which product emitted the event, and that is the thing being thrown away.
+    if (!obj['human-security'] && obj.vendor !== 'human-security') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "HUMAN Security",
