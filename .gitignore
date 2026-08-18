@@ -61,7 +61,7 @@ verify-results.json
 # should refuse them by default rather than rely on each round remembering to
 # clean up. Deliberately narrow — a `zz` prefix is not a name anything real
 # uses, and the scratch directory is named explicitly.
-zz*.ts
-zz*.mts
-zz*.mjs
-zzprobe/
+# Root-anchored so it cannot swallow a legitimately-named file deeper in the
+# tree, and extension-free because enumerating them was already wrong once — the
+# first version listed .ts/.mts/.mjs and the next round produced a .sql seed.
+/zz*
