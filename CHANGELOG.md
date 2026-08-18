@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1022.0] - 2026-08-12
+## [2.1027.0] - 2026-08-12
 
 ### Fixed — sixteen duplicate families the scenario bench could not see
 
@@ -67,9 +67,70 @@ scenarios, one per folded family); false positives **0.00%** against a
 283-template benign corpus; single-event alert multiplicity **1.49** mean over
 **380** detected techniques — up from 362, at a lower mean; rule reachability
 **1,667/1,667**, still 100%. PROVEN **400**, DEAD **0**, NOISY **0**; UNTESTED
-1,298 → **1,265**. Security-regression gate **3,010** invariants, 0 failed;
+1,298 → **1,265**. Security-regression gate **3,016** invariants, 0 failed;
 repo-integrity 11/11; `tsc` clean.
 
+## [2.1026.0] - 2026-08-18
+
+### Parsers
+- **Nine parsers ignored the severity the record stated.** Okta states DEBUG/INFO/WARN/ERROR on every System Log event; the parser computed level from whether the outcome failed, so `user.account.lock` — a lockout Okta itself marks WARN — arrived as `info` because the lock *succeeded*. Netskope states low/medium/high/critical on alerts; level came only from whether the action was a block, so a CRITICAL malware detection on a downloaded executable arrived as `info`.
+- A corpus scan for that shape found **seven more**, each with a different cause worth naming: RSA NetWitness read a numeric score but not the `mds_score` spelling its medical-device feed uses; Cortex XSOAR and TheHive ran `parseInt` on a *word*, and since every comparison against `NaN` is false the level collapsed to the lowest branch **without throwing anything**; ntopng's and Semgrep's severity maps covered one of the two scales those products emit; Prowler and Checkov treated any status they did not recognise as a pass, discarding the severity; KubeArmor compared `action === "Block"` case-sensitively, so an enforced pod-security violation spelled `blocked` matched neither branch. Ships as gate **3be**, with a vacuity guard.
+- **Mimecast** states its verdict as a three-letter code in a lowercase `act` key. Only the capitalised spellings were read and the codes were never mapped, so a message HELD by Impersonation Protect arrived at `info` with a verdict of the literal string `hld`, which matches no rule in the library.
+- **Duo's administrator log** carries `action` + `object` + `username` and none of `result`/`factor`/`integration`, so the whole stream failed the guard and fell through to the generic JSON handler. That stream is where an admin puts a user into **MFA bypass**, turning second-factor enforcement off for that account.
+- **Jamf** discarded the device security posture on inventory events: a MacBook reporting FileVault off, Gatekeeper disabled and SIP disabled produced the same line as a fully hardened one, at `info`. A hardened machine still stays at `info`, so the signal means something.
+- A denied **HashiCorp Vault** read reached the right action and level but the *message* was byte-identical to the successful read of the same path. **GitHub** filed `secret_scanning_alert.resolve` — a leaked credential marked "false_positive" — alongside routine repository traffic, and dropped the resolution, runner group and branch. **Databricks Unity Catalog** never named the table a credential was minted for, printing an empty `cluster=` where the answer belonged. **Netskope**'s DLP records dropped the activity, the object moved and the rule that fired.
+
+### Tests
+- Gate **3be** scans the corpus for any parser filing a stated high/critical severity as `info`; **3bf** pins all fifteen behaviours, including that a Mimecast `acc` does *not* become a block and that a hardened Mac stays quiet.
+- The Duo security-regression invariant matched the exact characters of a ternary, so adding a branch broke it while the behaviour it protects was intact — the same defect class as the endpoint-rule test fixed two releases ago. It now runs `parseLogLine` over seven result values. A test about what a parser *does* should run the parser.
+- Defect ledger: 83 fixed, 0 open, 3 dismissed of 86 confirmed.
+
+## [2.1025.0] - 2026-08-18
+
+### Parsers
+- **A finding is not a verdict.** AWS Inspector, AWS Macie, GCP Security Command Center, Sumo Logic CSE and Panther computed `action` from the record's severity, or hardcoded it. None of them enforce anything. Every CRITICAL finding asserted a block that never happened; every MEDIUM one asserted that something had been *allowed*, which is worse — it states a permission as fact. The severity was already in `level`. Two corpus fixtures asserted the fabricated verdict as their expectation and were corrected; the expectation encoded the defect.
+- **Two findings claimed by the wrong product.** A bare `findingId` — emitted by Detective, Security Hub, GuardDuty and a long tail of vendors — made all of them arrive labelled "AWS IAM Access Analyzer", so Detective's own parser never ran and the entity a finding is *about* was never read. Any two of `scan_id`/`vuln_id`/`cvss_score`/`asset_id`, the shared vocabulary of every scanner on the market, made an Acunetix DAST finding arrive as "rapid7-insightvm" under Rapid7's message template. A competing vendor's own marker is now decisive.
+- **CA ACF2** states its outcome as the documented phrase `ACCESS DENIED` rather than key=value, so a refused access to a payroll dataset arrived at `info` with no verdict — on the product whose whole purpose is recording refusals. That phrase read is deliberately confined to this parser: the global helper still refuses to infer a verdict from free text, where the same latitude would apply to 896 sources at once. `LOGONID`/`USERID`/`ACID` joined the global actor keys, which is an explicit key and safe everywhere.
+- **AWS SSM SendCommand** names its targets in `instanceIds` (an array) and never `instanceId`, so remote command execution across a fleet surfaced no resource at all; the document name that separates `AWS-RunShellScript` from ordinary patch automation was dropped too, as were the policy and target of an Organizations `DetachPolicy` — a guardrail removal. The caller-supplied `parameters.commands` body is deliberately **not** surfaced: it is free text people pass credentials through, and the fixed key list exists precisely so nothing secret-valued rides into a message.
+- **Abnormal Security**'s gate accepted `senderAddress`/`recipientAddress` but not the vendor's own `fromAddress`/`toAddresses`, so a Business Email Compromise in its real shape fell through to the generic JSON handler — an auto-remediated wire-transfer impersonation stored with no sender, recipient, attack type or severity.
+- **AWS Inspector** read `cvss[0].score` where the v2 API emits `baseScore`, so the CVSS was blank on every real finding; the instance a finding is about now reaches `hostname`. **Acunetix**'s own severity scale tops out at "high", so a CVSS 9.8 SQL injection under-read to `warn`.
+
+### Tests
+- Blocks 3bb, 3bc and 3bd pin all eight, including that a genuine Rapid7 InsightVM record still routes to Rapid7, that the SSM command body stays out of the message, and that "denied" in another vendor's prose is still not a verdict.
+- Defect ledger: 73 fixed, 0 open, 3 dismissed of 76 confirmed.
+
+## [2.1024.0] - 2026-08-18
+
+### Release tooling
+- `tools/release-notes.mjs` demotes the existing **Latest** banner before inserting the new one, covering both spellings the README has used. The insertion point is recomputed after the version substitution rather than carried across it, where the length change had made it stale.
+- `repo-integrity` checks that the demotion patterns still cover both forms, without running the tool or touching a tracked file.
+
+## [2.1023.0] - 2026-08-18
+
+### Parsers
+- **A JSON body behind a syslog header.** A large share of the 896 shared-template sources ship `<header> vendor: {json}`, where the same explicit keys read `"action":"blocked"` rather than `action=blocked`. Every key read in the template required a bare `key=`, so a Fastly WAF record that BLOCKED a SQL injection reached the rule engine at `info` with no verdict and no attacker address. The key patterns now allow the key's own closing quote, and nothing else was loosened.
+- **A blocking verdict did not raise the level.** The level helper recognised only the literal `action=block` spelling, so a product reporting that it stopped something still produced `info` under any other key. It now consults the extracted verdict. An explicit vendor severity still wins — overriding a vendor's own low rating upward would be second-guessing the source.
+- **A placeholder is not a verdict.** `normalizeAction` passed `unknown`, `N/A`, `null` and `-` through as outcomes, so the verdict column carried a value an analyst reads as a finding and a rule keying "not allowed" matched records whose outcome was never reported. Rejected at the choke point. `none`/`noaction` stay — those mean the product considered the event and took no action, which *is* an outcome.
+- **BeyondTrust Privilege Management** reports its outcome as `Result=`, not `action=`, so a refused privileged launch carried an empty action — on the product whose entire job is refusing launches. `hostname` was never set although the workstation is what such a rule groups on, and the key/value scanner excluded quoted values, dropping `Reason=` and `PolicyName=`, the two fields that say why. The PAM session shape sharing this parser is unchanged.
+- **McAfee DAM** records were claimed by the ePO endpoint parser, whose deferral gate named only two of the DAM key spellings; a record using the equally standard `db_user=`/`db_name=`/`statement=` set rendered as the message "McAfee event" with every database field discarded.
+- **Orca** nests severity under `state` and names the resource `asset_name`; only the flat spellings were read. A CRITICAL finding — a publicly exposed instance carrying a known-exploited CVE — arrived as `info` with no hostname, so it could neither alert by severity nor be grouped to the asset it is about. The CVE list now reaches the message.
+- Safety check on all of the above: corpus-wide the distinct `action` vocabulary went **202 → 200** and the records carrying one **2,330 → 2,328** — only the two placeholder values left. Nothing was invented.
+
+### Tests
+- Block 3ay pins the JSON-bodied gain *and* the restraint: `"action":"unknown"` is not an outcome, and the word "blocked" inside a JSON message string is prose, not a verdict.
+- Block 3az pins the four named products, including that the BeyondTrust PAM session shape still parses unchanged.
+- Block 3ba is a scan, not a fixture. 355 parser bodies write `timestamp: new Date()`, which *looks* like 355 parsers discarding the event's own time and re-ordering the analyst's timeline. They do not — dispatch supplies it — and the scan holds that true over 1,866 dated records, because the day it stops being true 355 parsers break at once and nothing else in the suite would notice.
+- Defect ledger: 67 fixed, 0 open, 3 dismissed of 70 confirmed.
+
+## [2.1022.0] - 2026-08-18
+
+### Parsers
+- 896 parsers share one extended-syslog template that read only `severity=`, `msg=`, `src=` and a hostname. 893 of them set no `action` and 776 set no `user`. The template now reads an explicitly-keyed verdict and actor, and recognises `threat_level`/`risk_level`/`priority`/`criticality` for severity and `client_ip`/`remote_addr` and friends for the source address. Oracle AVDF went from `{level: info}` to `{level: warn, action: block, user: APP_RO, sourceIp: 10.4.2.19}`.
+- The new helpers read explicit keys only and never infer a verdict from free text. Diffing the distinct `action` vocabulary across the whole corpus before and after the change shows zero new values, so 896 sources improved without a single fabricated verdict.
+
+### Tests
+- Block 3ax pins both the gain and the restraint: a line stating no outcome gets no verdict, "blocked"/"allowed" appearing in prose do not become one, and a literal `N/A` actor is dropped.
+- Block 3k compared the endpoint rule's predicates against the *source text* of the rules file rather than the compiled pattern. When word-boundary escapes were added upstream it failed five assertions about a rule that was working correctly; it now reads `OUT_OF_BOX_RULES` directly.
 
 ## [2.1021.0] - 2026-08-12
 

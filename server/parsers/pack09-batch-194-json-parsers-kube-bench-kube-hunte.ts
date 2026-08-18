@@ -2987,16 +2987,25 @@ export function parseOrcaExtJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.orca && obj.vendor !== 'orca' && !obj.orca_score) return null;
+    // Orca nests the alert's severity and status under `state`, and names the
+    // affected resource `asset_name`. Only the flat spellings were read, so a
+    // CRITICAL finding — a publicly exposed instance carrying a known-exploited
+    // CVE — arrived as `info` with no hostname: it could neither raise an alert
+    // by severity nor be grouped to the asset it is about.
+    const st = (obj.state && typeof obj.state === "object") ? obj.state : {};
+    const cves: string[] = Array.isArray(obj.cve_list) ? obj.cve_list.filter((c: unknown) => typeof c === "string") : [];
+    const base = _msgOrSummary(obj);
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Orca Security",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level: mapSeverity(obj.severity || st.severity || obj.level || "info"),
       category: "security",
-      message: _msgOrSummary(obj),
+      message: [base, obj.asset_name ? `asset=${obj.asset_name}` : "", cves.length ? cves.slice(0, 5).join(",") : ""]
+        .filter(Boolean).join(" ") || base,
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
+      hostname: obj.hostname || obj.host || obj.asset_name,
       rawLine: line,
       parserUsed: "parseOrcaExtJson",
     };

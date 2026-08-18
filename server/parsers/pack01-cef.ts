@@ -2305,7 +2305,14 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // sql_verb= on a db_host=) that this ePO-shaped parser cannot read — it
   // rendered "McAfee event " with an empty message and level info. Defer that
   // shape to parseMcAfeeDamSyslog.
-  if (/\bstatement_risk=/i.test(line) || (/\bdb_host=/i.test(line) && /\bsql_verb=/i.test(line))) return null;
+  // The original gate named only two of the DAM key spellings, so a record
+  // using the equally standard db_user=/db_name=/object=/statement= set was
+  // still claimed here and rendered as "McAfee event" with every database
+  // field discarded. Require an explicit product name or two independent
+  // database-activity keys — one generic key alone would be too eager.
+  const _damKeys = [/\bstatement_risk=/i, /\bsql_verb=/i, /\bdb_host=/i, /\bdb_user=/i,
+    /\bdb_name=/i, /\bstatement=/i, /\bdb_type=/i].reduce((n, re) => n + (re.test(line) ? 1 : 0), 0);
+  if (_damKeys >= 2 || /\bDAM\b/.test(line)) return null;
   // XML format from ePO syslog: <EPOEvent ...> or contains McAfee/Trellix identifiers
   const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|ENS |Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line);
   if (!isMcAfee) return null;
@@ -3112,9 +3119,25 @@ export const REQ_MARKER_EVENTS = new Set([
 export function cloudTrailResourceMarker(obj: any): string {
   const rp = obj?.requestParameters;
   if (!rp || typeof rp !== "object") return "";
+  // SSM SendCommand names its targets in `instanceIds` (an ARRAY) and never in
+  // `instanceId`, so remote command execution across a fleet surfaced no
+  // resource at all — "SendCommand by jrivera" and nothing else. The document
+  // name is what separates arbitrary shell execution (AWS-RunShellScript) from
+  // ordinary patch automation, and it is the field a rule keys on.
+  //
+  // The `parameters.commands` array — the shell actually run — is deliberately
+  // NOT surfaced. It is caller-supplied free text, and people do pass
+  // credentials through it; the fixed key list above exists precisely so that
+  // no secret-VALUED field can ride along into the message. Naming the
+  // document and the targets says what happened without that risk.
+  const idList = Array.isArray(rp.instanceIds)
+    ? rp.instanceIds.filter((x: unknown) => typeof x === "string").slice(0, 3).join(",")
+    : undefined;
   const v = rp.secretId ?? rp.parameterName ?? rp.keyId ?? rp.target ?? rp.trailName
     ?? rp.functionName ?? rp.tableName ?? rp.queueUrl ?? rp.roleArn ?? rp.instanceId
-    ?? (rp.bucketName && rp.key ? `${rp.bucketName}/${rp.key}` : rp.bucketName) ?? rp.name;
+    ?? (rp.bucketName && rp.key ? `${rp.bucketName}/${rp.key}` : rp.bucketName) ?? rp.name
+    ?? (rp.documentName && idList ? `${rp.documentName} on ${idList}` : rp.documentName ?? idList)
+    ?? (rp.policyId && rp.targetId ? `${rp.policyId} on ${rp.targetId}` : rp.policyId);
   return typeof v === "string" && v ? ` resource=${v.slice(0, 120)}` : "";
 }
 

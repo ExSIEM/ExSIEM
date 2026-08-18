@@ -15,6 +15,7 @@ import { fileURLToPath } from "url";
 import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlpMetricDataPoints, countOtlpSpans } from "../server/otlpIngest";
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "../server/otlpProtobuf";
 import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
+import { parseLogLine } from "../server/logParsers";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -8750,10 +8751,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // routine success — below the `warn` floor MFA-fraud / auth-failure detection keys
   // on. Must lowercase-fold and include denied/failure/fraud. Runtime-proven via
   // parseLogLine (12/12): lowercase fraud/failure/denied → warn, success/error → info.
-  const lp = stripComments(readParserSource());
-  ok(/const resultLc = String\(obj\.result \|\| ""\)\.toLowerCase\(\);/.test(lp) &&
-     /resultLc === "failure" \|\| resultLc === "fraud" \|\| resultLc === "denied" \? "warn" : "info"/.test(lp),
-    "logParsers.ts: parseDuo must lowercase-fold Duo v2 result and warn on failure/denied/fraud");
+    // Asserted by BEHAVIOUR, not by matching the ternary's source text. The
+  // previous version pinned the exact characters of the expression, so adding
+  // a branch for Duo's administrator log broke this invariant while the
+  // behaviour it protects was completely intact. A test about what the parser
+  // DOES should run the parser.
+  for (const [result, want] of [["failure", "warn"], ["fraud", "warn"], ["denied", "warn"],
+                                ["FAILURE", "warn"], ["Fraud", "warn"],
+                                ["success", "info"], ["error", "info"]] as const) {
+    const r: any = parseLogLine(JSON.stringify({ event_type: "authentication", result,
+      factor: "push", integration: "AWS Console", user: { name: "jrivera@acme.com" },
+      access_device: { ip: "203.0.113.44" }, timestamp: 1786223400 }));
+    ok(r?.source === "duo" && r?.level === want,
+      `parseDuo lowercase-folds Duo v2 result: ${result} -> ${want} (got source=${r?.source} level=${r?.level})`);
+  }
 }
 
 // ── 584. Telegram MarkdownV2 escaper includes the backslash (no silent alert-delivery loss) (Round 345) ──

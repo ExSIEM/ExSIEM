@@ -240,20 +240,38 @@ export function parseBeyondTrust(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/BeyondTrust|beyondtrust|BT-PAM|PasswordSafe|Privilege\s+Management/i.test(line)) return null;
   const kv: Record<string, string> = {};
-  const re = /(\w+)=([^\s,;"]+)/g;
+  // Quoted values too. The old pattern excluded `"` from the value, so
+  // Reason="Publisher not trusted" and PolicyName="Block-Unsigned" matched
+  // nothing at all and the two fields that say WHY a launch was refused were
+  // dropped on every Privilege Management record.
+  const re = /(\w+)=(?:"([^"]*)"|([^\s,;"]+))/g;
   let m;
-  while ((m = re.exec(line)) !== null) kv[m[1]] = m[2];
+  while ((m = re.exec(line)) !== null) kv[m[1]] = m[2] ?? m[3];
   const action = kv.action || kv.Action || "";
+  // Privilege Management reports the outcome as Result=/Status=, not action=.
+  // Without this a refused privileged launch reached the rule engine with an
+  // EMPTY action — indistinguishable from one that was allowed, on the product
+  // whose entire job is refusing launches.
+  const verdict = action || kv.Result || kv.result || kv.status || kv.Status || "";
+  const evt = kv.EventType || kv.eventType || "";
+  const target = kv.target || kv.asset || kv.Application || kv.application || "";
+  const user = kv.user || kv.User || kv.username;
   return {
     timestamp: new Date(),
     source: "beyondtrust",
-    level: /fail|error|den(?:y|ied)|unauthorized|reject/i.test(action + line) ? "warn" : "info",
+    level: /fail|error|den(?:y|ied)|unauthorized|reject|block/i.test(verdict + line) ? "warn" : "info",
     category: "iam",
-    message: action ? `${action} user=${kv.user || kv.username || ""} target=${kv.target || kv.asset || ""}` : line.substring(0, 300),
+    message: verdict || evt
+      ? `${evt || verdict}${evt && verdict ? ` ${verdict.toLowerCase()}` : ""} user=${user || ""} target=${target}${kv.Reason ? ` reason="${kv.Reason}"` : ""}${kv.PolicyName ? ` policy=${kv.PolicyName}` : ""}`.replace(/\s+/g, " ").trim()
+      : line.substring(0, 300),
+    // The workstation is the entity a privilege-management rule groups on, and
+    // it was never populated, so every threshold rule keyed on hostname was
+    // unable to group these records.
+    hostname: kv.Host || kv.host || kv.hostname || kv.ComputerName || kv.computer,
     sourceIp: safeIp(kv.client_ip || kv.ClientIP || extractIPs(line)[0]),
     protocol: safeProto(kv.protocol),
-    action: action.toLowerCase(),
-    user: safeUser(kv.user || kv.username),
+    action: verdict ? verdict.toLowerCase() : undefined,
+    user: safeUser(user),
     rawLine: line,
     parserUsed: "beyondtrust",
   };
@@ -3281,7 +3299,14 @@ export function parseVaultAudit(obj: any): NormalizedLog | null {
     source: "vault",
     level: obj.error ? "warn" : "info",
     category: "iam",
-    message: `Vault ${obj.type}: ${obj.request.operation} ${obj.request?.path || ""}`,
+    // The refusal reached `action` and `level` but never the MESSAGE, so a
+    // denied read of secret/data/prod/db/master rendered the same sentence as
+    // the successful one. Anyone reading the message — an analyst triaging, a
+    // rule keying on text — could not tell the two apart.
+    message: [`Vault ${obj.type}:`, obj.request.operation, obj.request?.path || "",
+              obj.error ? `DENIED (${String(obj.error).replace(/\s+/g, " ").trim().slice(0, 80)})` : "",
+              Array.isArray(obj.auth?.token_policies) && obj.auth.token_policies.length
+                ? `policies=${obj.auth.token_policies.slice(0, 5).join(",")}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.request?.remote_address),
     // Same defect: a Vault read of secret/data/prod/db that was DENIED reported
     // `action: "read"`, exactly like the one that succeeded. Vault states the

@@ -374,6 +374,14 @@ export function normalizeAction(action: unknown): string | undefined {
   const raw = String(first);
   if (!raw.trim()) return undefined;
   const a = raw.toLowerCase().trim();
+  // A placeholder is not a verdict. A vendor that writes "unknown" or "N/A" in
+  // its action field is saying it does not know the outcome; carrying that
+  // through fills the verdict column with a value an analyst reads as a
+  // finding, and leaves a rule keying "not allowed" matching a record whose
+  // outcome was never reported. An empty field says the same thing honestly.
+  // "none"/"noaction" are deliberately NOT here — those mean the product
+  // considered the event and took no action, which is an outcome.
+  if (/^(?:unknown|unspecified|undefined|null|nil|n\/?a|not.?applicable|-{1,3}|\?+)$/.test(a)) return undefined;
   if (/^(allow|allowed|accept|accepted|permit|permitted|pass|passed|forward|forwarded|trust|trusted|ok|success|succeeded|built|build|open|opened|established|connect|connected|grant|granted|authorize|authorized|clean|safe|none|noaction|no.action|skip|skipped|exempt|exempted|whitelist|whitelisted)$/.test(a)) return "allow";
   if (/^(block|blocked|deny|denied|drop|dropped|reject|rejected|reset|reset-client|reset-server|reset-both|reset-both|discard|discarded|prevent|prevented|close|closed|kill|killed|abort|aborted|terminate|terminated|refuse|refused|teardown|blacklist|blacklisted|sinkhole|sinkhol)$/.test(a)) return "block";
   // Two vendors spell a block with a compound word, and both fell straight
@@ -986,7 +994,52 @@ export function mapSeverity(s: string | undefined | null): "error" | "warn" | "i
 // supply-chain verification all landed at "info", below every alerting
 // threshold. One shared fallback reads those verdict tokens when `severity=`
 // is absent; lines that do carry severity= are unchanged.
+// ── Shared extraction for the "extended syslog" parser template ─────────────
+//
+// 896 parsers in server/parsers/ are instances of one template that reads
+// exactly four things from the line: `severity=`, `msg=`, `src=` and a
+// hostname. 893 of them therefore set NO `action` at all and 776 set no `user`
+// — so an Oracle AVDF database-firewall record that says ACTION_TAKEN=BLOCKED
+// on a CARDHOLDER table, or a BeyondTrust Result=Denied on a privilege
+// elevation, reached storage with no verdict and no actor. `action` is the
+// field 225 shipped rule predicates key on and `user` is a grouping entity.
+//
+// Deliberately EXPLICIT-KEY ONLY. These read a named field or return undefined;
+// they never infer a verdict from free text in the line. The Build-45 audit's
+// P1 was a parser inventing security meaning from an incidental token, and the
+// same mistake here would be worse: a fabricated verdict on 896 sources at once.
+export function _extVerdict(line: string): string | undefined {
+  // `"?\s*[=:]` because a great many products in this family ship a syslog
+  // header with a JSON body, where the same explicit key reads `"action":"x"`
+  // rather than `action=x`. Only the key's own closing quote is allowed — this
+  // still requires an explicit key and never reads free text.
+  const m = /\b(?:action_taken|action|result|disposition|verdict|outcome|decision|enforcement)"?\s*[=:]\s*"?([A-Za-z][A-Za-z_ -]{1,30}?)"?(?=[\s,;"}\]]|$)/i.exec(line);
+  const v = m?.[1]?.trim();
+  if (!v || v.length > 32) return undefined;
+  // A verdict of "unknown" is not a verdict. Leaving the field empty says the
+  // source did not report an outcome; filling it in with a placeholder makes a
+  // rule believe it did.
+  return /^(?:n\/?a|unknown|none|null|undefined|-)$/i.test(v) ? undefined : v;
+}
+
+// The principal a syslog line names, by explicit key. `db_user`/`os_user` are
+// included because the database-activity products in this family identify the
+// actor that way and nothing else in the line does.
+export function _extActor(line: string): string | undefined {
+  const m = /\b(?:username|user_name|user|db_user|dbuser|os_user|osuser|account_name|accountname|principal|actor|logonid|logon_id|userid|acid)"?\s*[=:]\s*"?([^\s",;{}[\]]{1,128})"?/i.exec(line);
+  const v = m?.[1];
+  return v && !/^(?:n\/?a|unknown|none|null|-)$/i.test(v) ? v : undefined;
+}
+
 export function _extRiskLevel(line: string): "warn" | "info" {
+  // A product that reports it STOPPED something is reporting an incident, so
+  // the record cannot sit at `info`. The literal `action=block` spelling below
+  // only catches one of the many keys a vendor may use for that, and misses it
+  // entirely when the body is JSON (`"action":"blocked"`), which is how a
+  // blocked SQL injection used to arrive at the rule engine as informational.
+  // Reusing the extracted verdict covers every explicit spelling at once.
+  const verdict = _extVerdict(line);
+  if (verdict && /^(?:block|deny|quarantin|terminat|reject|drop|kill|prevent)/i.test(verdict)) return "warn";
   return /\b(?:risk_score=(?:[7-9]\d|\d{3})|risk_level=(?:HIGH|CRITICAL)|statement_risk=(?:High|Critical)|bot_score=(?:[7-9]\d|\d{3})|action=(?:block|blocked|deny|denied|terminate)|response=(?:403|406)|status=FAIL|alert_name=|blocked=true)\b/i.test(line)
     ? "warn" : "info";
 }

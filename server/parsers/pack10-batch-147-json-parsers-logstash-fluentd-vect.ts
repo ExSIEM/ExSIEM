@@ -1039,8 +1039,15 @@ export function parseFortiSIEMJson(obj: any): NormalizedLog | null {
 // ── Batch 133 JSON parsers ────────────────────────────────────────────────────────────────────────
 
 export function parseRapid7InsightVMJson(obj: any): NormalizedLog | null {
-  if (!obj?.insightvm_version && !obj?.scan_id && !obj?.vuln_id) return null;
-  if (!obj?.asset_id && !obj?.cvss_score) return null;
+  // `scan_id`, `vuln_id` and `cvss_score` are the shared vocabulary of every
+  // scanner on the market, and this gate accepted any two of them — so an
+  // Acunetix DAST finding (a SQL injection on a live login endpoint) was
+  // relabelled "rapid7-insightvm" and rendered with Rapid7's message template.
+  // A competing vendor's own marker is decisive; otherwise require something
+  // that identifies the product rather than the finding.
+  if (/^(?:acunetix|nessus|qualys|tenable|burp|netsparker|invicti|nexpose_cloud)$/i.test(String(obj?.vendor ?? ""))
+    || obj?.acunetix || obj?.nessus || obj?.qualys_version || obj?.burp_version) return null;
+  if (!obj?.insightvm_version && !(obj?.asset_id && (obj?.scan_id || obj?.vuln_id))) return null;
   const level = (obj.cvss_score ?? 0) >= 9 ? "error" : (obj.cvss_score ?? 0) >= 7 ? "warn" : "info";
   return {
     timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -2439,7 +2446,13 @@ export function parseKubeArmorJson(obj: any): NormalizedLog | null {
   if (!obj?.kubearmor_version && obj?.vendor !== 'kubearmor' && obj?.source !== 'kubearmor'
       && !obj?.policy_name && !obj?.severity && !obj?.tags && !obj?.kubearmor) return null;
   if (!obj?.namespace || !obj?.action) return null;
-  const level = obj.action === "Block" || (obj.severity ?? 0) >= 5 ? "error" : obj.action === "Audit" ? "warn" : "info";
+  // `obj.action === "Block"` is an exact, case-sensitive compare against one
+  // spelling. KubeArmor and the Kyverno admission path both emit "blocked",
+  // so an enforced pod-security violation — a privileged container REFUSED in
+  // the production namespace — matched neither branch and arrived as `info`.
+  const _kaAction = String(obj.action ?? "").toLowerCase();
+  const level = /^(?:block|blocked|deny|denied)$/.test(_kaAction) || Number(obj.severity ?? 0) >= 5 ? "error"
+    : /^(?:audit|alert|warn)/.test(_kaAction) ? "warn" : "info";
   return {
     timestamp: obj.timestamp ?? obj.UpdatedTime ?? new Date().toISOString(),
     source: "kubearmor", level, category: "container-security",

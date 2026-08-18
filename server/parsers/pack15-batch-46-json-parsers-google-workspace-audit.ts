@@ -238,8 +238,18 @@ export function parseAWSDetectiveJson(obj: any): NormalizedLog | null {
   const entityArn = obj?.entityArn ?? obj?.entity_arn;
   const accountId = obj?.accountId ?? obj?.account_id;
   const severity = obj?.severity;
-  const description = obj?.description ?? obj?.title;
-  if (!findingType && !entityArn) return null;
+  const description = obj?.description ?? obj?.title ?? obj?.summary;
+  // Detective findings are ABOUT an entity — an IAM principal, an instance, an
+  // address — and that entity is the only thing a correlation rule can group
+  // on. It was never read, so every Detective record arrived with no subject.
+  const entityType = String(obj?.entityType ?? obj?.entity_type ?? "");
+  const entityValue = obj?.entityValue ?? obj?.entity_value;
+  // `graphArn` is a behaviour graph identifier and belongs to Detective alone,
+  // but the gate accepted only findingType/entityArn — so a Detective finding
+  // that names its graph and its entity some other way fell through to the
+  // generic JSON handler and was stored entirely unparsed.
+  const graphArn = obj?.graphArn ?? obj?.graph_arn;
+  if (!findingType && !entityArn && !(graphArn && /:detective:/i.test(String(graphArn)))) return null;
   if (!accountId && !description) return null;
   if (!obj?.service && !severity) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
@@ -250,7 +260,10 @@ export function parseAWSDetectiveJson(obj: any): NormalizedLog | null {
     source: "aws-detective",
     level: sevMap[(severity ?? "").toUpperCase()] ?? "warn",
     category: "cloud_security",
-    message: `AWS Detective: ${findingType ?? "finding"} [${severity ?? "?"}] ${description ? description.slice(0, 80) : ""} account=${accountId ?? "?"}`,
+    message: `AWS Detective: ${findingType ?? "finding"} [${severity ?? "?"}] ${description ? String(description).slice(0, 80) : ""} account=${accountId ?? "?"}${entityValue ? ` entity=${entityValue}` : ""}`,
+    user: safeUser(/user|principal|role|account/i.test(entityType) ? entityValue : undefined),
+    hostname: /instance|host|resource/i.test(entityType) ? entityValue : undefined,
+    sourceIp: safeIp(/ip|address/i.test(entityType) ? entityValue : undefined),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAWSDetectiveJson",
   };
@@ -2477,8 +2490,13 @@ export function parseNtopngJson(obj: any): NormalizedLog | null {
   const dstIp = String(obj.dst_ip ?? obj.srv_ip ?? "");
   const proto = String(obj.proto ?? obj.l4_proto ?? "");
   const info = String(obj.info ?? obj.msg ?? "");
+  // The map covered only ntopng's syslog-style words. Records also state the
+  // critical/high/medium/low scale, and every one of those fell to the `??
+  // "info"` default — a HIGH remote-to-local insecure-protocol alert arrived
+  // as informational.
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     error: "error", warning: "warn", notice: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", info: "info", debug: "info",
   };
   return {
     timestamp: new Date(obj.tstamp ?? obj.timestamp ?? Date.now()),
@@ -2551,8 +2569,12 @@ export function parseSemgrepJson(obj: any): NormalizedLog | null {
   const path = String(obj.path ?? obj.location?.path ?? "");
   const message = String(obj.extra?.message ?? obj.message ?? "");
   const cwe = String(obj.extra?.metadata?.cwe ?? "");
+  // Semgrep's OSS scale is ERROR/WARNING/INFO, but its supply-chain and cloud
+  // findings state CRITICAL/HIGH/MEDIUM/LOW, and those hit the `?? "info"`
+  // default — a HIGH severity code finding arrived as informational.
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     ERROR: "error", WARNING: "warn", INFO: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
   };
   return {
     timestamp: new Date(obj.timestamp ?? Date.now()),
@@ -2935,7 +2957,11 @@ export function parseProwlerJson(obj: any): NormalizedLog | null {
   return {
     timestamp: new Date(obj.Timestamp ?? obj.timestamp ?? Date.now()),
     source: "prowler",
-    level: isFail ? (sevMap[severity] ?? "warn") : "info",
+    // A PASSing check is genuinely informational, but the old test treated
+    // anything that did not literally say "fail" as a pass — so a status the
+    // parser did not recognise silently discarded a HIGH severity and filed
+    // the finding at `info`. Only an explicit pass may do that.
+    level: /pass|ok|success/i.test(status) ? "info" : (sevMap[severity] ?? (isFail ? "warn" : "info")),
     category: "cloud_security",
     message: `Prowler: [${severity.toUpperCase()}] ${status} — ${checkId}${service ? ` (${service})` : ""}${region ? ` in ${region}` : ""}${account ? ` account ${account}` : ""}`,
     rawLine: JSON.stringify(obj),
@@ -3003,7 +3029,11 @@ export function parseCheckovJson(obj: any): NormalizedLog | null {
   return {
     timestamp: new Date(obj.timestamp ?? Date.now()),
     source: "checkov",
-    level: isFail ? (sevMap[severity] ?? "warn") : "info",
+    // A PASSing check is genuinely informational, but the old test treated
+    // anything that did not literally say "fail" as a pass — so a status the
+    // parser did not recognise silently discarded a HIGH severity and filed
+    // the finding at `info`. Only an explicit pass may do that.
+    level: /pass|ok|success/i.test(result) ? "info" : (sevMap[severity] ?? (isFail ? "warn" : "info")),
     category: "cloud_security",
     message: `Checkov: [${severity}] ${checkId} ${result}${resource ? ` — ${resource}` : ""}${filePath ? ` in ${filePath}` : ""}${checkType ? ` (${checkType})` : ""}`,
     // `result` (PASSED | FAILED) drives `level` three lines up and was then set
