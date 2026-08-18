@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1026.0] - 2026-08-18
+
+### Parsers
+- **Nine parsers ignored the severity the record stated.** Okta states DEBUG/INFO/WARN/ERROR on every System Log event; the parser computed level from whether the outcome failed, so `user.account.lock` — a lockout Okta itself marks WARN — arrived as `info` because the lock *succeeded*. Netskope states low/medium/high/critical on alerts; level came only from whether the action was a block, so a CRITICAL malware detection on a downloaded executable arrived as `info`.
+- A corpus scan for that shape found **seven more**, each with a different cause worth naming: RSA NetWitness read a numeric score but not the `mds_score` spelling its medical-device feed uses; Cortex XSOAR and TheHive ran `parseInt` on a *word*, and since every comparison against `NaN` is false the level collapsed to the lowest branch **without throwing anything**; ntopng's and Semgrep's severity maps covered one of the two scales those products emit; Prowler and Checkov treated any status they did not recognise as a pass, discarding the severity; KubeArmor compared `action === "Block"` case-sensitively, so an enforced pod-security violation spelled `blocked` matched neither branch. Ships as gate **3be**, with a vacuity guard.
+- **Mimecast** states its verdict as a three-letter code in a lowercase `act` key. Only the capitalised spellings were read and the codes were never mapped, so a message HELD by Impersonation Protect arrived at `info` with a verdict of the literal string `hld`, which matches no rule in the library.
+- **Duo's administrator log** carries `action` + `object` + `username` and none of `result`/`factor`/`integration`, so the whole stream failed the guard and fell through to the generic JSON handler. That stream is where an admin puts a user into **MFA bypass**, turning second-factor enforcement off for that account.
+- **Jamf** discarded the device security posture on inventory events: a MacBook reporting FileVault off, Gatekeeper disabled and SIP disabled produced the same line as a fully hardened one, at `info`. A hardened machine still stays at `info`, so the signal means something.
+- A denied **HashiCorp Vault** read reached the right action and level but the *message* was byte-identical to the successful read of the same path. **GitHub** filed `secret_scanning_alert.resolve` — a leaked credential marked "false_positive" — alongside routine repository traffic, and dropped the resolution, runner group and branch. **Databricks Unity Catalog** never named the table a credential was minted for, printing an empty `cluster=` where the answer belonged. **Netskope**'s DLP records dropped the activity, the object moved and the rule that fired.
+
+### Tests
+- Gate **3be** scans the corpus for any parser filing a stated high/critical severity as `info`; **3bf** pins all fifteen behaviours, including that a Mimecast `acc` does *not* become a block and that a hardened Mac stays quiet.
+- The Duo security-regression invariant matched the exact characters of a ternary, so adding a branch broke it while the behaviour it protects was intact — the same defect class as the endpoint-rule test fixed two releases ago. It now runs `parseLogLine` over seven result values. A test about what a parser *does* should run the parser.
+- Defect ledger: 83 fixed, 0 open, 3 dismissed of 86 confirmed.
+
 ## [2.1025.0] - 2026-08-18
 
 ### Parsers
