@@ -1052,8 +1052,17 @@ export function parseWindowsPowerShellEvent(line: string): NormalizedLog | null 
     ?? line.match(/ScriptBlockText[=:\s]+(.*?)(?:UserName|;|$)/i)?.[1]?.trim();
   const path = line.match(/<Data\s+Name=["'](?:Path|ScriptName)["']>([^<]+)<\/Data>/i)?.[1]
     ?? line.match(/\bPath[=:\s]+([^\s,;]+)/i)?.[1];
+  // A real 4104 has NO user in EventData: its <Data Name=> set is exactly
+  // MessageNumber / MessageTotal / ScriptBlockText / ScriptBlockId / Path. The
+  // principal lives in the <System> envelope as <Security UserID="S-1-5-21-…"/>,
+  // so reading only the EventData names attributed every genuine XML script
+  // block to nobody — every 4104 arrived with user=? and no per-principal
+  // aggregation, which is the field the "who ran the obfuscated block" rules
+  // and the analyst timeline both key on. The UserName= form is kept for the
+  // NXLog/agent renderings that do synthesize one.
   const user = line.match(/<Data\s+Name=["'](?:UserId|User)["']>([^<]+)<\/Data>/i)?.[1]
-    ?? line.match(/\b(?:UserName|User)[=:\s]+([^\s,;]+)/i)?.[1];
+    ?? line.match(/\b(?:UserName|User)[=:\s]+([^\s,;]+)/i)?.[1]
+    ?? line.match(/<Security\s+UserID=["']([^"']+)["']/i)?.[1];
   const hostName = line.match(/<Computer>([^<]+)<\/Computer>/i)?.[1]
     ?? line.match(/\b(?:HostName|Computer)[=:\s]+([^\s,;]+)/i)?.[1];
   const psTime = line.match(/<TimeCreated SystemTime=['"]([^'"]+)['"]/)?.[1]

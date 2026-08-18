@@ -1026,9 +1026,18 @@ export const WIN_SPECIALIST: Record<string, (line: string) => NormalizedLog | nu
 // ingest hot path against attacker-influenced text, and the bounded classes below
 // each sit under a single quantifier. Stump Industries, LLC
 export const WIN_PROVENANCE = new RegExp([
-  // 1. native event XML / EVTX export
-  "<Event[\\s>]", "<EventID>", "<System>", "<Provider\\s", "<Computer>", "<EventRecordID>",
-  "<TimeCreated[\\s>]", "<Data\\s+Name=", "schemas\\.microsoft\\.com/win/2004/08/events/event",
+  // 1. native event XML / EVTX export. Every element is matched with an optional
+  //    namespace prefix: Windows Event Collector estates that forward through a
+  //    WS-Man/SOAP tier ship `<e:Event xmlns:e='…'><e:System><e:EventID>`, and a
+  //    prefix-blind `<Event[\s>]` sees none of it. autoLogNormalizer already
+  //    tolerates the prefix, so without this the ingest path and
+  //    /api/logs/normalize-auto disagreed about the same bytes — the API called
+  //    it windows_event_xml with promoted fields while ingest filed it as
+  //    kv-generic.
+  "<(?:\\w+:)?Event[\\s>]", "<(?:\\w+:)?EventID>", "<(?:\\w+:)?System>", "<(?:\\w+:)?Provider\\s",
+  "<(?:\\w+:)?Computer>", "<(?:\\w+:)?EventRecordID>",
+  "<(?:\\w+:)?TimeCreated[\\s>]", "<(?:\\w+:)?Data\\s+Name=",
+  "schemas\\.microsoft\\.com/win/2004/08/events/event",
   // 2. provider
   "Microsoft-Windows-", "\\bSysmon\\b",
   // 3. channel, only when it names a Windows channel
@@ -1061,6 +1070,79 @@ export const WIN_PROVENANCE = new RegExp([
   "\\bSource Network Address\\s*:", "\\bNew Process Name\\s*:", "\\bCreator Process Name\\s*:",
   "\\bLogon Process\\s*:", "\\bAuthentication Package\\s*:", "\\bTask Category\\s*:",
   "\\bObject Server\\s*:", "\\bAccesses\\s*:", "\\bCreating Scriptblock text\\b",
+  // 8. Service Control Manager (7045 / 7040 / 7036 / 7034). SCM's provider is
+  //    literally "Service Control Manager" — NOT Microsoft-Windows-* — its
+  //    channel is System, and its EventData names are its own. An earlier
+  //    revision of this list omitted all of them, which sent 7045 (a service
+  //    was installed: PsExec / Cobalt Strike persistence, T1543.003) and 7040
+  //    (`WinDefend` set to `disabled` — the canonical "attacker turned Defender
+  //    off") to kv-generic/general, where no Windows rule looks. The
+  //    ImagePath / StartType / AccountName fallbacks 180 lines below exist only
+  //    to read this shape, so omitting them made this parser's own extraction
+  //    unreachable.
+  "Service Control Manager",
+  "\\bImagePath\\b", "\\bServiceName\\b", "\\bServiceType\\b", "\\bServiceStartType\\b",
+  "\\bService (?:File )?Name\\s*:", "\\bService Start Type\\s*:", "\\bService Account\\s*:",
+  // 9. Windows Filtering Platform (5152 / 5156 / 5157 / 5158 / 5159). This
+  //    schema carries NO Subject*/Target* field at all, so the layer/filter
+  //    names are the only provenance it has. 5156 is the outbound-connection
+  //    record a beacon produces. Only the three names unique to WFP are listed:
+  //    `Application` and `Direction` are far too common to be evidence.
+  "\\bFilterRTID\\b", "\\bLayerRTID\\b", "\\bLayerName\\b",
+  // 10. The real Windows process-command field. `ProcessCommandLine` (above) is
+  //     the Microsoft 365 Defender advanced-hunting COLUMN and appears in no
+  //     Windows event line; `CommandLine` is the actual <Data Name=> for
+  //     Security 4688 and Sysmon 1. Listing only the former admitted the
+  //     synthetic column while rejecting encoded-PowerShell Sysmon-1 records.
+  "\\bCommandLine\\b",
+  // 11. Events Windows emits with NO EventData whatsoever — there is no field
+  //     to prove provenance, so the evidence is Windows' own canonical message
+  //     text. These are the telemetry-integrity alarms an attacker's actions
+  //     produce ("logging stopped", "audits were lost"), i.e. precisely the
+  //     records that must not be downgraded to cat=syslog.
+  "The event logging service has shut down",
+  "The audit log was cleared",
+  "Internal resources allocated for the queuing of audit messages have been exhausted",
+  "Windows is (?:starting up|shutting down)",
+  "Code Integrity determined",
+  // 12. Windows' OWN rendered message sentences. The Event Viewer / EVTX-to-text
+  //     rendering — the shape a `Event ID: 4625 …` branch in this very parser
+  //     exists to read — leads with a fixed sentence Microsoft authored and then
+  //     uses spaced labels, so a marker list built from camelCase EventData names
+  //     matched almost none of it. Seven of eleven realistic renderings (4625,
+  //     4740, 4672, 4776, 5140, 7045, Defender 1116) fell to `raw`, and a
+  //     syslog-wrapped 4625 was re-sourced to `Security` at level info. These
+  //     sentences are the strongest provenance in the whole list precisely
+  //     because Microsoft wrote them: no other vendor emits them verbatim, and
+  //     they survive every text transport that mangles the field names.
+  "An account was successfully logged on",
+  "An account failed to log on",
+  "An account was logged off",
+  "A logon was attempted using explicit credentials",
+  "A user account was (?:created|deleted|enabled|disabled|changed|locked out|unlocked)",
+  "A member was (?:added to|removed from) a security-enabled",
+  "Special privileges assigned to new logon",
+  "A new process has been created",
+  "A process has exited",
+  "A service was installed in the system",
+  "A scheduled task was (?:created|deleted|updated)",
+  "A network share object was (?:accessed|checked|added|modified|deleted)",
+  "An attempt was made to access an object",
+  "A handle to an object was requested",
+  "A Kerberos (?:authentication ticket|service ticket|pre-authentication)",
+  "The computer attempted to validate the credentials for an account",
+  "The system time was changed",
+  "An attempt was made to reset an account's password",
+  "(?:Microsoft|Windows) Defender Antivirus",
+  // 13. The remaining Event Viewer spaced labels, restricted to the ones only
+  //     Windows writes. `Account Name:`, `Status:` and `Privileges:` are
+  //     deliberately still absent — they are the labels other products also
+  //     emit, and section 12 already covers every event that carries them.
+  "\\bFailure Reason\\s*:", "\\bSub ?Status\\s*:", "\\bCaller Computer Name\\s*:",
+  "\\bLogon Account\\s*:", "\\bSource Workstation\\s*:", "\\bAccount For Which Logon Failed\\s*:",
+  "\\bTicket (?:Options|Encryption Type)\\s*:", "\\bProcess Command Line\\s*:",
+  "\\bSecurity ID\\s*:", "\\bImpersonation Level\\s*:", "\\bElevated Token\\s*:",
+  "\\bRestricted Admin Mode\\s*:", "\\bVirtual Account\\s*:",
 ].join("|"), "i");
 
 export function parseWindowsEventLog(line: string): NormalizedLog | null {
@@ -1079,8 +1161,13 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
   // Viewer Details / EVTX-to-text conversions emit. Either Event ID 4625
   // OR EventID=4625 OR <EventID>4625</EventID>.
   const eventId = line.match(/\bEvent\s*ID[=:\s]+(\d+)/i)?.[1];
-  // XML format: <EventID>4625</EventID>
-  const xmlEventId = line.match(/<EventID>(\d+)<\/EventID>/)?.[1];
+  // XML format: <EventID>4625</EventID>. Two shapes the literal form missed:
+  // System-channel events carry the qualifier attribute — SCM writes
+  // `<EventID Qualifiers="16384">7045</EventID>` — and WS-Man/SOAP collector
+  // tiers namespace-prefix every element (`<e:EventID>`). Both are ordinary
+  // Windows output, and both previously yielded no id at all, so the record
+  // never reached this parser regardless of how much provenance it carried.
+  const xmlEventId = line.match(/<(?:\w+:)?EventID(?:\s[^>]*)?>(\d+)</i)?.[1];
   // Bare WEC / EVTX text format with no "EventID=" prefix:
   //   "... Microsoft-Windows-Security-Auditing 4625 An account failed ..."
   //   "... Microsoft-Windows-PowerShell 4104 ScriptBlockText: ..."
