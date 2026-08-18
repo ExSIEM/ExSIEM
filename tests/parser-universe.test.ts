@@ -42,6 +42,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { parseLogLine } from "../server/logParsers";
+import { OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -2595,15 +2596,19 @@ const covered = new Set<string>();
 // NONE of the five biggest EDR products: its category list had been written
 // from an assumption about what the parsers emit that was never checked.
 {
-  // Rule definitions live in the server/rules/packNN-*.ts split of outOfBoxRules.ts.
-  const rulesSrc = [path.join(process.cwd(), "server/outOfBoxRules.ts"),
-    ...fs.readdirSync(path.join(process.cwd(), "server/rules")).filter((f: string) => /^pack\d+.*\.ts$/.test(f)).sort()
-      .map((f: string) => path.join(process.cwd(), "server/rules", f))]
-    .map((p: string) => fs.readFileSync(p, "utf8")).join("\n");
-  const blk = rulesSrc.slice(rulesSrc.indexOf('name: "Endpoint Security Product Blocked Malware"'));
-  const catSrc = /field: "category", operator: "regex", value: "\(\?i\)([^"]+)"/.exec(blk)?.[1] ?? "";
-  const actSrc = /field: "action", operator: "regex", value: "\(\?i\)([^"]+)"/.exec(blk)?.[1] ?? "";
-  ok(!!catSrc && !!actSrc, "3k: the rule's own predicates are readable from source");
+  // The rule OBJECT, not its source text. An earlier version of this block read
+  // the predicate out of the .ts file with a regex, which meant it compared
+  // against the literal characters `\b` rather than the word boundary the engine
+  // actually compiles — so the day someone added an escape to the rule, the test
+  // failed while the rule itself was fine. Reading the exported value cannot
+  // drift from what ships.
+  const rule = (OUT_OF_BOX_RULES as any[]).find((r) => r?.name === "Endpoint Security Product Blocked Malware");
+  const predOf = (field: string) => {
+    const c = rule?.conditions?.find((c: any) => c?.field === field && c?.operator === "regex");
+    return typeof c?.value === "string" ? c.value.replace(/^\(\?i\)/, "") : "";
+  };
+  const catSrc = predOf("category"), actSrc = predOf("action");
+  ok(!!catSrc && !!actSrc, "3k: the rule's own predicates are readable from the shipped rule object");
   const CAT = new RegExp(catSrc, "i"), ACT = new RegExp(actSrc, "i");
 
   const detections: Array<[string, any]> = [
