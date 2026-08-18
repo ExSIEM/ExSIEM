@@ -368,6 +368,9 @@ async function startServer(): Promise<void> {
     .catch((e: any) => startLog.warn(`soar_playbook_steps position_x column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   db.execute(sql.raw("ALTER TABLE soar_playbook_steps ADD COLUMN IF NOT EXISTS position_y INTEGER"))
     .catch((e: any) => startLog.warn(`soar_playbook_steps position_y column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // Custom playbook icons (data-URL, validated/size-capped at the routes).
+  db.execute(sql.raw("ALTER TABLE soar_playbooks ADD COLUMN IF NOT EXISTS icon TEXT"))
+    .catch((e: any) => startLog.warn(`soar_playbooks icon column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
 
   // Purge any plaintext agent API keys left over from before hash-only storage.
   // Agents now authenticate via api_key_hash (see storage.getAgentByApiKey), so

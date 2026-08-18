@@ -3529,6 +3529,10 @@ export const soarPlaybooks = pgTable("soar_playbooks", {
   maxConcurrentExecutions: integer("max_concurrent_executions").default(1),
   cooldownMinutes: integer("cooldown_minutes").default(5), // Minimum time between executions
   tags: text("tags").array(),
+  // Custom icon as a data: URL (image/png|jpeg|gif|webp|svg+xml, ≤150KB —
+  // validated at the routes). Nullable → UI falls back to the default glyph.
+  // A boot ADD COLUMN IF NOT EXISTS in server/index.ts backfills existing DBs.
+  icon: text("icon"),
   tenantId: varchar("tenant_id").references(() => tenants.id),
   createdBy: varchar("created_by").references(() => users.id),
   lastModifiedBy: varchar("last_modified_by").references(() => users.id),

@@ -3,6 +3,47 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1029.0] - 2026-08-18
+
+### Added — AI-authored SOAR playbooks from the model you assign
+
+The SOAR Playbooks page gains **Generate with AI**: describe the response in
+natural language (optionally seeded from a live offense) and the model
+assigned to the *Rule Generation* task on the AI Task Assignments page
+authors a complete draft — trigger, conditions, and executable steps — via
+the same harness routing, per-tenant ACLs, budgets, and inference accounting
+as every other AI task. What makes it trustworthy is the validation layer
+(`server/soarPlaybookGenerator.ts`), not the model:
+
+- The prompt is **grounded in the engine's real action catalog** (the 15
+  executable action types in `soarEngine.ts`), and output is validated
+  against it — unknown or vendor-invented actions are dropped with a
+  warning, intuitive aliases (notify, block, threat_intel_lookup, …) map to
+  real actions.
+- **run_script is never AI-authored.** Shell execution stays human-written
+  and admin-gated.
+- Any draft containing containment or identity actions (block_ip,
+  isolate_host, disable_user, rate_limit) is **forced to require approval**
+  — the human-in-the-loop default.
+- Invented or placeholder endpoints are cleared for the operator to fill in;
+  drafts always save **disabled** and carry an `ai-generated` tag.
+
+**Refine with AI** applies the same machinery to existing playbooks: the
+model receives the current definition with **secrets redacted** (never
+plaintext), the analyst previews the updated steps, and applying persists
+exactly the previewed draft — re-validated server-side with no second
+inference — then disables the playbook for re-review, merging the masked
+secrets back from the stored config. A 33-check validation suite
+(`tests/soar-ai-playbook-generation.test.ts`) includes a catalog↔engine
+drift guard so the prompt can never teach actions the engine dropped.
+
+### Added — custom playbook icons
+
+Playbooks accept an uploaded icon (PNG/JPEG/GIF/WebP/SVG, ≤100KB, stored as
+a validated base64 data-URL; SVG renders via `<img>` where script cannot
+execute). Upload/replace/remove in the create and edit dialogs; shown on the
+playbook cards.
+
 ## [2.1028.0] - 2026-08-18
 
 ### Fixed — tenant custom parsers were bypassed on live ingest (B47-P1-01, P1)

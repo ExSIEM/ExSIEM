@@ -17430,6 +17430,181 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // AI playbook generation — natural language (optionally seeded from a live
+  // offense) → an executable draft, authored by the tenant's ASSIGNED model
+  // (AI Task Assignments → "rule_generation", the SOAR-authoring task). The
+  // draft is validated against the engine's real action catalog
+  // (server/soarPlaybookGenerator.ts): unknown actions dropped, run_script
+  // never accepted, approval forced for containment actions. With save:true
+  // the playbook persists DISABLED for analyst review — AI output never
+  // auto-arms. aiSearchLimiter: this invokes model inference per request.
+  app.post("/api/soar/playbooks/ai-generate", aiSearchLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
+      const userId = req.user?.claims?.sub;
+
+      const schema = z.object({
+        description: z.string().min(10).max(4000),
+        category: z.string().max(100).optional(),
+        offenseId: z.string().max(100).optional(),
+        save: z.boolean().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Describe the playbook you want (at least 10 characters)", details: parsed.error.errors });
+      }
+
+      // Optional seed: a live offense's details ground the generation the way
+      // "suggest a response for this detection" works in commercial SOARs.
+      let offenseSeed: import("./soarPlaybookGenerator").OffenseSeed | null = null;
+      if (parsed.data.offenseId) {
+        const off = await storage.getOffense(parsed.data.offenseId);
+        // Tenant check: getOffense loads by bare ID.
+        if (!off || off.tenantId !== tenantId) return res.status(404).json({ message: "Offense not found" });
+        offenseSeed = { title: off.title, description: off.description, severity: off.severity, category: off.category, source: off.source };
+      }
+
+      const { generatePlaybookDraft } = await import("./soarPlaybookGenerator");
+      let draft;
+      try {
+        draft = await generatePlaybookDraft(parsed.data.description, {
+          tenantId, userId, offense: offenseSeed, category: parsed.data.category ?? null,
+        });
+      } catch (genErr: any) {
+        // Model/validation failures are the caller's 422, not a server fault —
+        // the message tells the analyst what to change (rephrase, or assign a
+        // model to the rule_generation task on the AI Task Assignments page).
+        return res.status(422).json({ message: genErr?.message ?? "Generation failed" });
+      }
+
+      if (parsed.data.save !== true) {
+        return res.json({ saved: false, ...draft });
+      }
+
+      const playbook = await storage.createSoarPlaybook({
+        ...draft.playbook,
+        isEnabled: false, // AI drafts never auto-arm
+        tenantId,
+        createdBy: userId,
+      } as any);
+      if (draft.steps.length > 0) {
+        await storage.createSoarPlaybookSteps(
+          draft.steps.map((step) => ({
+            ...step,
+            actionConfig: encryptActionConfigSecrets(step.actionConfig ?? {}),
+            playbookId: playbook.id,
+          })),
+        );
+      }
+      res.status(201).json({ saved: true, playbookId: playbook.id, ...draft });
+    } catch (error: any) {
+      routeLog.error(`POST /api/soar/playbooks/ai-generate failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to generate playbook" });
+    }
+  });
+
+  // AI refinement of an EXISTING playbook — "make step 3 also notify Slack",
+  // "add an approval gate before containment", etc. The model receives the
+  // current definition with secrets REDACTED (masked, never plaintext), and
+  // its output passes the same validation as generation. Preview by default;
+  // apply:true replaces the steps atomically, restores any secrets the mask
+  // hid (mergeActionConfigSecrets), and DISABLES the playbook for re-review —
+  // AI edits never leave a playbook armed unreviewed.
+  app.post("/api/soar/playbooks/:id/ai-refine", aiSearchLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
+      const userId = req.user?.claims?.sub;
+
+      const schema = z.object({
+        instruction: z.string().min(5).max(4000),
+        apply: z.boolean().optional(),
+        // Apply-what-was-previewed: the client passes back the draft it showed
+        // the analyst; the server RE-VALIDATES it through the same
+        // validateDraft rules (deterministic — no second model call, so the
+        // applied playbook is exactly the previewed one).
+        draft: z.object({
+          playbook: z.record(z.any()),
+          steps: z.array(z.record(z.any())).min(1).max(20),
+          explanation: z.string().optional(),
+        }).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Describe the change you want (at least 5 characters)", details: parsed.error.errors });
+      }
+
+      const existing = await storage.getSoarPlaybook(req.params.id);
+      if (!existing) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
+      const existingSteps = await storage.getSoarPlaybookSteps(req.params.id);
+
+      const { refinePlaybookDraft, validateDraft } = await import("./soarPlaybookGenerator");
+      let draft;
+      try {
+        if (parsed.data.apply === true && parsed.data.draft) {
+          // Re-validate the previewed draft (same catalog/approval/URL rules);
+          // a tampered or stale draft fails here rather than persisting.
+          draft = validateDraft({
+            ...parsed.data.draft.playbook,
+            explanation: parsed.data.draft.explanation,
+            steps: parsed.data.draft.steps,
+          });
+        } else {
+          draft = await refinePlaybookDraft(parsed.data.instruction, {
+            playbook: existing as any,
+            steps: existingSteps.map((s: any) => ({
+              ...s,
+              actionConfig: redactActionConfigSecrets(decryptActionConfigSecrets(s.actionConfig || {})),
+            })),
+          }, { tenantId, userId });
+        }
+      } catch (genErr: any) {
+        return res.status(422).json({ message: genErr?.message ?? "Refinement failed" });
+      }
+
+      if (parsed.data.apply !== true) {
+        return res.json({ applied: false, ...draft });
+      }
+
+      // Restore secrets the redaction masked: match each new step to its old
+      // step by name (fallback: same position), then merge blank/masked secret
+      // fields from the old decrypted config.
+      const oldByName = new Map<string, any>();
+      existingSteps.forEach((s: any) => oldByName.set(String(s.name), decryptActionConfigSecrets(s.actionConfig || {})));
+      const mergedSteps = draft.steps.map((step, i) => {
+        const oldCfg = oldByName.get(step.name) ?? decryptActionConfigSecrets((existingSteps[i] as any)?.actionConfig || {});
+        return {
+          ...step,
+          actionConfig: encryptActionConfigSecrets(mergeActionConfigSecrets(step.actionConfig ?? {}, oldCfg ?? {})),
+          playbookId: req.params.id,
+        };
+      });
+
+      for (const s of existingSteps) await storage.deleteSoarPlaybookStep((s as any).id);
+      if (mergedSteps.length > 0) await storage.createSoarPlaybookSteps(mergedSteps as any);
+      const updated = await storage.updateSoarPlaybook(req.params.id, {
+        name: draft.playbook.name,
+        description: draft.playbook.description,
+        category: draft.playbook.category,
+        triggerType: draft.playbook.triggerType,
+        triggerConditions: draft.playbook.triggerConditions,
+        priority: draft.playbook.priority,
+        requiresApproval: draft.playbook.requiresApproval,
+        cooldownMinutes: draft.playbook.cooldownMinutes,
+        tags: draft.playbook.tags,
+        isEnabled: false, // AI edits force re-review before re-arming
+        lastModifiedBy: userId,
+      } as any);
+
+      res.json({ applied: true, playbook: updated, steps: draft.steps, warnings: draft.warnings, explanation: draft.explanation, modelUsed: draft.modelUsed });
+    } catch (error: any) {
+      routeLog.error(`POST /api/soar/playbooks/:id/ai-refine failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to refine playbook" });
+    }
+  });
+
   app.post("/api/soar/playbooks", apiLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -17459,9 +17634,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         isEnabled: z.boolean().optional(),
         priority: z.number().int().min(1).max(10).optional(),
         requiresApproval: z.boolean().optional(),
+        cooldownMinutes: z.number().int().min(0).max(1440).optional(),
         tags: z.array(z.string()).max(50).optional(),
+        // Custom icon: an inline image data-URL only (rendered via <img src>,
+        // where SVG cannot execute script). 150KB cap keeps list payloads sane.
+        icon: z.string()
+          .max(150_000)
+          .regex(/^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/, "icon must be a base64 image data-URL")
+          .optional()
+          .nullable(),
         steps: z.array(z.object({
           name: z.string().min(1).max(200),
+          description: z.string().max(1000).optional(),
           actionType: z.string().min(1).max(50),
           // `action_config` is NOT NULL. z.any() accepts `undefined`, so a step
           // that omits actionConfig (or sends the legacy `params` field the older
@@ -17533,12 +17717,20 @@ Be specific, actionable, and concise. Use security terminology.`;
       const {
         name, description, category, triggerType, triggerConditions,
         isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
-        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags, icon
       } = req.body;
+      // icon: same contract as create — an inline image data-URL (or null to
+      // clear). Reject anything else so a raw API client can't store an
+      // arbitrary string that the UI then renders as an image source.
+      if (icon !== undefined && icon !== null &&
+          !(typeof icon === "string" && icon.length <= 150_000 &&
+            /^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(icon))) {
+        return res.status(400).json({ message: "icon must be a base64 image data-URL (png/jpeg/gif/webp/svg, ≤150KB) or null" });
+      }
       const updateData: Record<string, any> = { lastModifiedBy: userId };
       const safe = { name, description, category, triggerType, triggerConditions,
         isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
-        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags };
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags, icon };
       for (const [k, v] of Object.entries(safe)) {
         if (v !== undefined) updateData[k] = v;
       }

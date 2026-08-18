@@ -879,6 +879,8 @@ jobs:
         run: npx tsx tests/live-gate-tenant-custom-parser.test.ts
       - name: Custom-parser stats are tenant-scoped (B47-P2-01 — no process-wide counts/override names to tenant callers)
         run: npx tsx tests/custom-parser-tenant-stats.test.ts
+      - name: AI SOAR playbook generation validation (catalog grounded in engine, run_script never AI-authored, containment forces approval)
+        run: npx tsx tests/soar-ai-playbook-generation.test.ts
       - name: SOAR cancelled run counts neither success nor failure (per-playbook counters agree with /api/soar/metrics)
         run: npx tsx tests/soar-cancel-metrics.test.ts
       - name: SOAR /check-triggers honors playbook cooldown (same predicate + status set as the auto-trigger path)
