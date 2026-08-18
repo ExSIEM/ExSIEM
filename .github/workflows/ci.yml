@@ -117,6 +117,8 @@ jobs:
         run: npx tsx tests/logger-multiprocess-rotation.test.ts
       - name: Parser gate reachability (mutually-exclusive gates make a parser dead code that looks alive)
         run: npx tsx tests/parser-gate-reachability.test.ts
+      - name: HEC universal formats (any HTTP body ingests — HEC envelopes, bare JSON, PAN-OS CSV of every record type)
+        run: npx tsx tests/hec-universal-formats.test.ts
       - name: Redis probe protocol (errorstat_NOAUTH in INFO must not read as a NOAUTH reply; AUTH is sent and RESP-encoded)
         run: npx tsx tests/redis-probe-protocol.test.ts
       - name: Service health recorder (transitions not samples; edge-triggered; counter resets survive a restart)
