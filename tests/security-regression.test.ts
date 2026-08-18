@@ -16418,6 +16418,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…with a live severity ladder proving no parser grades a lower severity above a higher one");
 }
 
+// ── 832. Windows parsers must read NXLog's `Hostname`, not only `Computer` ────
+// im_msvistalog is the most common Windows log shipper and it emits `Hostname`.
+// Reading only `Computer` left `hostname` NULL on every Sysmon, logon,
+// process-create, service-install and scheduled-task event from an NXLog-shipped
+// estate, and `source` fell back to a literal — putting a whole fleet in one
+// bucket. `hostname` is a GROUPING entity: a threshold rule counting per host
+// cannot fill a window whose group key is null, so those rules were enabled and
+// could not fire. The PowerShell 4104 parser was given this spelling already and
+// its comment says exactly why; its siblings were not.
+{
+  const srcs = [
+    "server/logParsers.ts",
+    ...readdirSync(join(ROOT, "server/parsers")).filter((f) => f.endsWith(".ts")).map((f) => `server/parsers/${f}`),
+  ].map((f) => stripComments(read(f)));
+  const all = srcs.join("\n");
+  const reads = [...all.matchAll(/^\s*const (?:computer|hostname) = .*$/gm)].map((m) => m[0]);
+  const windowsReads = reads.filter((l) => /\bComputer(Name)?\b/.test(l));
+  ok(windowsReads.length > 10,
+    `832: Windows computer reads were actually found (${windowsReads.length}) — a scan over nothing passes vacuously`);
+  const blind = windowsReads.filter((l) => !/Hostname/i.test(l));
+  ok(blind.length === 0,
+    `832: every Windows computer read also accepts NXLog's Hostname ` +
+    `(${blind.length} blind: ${blind.slice(0, 2).map((l) => l.trim().slice(0, 70)).join(" | ")})`);
+  ok(/3au: an NXLog-shipped \$\{what\} names its host/.test(read("tests/parser-universe.test.ts")),
+    "…with a behavioural block proving all five NXLog-shipped Windows event shapes name their host");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

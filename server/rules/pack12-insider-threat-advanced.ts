@@ -669,7 +669,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects unauthorized modifications to algorithmic trading systems that could cause market manipulation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(trading.*algorithm.*modify.*unauthorized|algo.*trading.*system.*tamper|HFT.*system.*unauthorized.*modify|trading.*bot.*unauthorized.*change|market.*making.*algorithm.*tamper|quant.*model.*unauthorized.*modify)" },
+      // Every branch needed "unauthorized" or "tamper". A trading platform writes
+      // that a strategy or model was MODIFIED, and that a risk limit or kill
+      // switch was disabled; it does not editorialise. Orders and startups stay
+      // quiet.
+      { field: "message", operator: "regex", value: "(?i)((trading|algo|quant|hft|market[\\s_-]?making|execution)[\\s_-]{0,3}(algorithm|model|strateg|engine|bot|param)[^\\n]{0,60}(modif|chang|updat|deploy|overrid|rollback|edit|writ)|(modif|chang|updat|deploy|overrid|edit)\\w{0,4}[^\\n]{0,60}(trading|algo|quant|hft)[\\s_-]{0,3}(algorithm|model|strateg|engine|bot|param)|(risk[\\s_-]?limit|position[\\s_-]?limit|kill[\\s_-]?switch|circuit[\\s_-]?breaker)[^\\n]{0,40}(disabl|rais|remov|overrid|bypass|off))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

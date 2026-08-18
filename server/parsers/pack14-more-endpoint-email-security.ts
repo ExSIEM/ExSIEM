@@ -2291,6 +2291,11 @@ export function parsePaloAltoPanoramaJson(obj: any): NormalizedLog | null {
     level: lvl,
     category: type === "THREAT" ? "threat" : "network",
     message: `Panorama ${type}/${subtype} serial=${serial} src=${srcIp}→${dstIp} rule=${rule} severity=${severity}`,
+    // The firewall that reported the event — Panorama names it `device_name`,
+    // and it was the one identity in the record with nowhere to go. Without it
+    // every rule and dashboard that groups by host puts an entire multi-firewall
+    // estate in one bucket.
+    hostname: typeof obj?.device_name === "string" && obj.device_name ? obj.device_name : undefined,
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     // Panorama's THREAT record names the destination port and the protocol;

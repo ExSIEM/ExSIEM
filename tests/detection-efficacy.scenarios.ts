@@ -654,4 +654,16 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1486", desc: "File-server agent mass-rename summary to a ransomware extension", line: "<13>Aug  3 12:01:00 FS01 FileServer-Agent: Mass file rename detected: 1500 files renamed in 3 seconds, pattern *.locked on share \\\\FS01\\Finance" },
   { technique: "T1489", desc: "Core AD service entered the stopped state (7036)", line: "<13>Aug  3 12:02:00 DC01 Service Control Manager: 7036 The Active Directory Domain Services service entered the stopped state." },
   { technique: "T1567.002", desc: "rclone bulk copy to a personal cloud remote", line: "<13>Aug  3 12:03:00 WIN01 Sysmon: Process Create: Image: C:\\ProgramData\\rclone\\rclone.exe CommandLine: rclone.exe copy C:\\Finance mega:exfil-bucket --transfers 8" },
+  // ── Twentieth pass: rules that could only fire on the analyst's verdict ────
+  { technique: "T1098", desc: "uid-0 account created with useradd -u 0", line: '<85>Aug  3 12:00:00 lnx01 bash: useradd -u 0 -o -m backdoor' },
+  { technique: "T1562.001", desc: "Defender real-time monitoring switched off", line: '<13>Aug  3 12:00:00 WS01 PowerShell: Set-MpPreference -DisableRealtimeMonitoring $true' },
+  { technique: "T1562.001", desc: "Sysmon driver unloaded with fltMC", line: '<13>Aug  3 12:00:00 WS01 Sysmon: Process Create: CommandLine: fltMC.exe unload SysmonDrv' },
+  { technique: "T1200", desc: "Rogue access point classified by the controller", line: '<14>Aug  3 12:00:00 wlc01 Cisco: Rogue AP detected: BSSID 00:11:22:33:44:55 SSID "CORP-WIFI" on channel 6, classified rogue, containment started' },
+  { technique: "T1595.002", desc: "sqlmap probing a production application", line: '<14>Aug  3 12:00:00 web01 nginx: 203.0.113.9 - - "GET /product?id=1 HTTP/1.1" 200 8120 "-" "sqlmap/1.8"' },
+  { technique: "T1210", desc: "crackmapexec sweeping SMB across the estate", line: '<85>Aug  3 12:00:00 lnx01 bash: crackmapexec smb 10.0.0.0/24 -u administrator -p Passw0rd --shares' },
+  { technique: "T1200", desc: "Kernel DMA protection off with Thunderbolt security disabled", line: '<13>Aug  3 12:00:00 WS01 System: Kernel DMA Protection is off; Thunderbolt security level set to none' },
+  { technique: "T1565.001", desc: "Trading strategy parameters modified outside change control", line: '<14>Aug  3 12:00:00 trade01 app: quant model "mm-eu-01" strategy parameters modified by user contractor_x session=41209' },
+  { technique: "T1565.001", desc: "Trading kill-switch disabled", line: '<14>Aug  3 12:00:00 trade01 app: risk limit kill-switch disabled by user contractor_x' },
+  { technique: "T1606", desc: "Adversarial perturbation against a production classifier", line: '<14>Aug  3 12:00:00 ml01 svc: adversarial perturbation detected on classifier fraud-v3, confidence dropped 0.98 -> 0.12, principal=svc-partner' },
+  { technique: "T1530", desc: "Sensitive file opened at 02:41", line: '<85>Aug  3 02:41:00 fs01 smbd: user alice opened /finance/confidential/forecast-2026.xlsx from 10.0.0.44' },
 ];

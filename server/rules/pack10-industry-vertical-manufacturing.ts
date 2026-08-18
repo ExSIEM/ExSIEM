@@ -334,9 +334,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects post-exploitation pattern from initial access through discovery to lateral movement.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(initial.*access.*success|exploit.*initial.*compromise|first.*access.*host)" },
-      { field: "message", operator: "regex", value: "(?i)(network.*scan.*discovery|host.*enum.*post-compromise|active.*directory.*query)" },
-      { field: "message", operator: "regex", value: "(?i)(lateral.*move.*new.*host|remote.*exec.*pivot|SMB.*lateral.*access)" },
+      // All three conditions were conclusion-shaped AND ANDed across the whole
+      // record, so the rule needed a product to narrate the entire kill chain in
+      // one line. It now reads what a correlation engine actually emits: ordered
+      // stage wording, or three ATT&CK tactic ids in one summary.
+      { field: "message", operator: "regex", value: "(?i)((initial[\\s_-]?access|first[\\s_-]?access)[^\\n]{0,40}(discovery|enumerat|recon)[^\\n]{0,60}(lateral|pivot|remote[\\s_-]?exec)|(discovery|enumerat)[^\\n]{0,40}(lateral[\\s_-]?move|pivot)[^\\n]{0,60}(new[\\s_-]?host|second[\\s_-]?host)|attack[\\s_-]?chain[^\\n]{0,30}(stage|step)[\\s_-]?[2-9]|kill[\\s_-]?chain[^\\n]{0,20}(progress|advanc)|(TA000[1-9])[^\\n]{0,60}(TA000[1-9])[^\\n]{0,60}(TA000[1-9]))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 180,
@@ -1680,7 +1682,10 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects Thunderbolt DMA attacks (Thunderspy) that bypass OS authentication via direct memory access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(thunderbolt.*DMA.*attack|thunderspy.*attack|DMA.*attack.*PCIe|thunderbolt.*unauthorized.*device|direct.*memory.*access.*physical.*attack|PCIe.*DMA.*attack.*detected)" },
+      // Every branch needed the word "attack". The observables are the tool name,
+      // DMA protection being off, IOMMU disabled, and a PCIe device appearing at
+      // the lock screen. An ordinary Thunderbolt dock stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(thunderspy|(thunderbolt|pcie|firewire)[^\\n]{0,40}(dma|direct[\\s_-]?memory)|(dma|direct[\\s_-]?memory[\\s_-]?access)[^\\n]{0,40}(thunderbolt|pcie|firewire)|(IOMMU|VT-d|DMA[\\s_-]?remapping)[^\\n]{0,30}(disabl|off|bypass)|kernel[\\s_-]?DMA[\\s_-]?protection[^\\n]{0,20}(off|disabl)|(pciehp|thunderbolt)[^\\n]{0,60}(unauthori[sz]ed|not[\\s_-]?approved|denied)|new[\\s_-]?(pci|thunderbolt)[\\s_-]?device[^\\n]{0,40}(boot|locked|screen))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

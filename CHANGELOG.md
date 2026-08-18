@@ -3,6 +3,108 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1014.0] - 2026-08-12
+
+### Measured — a census of what is left to fix
+
+"How much is left" needs a denominator and defect classes that can be counted
+mechanically. Every class below has produced real fixes in this work, so each
+count is a backlog rather than a theory. Across **1,691** shipped rules:
+
+| defect class | rules | share |
+|---|---:|---:|
+| unbounded `.*` bridge (crosses field boundaries) | 1,382 | 81.7% |
+| verdict vocabulary (waits for a word no device emits) | 651 | 38.5% |
+| whole-record conjunction (2+ conditions, each searching the whole record) | 48 | 2.8% |
+| bare event-id / number, unanchored | 11 | 0.7% |
+| wide `.{0,N}` bridge, N ≥ 100 | 11 | 0.7% |
+| over the 500-char shape ceiling | 7 | 0.4% |
+| **UNTESTED** — nothing has ever reached it | 1,296 | 76.6% |
+
+**These are leads, not confirmed defects, and the gap between the two is the
+important number.** A `.*` between two words that really are adjacent is
+harmless; a rule can carry a verdict word in one branch and a real observable
+in another. Measured empirically instead — by permuting and splicing real
+benign records — only **19** rules demonstrably misfire, about **1.1%**. So the
+honest reading is: ~87% carry a risky construct, ~1% are proven to misbehave
+today, and **77% have never been exercised at all**, which is the real gap,
+because an unexercised rule is neither passing nor failing.
+
+### Fixed — the passwd twin the previous pass missed
+
+`Linux /etc/passwd Modification` is the twin of `/etc/passwd or /etc/shadow
+Modified`, rewritten last pass while this one was left as it was — the same
+defect, in the same shape, two rules apart. A selectivity sweep caught it: run
+each condition of every multi-condition rule against the clean corpus **on its
+own**, and this rule's second condition (`modif|chang|creat|>>|…`) matched
+**9.5%** of ordinary traffic by itself. Paired with "the path or a user tool
+appears anywhere", `cat /etc/shadow` in a record that also said "changed" was a
+critical modification alert.
+
+### Fixed — a rule named "After Business Hours" that never looked at the time
+
+Not one of its conditions read a clock. It fired on sensitive-file access at
+11am and titled the alert after-hours, so a responder reading the title checked
+the timestamp beside it and found the story did not fit. A mislabelled true
+positive costs the same triage time as a false one **and** teaches the
+responder to distrust the title. Every syslog line carries an hour; the rule
+reads it now, outside 07:00–18:59.
+
+The same rule also could not see an SMB file open at all: the smbd parser
+renders the record as `SMB access user=… ip=…` and drops the path, so
+`file.*access` never matched the source most likely to carry the event.
+
+### Fixed — six rules that could only fire on the analyst's verdict
+
+A rule whose every top-level branch needs a word like "malicious",
+"unauthorized" or "attack" cannot fire on any log any product emits. It is
+silently dead, and a dead rule is worse than a noisy one because nothing ever
+tells you. Six were left: *Rogue Access Point*, *Exploitation Framework
+Detected Without Authorized Change*, *Thunderbolt/DMA Attack*, *Trading System
+Algorithm Manipulation*, *Adversarial Example Attack Against ML Classifier*,
+and the *Initial Access → Discovery → Lateral Movement* chain rule. Each now
+reads what the emitting product writes — the WIPS containment event, the tool
+name (`meterpreter`, `sqlmap`, `crackmapexec`), Kernel DMA Protection being
+off, a strategy or kill-switch being changed, the named adversarial methods.
+
+### Fixed — and then three more duplicate clusters, exposed by the revival
+
+Bringing dead rules back to life is what made their duplication visible: **a
+rule that cannot fire cannot co-fire**, so the multiplicity bench had nothing
+to report. One rogue access point was raising **three** alerts and one Defender
+setting **two**. Folded to one each, with the survivor absorbing the vendor-
+neutral phrasing (`real-time protection disabled`) that only a retired twin
+carried — which matters, because a Sophos or Bitdefender estate never writes
+the word Defender.
+
+`Security Tool Disabled` was also a product word ANYWHERE ANDed with a stop
+word ANYWHERE, so `apt: Removing linux-firmware-image` and `admin removed
+firewall rule` both satisfied it. Narrowing it dropped two real detections the
+efficacy suite caught in the same run — `net stop "Sophos Endpoint Defense
+Service"` and `sc config VeeamBackupSvc start= disabled`, both ransomware
+preparation — so a service-stop verb naming a security **or backup** product is
+its own branch. `net stop spooler` stays quiet.
+
+### Measured
+
+Detection efficacy **403/403** scenarios (floor raised 392 → 403; eleven new
+scenarios); false positives **0.00%** against a **283**-template benign corpus
+(nine new decoys); single-event alert multiplicity **1.51** mean over **359**
+detected techniques — up from 349, the mean rising 0.01 while coverage rose by
+ten, which is a trade worth taking and is recorded here rather than hidden by a
+baseline update. One co-firing pair remains above the 80% threshold and it is
+genuinely two kinds of evidence. PROVEN **390**, DEAD **0**, NOISY **0**;
+UNTESTED 1,305 → **1,296**. Security-regression gate **2,989** invariants, 0
+failed; repo-integrity 11/11; `tsc` clean.
+
+
+## [2.1012.0] - 2026-08-17
+
+- **Windows parsers read NXLog's `Hostname`.** Five event shapes (Sysmon, logon, process-create, service-install, scheduled-task) and 23 read sites in total had `hostname` NULL for the most common Windows shipper, collapsing `source` to a literal and leaving per-host threshold rules unable to fill their window.
+- **Six parsers stopped dropping fields they already computed:** Stamus NDR (`destinationIp`, `protocol`, `port`), Cisco Meraki (the `:port` it split off its endpoints, plus `protocol`), Twingate and AWS Route53 Resolver (`protocol`), Palo Alto Panorama and AlgoSec (the reporting device as `hostname`).
+- **New live gate (parser-universe 3au): a canonical-slot completeness sweep** — 544 candidates checked against `sourceIp`/`destinationIp`/`user`/`port`/`hostname`/`protocol`, ratcheted at 16 known false positives with the adjudication recorded inline.
+- **New gate invariant:** every Windows computer read must also accept NXLog's `Hostname`. It immediately found a text-based site the corpus sweep could not reach.
+
 ## [2.1011.0] - 2026-08-17
 
 ### Fixed — Build 42 audit: all fourteen register findings

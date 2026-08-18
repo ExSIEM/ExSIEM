@@ -518,6 +518,13 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "PII Data Pattern in Unencrypted Channel": "PII in Log Output",
   "AWS EC2 Instance Profile Credential Theft": "AWS EC2 Instance Metadata Service Abuse",
   "Webshell Upload Attempt": "Web Shell Upload or Access Detected",
+  // Three rules for one rogue access point and two for one Defender setting.
+  // Both clusters only became visible when the verdict-word rewrites brought a
+  // dead rule back to life: a rule that cannot fire cannot co-fire either, so
+  // the multiplicity bench had nothing to report.
+  "Rogue Access Point on Corporate Network": "Rogue Wireless Access Point Detected",
+  "Evil Twin Wi-Fi Attack": "Rogue Wireless Access Point Detected",
+  "Antivirus Real-Time Protection Disabled": "Windows Defender Real-Time Protection Disabled",
 };
 
 /**

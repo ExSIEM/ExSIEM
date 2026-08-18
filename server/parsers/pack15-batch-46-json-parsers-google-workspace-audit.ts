@@ -319,6 +319,11 @@ export function parseAWSRoute53ResolverJson(obj: any): NormalizedLog | null {
     category: "network",
     message: `AWS Route53 DNS: ${queryType ?? "query"} ${queryName} from=${srcAddr} answer=${firstAnswer ?? "?"} vpc=${vpcId ?? "?"}`,
     sourceIp: safeIp(srcAddr),
+    // DNS over TCP is the unusual case and a tunnelling signal, so the transport
+    // is worth keeping rather than leaving in the raw line. Route53 Resolver
+    // spells it `transport`, which nothing was reading.
+    protocol: typeof obj?.transport === "string" && obj.transport ? obj.transport.toLowerCase() : undefined,
+    port: safePort(obj?.srcport ?? obj?.src_port),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAWSRoute53ResolverJson",
   };
@@ -747,7 +752,14 @@ export function parseSysmonJson(obj: any): NormalizedLog | null {
   const cmdLine = ed?.CommandLine ?? obj?.CommandLine;
   const parent = ed?.ParentImage ?? obj?.ParentImage;
   const user = ed?.User ?? obj?.User ?? obj?.user?.name;
-  const computer = obj?.Computer ?? obj?.host?.name;
+  // NXLog's im_msvistalog — the most common Windows log shipper — emits
+  // `Hostname`, not `Computer`. Reading only the latter left `hostname` NULL on
+  // every Sysmon, logon, process-create, service-install and scheduled-task
+  // event from an NXLog-shipped estate. `hostname` is a GROUPING entity: a
+  // threshold rule counting per host cannot fill a window whose group key is
+  // null, so those rules were enabled and could not fire. The PowerShell 4104
+  // parser was given this spelling already; its siblings were not.
+  const computer = obj?.Computer ?? obj?.host?.name ?? obj?.Hostname ?? obj?.hostname;
   const hashes = ed?.Hashes ?? obj?.Hashes;
   const targetImg = ed?.TargetImage ?? obj?.TargetImage;
   // SourceImage is the ACTING process on the two events that have both halves —
@@ -886,7 +898,7 @@ export function parseWindowsLogonJson(obj: any): NormalizedLog | null {
   const targetDomain = ed?.TargetDomainName ?? obj?.TargetDomainName;
   const logonType = ed?.LogonType ?? obj?.LogonType;
   const srcIp = ed?.IpAddress ?? obj?.IpAddress ?? ed?.SourceAddress;
-  const computer = obj?.Computer ?? obj?.host?.name;
+  const computer = obj?.Computer ?? obj?.host?.name ?? obj?.Hostname ?? obj?.hostname;
   const authPkg = ed?.AuthenticationPackageName ?? obj?.AuthenticationPackageName;
   const failureReason = ed?.FailureReason ?? ed?.SubStatus ?? obj?.FailureReason;
   if (!targetUser) return null;
@@ -943,7 +955,7 @@ export function parseWindowsProcessCreateJson(obj: any): NormalizedLog | null {
   const parentProc = ed?.ParentProcessName ?? obj?.ParentProcessName;
   const user = ed?.SubjectUserName ?? obj?.SubjectUserName ?? ed?.TargetUserName;
   const domain = ed?.SubjectDomainName ?? obj?.SubjectDomainName;
-  const computer = obj?.Computer ?? obj?.host?.name;
+  const computer = obj?.Computer ?? obj?.host?.name ?? obj?.Hostname ?? obj?.hostname;
   if (!newProc) return null;
   const fullUser = domain && user && domain !== "-" ? `${domain}\\${user}` : user;
   const procName = newProc.split("\\").pop() ?? newProc;
@@ -994,7 +1006,7 @@ export function parseWindowsKerberosJson(obj: any): NormalizedLog | null {
   const encType = _hex(ed?.TicketEncryptionType ?? obj?.TicketEncryptionType);
   const status = _hex(ed?.Status ?? obj?.Status);
   const ticketOptions = ed?.TicketOptions ?? obj?.TicketOptions;
-  const computer = obj?.Computer ?? obj?.host?.name;
+  const computer = obj?.Computer ?? obj?.host?.name ?? obj?.Hostname ?? obj?.hostname;
   if (!targetUser && !serviceName) return null;
   const encTypes: Record<string, string> = {
     "0x17": "RC4-HMAC(weak)", "0x18": "RC4-HMAC-EXP(weak)", "0x3": "DES(weak)",
@@ -1040,7 +1052,7 @@ export function parseWindowsWMIPersistenceJson(obj: any): NormalizedLog | null {
   const query = ed?.Query ?? obj?.Query;
   const consumer = ed?.Consumer ?? obj?.Consumer;
   const user = ed?.User ?? obj?.user?.name ?? obj?.User;
-  const computer = obj?.Computer ?? obj?.host?.name;
+  const computer = obj?.Computer ?? obj?.host?.name ?? obj?.Hostname ?? obj?.hostname;
   const evtMap: Record<string, string> = {
     "19": "WMI Filter Created", "20": "WMI Consumer Created", "21": "WMI Subscription Created",
   };
@@ -1068,7 +1080,7 @@ export function parseCrowdStrikeDeviceControlJson(obj: any): NormalizedLog | nul
   const policy = obj?.Policy ?? obj?.policy_name;
   const usbVendor = obj?.USBVendorId ?? obj?.usb_vendor_id;
   const action = obj?.Action ?? obj?.action;
-  const hostname = obj?.HostName ?? obj?.ComputerName ?? obj?.host_name;
+  const hostname = obj?.HostName ?? obj?.ComputerName ?? obj?.host_name ?? obj?.Hostname ?? obj?.hostname;
   const user = obj?.UserName ?? obj?.user_name;
   // `device_id` alone is not a Device Control marker — it is what every product
   // that knows about a device emits. A Twingate resource-access record carrying
@@ -1103,7 +1115,7 @@ export function parseCrowdStrikeRTRJson(obj: any): NormalizedLog | null {
   const sessionId = obj?.SessionId ?? obj?.session_id;
   const cmdName = obj?.CommandName ?? obj?.command_name;
   const operator = obj?.OperatorName ?? obj?.operator ?? obj?.operator_name;
-  const hostname = obj?.HostName ?? obj?.host_name ?? obj?.ComputerName;
+  const hostname = obj?.HostName ?? obj?.host_name ?? obj?.ComputerName ?? obj?.Hostname ?? obj?.hostname;
   const status = obj?.Status ?? obj?.status;
   // RTR (Real Time Response) is operator-driven remote command execution, so a
   // genuine record always names a command or the operator who ran it. Keying off
@@ -1180,7 +1192,7 @@ export function parseCrowdStrikeLogscaleJson(obj: any): NormalizedLog | null {
   const cmdLine = obj?.CommandLine ?? obj?.command_line;
   const sha256 = obj?.SHA256HashData ?? obj?.sha256;
   const user = obj?.UserName ?? obj?.user_name;
-  const computer = obj?.ComputerName ?? obj?.computer_name;
+  const computer = obj?.ComputerName ?? obj?.computer_name ?? obj?.Hostname ?? obj?.hostname;
   const parentFile = obj?.ParentBaseFileName ?? obj?.parent_base_file_name;
   // 'aip' (Agent IP) is the CrowdStrike-canonical client/source IP;
   // DetectionSummaryEvent uses LocalIP for the sensor's address.
@@ -1344,7 +1356,7 @@ export function parseMSDefenderEndpointRich(obj: any): NormalizedLog | null {
   const status = obj?.Status ?? obj?.status;
   const threatFamily = obj?.ThreatFamilyName ?? obj?.threat_family ?? obj?.ThreatName;
   const mitre = obj?.MitreTechniques ?? obj?.mitreTechniques;
-  const computer = obj?.ComputerName ?? obj?.computer_name ?? obj?.DeviceName ?? obj?.hostname;
+  const computer = obj?.ComputerName ?? obj?.computer_name ?? obj?.DeviceName ?? obj?.hostname ?? obj?.Hostname ?? obj?.hostname;
   let account = obj?.AccountName ?? obj?.account_name ?? obj?.InitiatingProcessAccountName;
   // Real MDE /api/alerts payloads emit an `evidence` array with per-entity
   // info — the User/Process/File rows carry accountName + ipAddress + file
@@ -1553,6 +1565,10 @@ export function parseTwingateJson(obj: any): NormalizedLog | null {
     // The protected resource is the application dimension.
     // Stump Industries, LLC
     sourceIp: safeIp(obj?.client_ip ?? obj?.clientIp),
+    // …and the transport, which the record carries and a network rule needs to
+    // tell a database session from a web one.
+    protocol: typeof obj?.protocol === "string" && obj.protocol ? obj.protocol.toLowerCase() : undefined,
+    port: safePort(obj?.port ?? obj?.destination_port ?? obj?.dest_port),
     hostname: typeof obj?.device_name === "string" ? obj.device_name : undefined,
     application: typeof resource === "string" ? resource : undefined,
     rawLine: JSON.stringify(obj),

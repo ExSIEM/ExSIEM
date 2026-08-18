@@ -1258,7 +1258,9 @@ export function parseSysmon(line: string): NormalizedLog | null {
   const dstPortRaw = xField("DestinationPort");
   const user    = xField("User");
   const hash    = line.match(/(?:SHA256|MD5|SHA1|IMPHASH)[=:]\s*([A-Fa-f0-9]+)/)?.[1];
-  const computer = xField("Computer") || line.match(/<Computer>([^<]+)<\/Computer>/)?.[1];
+  // NXLog emits `Hostname` where the EVTX XML uses `Computer`; accept both so an
+  // NXLog-shipped estate does not arrive with a null host (a grouping entity).
+  const computer = xField("Computer") || line.match(/<Computer>([^<]+)<\/Computer>/)?.[1] || xField("Hostname");
   const time    = line.match(/SystemTime[='"]*([^'"<]+)/)?.[1]
                 ?? xField("UtcTime");
 

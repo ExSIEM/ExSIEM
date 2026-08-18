@@ -1229,7 +1229,14 @@ export function parseWindowsPersistence(line: string): NormalizedLog | null {
   const imagePath = line.match(/\b(?:ServiceFileName|ImagePath)[=:\s]+([^;]+?)(?:;|$)/i)?.[1]?.trim();
   const taskContent = line.match(/\bTaskContent[=:\s]+([^;]+?)(?:;|$)/i)?.[1]?.trim();
   const user = line.match(/\b(?:SubjectUserName|AccountName)[=:\s]+([^\s,;]+)/i)?.[1];
-  const hostname = line.match(/\b(?:Computer|ComputerName)[=:\s]+([^\s,;]+)/i)?.[1];
+  // NXLog's im_msvistalog — the most common Windows log shipper — emits
+  // `Hostname`, not `Computer`. Reading only the latter left `hostname` NULL on
+  // every Sysmon, logon, process-create, service-install and scheduled-task
+  // event from an NXLog-shipped estate. `hostname` is a GROUPING entity: a
+  // threshold rule counting per host cannot fill a window whose group key is
+  // null, so those rules were enabled and could not fire. The PowerShell 4104
+  // parser was given this spelling already; its siblings were not.
+  const hostname = line.match(/\b(?:Computer|ComputerName|Hostname)[=:\s]+([^\s,;]+)/i)?.[1];
   if (!serviceName && !taskName) return null;
   const desc = WIN_EVENT_MAP[eid ?? ""]?.desc ?? `Windows Event ${eid}`;
   const isSuspicious = /powershell|cmd\.exe|wscript|cscript|mshta|regsvr32|rundll32|bitsadmin|certutil/i.test(imagePath ?? taskContent ?? "");
@@ -1306,7 +1313,7 @@ export function parseCrowdStrikeRTR(line: string): NormalizedLog | null {
   const cmdLine = line.match(/\bCommandLine=([^;]+?)(?:;|$)/i)?.[1]?.trim();
   const operator = line.match(/\bOperator(?:Name)?=([^\s,;]+)/i)?.[1];
   const status = line.match(/\bStatus=([^\s,;]+)/i)?.[1];
-  const hostname = line.match(/\b(?:HostName|ComputerName)=([^\s,;]+)/i)?.[1];
+  const hostname = line.match(/\b(?:HostName|ComputerName|Hostname)=([^\s,;]+)/i)?.[1];
   if (!sessionId && !cmdName) return null;
   return {
     timestamp: new Date(),
@@ -3208,7 +3215,7 @@ export function parseSCCM(line: string): NormalizedLog | null {
   const packageId = line.match(/\bPackageID[=:\s]+([^\s,;<>]+)/i)?.[1];
   const deploymentId = line.match(/\bDeploymentID[=:\s]+([^\s,;<>]+)/i)?.[1];
   const contentId = line.match(/\bContentID[=:\s]+([^\s,;<>]+)/i)?.[1];
-  const computer = line.match(/\b(?:Computer|ClientName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\b(?:Computer|ClientName|Hostname)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const severity = line.match(/\bSeverity[=:\s]+([^\s,;<>]+)/i)?.[1];
   const level: "error" | "warn" | "info" = /error|critical/i.test(severity ?? "") ? "error" : /warn/i.test(severity ?? "") ? "warn" : "info";
   return {
@@ -3233,7 +3240,7 @@ export function parseWSUS(line: string): NormalizedLog | null {
   const clientId = line.match(/\bClientId[=:\s]+([^\s,;<>]+)/i)?.[1];
   const approved = line.match(/\bApprovedUpdates[=:\s]+(\d+)/i)?.[1];
   const severity = line.match(/\bSeverity[=:\s]+([^\s,;<>]+)/i)?.[1];
-  const computer = line.match(/\b(?:Computer|ClientName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\b(?:Computer|ClientName|Hostname)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const level: "error" | "warn" | "info" = /error|fail/i.test(severity ?? "") ? "error" : "info";
   return {
     timestamp: new Date(),

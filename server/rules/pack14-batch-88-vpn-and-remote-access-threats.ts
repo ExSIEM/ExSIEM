@@ -217,21 +217,6 @@ export const RULES_PACK14: SeedRule[] = [
 
   // ── Batch 93: Wireless/RF Threats ─────────────────────────────────────────────
   {
-    name: "Evil Twin Wi-Fi Attack",
-    description: "Detects rogue access points mimicking legitimate networks",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(evil.*twin|rogue.*ap.*detect|rogue.*access.*point|fake.*ssid.*detect|wips.*rogue.*ap|airbase.*ng|rogue.*bssid|unauthorized.*ap.*same.*ssid|wireless.*impersonation|wifi.*deauth.*attack)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Evil Twin / Rogue AP Wi-Fi Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1557"],
-  },
-  {
     name: "WPA2/WPA3 Handshake Capture",
     description: "Detects Wi-Fi handshake capture attempts for offline cracking",
     ruleType: "pattern_match",
