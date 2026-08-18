@@ -524,7 +524,47 @@ function compileParser(row: any): CompiledParser | null {
   }
 }
 
-export async function refreshCustomParsers(): Promise<number> {
+// One in-flight refresh at a time, process-wide. `tryCustomParsers` runs on
+// EVERY log line, and its staleness check fired an unawaited refresh each time,
+// so a single query slower than the ingest interval had hundreds of copies of
+// the same SELECT racing for pool connections. See `_refreshAttempted` below
+// for why that became self-sustaining.
+let _refreshInFlight: Promise<number> | null = null;
+// Stamped on every ATTEMPT, success or failure, and the backoff floor after a
+// failure. `lastRefresh` is stamped only on success — correct for "how stale is
+// the cache", fatally wrong as a rate limiter, because a FAILED refresh left it
+// untouched and every subsequent log line saw a stale cache and started another
+// refresh. That is a positive feedback loop: the condition that makes the query
+// fail (a busy pool) is the condition the retries make worse, so a transient
+// slowdown became a guaranteed pool exhaustion that starved the batch writer and
+// turned the agent ingest endpoints into bare 500s. Observed in the Build 46
+// two-node burst: dozens of identical failures per second on one node, p95
+// batch latency 12.7 s against 2.1 s on its twin, and `timeout exceeded when
+// trying to connect` in the writer, threat-intel, fleet-monitor, supply-chain
+// and zero-trust cycles.
+let _refreshAttempted = 0;
+let _refreshFailures = 0;
+const REFRESH_RETRY_MIN_MS = 5_000;
+const REFRESH_RETRY_MAX_MS = 300_000;
+
+// Exponential backoff after a failed refresh, capped. Returning `false` here is
+// what keeps the loop closed: the caller does not start another query until the
+// backoff expires, no matter how many log lines arrive.
+function _refreshAllowed(now: number): boolean {
+  if (_refreshInFlight) return false;
+  if (_refreshFailures === 0) return now - lastRefresh > REFRESH_INTERVAL;
+  const backoff = Math.min(REFRESH_RETRY_MIN_MS * 2 ** (_refreshFailures - 1), REFRESH_RETRY_MAX_MS);
+  return now - _refreshAttempted > backoff;
+}
+
+export function refreshCustomParsers(): Promise<number> {
+  if (_refreshInFlight) return _refreshInFlight;
+  _refreshAttempted = Date.now();
+  _refreshInFlight = _refreshCustomParsersOnce().finally(() => { _refreshInFlight = null; });
+  return _refreshInFlight;
+}
+
+async function _refreshCustomParsersOnce(): Promise<number> {
   try {
     const rows = await db.select().from(customParsers)
       .where(eq(customParsers.isEnabled, true))
@@ -571,6 +611,7 @@ export async function refreshCustomParsers(): Promise<number> {
     parsersByTenant = tenantBucket;
     overriddenBuiltIns = overrides;
     lastRefresh = Date.now();
+    _refreshFailures = 0;
 
     if (compiled.length > 0) {
       log.info(`Loaded ${compiled.length} custom parsers (${overrides.size} built-in overrides)`);
@@ -578,7 +619,16 @@ export async function refreshCustomParsers(): Promise<number> {
 
     return compiled.length;
   } catch (err: any) {
-    log.error(`Custom parser refresh failed: ${err instanceof Error ? err.message : String(err)}`);
+    _refreshFailures++;
+    // Log the FIRST failure of a run and then one line per doubling, not one per
+    // attempt. The Build 46 node log carried dozens of identical entries inside
+    // the same second, each reprinting the full 22-column SELECT — roughly
+    // 700 bytes apiece, at the exact moment an operator needs the log to be
+    // readable. The count and the backoff say everything the repetition did.
+    if (_refreshFailures === 1 || (_refreshFailures & (_refreshFailures - 1)) === 0) {
+      const backoff = Math.min(REFRESH_RETRY_MIN_MS * 2 ** (_refreshFailures - 1), REFRESH_RETRY_MAX_MS);
+      log.error(`Custom parser refresh failed (${_refreshFailures} consecutive, next attempt in ${Math.round(backoff / 1000)}s; serving the last good set of ${parsersGlobal.length + parsersByTenant.size} parsers): ${err instanceof Error ? err.message : String(err)}`);
+    }
     return 0;
   }
 }
@@ -869,8 +919,10 @@ export function getCustomParserBudgetStats() {
 }
 
 export function tryCustomParsers(line: string, tenantId?: string): NormalizedLog | null {
-  // Auto-refresh if stale
-  if (Date.now() - lastRefresh > REFRESH_INTERVAL) {
+  // Auto-refresh if stale — but at most one in flight, and backed off after a
+  // failure. This runs per LOG LINE, so an unguarded check here is a load
+  // amplifier, not a cache policy.
+  if (_refreshAllowed(Date.now())) {
     refreshCustomParsers().catch((e: any) => log.debug(`Background task failed: ${e?.message ?? String(e)}`));
   }
 
@@ -971,11 +1023,20 @@ export function getCustomParserStats(): {
   loaded: number;
   overrides: string[];
   lastRefresh: number;
+  // Consecutive refresh failures and the backoff they impose. Surfaced because
+  // "the cache is stale and we have stopped trying for five minutes" is an
+  // operational fact an admin needs, and because a throttled log line is no
+  // longer a per-attempt record of it.
+  refreshFailures: number;
+  refreshBackoffMs: number;
 } {
   return {
     loaded: compiledParsers.length,
     overrides: Array.from(overriddenBuiltIns),
     lastRefresh,
+    refreshFailures: _refreshFailures,
+    refreshBackoffMs: _refreshFailures === 0 ? 0
+      : Math.min(REFRESH_RETRY_MIN_MS * 2 ** (_refreshFailures - 1), REFRESH_RETRY_MAX_MS),
   };
 }
 
