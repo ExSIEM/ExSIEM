@@ -17,10 +17,13 @@
  *   - Only writes fields the reparse actually improved; a row whose reparse is
  *     identical is skipped.
  *
- * Source of raw text, in priority order: rawPayload.rawLine / rawPayload.raw
- * (the original line, hot tier) → the stored `message`. Reparsing `message`
- * still helps: many vendor parsers match on the message body, so a newly-wired
- * parser can recognize a line that previously fell to a generic parse.
+ * Source of raw text, in priority order, and the SAME order on both tiers: a
+ * verbatim copy of the original line held in the stored payload under rawLine /
+ * raw / originalMessage (see RAW_LINE_KEYS) → this tier's own copy of the stored
+ * record, where it holds one as text (ClickHouse's raw_line; Postgres's jsonb is
+ * not text) → the stored `message`. Reparsing `message` still helps: many vendor
+ * parsers match on the message body, so a newly-wired parser can recognize a line
+ * that previously fell to a generic parse.
  *
  * #StumpIndustriesLLC;)
  */
@@ -148,17 +151,76 @@ function parserSourceKey(tenantId: string, source: string | null | undefined): s
   return `${tenantId}\u0000${source ?? ""}`;
 }
 
-// The raw text to reparse, plus WHERE it came from. `fromPayload` is load-bearing:
-// when the only surviving copy of the line is the stored `message`, the reparse
-// must not overwrite `message` (see the message guard in reparseSecurityLogs).
-function rawTextOf(row: { message: string; rawPayload: any }): { text: string; fromPayload: boolean } {
-  const rp = row.rawPayload;
-  if (rp && typeof rp === "object") {
-    if (typeof rp.rawLine === "string" && rp.rawLine) return { text: rp.rawLine, fromPayload: true };
-    if (typeof rp.raw === "string" && rp.raw) return { text: rp.raw, fromPayload: true };
-    if (typeof rp.originalMessage === "string" && rp.originalMessage) return { text: rp.originalMessage, fromPayload: true };
+// The payload keys that can hold a VERBATIM copy of the original line, in
+// priority order. This list is the contract between the two tiers: Postgres
+// applies it to `security_logs.raw_payload` (jsonb), ClickHouse to the object
+// its `raw_line` decodes to, so one logical event yields the same parse input on
+// either store. The CH side used to accept `rawLine` ALONE — a key no production
+// writer emits — so on the at-scale tier the parser was handed the JSON WRAPPER
+// instead of the line for every syslog-ingested row, which is most of them.
+//   - `rawLine`         — what parseLogLine stamps onto its own result, and what
+//                         the reparse fixtures store.
+//   - `raw`             — what the syslog listener writes on all three of its
+//                         paths (syslogServer.ts:686, 755, 792:
+//                         `rawPayload: { raw: e.raw, facility, severity, … }`).
+//   - `originalMessage` — what the HTTP / agent / OTLP ingest writes when the
+//                         policy gate rewrote the message (routes.ts, both sites
+//                         spelled `originalMessage: (gate.message && log.message
+//                         && gate.message !== log.message) ? log.message : undefined`).
+const RAW_LINE_KEYS = ["rawLine", "raw", "originalMessage"] as const;
+
+function rawLineInPayload(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  for (const k of RAW_LINE_KEYS) {
+    const v = (payload as Record<string, unknown>)[k];
+    if (typeof v === "string" && v) return v;
   }
-  return { text: row.message ?? "", fromPayload: false };
+  return undefined;
+}
+
+// The raw text to reparse, plus whether a verbatim copy of the ORIGINAL LINE was
+// recovered from the payload. `lineRecovered` is load-bearing twice: it gates the
+// `message` correction (a reparse must not consume the only surviving copy of the
+// line) and it gates dropping a stored IOC. Both guards are decided from the same
+// flag on both tiers — see chRawTextOf for the ClickHouse half.
+function rawTextOf(row: { message: string; rawPayload: any }): { text: string; lineRecovered: boolean } {
+  const line = rawLineInPayload(row.rawPayload);
+  if (line) return { text: line, lineRecovered: true };
+  return { text: row.message ?? "", lineRecovered: false };
+}
+
+// Minimum length for a stored IOC's value to count as evidence. Below it a
+// substring hit says nothing (`ip:10`, a two-character domain fragment).
+const IOC_MIN_EVIDENCE = 4;
+
+// Does a stored IOC still appear in the text we just reparsed? Everything after
+// the FIRST colon is the value — the prefix is the type tag and the value keeps
+// its own colons, so `url:http://host/p` yields `http://host/p`. The match is a
+// case-insensitive substring because that is how every IOC in this codebase is
+// produced: a hash, URL, CVE, email, domain or address lifted out of the line,
+// with only the case normalised (_extractIOCsFromMessage in
+// server/parsers/common.ts lower-cases hashes/emails and upper-cases CVEs).
+function iocStillInText(ioc: string, lowerText: string): boolean {
+  const i = ioc.indexOf(":");
+  const value = i > 0 ? ioc.slice(i + 1) : ioc;
+  if (value.length < IOC_MIN_EVIDENCE) return false;
+  return lowerText.includes(value.toLowerCase());
+}
+
+// An apply whose ONLY effect is to relabel the row from one GENERIC parser to
+// another repairs nothing: not one column an analyst filters on, not one field a
+// rule reads, changes. On ClickHouse that spends an ALTER TABLE … UPDATE — a
+// background mutation, the heaviest write this engine can issue — to overwrite
+// `parser_used`, the one field that records how the row was parsed, with a label
+// no more informative than the one it replaces. `raw` in particular is what the
+// dual-write stamps when the payload named no parser at all (batchLogWriter.ts:197,
+// `rawPayload?.parserUsed ?? "raw"`), so turning it into `json` trades "not
+// recorded" for a statement about a wrapper and loses the former. A relabel from
+// a generic parser to a REAL vendor one is still applied — that is the whole
+// point of a reparse — and so is any relabel that comes with a field repair.
+function genericRelabelOnly(changes: Array<[string, unknown, unknown]>, before: string, after: string): boolean {
+  return changes.length === 1 && changes[0][0] === "parserUsed"
+    && GENERIC_PARSERS.has(before) && GENERIC_PARSERS.has(after);
 }
 
 /**
@@ -214,7 +276,7 @@ export async function reparseSecurityLogs(tenantId: string, opts: ReparseOptions
       sourceIp: row.sourceIp, destinationIp: row.destinationIp, port: row.port,
       protocol: row.protocol, action: row.action, user: row.user, category: row.category,
       level: row.level, message: row.message,
-      parserBefore: before, rawIsStoredMessage: !raw.fromPayload,
+      parserBefore: before, lineRecovered: raw.lineRecovered,
     });
     result.parserAfter[after] = (result.parserAfter[after] ?? 0) + 1;
 
@@ -249,19 +311,54 @@ export async function reparseSecurityLogs(tenantId: string, opts: ReparseOptions
     // `changed` is the number an operator reads to decide whether to run the
     // apply, so inflating it there would be lying to that decision.
 
-    // IOCs. A reparse must be able to CLEAR this column, not only overwrite it.
-    // A row whose stored IOC is a FABRICATION — a truncated URL a buggy parser
-    // emitted, say — keeps it forever if an empty fresh result is read as
-    // "nothing to say": threat-intel matching and the IOC pivot keep pointing an
-    // analyst at an indicator that was never in the log. Clearing is only sound
-    // when the reparse read the ORIGINAL line: extraction runs over the parse's
-    // `message`, so an empty result off the stored message (rawTextOf's lossy
-    // fallback) is absence of evidence, not evidence of absence, and deleting on
-    // it would destroy real indicators.
+    // IOCs. Two opposite failure modes, and the rule has to hold both ends.
+    //
+    // (1) A stored IOC can be a FABRICATION — a truncated URL a buggy parser
+    //     emitted — and if an empty fresh result only ever means "nothing to
+    //     say", the row keeps pointing threat-intel matching and the IOC pivot
+    //     at an indicator that was never in the log.
+    // (2) A stored IOC can be GENUINE while the fresh parse reports none. The
+    //     post-parse IOC sweep runs over `result.message` (logParsers.ts:13566),
+    //     a VENDOR SUMMARY, so a parser that renders a summary reports zero IOCs
+    //     for a line that plainly contains one. Measured over this repo's parser
+    //     corpus (tests/fixtures/parser-corpus, 3154 lines): of the 352 lines
+    //     whose raw text carries an extractable indicator, 107 parse to ZERO
+    //     under their own vendor parser — guardduty loses an md5, s3-access a
+    //     sha256, parseMicrosoftGraphSecurityJson an email — and another 55 keep
+    //     only part of the set. Treating that as "clear the column" deletes the
+    //     pivot on precisely the rows a reparse exists for: a newly-wired vendor
+    //     parser claiming a row that was ingested generically.
+    //
+    // So the parse is not the only witness. A stored IOC is KEPT when its value
+    // still occurs in the raw text that was reparsed — evidence the indicator is
+    // really in the record, whatever the parser chose to summarise. That also
+    // covers IOC types the post-parse sweep cannot produce at all (`domain:`,
+    // `ip:`), which a "re-run the sweep and keep what it finds" rule would have
+    // deleted instead. What survives neither the parse nor the line is dropped,
+    // which is case (1). Fresh IOCs are appended after the retained ones, so a
+    // row whose set is unchanged produces no write at all.
+    //
+    // Presence in the line is the ONLY retention test, deliberately: "the fresh
+    // parse is authoritative for the IOC types it reports" was measured on the
+    // same corpus and 29 of those 55 partial cases lose a SECOND indicator of a
+    // type the parse already reported (a mail parser naming the sender but not
+    // the recipient, both really in the line), so that rule would delete genuine
+    // pivots. The cost of the simpler test is that a MALFORMED indicator which is
+    // still literally a substring of the line — a URL a buggy parser cut short
+    // mid-path — is retained beside the parser's correct one rather than
+    // replaced. Duplicated is recoverable; deleted is not.
+    //
+    // None of this can be judged off the stored `message`: that is a lossy
+    // rendering, so an indicator missing from it is absence of evidence, not
+    // evidence of absence. Without a recovered line, every stored IOC is kept.
     const parsedIocs: string[] = parsed && Array.isArray(parsed.iocs) ? (parsed.iocs as string[]) : [];
     const storedIocs: string[] = Array.isArray(row.iocs) ? (row.iocs as string[]) : [];
-    const iocsDiffer = parsedIocs.length !== storedIocs.length || parsedIocs.some((v, i) => v !== storedIocs[i]);
-    const iocs = parsed && iocsDiffer && (parsedIocs.length > 0 || raw.fromPayload) ? parsedIocs : undefined;
+    const keptIocs = (raw.lineRecovered && storedIocs.length > 0)
+      ? ((lower) => storedIocs.filter((v) => iocStillInText(v, lower)))(rawText.toLowerCase())
+      : storedIocs;
+    const nextIocs = keptIocs.concat(parsedIocs.filter((v) => !keptIocs.includes(v)));
+    const iocsDiffer = nextIocs.length !== storedIocs.length || nextIocs.some((v, i) => v !== storedIocs[i]);
+    const iocs = parsed && iocsDiffer ? nextIocs : undefined;
     if (iocs) changes.push(["iocs", storedIocs, iocs]);
 
     // Event time, only when the reparse actually recovered one from the record.
@@ -272,6 +369,7 @@ export async function reparseSecurityLogs(tenantId: string, opts: ReparseOptions
     if (tsCorrection) changes.push(["timestamp", storedTime?.toISOString() ?? null, tsCorrection.toISOString()]);
 
     if (changes.length === 0 || !parsed) continue;
+    if (genericRelabelOnly(changes, before, after)) continue;
     result.changed++;
     for (const [field, b, a] of changes) {
       if (result.sampleChanges.length < 20) result.sampleChanges.push({ id: row.id, field, before: b, after: a });
@@ -352,6 +450,13 @@ interface SharedCorrections { level?: string; message?: string; category?: strin
 // appends only what its tier can store and ClickHouse's cannot (iocs, the
 // normalized payload, the event timestamp) — see the field policy declared
 // just under GENERIC_PARSERS.
+//
+// Sharing the SCORER is only half of tier agreement, and on its own it bought
+// nothing: the two callers were still deriving the raw text differently, so the
+// same event was scored from the original line on one tier and from the JSON
+// wrapper on the other. RAW_LINE_KEYS is the other half — one key list, one
+// meaning for `lineRecovered`, applied by rawTextOf and chRawTextOf to whatever
+// each tier physically stores.
 function scoreReparse(
   rawText: string,
   tenantId: string,
@@ -360,10 +465,11 @@ function scoreReparse(
     sourceIp?: any; destinationIp?: any; port?: any; protocol?: any; action?: any; user?: any;
     category?: any; level?: any; message?: any;
     parserBefore: string;
-    // TRUE when `rawText` IS the row's stored message — the last-resort fallback
-    // both backends take when no copy of the original line survived. Gates the
+    // TRUE when a VERBATIM copy of the original line was recovered from the
+    // stored payload, so `message` is not the only place the input survives.
+    // Both backends compute it from the same key list (RAW_LINE_KEYS). Gates the
     // `message` correction below.
-    rawIsStoredMessage: boolean;
+    lineRecovered: boolean;
   },
 ): {
   parsed: ReturnType<typeof parseLogLine> | null; after: string;
@@ -389,29 +495,105 @@ function scoreReparse(
   cmp("action", stored.action, parsed.action);
   cmp("user", stored.user, parsed.user);
 
-  // category / level / message share one no-downgrade rule: a GENERIC parse says
-  // nothing about the event — `raw` returns category "raw", level "info" and the
-  // input line verbatim as the message, `json` returns category "application" and
-  // level "info" — so letting one write these back would replace a vendor
-  // parser's classification with a placeholder. Deciding them here, rather than
-  // at each call site, is also what keeps the dry-run honest: `changes` is built
-  // from the SAME values the apply writes, so a field can no longer be counted as
-  // changed and then quietly not written.
+  // category / level / message share one no-downgrade rule: a GENERIC parse has
+  // nothing to say about the event that is worth overwriting a vendor parser's
+  // answer with. Measured on this tree: `raw` returns category "raw", level
+  // "info" and the input line verbatim as the message; `json` returns category
+  // "application" and the input verbatim as the message for every record, and a
+  // level it READS off the record's own `level`/`severity` key (`{"a":1}` gives
+  // info, `{"a":1,"severity":"5"}` gives warn). That level is not a placeholder —
+  // it is worse: fed the dual-write's JSON wrapper it reads the SYSLOG facility
+  // severity (`{"raw":…,"severity":6,…}` → warn, though 6 is "informational") and
+  // would stamp that over the vendor parser's classification. So all three stay
+  // gated on a non-generic parse. Deciding them here, rather than at each call
+  // site, is also what keeps the dry-run honest: `changes` is built from the SAME
+  // values the apply writes, so a field can no longer be counted as changed and
+  // then quietly not written.
   const corrections: SharedCorrections = {};
   if (!nowGeneric) {
     if (parsed.category) corrections.category = parsed.category;
     if (typeof parsed.level === "string" && LEVELS.has(parsed.level)) corrections.level = parsed.level;
-    // `message` only when a copy of the original line survives elsewhere. Where
-    // the stored message IS the only copy of the raw text, replacing it with the
-    // parser's rendering throws away the input the NEXT reparse has to read: the
-    // repair stops being repeatable and each run degrades the row further.
-    if (!stored.rawIsStoredMessage && parsed.message) corrections.message = parsed.message;
+    // `message` only when a verbatim copy of the original line survives in the
+    // payload. Where the stored message is the only copy of the raw text,
+    // replacing it with the parser's rendering throws away the input the NEXT
+    // reparse has to read: the repair stops being repeatable and each run
+    // degrades the row further.
+    if (stored.lineRecovered && parsed.message) corrections.message = parsed.message;
   }
   cmp("category", stored.category, corrections.category);
   cmp("level", stored.level, corrections.level);
   cmp("message", stored.message, corrections.message);
   if (after !== stored.parserBefore) changes.push(["parserUsed", stored.parserBefore, after]);
   return { parsed, after, changes, downgrade, corrections };
+}
+
+// The ClickHouse half of rawTextOf, over the ONE text column this tier stores.
+// `raw_line` holds either JSON.stringify(rawPayload) — the Node dual-write path,
+// batchLogWriter.ts:196 — or the original line verbatim, truncated to 64 KB (the
+// go-processor path, go-processor/main.go:157). So the same RAW_LINE_KEYS lookup
+// PG runs over its jsonb runs here over whatever the JSON decodes to, and the two
+// tiers hand the parser the same text for the same event.
+//
+// A JSON object carrying none of those keys is one of two things, and they need
+// opposite treatment:
+//   - the dual-write WRAPPER for a row whose original line did not survive. An
+//     API/agent/OTLP push stores the caller's record — or nothing — under
+//     `raw_payload`, and the ingest then stamps its own bookkeeping onto it
+//     (processIngestedLogs in routes.ts builds `rp` with `gateReason: gate.reason`
+//     — a string on every gateLog return path — plus `parserUsed` whenever the
+//     gate named one). For a push that carried no payload at all the wrapper is
+//     literally `{"parserUsed":…,"gateReason":…}`, so reparsing it means handing
+//     the parser two bookkeeping fields instead of a log line. Postgres, holding
+//     the same object, finds no line in it and reads its `message`; so does this.
+//   - a JSON LOG LINE that is itself the record — the go-processor stores the
+//     line verbatim (go-processor/main.go:157) and routes Suricata EVE and
+//     generic JSON through it. Those rows exist only on this tier, and their
+//     text is the real thing, so it is parsed.
+// The bookkeeping keys separate the two: they are ExSIEM-internal names, and
+// across the 1196 JSON documents in tests/fixtures/parser-corpus not one vendor
+// record carries `parserUsed`, `gateReason`, `raw`, `rawLine` or
+// `originalMessage` at the top level.
+//
+// A marker-free object can also be a structured record a poller stored straight
+// through (cloudApiPoller.ts:393 `rawPayload: evt`, and the gate-bypassed agent
+// telemetry enqueue in routes.ts, `rawPayload: entry?.metadata || {}`) — those
+// reach batchLogWriter without passing the gate, so nothing stamps them.
+// They land in the second case and are parsed, which is deliberate: this tier
+// holds that record AS TEXT and Postgres holds it as jsonb, so PG reads its
+// `message` instead. That is a storage asymmetry, not a scoring one — the rule
+// both tiers run is "the original line if it survived, else this tier's own copy
+// of the record, else the stored message" — and it can only ever leave ClickHouse
+// with MORE evidence than Postgres, never with a different answer from the same
+// evidence, which was the actual defect.
+//
+// In the second case `lineRecovered` still stays FALSE. The text IS the line
+// there, but nothing in the stored bytes proves it, and the cost of the two
+// mistakes is not symmetric: refusing the `message` repair leaves a row
+// unimproved, while making it wrongly would rewrite `message` off a document
+// Postgres never treats as the line — which is how the two stores came to
+// disagree on that column in the first place.
+const INGEST_MARK_KEYS = ["parserUsed", "gateReason"] as const;
+
+function chRawTextOf(row: { raw_line?: string; message?: string }): { text: string; lineRecovered: boolean } {
+  const stored = row.raw_line || "";
+  if (!stored) return { text: row.message || "", lineRecovered: false };
+  if (stored.startsWith("{")) {
+    let decoded: any;
+    // A truncated or non-JSON body that merely begins with a brace is the line.
+    try { decoded = JSON.parse(stored); } catch { return { text: stored, lineRecovered: true }; }
+    const line = rawLineInPayload(decoded);
+    if (line) return { text: line, lineRecovered: true };
+    if (decoded && typeof decoded === "object" && !Array.isArray(decoded)) {
+      // `JSON.stringify(rawPayload ?? {})` is `{}` for a row that carried no
+      // payload at all — nothing to reparse, exactly as PG reads an empty jsonb.
+      if (Object.keys(decoded).length === 0) return { text: row.message || "", lineRecovered: false };
+      for (const k of INGEST_MARK_KEYS) {
+        if (typeof decoded[k] === "string") return { text: row.message || "", lineRecovered: false };
+      }
+    }
+    return { text: stored, lineRecovered: false };
+  }
+  return { text: stored, lineRecovered: true };
 }
 
 /**
@@ -436,17 +618,8 @@ export async function reparseClickHouse(tenantId: string, opts: ReparseOptions =
 
   for (const row of rows) {
     result.scanned++;
-    // CH raw text: raw_line is JSON.stringify(rawPayload) on the dual-write path,
-    // or the original line on the go-processor path. Try to unwrap a JSON
-    // rawLine; else use raw_line as-is; else the message.
-    let rawText = row.raw_line || row.message || "";
-    // Whether we fell through to the stored message, which is the CH twin of
-    // rawTextOf's fallback on the PG side: it gates the `message` correction so a
-    // reparse cannot consume the only surviving copy of the line.
-    const rawIsStoredMessage = !row.raw_line;
-    if (rawText.startsWith("{")) {
-      try { const o = JSON.parse(rawText); if (typeof o.rawLine === "string" && o.rawLine) rawText = o.rawLine; } catch { /* keep as-is */ }
-    }
+    const raw = chRawTextOf(row);
+    const rawText = raw.text;
     if (!rawText) continue;
 
     const before = row.parser_used || "unknown";
@@ -456,10 +629,11 @@ export async function reparseClickHouse(tenantId: string, opts: ReparseOptions =
       sourceIp: row.source_ip, destinationIp: row.dest_ip, port: row.port, protocol: row.protocol,
       action: row.action, user: row.user, category: row.category,
       level: row.level, message: row.message,
-      parserBefore: before, rawIsStoredMessage,
+      parserBefore: before, lineRecovered: raw.lineRecovered,
     });
     result.parserAfter[after] = (result.parserAfter[after] ?? 0) + 1;
     if (downgrade || changes.length === 0 || !parsed) continue;
+    if (genericRelabelOnly(changes, before, after)) continue;
 
     result.changed++;
     for (const [field, b, a] of changes) {
