@@ -3,6 +3,13 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1015.0] - 2026-08-18
+
+- **All six Build-45 audit findings now have regression protection.** They were already fixed on main but shipped without a single test. `parser-universe` 3av holds the audit's verbatim reproductions — including the three non-Windows lines that were being fabricated into Windows logon/process/lockout events — plus three positive Windows shapes proving the provenance gate did not break real telemetry.
+- **Invariant 833 pins the same six in source.** Necessary, not redundant: the timestamp finding passes end-to-end even with the defect present, because `parseLogLine`'s clamp salvage recovers a leading ISO timestamp independently of the parser.
+- **Apache Pulsar accepts any tenant.** The gate required a `PPL-` prefix invented by its own sample line; canonical `persistent://` and `non-persistent://` topics now qualify, with the broker/proxy/bookkeeper/zookeeper markers doing the provenance work.
+- **README carried three "Latest" release banners** after a merge, failing `parser-count-consistency` on main. Demoted all but the current release.
+
 ## [2.1014.0] - 2026-08-12
 
 ### Measured — a census of what is left to fix
