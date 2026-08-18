@@ -1001,7 +1001,17 @@ export function parseOracleCloudIamSyslog(line: string): NormalizedLog | null {
 export function parseOracleCloudIamJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (obj.source !== "OracleCloudIAM" && !obj.compartmentId && !obj.eventTypeName) return null;
+    // `eventTypeName` is not an Oracle field name — MongoDB Atlas, and a long
+    // tail of other admin-audit APIs, use exactly that key. On its own it made
+    // this parser claim an Atlas admin event and file it as ORACLE CLOUD IAM:
+    // wrong vendor, and every Oracle-specific field empty. `compartmentId` is
+    // genuinely OCI-specific (compartments are an Oracle concept), so it and
+    // the explicit source marker qualify alone; eventTypeName needs an OCI
+    // companion alongside it.
+    const ociMarker = obj.source === "OracleCloudIAM" || obj.compartmentId !== undefined
+      || obj.tenancyId !== undefined || obj.ociRegion !== undefined
+      || /^ocid1\./.test(String(obj.principalId ?? obj.resourceId ?? ""));
+    if (!ociMarker) return null;
     return {
       timestamp: obj.timestamp ?? obj.eventTime ?? new Date().toISOString(),
       source: "Oracle Cloud IAM",

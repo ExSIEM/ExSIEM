@@ -4436,6 +4436,83 @@ const covered = new Set<string>();
 }
 
 
+// ── 3aw. Four defects found by covering never-exercised parsers ───────────
+// 1,283 parser identities have no corpus line at all. Writing realistic records
+// for a batch of the named vendors among them — the ones with meaningful ids
+// rather than batch stubs — turned up four defects in twelve probes.
+{
+  // A FAILED VPN authentication read as an ALLOWED one. The unquoted key=value
+  // scan stops at the first space, so `msg=Login failed using auth server LDAP`
+  // captured exactly "Login" — and BOTH the level and the verdict were derived
+  // from that string. A credential-stuffing run against the VPN therefore looked
+  // like a series of successful logins. The parser also stamped ingest time;
+  // parseLogLine's clamp salvage hides that whenever the line has a leading
+  // timestamp, which is why it survived.
+  const vpnFail: any = parseLogLine(
+    "2026-08-11T09:55:00Z ics01 Ivanti Connect Secure: id=ICS31093 msg=Login failed using auth server LDAP (LDAP). Reason: Failed user=jrivera realm=Corp roles= src=203.0.113.44");
+  const vpnOk: any = parseLogLine(
+    "2026-08-11T09:56:00Z ics01 Ivanti Connect Secure: id=ICS24807 msg=Primary authentication successful for jrivera/LDAP from 203.0.113.44 user=jrivera realm=Corp");
+  ok(/deny|block/i.test(String(vpnFail?.action)),
+    `3aw: a FAILED VPN login reads as a denial (got ${vpnFail?.action})`);
+  ok(String(vpnOk?.action) !== String(vpnFail?.action),
+    `3aw: a successful VPN login does not present the failure's verdict ` +
+    `(ok=${vpnOk?.action} fail=${vpnFail?.action})`);
+  ok(vpnFail?.level === "warn" && vpnOk?.level === "info",
+    `3aw: the failure outranks the success (fail=${vpnFail?.level} ok=${vpnOk?.level})`);
+  ok(/failed/i.test(String(vpnFail?.message)),
+    `3aw: the whole msg= tail survives, not just its first word (got ${String(vpnFail?.message).slice(0, 60)})`);
+
+  // A MongoDB Atlas admin event was claimed by the Oracle Cloud IAM parser and
+  // filed as ORACLE CLOUD IAM — `eventTypeName` is not an Oracle field name, and
+  // on its own it claimed any admin-audit record that used the same key.
+  const atlas: any = parseLogLine(JSON.stringify({
+    atlas_event: true, eventTypeName: "ALERT_CONFIG_DELETED", groupId: "5f2b",
+    created: "2026-08-11T09:50:00Z", username: "ops@acme.com",
+    remoteAddress: "203.0.113.44", isGlobalAdmin: false, targetUsername: "svc_reader",
+  }));
+  ok(!/oracle/i.test(String(atlas?.source)),
+    `3aw: an Atlas admin event is not filed as Oracle Cloud IAM (got ${atlas?.source})`);
+  // …and a genuine OCI record still parses: compartmentId IS Oracle-specific.
+  const oci: any = parseLogLine(JSON.stringify({
+    eventTypeName: "com.oraclecloud.identitycontrolplane.deleteuser",
+    compartmentId: "ocid1.compartment.oc1..aaaa", tenancyId: "ocid1.tenancy.oc1..bbbb",
+    eventTime: "2026-08-11T10:10:00Z", principalName: "ops@acme.com",
+    ipAddress: "203.0.113.44", message: "DeleteUser succeeded",
+  }));
+  ok(/oracle/i.test(String(oci?.source)),
+    `3aw: a genuine OCI IAM record still parses (got ${oci?.source})`);
+
+  // Guardium identifies the monitored database by ADDRESS as readily as by name;
+  // the gate demanded a hostname and rejected the former outright.
+  const guard = (server: any) => JSON.stringify({
+    policyName: "Sensitive Table Access", categoryName: "PCI", dbUser: "svc_reporting",
+    clientIp: "10.4.2.19", sql: "SELECT pan, expiry FROM CARDHOLDER WHERE id=?",
+    severity: "HIGH", timestamp: "2026-08-11T09:35:00Z", ...server,
+  });
+  const byIp: any = parseLogLine(guard({ server_ip: "10.7.1.20" }));
+  const byName: any = parseLogLine(guard({ serverHostname: "db-prod-01" }));
+  ok(byIp?.source === "ibm-guardium",
+    `3aw: a Guardium record naming its server by ADDRESS still parses (got ${byIp?.source})`);
+  ok(byName?.source === "ibm-guardium",
+    `3aw: …and one naming it by hostname still does too (got ${byName?.source})`);
+  ok(byIp?.destinationIp === "10.7.1.20",
+    `3aw: the monitored database is the destination of the session (got ${byIp?.destinationIp})`);
+
+  // A Cortex XDR alert named the process and not the detection.
+  const xdr: any = parseLogLine(JSON.stringify({
+    alert_id: "AL-88213", name: "Suspicious process injection", severity: "high",
+    category: "Malware", host_name: "WIN-FIN-0221", host_ip: "10.9.4.12",
+    user_name: "ACME\\mchen", action: "BLOCKED", detection_timestamp: 1786104900000,
+    mitre_technique_id_and_name: ["T1055 - Process Injection"],
+    actor_process_image_name: "winword.exe",
+  }));
+  ok(/Suspicious process injection/.test(String(xdr?.message)),
+    `3aw: the Cortex alert NAME is the detection and reaches the message (got ${String(xdr?.message).slice(0, 80)})`);
+  ok(/T1055/.test(String(xdr?.message)),
+    "3aw: …along with the MITRE technique the alert carries");
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -4470,7 +4547,7 @@ const covered = new Set<string>();
     "3t: every defect carries exactly one of the three statuses");
 
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 56;    // may only grow
+  const FIXED_FLOOR = 60;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

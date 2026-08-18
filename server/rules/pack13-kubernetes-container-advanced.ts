@@ -208,7 +208,7 @@ export const RULES_PACK13: SeedRule[] = [
       // the coercion primitives themselves. Measured SILENT on a real pipe-connect
       // event. The sibling coercion tools are folded in here too, since they are
       // the same detection with a different transport.
-      { field: "message", operator: "regex", value: "(?i)(PetitPotam|EfsRpcOpenFileRaw|EfsRpcEncryptFileSrv|EfsRpcAddUsersToFile|pipe[^\\n]{0,24}\\\\?efsrpc\\b|Coercer\\.py|DFSCoerce|ShadowCoerce|SpoolSample|PrinterBug)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bPetitPotam|EfsRpcOpenFileRaw|EfsRpcEncryptFileSrv|EfsRpcAddUsersToFile|pipe[^\\n]{0,24}\\\\?efsrpc\\b|Coercer\\.py|\\bDFSCoerce|ShadowCoerce|SpoolSample|\\bPrinterBug)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -352,7 +352,7 @@ export const RULES_PACK13: SeedRule[] = [
       // impacket, the C2 framework artefacts. Whether it was authorised is a
       // question for the change record, not for a regex -- and a rule that waits
       // for the answer detects nothing in the meantime.
-      { field: "message", operator: "regex", value: "(?i)((meterpreter|metasploit|msfconsole|msfvenom|\\bmsf\\d?\\b)|sqlmap|\\bnikto\\b|\\bwpscan\\b|(burp|zap)[\\s_-]?(suite|proxy)?[^\\n]{0,20}(active[\\s_-]?scan|intruder)|(cobaltstrike|beacon\\.dll|artifact\\.exe|teamserver)|\\bempire\\b[^\\n]{0,20}(agent|stager)|\\bsliver\\b[^\\n]{0,20}(implant|beacon)|\\bhavoc\\b[^\\n]{0,20}(demon|teamserver)|(brute\\s?ratel|badger\\.exe)|\\bmimikatz\\b|\\bimpacket\\b|\\bcrackmapexec\\b|\\bnetexec\\b|\\bresponder\\.py\\b)" },
+      { field: "message", operator: "regex", value: "(?i)((meterpreter|\\bmetasploit|\\bmsfconsole|\\bmsfvenom|\\bmsf\\d?\\b)|\\bsqlmap|\\bnikto\\b|\\bwpscan\\b|(\\bburp|\\bzap)[\\s_-]?(suite|proxy)?[^\\n]{0,20}(active[\\s_-]?scan|\\bintruder)|(cobaltstrike|beacon\\.dll|artifact\\.exe|\\bteamserver)|\\bempire\\b[^\\n]{0,20}(\\bagent|\\bstager)|\\bsliver\\b[^\\n]{0,20}(\\bimplant|\\bbeacon)|\\bhavoc\\b[^\\n]{0,20}(\\bdemon|\\bteamserver)|(brute\\s?ratel|badger\\.exe)|\\bmimikatz\\b|\\bimpacket\\b|\\bcrackmapexec\\b|\\bnetexec\\b|\\bresponder\\.py\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -384,7 +384,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects Turla group's Snake/Uroburos rootkit activity used for long-term espionage.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Turla.*Snake.*rootkit|Uroburos.*malware.*detect|Turla.*group.*detect|Snake.*rootkit.*Turla|Turla.*peer.*to.*peer.*C2|Turla.*kernel.*rootkit|VENOMOUS.*BEAR.*detect|uroburos|\\bcomrat\\b|\\bkazuar\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(Turla.*Snake.*rootkit|Uroburos.*malware.*detect|Turla.*group.*detect|Snake.*rootkit.*Turla|Turla.*peer.*to.*peer.*C2|Turla.*kernel.*rootkit|VENOMOUS.*BEAR.*detect|\\buroburos|\\bcomrat\\b|\\bkazuar\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -839,7 +839,7 @@ export const RULES_PACK13: SeedRule[] = [
       // cluster logs a plain 200. The evidence is the shape of the request: a
       // _all/_search with a four-digit size, or an auditor naming the port and
       // the missing authentication.
-      { field: "message", operator: "regex", value: "(?i)((elasticsearch|kibana|opensearch)[^\\n]{0,80}(no auth|without auth|unauth|anonymous|no authentication)|(:9200|:5601|:9300)[^\\n]{0,60}(public|internet|0\\.0\\.0\\.0)|GET\\s+/(_all|_cat/indices|_search)[^\\n]{0,80}\\bsize=\\d{4,}|_all/_search[^\\n]{0,60}\\b\\d{4,}\\b[^\\n]{0,20}document|elasticsearch[^\\n]{0,40}index[^\\n]{0,40}(dump|exfil))" },
+      { field: "message", operator: "regex", value: "(?i)((elasticsearch|\\bkibana|\\bopensearch)[^\\n]{0,80}(no auth|without auth|\\bunauth|\\banonymous|no authentication)|(:9200|:5601|:9300)[^\\n]{0,60}(\\bpublic|\\binternet|0\\.0\\.0\\.0)|GET\\s+/(_all|_cat/indices|_search)[^\\n]{0,80}\\bsize=\\d{4,}|_all/_search[^\\n]{0,60}\\b\\d{4,}\\b[^\\n]{0,20}document|elasticsearch[^\\n]{0,40}index[^\\n]{0,40}(\\bdump|\\bexfil))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1195,7 +1195,7 @@ export const RULES_PACK13: SeedRule[] = [
       // page — paired with the PII half below (which matches "customers") it
       // would have raised a CRITICAL on routine application traffic. These verbs
       // each mean "write this table somewhere off the database", full stop.
-      { field: "message", operator: "regex", value: "(?i)(into\\s+outfile|into\\s+dumpfile|\\bcopy\\b[^\\n]{0,80}\\bto\\b[^\\n]{0,40}(stdout|'|\")|\\bmysqldump\\b|\\bpg_dump(all)?\\b|\\bbcp\\b[^\\n]{0,40}\\bout\\b|\\bsqlcmd\\b[^\\n]{0,40}\\s-o\\s)" },
+      { field: "message", operator: "regex", value: "(?i)(into\\s+outfile|into\\s+dumpfile|\\bcopy\\b[^\\n]{0,80}\\bto\\b[^\\n]{0,40}(\\bstdout|'|\")|\\bmysqldump\\b|\\bpg_dump(all)?\\b|\\bbcp\\b[^\\n]{0,40}\\bout\\b|\\bsqlcmd\\b[^\\n]{0,40}\\s-o\\s)" },
       { field: "message", operator: "regex", value: "(?i)(\\bssn\\b|social_?security|\\bdate_?of_?birth\\b|\\bdob\\b|card_?number|\\bcardholder\\b|\\bpan\\b|\\bcvv\\b|passport_?(no|number)|\\bpatients?\\b|\\bcustomers?\\b|\\bsubscribers?\\b|\\bmembers?\\b|personal_?(data|info)|\\bpii\\b|\\bphi\\b)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1678,7 +1678,7 @@ export const RULES_PACK13: SeedRule[] = [
       // every RC4 service ticket in the estate, so it labelled kerberoasting as a
       // golden ticket. This one is scoped to the TGT: event 4768, krbtgt itself,
       // or the lifetime tell — a ticket good for years rather than hours.
-      { field: "message", operator: "regex", value: "(?i)(golden.?ticket|kerberos::golden(?![^\\n]{0,60}/service[:=])|forge[^\\n]{0,12}TGT|krbtgt[^\\n]{0,60}(hash|abuse|forg|impersonat)|\\b4768\\b[^\\n]{0,60}Kerberos[^\\n]{0,200}0x(17|1f)|TGT[^\\n]{0,24}(unusual|abnormal|excessive)[^\\n]{0,20}lifetime|ticket[^\\n]{0,20}lifetime[^\\n]{0,20}[1-9]\\d{4,}|4768[^\\n]{0,40}from[^\\n]{0,20}non.DC)" },
+      { field: "message", operator: "regex", value: "(?i)(golden.?ticket|kerberos::golden(?![^\\n]{0,60}/service[:=])|forge[^\\n]{0,12}TGT|krbtgt[^\\n]{0,60}(\\bhash|\\babuse|\\bforg|\\bimpersonat)|\\b4768\\b[^\\n]{0,60}Kerberos[^\\n]{0,200}0x(17|1f)|TGT[^\\n]{0,24}(\\bunusual|\\babnormal|\\bexcessive)[^\\n]{0,20}lifetime|ticket[^\\n]{0,20}lifetime[^\\n]{0,20}[1-9]\\d{4,}|4768[^\\n]{0,40}from[^\\n]{0,20}non.DC)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1746,7 +1746,7 @@ export const RULES_PACK13: SeedRule[] = [
       // which is left alone). Adds the quietest way to blind a trail, which none
       // of the three read: PutEventSelectors with ReadWriteType None leaves the
       // trail enabled and recording nothing.
-      { field: "message", operator: "regex", value: "(?i)(StopLogging|DeleteTrail|UpdateTrail[^\\n]{0,200}(IsLogging|IncludeGlobalServiceEvents)[^\\n]{0,20}false|PutEventSelectors[^\\n]{0,200}\"?ReadWriteType\"?[^\\n]{0,20}None|cloudtrail[^\\n]{0,30}(stop|disabled|deleted)|(audit[^\\n]{0,10})?trail[^\\n]{0,20}logging[^\\n]{0,20}(stop|disab))" },
+      { field: "message", operator: "regex", value: "(?i)(StopLogging|DeleteTrail|UpdateTrail[^\\n]{0,200}(\\bIsLogging|IncludeGlobalServiceEvents)[^\\n]{0,20}false|PutEventSelectors[^\\n]{0,200}\"?ReadWriteType\"?[^\\n]{0,20}None|cloudtrail[^\\n]{0,30}(\\bstop|\\bdisabled|\\bdeleted)|(audit[^\\n]{0,10})?trail[^\\n]{0,20}logging[^\\n]{0,20}(\\bstop|\\bdisab))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1878,7 +1878,7 @@ export const RULES_PACK13: SeedRule[] = [
       // pattern wanted a literal zero TTL — real flux uses 60 to 300 — and one
       // fixed word order. A CDN with a low TTL and ONE address stays quiet, which
       // is the whole distinction.
-      { field: "message", operator: "regex", value: "(?i)(fast[\\s-]?flux|\\bTTL\\s*[=:]?\\s*([0-9]|[1-9][0-9]|1[0-7][0-9])\\b[^\\n]{0,120}(\\b\\d{2,}\\b[^\\n]{0,30}(distinct|unique|different)[^\\n]{0,20}(A record|IP|address)|distinct[^\\n]{0,20}ASN)|\\b\\d{2,}[^\\n]{0,30}(distinct|unique)[^\\n]{0,20}(A record|IP|address)[^\\n]{0,60}TTL|domain[^\\n]{0,10}flux|dns[^\\n]{0,20}rapid[^\\n]{0,20}ip[^\\n]{0,20}(change|rotat))" },
+      { field: "message", operator: "regex", value: "(?i)(fast[\\s-]?flux|\\bTTL\\s*[=:]?\\s*([0-9]|[1-9][0-9]|1[0-7][0-9])\\b[^\\n]{0,120}(\\b\\d{2,}\\b[^\\n]{0,30}(\\bdistinct|\\bunique|\\bdifferent)[^\\n]{0,20}(A record|\\bIP|\\baddress)|distinct[^\\n]{0,20}ASN)|\\b\\d{2,}[^\\n]{0,30}(\\bdistinct|\\bunique)[^\\n]{0,20}(A record|\\bIP|\\baddress)[^\\n]{0,60}TTL|domain[^\\n]{0,10}flux|dns[^\\n]{0,20}rapid[^\\n]{0,20}ip[^\\n]{0,20}(\\bchange|\\brotat))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

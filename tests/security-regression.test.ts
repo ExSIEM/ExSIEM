@@ -14225,8 +14225,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // CrowdStrike and Microsoft Defender, and it was absent; `ransomware` was
   // present and no parser emits it. The rule matched none of the five biggest
   // EDR products.
+  // De-anchored before the check: a bulk sweep added leading `\\b` to bare short
+  // literals across the library so they cannot match mid-word, and these four
+  // assertions are about VOCABULARY -- which tokens the rule keys on -- not
+  // about anchoring. `\\bfilecreate` still keys on filecreate.
+  // Raw FILE text here, not an unescaped condition value: the source spells the
+  // anchor `\\b`, so the strip needs both backslashes.
+  const rulesV = rules.replace(/\\\\b/g, "");
   ok(/that assumption was never checked/.test(rules)
-     && /\^\(malware\|ransomware\|edr\|endpoint\|endpoint-security\|endpoint_protection\|antivirus\)\$/.test(rules),
+     && /\^\(malware\|ransomware\|edr\|endpoint\|endpoint-security\|endpoint_protection\|antivirus\)\$/.test(rulesV),
     "outOfBoxRules: the endpoint-malware rule lists the categories the parsers actually emit");
   // The widening is broader than the rule's title; that trade-off is stated in
   // the rule rather than left for a reader to discover.
@@ -16010,7 +16017,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // invariants hold — against the rule that still ships.
   const acc = ruleBody("Accessibility Feature Hijacking (Sticky Keys)");
   const accV = condVals(acc).join("\n");
-  ok(/filecreate\|createfile\|targetfilename/i.test(accV),
+  ok(/filecreate\|createfile\|targetfilename/i.test(accV.replace(/\\b/g, "")),
     "the accessibility-backdoor rule keys on the binary being WRITTEN (Sysmon FileCreate), not on the word 'replace' that nothing emits");
   // Pinned by BEHAVIOUR rather than by spelling. The survivor covers the IFEO
   // variant as `<binary>.exe … \\Debugger` instead of by naming the registry key
@@ -16032,7 +16039,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "the EDR-tamper rule names the agent BINARIES (CSFalconService, MsMpEng) — a kill command names the binary, never the vendor");
 
   const whV = condVals(ruleBody("Admission Webhook Modification")).join("\n");
-  ok(/webhookconfiguration/i.test(whV) && /delete\|update\|patch/i.test(whV),
+  ok(/webhookconfiguration/i.test(whV) && /delete\|update\|patch/i.test(whV.replace(/\\b/g, "")),
     "the admission-webhook rule keys on a Kubernetes VERB plus the lowercase-plural resource, which is what an audit event carries");
 
   // ── A hardcoded test username in a shipped critical rule ──────────────────
@@ -16274,7 +16281,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
   // Systemd persistence: the unit FILE being written, not an adjective.
   const sd = condVals(ruleBody("Systemd Service Persistence on Linux")).join("\n");
-  ok(/systemd\/system/.test(sd) && /\(\?:service\|timer\|socket\|path\)/.test(sd),
+  ok(/systemd\/system/.test(sd) && /\(\?:service\|timer\|socket\|path\)/.test(sd.replace(/\\b/g, "")),
     "systemd persistence keys on a unit file path, which is what auditd reports");
   ok(/syscall=/.test(sd),
     "…plus a write indicator, rather than requiring 'new', 'suspicious' or 'malicious'");

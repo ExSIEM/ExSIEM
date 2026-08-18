@@ -527,7 +527,7 @@ export const RULES_PACK07: SeedRule[] = [
       // A log EXCLUSION being created is the quieter half of the same technique
       // and had no coverage at all: the sink survives, so nothing looks deleted,
       // and it simply stops carrying whatever the attacker excluded.
-      { field: "message", operator: "regex", value: "(?i)(ConfigServiceV2\\.(DeleteSink|UpdateSink|CreateExclusion|UpdateExclusion|DeleteBucket)|logging\\.googleapis\\.com[^\\n]{0,200}(DeleteSink|CreateExclusion|DeleteBucket)|(logging|audit)[^\\n]{0,20}sink[^\\n]{0,20}(delete|remove|disable)|log[^\\n]{0,10}(export|sink)[^\\n]{0,20}(deleted|removed|disabled)|logging[^\\n]{0,20}exclusion[^\\n]{0,20}(created|added))" },
+      { field: "message", operator: "regex", value: "(?i)(ConfigServiceV2\\.(\\bDeleteSink|\\bUpdateSink|CreateExclusion|UpdateExclusion|DeleteBucket)|logging\\.googleapis\\.com[^\\n]{0,200}(\\bDeleteSink|CreateExclusion|DeleteBucket)|(\\blogging|\\baudit)[^\\n]{0,20}sink[^\\n]{0,20}(\\bdelete|\\bremove|\\bdisable)|log[^\\n]{0,10}(\\bexport|\\bsink)[^\\n]{0,20}(\\bdeleted|\\bremoved|\\bdisabled)|logging[^\\n]{0,20}exclusion[^\\n]{0,20}(\\bcreated|\\badded))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -579,7 +579,7 @@ export const RULES_PACK07: SeedRule[] = [
       // an IP or a throwaway TLD instead of the web store, as a force-install
       // list entry doing the same, or as `--load-extension` on a command line.
       // The web-store update_url every normal extension carries stays quiet.
-      { field: "message", operator: "regex", value: "(?i)((Chrome|Edge|Chromium)[^\\n]{0,60}Extensions\\\\[a-p]{32}[^\\n]{0,40}update_url[^\\n]{0,40}(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|\\.(top|xyz|ru|tk|cc|su|pw|gq)\\b)|ExtensionInstallForcelist[^\\n]{0,120}(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|\\.(top|xyz|ru|tk|cc|su)\\b)|--load-extension=|(browser|Chrome|Firefox|Edge)[^\\n]{0,20}(extension|addon|add-on)[^\\n]{0,30}(sideload|side-load|unpacked|developer\\s?mode))" },
+      { field: "message", operator: "regex", value: "(?i)((\\bChrome|\\bEdge|\\bChromium)[^\\n]{0,60}Extensions\\\\[a-p]{32}[^\\n]{0,40}update_url[^\\n]{0,40}(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|\\.(\\btop|\\bxyz|\\bru|\\btk|\\bcc|\\bsu|\\bpw|\\bgq)\\b)|ExtensionInstallForcelist[^\\n]{0,120}(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|\\.(\\btop|\\bxyz|\\bru|\\btk|\\bcc|\\bsu)\\b)|--load-extension=|(\\bbrowser|\\bChrome|\\bFirefox|\\bEdge)[^\\n]{0,20}(\\bextension|\\baddon|add-on)[^\\n]{0,30}(\\bsideload|side-load|\\bunpacked|developer\\s?mode))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1004,7 +1004,7 @@ export const RULES_PACK07: SeedRule[] = [
       // for, so the rule matched nothing. Counting DISTINCT CVE ids is the whole
       // point of the word "Threshold" in the rule's own name.
       { field: "message", operator: "regex", value: "(?i)\\bcve-\\d{4}-\\d{4,7}\\b" },
-      { field: "message", operator: "regex", value: "(?i)(\\b(critical|high)\\b|severity\\s*[=:]\\s*(critical|high))" },
+      { field: "message", operator: "regex", value: "(?i)(\\b(critical|high)\\b|severity\\s*[=:]\\s*(\\bcritical|\\bhigh))" },
     ],
     // Distinct CVE ids, so a scanner that re-reports the same finding on every
     // build cannot inflate the count into an alert on its own.
@@ -1175,7 +1175,7 @@ export const RULES_PACK07: SeedRule[] = [
       // Resignation": a bare `download` matched `\Downloads\` in any endpoint
       // file path, inflating this per-user access count with events that are not
       // resource accesses at all.
-      { field: "message", operator: "regex", value: "(?i)(resource[_ ]?access|object[_ ]?access|file[_ ]?access|data[_ ]?access|getobject|readfile|(?<![\\\\/])\\bdownload(?:ed|ing|s)?\\b(?![\\\\/])|retrieve|\\bfile (read|opened|accessed)\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(resource[_ ]?access|object[_ ]?access|file[_ ]?access|data[_ ]?access|\\bgetobject|\\breadfile|(?<![\\\\/])\\bdownload(?:ed|ing|s)?\\b(?![\\\\/])|\\bretrieve|\\bfile (\\bread|\\bopened|\\baccessed)\\b)" },
     ],
     ruleLogic: { threshold: 50, groupBy: "user", uniqueField: "resource" },
     timeWindowMinutes: 60,
@@ -1378,7 +1378,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects Turla Snake rootkit peer-to-peer network infrastructure indicators.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Turla.*Snake.*rootkit|Turla.*Uroburos.*detect|Snake.*P2P.*network.*detect|VENOMOUS.*BEAR.*TTP|Turla.*Carbon.*backdoor|uroburos|\\bcomrat\\b|\\bkazuar\\b|\\bepic.?turla\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(Turla.*Snake.*rootkit|Turla.*Uroburos.*detect|Snake.*P2P.*network.*detect|VENOMOUS.*BEAR.*TTP|Turla.*Carbon.*backdoor|\\buroburos|\\bcomrat\\b|\\bkazuar\\b|\\bepic.?turla\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1393,7 +1393,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects MuddyWater (Iranian APT) spear phishing using macro-laden Office documents.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MuddyWater.*spear.*phish|TEMP.*ZAGROS.*TTP|STATIC.*KITTEN.*detect|MuddyWater.*POWERSTATS.*backdoor|Iranian.*APT.*MuddyWater|powerstats|\\bmori\\s?agent\\b|screenconnect\\.clientservice|\\bsyncro\\b.*install)" },
+      { field: "message", operator: "regex", value: "(?i)(MuddyWater.*spear.*phish|TEMP.*ZAGROS.*TTP|STATIC.*KITTEN.*detect|MuddyWater.*POWERSTATS.*backdoor|Iranian.*APT.*MuddyWater|\\bpowerstats|\\bmori\\s?agent\\b|screenconnect\\.clientservice|\\bsyncro\\b.*install)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1832,7 +1832,7 @@ export const RULES_PACK07: SeedRule[] = [
       // Registered Domains"), and DNS enrichment writes an age in days; the rule
       // now reads the vendor's own field, with the age bounded to under 30 by the
       // number itself rather than by hoping for a "<" character.
-      { field: "message", operator: "regex", value: "(?i)(Newly[\\s_-]?Registered[\\s_-]?Domains?|\\bNRD\\b[^\\n]{0,30}(categor|block|match)|domain[\\s_-]?age[^\\n]{0,12}\\b([0-9]|[1-2][0-9])\\s*(d\\b|day)|registrar[\\s_-]?created[^\\n]{0,40}levenshtein|levenshtein\\s*=\\s*[1-3]\\b|typosquat|homoglyph|homograph[^\\n]{0,20}domain|lookalike[^\\n]{0,20}domain)" },
+      { field: "message", operator: "regex", value: "(?i)(Newly[\\s_-]?Registered[\\s_-]?Domains?|\\bNRD\\b[^\\n]{0,30}(\\bcategor|\\bblock|\\bmatch)|domain[\\s_-]?age[^\\n]{0,12}\\b([0-9]|[1-2][0-9])\\s*(d\\b|\\bday)|registrar[\\s_-]?created[^\\n]{0,40}levenshtein|levenshtein\\s*=\\s*[1-3]\\b|\\btyposquat|\\bhomoglyph|homograph[^\\n]{0,20}domain|lookalike[^\\n]{0,20}domain)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1853,7 +1853,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects multi-factor authentication being disabled, deactivated or reset to none for a user — Entra 'Disable Strong Authentication', Okta factor deactivation, or perUserMfaState set to disabled.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((Disable|Remove|Delete)\\s+Strong\\s?Authentication|StrongAuthenticationRequirement[^\\n]{0,60}(Disabled|\\[\\]|null)|user\\.mfa\\.factor\\.(deactivate|reset_all)|(disable|remove|revoke)[^\\n]{0,20}(MFA|two.factor|2FA|multi.factor)[^\\n]{0,30}(for|user|account|require)|perUserMfaState[^\\n]{0,20}disabled|MFA[^\\n]{0,20}(requirement|enforcement)[^\\n]{0,20}(removed|disabled|turned off))" },
+      { field: "message", operator: "regex", value: "(?i)((\\bDisable|\\bRemove|\\bDelete)\\s+Strong\\s?Authentication|StrongAuthenticationRequirement[^\\n]{0,60}(\\bDisabled|\\[\\]|\\bnull)|user\\.mfa\\.factor\\.(\\bdeactivate|reset_all)|(\\bdisable|\\bremove|\\brevoke)[^\\n]{0,20}(\\bMFA|two.factor|\\b2FA|multi.factor)[^\\n]{0,30}(\\bfor|\\buser|\\baccount|\\brequire)|perUserMfaState[^\\n]{0,20}disabled|MFA[^\\n]{0,20}(requirement|enforcement)[^\\n]{0,20}(\\bremoved|\\bdisabled|turned off))" },
     ],
     ruleLogic: { threshold: 1, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -1887,7 +1887,7 @@ export const RULES_PACK07: SeedRule[] = [
       // algorithm"/"consonant cluster", i.e. the analysis, not the traffic.
       // Now it tests the actual shape: a run of consonants no human-chosen
       // name has, inside a DNS lookup.
-      { field: "message", operator: "regex", value: "(?i)(\\bdns\\b|named|\\bquery\\b|resolver|nxdomain)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bdns\\b|\\bnamed|\\bquery\\b|\\bresolver|\\bnxdomain)" },
       { field: "message", operator: "regex", value: "(?i)[bcdfghjklmnpqrstvwxz]{7,}" },
     ],
     ruleLogic: { threshold: 5, groupBy: "src_ip" },

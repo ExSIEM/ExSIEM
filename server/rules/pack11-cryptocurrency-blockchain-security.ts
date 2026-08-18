@@ -112,7 +112,7 @@ export const RULES_PACK11: SeedRule[] = [
       // are the named methods (FGSM, PGD, Carlini-Wagner, DeepFool), the
       // perturbation itself, model extraction/inversion, and the confidence
       // collapse that accompanies them.
-      { field: "message", operator: "regex", value: "(?i)(adversarial[\\s_-]{0,3}(example|input|sample|perturbation|patch|noise)|(fast[\\s_-]?gradient|\\bFGSM\\b|\\bPGD\\b|carlini[\\s_-]?wagner|deepfool|\\bC&W\\b)[^\\n]{0,30}(attack|perturb|craft)|model[\\s_-]?(evasion|extraction|inversion|stealing)|(confidence|softmax|logit)[^\\n]{0,30}(drop|collaps|flip)[^\\n]{0,30}(perturb|adversarial)|query[\\s_-]?budget[^\\n]{0,30}(exhaust|exceed)[^\\n]{0,30}(model|classifier))" },
+      { field: "message", operator: "regex", value: "(?i)(adversarial[\\s_-]{0,3}(example|input|sample|perturbation|patch|noise)|(fast[\\s_-]?gradient|\\bFGSM\\b|\\bPGD\\b|carlini[\\s_-]?wagner|\\bdeepfool|\\bC&W\\b)[^\\n]{0,30}(\\battack|\\bperturb|\\bcraft)|model[\\s_-]?(evasion|extraction|inversion|stealing)|(\\bconfidence|\\bsoftmax|\\blogit)[^\\n]{0,30}(\\bdrop|\\bcollaps|\\bflip)[^\\n]{0,30}(\\bperturb|adversarial)|query[\\s_-]?budget[^\\n]{0,30}(\\bexhaust|\\bexceed)[^\\n]{0,30}(\\bmodel|\\bclassifier))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -145,7 +145,7 @@ export const RULES_PACK11: SeedRule[] = [
       // Survivor of the pair. A prompt that merely mentions the word
       // 'instructions' — 'write installation instructions for the VPN client' —
       // is not an injection; the override phrasing is.
-      { field: "message", operator: "regex", value: "(?i)(prompt[\\s_-]?injection|jailbreak[^\\n]{0,20}(prompt|llm|model)|(ignore|disregard|forget)[^\\n]{0,40}(previous|prior|above|all)[^\\n]{0,20}(instruction|prompt|context|rule)|(override|bypass)[^\\n]{0,30}(system[\\s_-]?prompt|safety[\\s_-]?guideline|guardrail|content[\\s_-]?polic)|system[\\s_-]?prompt[^\\n]{0,20}(leak|extract|reveal|override|hijack)|\\bDAN\\b[^\\n]{0,20}mode|do anything now)" },
+      { field: "message", operator: "regex", value: "(?i)(prompt[\\s_-]?injection|jailbreak[^\\n]{0,20}(\\bprompt|\\bllm|\\bmodel)|(\\bignore|\\bdisregard|\\bforget)[^\\n]{0,40}(\\bprevious|\\bprior|\\babove|\\ball)[^\\n]{0,20}(instruction|\\bprompt|\\bcontext|\\brule)|(\\boverride|\\bbypass)[^\\n]{0,30}(system[\\s_-]?prompt|safety[\\s_-]?guideline|\\bguardrail|content[\\s_-]?polic)|system[\\s_-]?prompt[^\\n]{0,20}(\\bleak|\\bextract|\\breveal|\\boverride|\\bhijack)|\\bDAN\\b[^\\n]{0,20}mode|do anything now)" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 10,
@@ -1025,7 +1025,7 @@ export const RULES_PACK11: SeedRule[] = [
       // and enabled in one go. Its first branch matched a bare 4720, so it fired
       // alongside the plain account-creation rule on every account ever made and
       // the distinction was lost. It now requires both halves to be present.
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4720\\b[^\\n]{0,400}\\b4722\\b|\\b4722\\b[^\\n]{0,400}(?:^|Event\\s?ID\\D{0,4})?4720\\b|4720[^\\n]{0,200}(account|user)[^\\n]{0,200}(enabled|4722)|user[^\\n]{0,20}account[^\\n]{0,20}create[^\\n]{0,40}enable)" },
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4720\\b[^\\n]{0,400}\\b4722\\b|\\b4722\\b[^\\n]{0,400}(?:^|Event\\s?ID\\D{0,4})?4720\\b|4720[^\\n]{0,200}(\\baccount|\\buser)[^\\n]{0,200}(\\benabled|4722)|user[^\\n]{0,20}account[^\\n]{0,20}create[^\\n]{0,40}enable)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1107,7 +1107,7 @@ export const RULES_PACK11: SeedRule[] = [
       // lacked authority — that is the SIEM's job. Reading a production disk by
       // snapshotting it and mounting the copy elsewhere leaves exactly that trail,
       // and a nightly backup snapshot with no attach or share stays quiet.
-      { field: "message", operator: "regex", value: "(?i)((CreateSnapshot|CopySnapshot|CreateImage|ModifySnapshotAttribute)[^\\n]{0,300}(AttachVolume|createVolumePermission|\"add\"|shared|restore)|VM[^\\n]{0,20}snapshot[^\\n]{0,30}(export|unauthoriz|copy)|(vSphere|VMware)[^\\n]{0,20}(snapshot|VMDK)[^\\n]{0,30}(export|clone|download)|ModifySnapshotAttribute|snapshot[^\\n]{0,20}(mounted|attached)[^\\n]{0,30}(different|another|foreign))" },
+      { field: "message", operator: "regex", value: "(?i)((CreateSnapshot|CopySnapshot|CreateImage|ModifySnapshotAttribute)[^\\n]{0,300}(AttachVolume|createVolumePermission|\"add\"|\\bshared|\\brestore)|VM[^\\n]{0,20}snapshot[^\\n]{0,30}(\\bexport|\\bunauthoriz|\\bcopy)|(\\bvSphere|\\bVMware)[^\\n]{0,20}(\\bsnapshot|\\bVMDK)[^\\n]{0,30}(\\bexport|\\bclone|\\bdownload)|ModifySnapshotAttribute|snapshot[^\\n]{0,20}(\\bmounted|\\battached)[^\\n]{0,30}(\\bdifferent|\\banother|\\bforeign))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1814,7 +1814,7 @@ export const RULES_PACK11: SeedRule[] = [
       // ceiling on purpose: a first draft ran to 734 chars, which isSafeRegexShape
       // REJECTS, and a rejected regex compiles to nothing — the rule would have
       // shipped enabled and inert, the exact failure this edit set out to fix.
-      { field: "message", operator: "regex", value: "(?i)((?:taskkill|stop-(?:process|service)|sc (?:stop|delete|config)|net stop|pskill)[^\\n]{0,120}(?:csfalcon|csagent|sentinelagent|cylancesvc|cbdefense|carbonblack|xagt|windefend|msmpeng|mssense|sophos|savservice|mcshield|ekrn|tmccsf|elastic-agent|osqueryd|wazuh)|EDR.*process.*terminate|antivirus.*service.*stop.*force|security.*process.*tamper)" },
+      { field: "message", operator: "regex", value: "(?i)((?:\\btaskkill|stop-(?:\\bprocess|\\bservice)|sc (?:\\bstop|\\bdelete|\\bconfig)|net stop|\\bpskill)[^\\n]{0,120}(?:\\bcsfalcon|\\bcsagent|sentinelagent|\\bcylancesvc|\\bcbdefense|carbonblack|\\bxagt|\\bwindefend|\\bmsmpeng|\\bmssense|\\bsophos|\\bsavservice|\\bmcshield|\\bekrn|\\btmccsf|elastic-agent|\\bosqueryd|\\bwazuh)|EDR.*process.*terminate|antivirus.*service.*stop.*force|security.*process.*tamper)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -31,7 +31,7 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects execution of password cracking tools including Hashcat, John the Ripper, and Hydra on endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(hashcat|john.*the.*ripper|hydra.*password|medusa.*brute|THC-Hydra|ophcrack|fcrackzip|crack.*password.*tool)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bhashcat|john.*the.*ripper|hydra.*password|medusa.*brute|THC-Hydra|\\bophcrack|\\bfcrackzip|crack.*password.*tool)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -101,8 +101,8 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects high-confidence Living-off-the-Land (LOTL) attack chains combining multiple native tools in a suspicious sequence.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wmic|mshta|regsvr32|certutil|bitsadmin|msiexec|odbcconf|pcalua)" },
-      { field: "message", operator: "regex", value: "(?i)(http.*download|base64.*decode|encoded.*command|IEX|Invoke-Expression|download.*execute)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bwmic|\\bmshta|\\bregsvr32|\\bcertutil|\\bbitsadmin|\\bmsiexec|\\bodbcconf|\\bpcalua)" },
+      { field: "message", operator: "regex", value: "(?i)(http.*download|base64.*decode|encoded.*command|\\bIEX|Invoke-Expression|download.*execute)" },
     ],
     ruleLogic: { threshold: 1, sequenceMaxGapMinutes: 5 },
     timeWindowMinutes: 15,
@@ -222,7 +222,7 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects execution of memory forensics and acquisition tools which may be used by attackers to dump credentials or by defenders for investigation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(volatility|winpmem|DumpIt\\.exe|RAMMap|MemDump|avml|lime.*module|memory.*acquisition.*tool)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bvolatility|\\bwinpmem|DumpIt\\.exe|\\bRAMMap|\\bMemDump|\\bavml|lime.*module|memory.*acquisition.*tool)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -237,7 +237,7 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects use of anti-forensics tools designed to securely delete files, wipe artifacts, and hinder investigation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sdelete|secure.*delete|cipher.*wipe|Eraser.*secure|BleachBit|anti-forensic|artifact.*wipe|evidence.*destroy|CCleaner.*automated)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bsdelete|secure.*delete|cipher.*wipe|Eraser.*secure|\\bBleachBit|anti-forensic|artifact.*wipe|evidence.*destroy|CCleaner.*automated)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -257,7 +257,7 @@ export const RULES_PACK04: SeedRule[] = [
       // Three COM objects and a tool. The old pattern required the word "remote"
       // beside each of them, which Sysmon never writes — it writes the ProgID.
       // mmc.exe spawning a shell is the same technique seen from the other end.
-      { field: "message", operator: "regex", value: "(?i)(dcomexec|Invoke-DCOM|MMC20\\.Application|ShellWindows|ShellBrowserWindow|Excel\\.Application[^\\n]{0,40}(DDEInitiate|RegisterXLL)|Outlook\\.Application[^\\n]{0,40}CreateObject|ParentImage:[^\\n]{0,60}mmc\\.exe[^\\n]{0,200}(cmd\\.exe|powershell|wscript)|DCOM[^\\n]{0,20}(lateral|remote exec))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bdcomexec|Invoke-DCOM|MMC20\\.Application|ShellWindows|ShellBrowserWindow|Excel\\.Application[^\\n]{0,40}(DDEInitiate|RegisterXLL)|Outlook\\.Application[^\\n]{0,40}CreateObject|ParentImage:[^\\n]{0,60}mmc\\.exe[^\\n]{0,200}(cmd\\.exe|\\bpowershell|\\bwscript)|DCOM[^\\n]{0,20}(\\blateral|remote exec))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -326,7 +326,7 @@ export const RULES_PACK04: SeedRule[] = [
       // behind. `Driver loaded … Signed: false` is the generic observable and it
       // is what Sysmon actually writes. Signed Microsoft and NVIDIA drivers — which
       // is nearly every driver load on a real machine — stay quiet.
-      { field: "message", operator: "regex", value: "(?i)(BYOVD|vulnerable[^\\n]{0,20}driver[^\\n]{0,20}load|gdrv\\.sys|rtcore64\\.sys|mhyprot2\\.sys|AsrDrv|iqvw64e\\.sys|dbutil_2_3\\.sys|Driver loaded[^\\n]{0,200}Signed:\\s*false|(loaded|install)[^\\n]{0,40}unsigned[^\\n]{0,20}driver)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bBYOVD|vulnerable[^\\n]{0,20}driver[^\\n]{0,20}load|gdrv\\.sys|rtcore64\\.sys|mhyprot2\\.sys|\\bAsrDrv|iqvw64e\\.sys|dbutil_2_3\\.sys|Driver loaded[^\\n]{0,200}Signed:\\s*false|(\\bloaded|\\binstall)[^\\n]{0,40}unsigned[^\\n]{0,20}driver)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -350,7 +350,7 @@ export const RULES_PACK04: SeedRule[] = [
       // 4886 requesting `san:upn=administrator@corp.local` — the actual ESC1.
       // A routine machine or user enrolment carries no `san:` attribute at all,
       // which is what makes this precise rather than merely broader.
-      { field: "message", operator: "regex", value: "(?i)(\\bESC1\\b|Certify\\.exe|certipy[^\\n]{0,20}(req|auth|shadow|template)|ForgeCert|(?:^|\\D)(4886|4887)\\b[^\\n]{0,200}\\bsan:|CertificateTemplate:[^\\n]{0,60}\\bsan:(upn|dns)=|SubjectAltName[^\\n]{0,40}(upn|userPrincipalName)=)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bESC1\\b|Certify\\.exe|certipy[^\\n]{0,20}(\\breq|\\bauth|\\bshadow|\\btemplate)|\\bForgeCert|(?:^|\\D)(4886|4887)\\b[^\\n]{0,200}\\bsan:|CertificateTemplate:[^\\n]{0,60}\\bsan:(\\bupn|\\bdns)=|SubjectAltName[^\\n]{0,40}(\\bupn|userPrincipalName)=)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -365,7 +365,7 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects NTLM relay attacks against ADCS web enrollment endpoints (ESC8) to obtain domain controller certificates.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ESC8|ntlm.*relay.*certsrv|petitpotam.*adcs|certipy.*relay|ntlmrelayx.*adcs|certenroll.*ntlm.*relay)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bESC8|ntlm.*relay.*certsrv|petitpotam.*adcs|certipy.*relay|ntlmrelayx.*adcs|certenroll.*ntlm.*relay)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -444,7 +444,7 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects bulk deletion of files in tool staging directories immediately after execution, a common cleanup technique.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(del.*\\.(exe|dll|ps1|vbs|bat|cmd|py).*/q|rm.*-rf.*(Temp|AppData|Downloads).*\\.exe|file.*deleted.*immediately.*after.*execution)" },
+      { field: "message", operator: "regex", value: "(?i)(del.*\\.(\\bexe|\\bdll|\\bps1|\\bvbs|\\bbat|\\bcmd|\\bpy).*/q|rm.*-rf.*(\\bTemp|\\bAppData|\\bDownloads).*\\.exe|file.*deleted.*immediately.*after.*execution)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -474,7 +474,7 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects files using double extensions (e.g., invoice.pdf.exe, photo.jpg.scr) to disguise malicious executables as benign files.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\.(pdf|doc|xls|jpg|png|mp4|zip)\\.(exe|scr|bat|cmd|vbs|js|ps1)|double.*extension.*malware|file.*extension.*masquerade)" },
+      { field: "message", operator: "regex", value: "(?i)(\\.(\\bpdf|\\bdoc|\\bxls|\\bjpg|\\bpng|\\bmp4|\\bzip)\\.(\\bexe|\\bscr|\\bbat|\\bcmd|\\bvbs|\\bjs|\\bps1)|double.*extension.*malware|file.*extension.*masquerade)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -500,7 +500,7 @@ export const RULES_PACK04: SeedRule[] = [
       // unmeasured until a benign System32 DLL-load line existed to catch it,
       // then hit 100/100. Every branch now carries the location, because the
       // location is the whole claim.
-operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|ProgramData|PerfLogs|Intel|Recycle[^\\\\/\\n]{0,8})[\\\\/][^\\n]{0,60}(svchost|lsass|csrss|winlogon|explorer|services|spoolsv|taskhostw|dllhost|conhost|smss|wininit)\\.exe|[A-Za-z]:[\\\\/](svchost|lsass|csrss|winlogon|services|spoolsv|smss|wininit)\\.exe|process[^\\n]{0,20}masquerad[^\\n]{0,20}system)" },
+operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|ProgramData|PerfLogs|Intel|Recycle[^\\\\/\\n]{0,8})[\\\\/][^\\n]{0,60}(\\bsvchost|\\blsass|\\bcsrss|\\bwinlogon|\\bexplorer|\\bservices|\\bspoolsv|\\btaskhostw|\\bdllhost|\\bconhost|\\bsmss|\\bwininit)\\.exe|[A-Za-z]:[\\\\/](svchost|lsass|csrss|winlogon|services|spoolsv|smss|wininit)\\.exe|process[^\\n]{0,20}masquerad[^\\n]{0,20}system)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -515,7 +515,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects abuse of msiexec.exe to execute malicious MSI packages from remote locations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(msiexec.*/i.*(http|ftp|\\\\\\\\)|msiexec.*\\.msi.*(AppData|Temp)|msiexec.*quiet.*hidden.*http|msiexec.*remote.*msi)" },
+      { field: "message", operator: "regex", value: "(?i)(msiexec.*/i.*(\\bhttp|\\bftp|\\\\\\\\)|msiexec.*\\.msi.*(\\bAppData|\\bTemp)|msiexec.*quiet.*hidden.*http|msiexec.*remote.*msi)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -536,7 +536,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // which meant every VPN login raised "Packing or Obfuscation Tool Detected".
       // Anchored on the left only: a packer name never starts mid-word, but
       // "MPRESSv2" and "mpress.exe" are the same tool and must still match.
-      { field: "message", operator: "regex", value: "(?i)(UPX.*packed|PE.*packer.*detected|crypter.*applied|Themida|VMProtect.*packer|\\bMPRESS|Enigma.*protector|packer.*entropy.*high)" },
+      { field: "message", operator: "regex", value: "(?i)(UPX.*packed|PE.*packer.*detected|crypter.*applied|\\bThemida|VMProtect.*packer|\\bMPRESS|Enigma.*protector|packer.*entropy.*high)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -553,7 +553,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects creation of password-protected archives (ZIP, RAR, 7z) in staging locations commonly used before data exfiltration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(7z.*-p.*\\.(zip|rar|7z)|winrar.*-hp.*Temp|zip.*password.*AppData|archive.*encrypted.*Temp|rar.*-hp.*public)" },
+      { field: "message", operator: "regex", value: "(?i)(7z.*-p.*\\.(\\bzip|\\brar|\\b7z)|winrar.*-hp.*Temp|zip.*password.*AppData|archive.*encrypted.*Temp|rar.*-hp.*public)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -688,7 +688,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // parseAzureLog sets source = obj.resourceId (/subscriptions/…), which does NOT contain
       // the literal "Azure" — so `source contains "Azure"` was DEAD for real Azure Activity Log
       // events. Gate on the real resourceId shape (or the "azure" fallback source) instead.
-      { field: "source", operator: "regex", value: "(?i)(azure|/subscriptions/)" },
+      { field: "source", operator: "regex", value: "(?i)(\\bazure|/subscriptions/)" },
       { field: "message", operator: "regex", value: "(?i)(subscription.*transfer|subscription.*owner.*changed|billing.*account.*transfer|azure.*subscription.*hijack|change.*subscription.*directory|Microsoft\\.Subscription/changeDirectory|billingSubscriptions/transfer)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -789,7 +789,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects HTTP requests using user agent strings associated with attack tools, scripts, or known malware families.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(user.agent.*(sqlmap|nikto|nmap|masscan|python-requests.*scanner|Go-http-client.*attack|curl.*exploit|wget.*malicious|hydra|metasploit))" },
+      { field: "message", operator: "regex", value: "(?i)(user.agent.*(\\bsqlmap|\\bnikto|\\bnmap|\\bmasscan|python-requests.*scanner|Go-http-client.*attack|curl.*exploit|wget.*malicious|\\bhydra|\\bmetasploit))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -804,7 +804,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects processes that normally never make network connections suddenly initiating outbound connections, indicating injection or hollowing.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((notepad|calc|mspaint|wordpad|wmiprvse)\\.exe.*outbound.*connect|process.*unexpected.*network.*connection|non-network.*process.*connect.*external)" },
+      { field: "message", operator: "regex", value: "(?i)((\\bnotepad|\\bcalc|\\bmspaint|\\bwordpad|\\bwmiprvse)\\.exe.*outbound.*connect|process.*unexpected.*network.*connection|non-network.*process.*connect.*external)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1099,7 +1099,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // is the worst combination. The IFEO-debugger variant is folded in here too,
       // and an ordinary sethc.exe LAUNCH (someone pressed shift five times) stays
       // quiet, as does TrustedInstaller servicing System32.
-      { field: "message", operator: "regex", value: "(?i)((sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\\.exe[^\\n]{0,120}(replac|backdoor|hijack|overwrit|[\\\\/]Debugger)|(File created|FileCreate|CreateFile|TargetFilename|writ|overwrit)[^\\n]{0,200}(System32|SysWOW64|Execution Options)[\\\\/](sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\\.exe|copy[^\\n]{0,40}cmd\\.exe[^\\n]{0,40}(sethc|utilman)\\.exe|sticky[^\\n]{0,10}keys[^\\n]{0,20}backdoor)" },
+      { field: "message", operator: "regex", value: "(?i)((\\bsethc|\\butilman|\\bosk|\\bmagnify|\\bnarrator|displayswitch|\\batbroker)\\.exe[^\\n]{0,120}(\\breplac|\\bbackdoor|\\bhijack|\\boverwrit|[\\\\/]Debugger)|(File created|\\bFileCreate|\\bCreateFile|TargetFilename|\\bwrit|\\boverwrit)[^\\n]{0,200}(\\bSystem32|\\bSysWOW64|Execution Options)[\\\\/](sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\\.exe|copy[^\\n]{0,40}cmd\\.exe[^\\n]{0,40}(\\bsethc|\\butilman)\\.exe|sticky[^\\n]{0,10}keys[^\\n]{0,20}backdoor)" },
       // The twin also carried this exclusion, and it is the reason the twin
       // existed: Windows servicing legitimately rewrites these binaries.
       { field: "message", operator: "not_regex", value: "(?i)(winsxs|servicing[\\\\/]packages|trustedinstaller|\\\\windows\\\\softwaredistribution)" },
@@ -1186,7 +1186,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // `threat_intel_match=true`, an IOC hit, a reputation lookup returning
       // malicious. Measured SILENT on a real ASA line carrying exactly that, which
       // meant a firewall feeding threat intelligence raised NOTHING.
-      { field: "message", operator: "regex", value: "(?i)(threat[_ -]?intel(ligence)?[_ -]?(match|hit)|\\bIOC[_ -]?(match|hit)\\b|reputation[^\\n]{0,20}(malicious|known[_ -]?bad)|blocklist[^\\n]{0,10}(match|hit)|known[_ -]?(bad|malicious)[^\\n]{0,10}(ip|host|domain)|c2[^\\n]{0,20}business[^\\n]{0,10}hours)" },
+      { field: "message", operator: "regex", value: "(?i)(threat[_ -]?intel(ligence)?[_ -]?(match|hit)|\\bIOC[_ -]?(match|hit)\\b|reputation[^\\n]{0,20}(\\bmalicious|known[_ -]?bad)|blocklist[^\\n]{0,10}(\\bmatch|\\bhit)|known[_ -]?(bad|malicious)[^\\n]{0,10}(\\bip|\\bhost|\\bdomain)|c2[^\\n]{0,20}business[^\\n]{0,10}hours)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
@@ -1204,7 +1204,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // The provider list was good and then asked for the letters "c2" next to
       // ddns.net, which no resolver writes. It also predated the two services now
       // most used for this — duckdns and ngrok — and had no entry for either.
-      { field: "message", operator: "regex", value: "(?i)((no-ip\\.(com|org)|noip\\.me|ddns\\.net|duckdns\\.org|dyndns\\.(org|biz)|freedns\\.afraid\\.org|changeip\\.com|dynu\\.(com|net)|hopto\\.org|zapto\\.org|serveo\\.net|myftp\\.(biz|org)|sytes\\.net|redirectme\\.net|ngrok\\.(io|app)|trycloudflare\\.com|loca\\.lt)\\b|dynamic[\\s_]?dns[^\\n]{0,20}(c2|beacon|tunnel))" },
+      { field: "message", operator: "regex", value: "(?i)((no-ip\\.(\\bcom|\\borg)|noip\\.me|ddns\\.net|duckdns\\.org|dyndns\\.(\\borg|\\bbiz)|freedns\\.afraid\\.org|changeip\\.com|dynu\\.(\\bcom|\\bnet)|hopto\\.org|zapto\\.org|serveo\\.net|myftp\\.(\\bbiz|\\borg)|sytes\\.net|redirectme\\.net|ngrok\\.(\\bio|\\bapp)|trycloudflare\\.com|loca\\.lt)\\b|dynamic[\\s_]?dns[^\\n]{0,20}(\\bc2|\\bbeacon|\\btunnel))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1266,7 +1266,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects unauthorized machines attempting to register as domain controllers in the Active Directory environment.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rogue.*domain.*controller|unauthorized.*dc.*register|new.*dc.*not.*approved|DCShadow|IDL_DRSAddEntry.*unauthorized|dcpromo.*unapproved)" },
+      { field: "message", operator: "regex", value: "(?i)(rogue.*domain.*controller|unauthorized.*dc.*register|new.*dc.*not.*approved|\\bDCShadow|IDL_DRSAddEntry.*unauthorized|dcpromo.*unapproved)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1281,7 +1281,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects exploitation of the Zerologon vulnerability (CVE-2020-1472) against the MS-NRPC protocol to reset domain controller machine accounts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Zerologon|CVE-2020-1472|NetrServerPasswordSet2.*anomaly|netlogon.*zero.*iv.*bytes|computer.*account.*password.*reset.*dc|zerologon.*exploit)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bZerologon|CVE-2020-1472|NetrServerPasswordSet2.*anomaly|netlogon.*zero.*iv.*bytes|computer.*account.*password.*reset.*dc|zerologon.*exploit)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1408,7 +1408,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // Survivor of three definitions under three different tactics. The
       // observable is a redirect parameter carrying an ABSOLUTE off-site URL —
       // `?next=/dashboard` is the normal case and stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(open[\\s_-]?redirect|unvalidated[\\s_-]?redirect|[?&](redirect(_?uri|_?url|_?to)?|return(_?url|_?to)?|next|dest(ination)?|continue|url|u|goto|target)=(https?(%3A|:)|//)[^\\n\\s\"]{0,120}|redirect[\\s_-]?(uri|url)[^\\n]{0,40}(external|off[\\s_-]?site|attacker))" },
+      { field: "message", operator: "regex", value: "(?i)(open[\\s_-]?redirect|unvalidated[\\s_-]?redirect|[?&](redirect(_?uri|_?url|_?to)?|return(_?url|_?to)?|next|dest(ination)?|continue|url|u|goto|target)=(https?(%3A|:)|//)[^\\n\\s\"]{0,120}|redirect[\\s_-]?(uri|url)[^\\n]{0,40}(\\bexternal|off[\\s_-]?site|\\battacker))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1423,7 +1423,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects slow HTTP denial-of-service attacks that hold connections open with partial requests to exhaust server resources.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(slowloris|slow.*http.*dos|incomplete.*http.*request.*accumulate|connection.*timeout.*flood|partial.*headers.*held.*open)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bslowloris|slow.*http.*dos|incomplete.*http.*request.*accumulate|connection.*timeout.*flood|partial.*headers.*held.*open)" },
     ],
     ruleLogic: { threshold: 100, groupBy: "source_ip" },
     timeWindowMinutes: 5,
@@ -1442,7 +1442,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     conditions: [
             // Survivor of three NoSQL rules. Union of all three operator forms and
       // phrasings; an ordinary Mongo query with no injection operator stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(\\$where.{0,20}(javascript|function|inject)|\\$ne.{0,10}null.{0,10}(bypass|inject)|\\$gt.{0,20}(\\$lt.{0,10}inject|nosql.{0,10}bypass|\"\".{0,10}inject)|\\{\\s*\\$gt\\s*:\\s*\"\"\\s*\\}|\\{.{0,20}\\$regex.{0,30}injection|nosql.{0,20}(inject|authentication.{0,10}bypass|operator.{0,10}injection)|mongo(db|ose).{0,20}inject|couchdb.{0,10}view.{0,10}inject)" },
+      { field: "message", operator: "regex", value: "(?i)(\\$where.{0,20}(\\bjavascript|\\bfunction|\\binject)|\\$ne.{0,10}null.{0,10}(\\bbypass|\\binject)|\\$gt.{0,20}(\\$lt.{0,10}inject|nosql.{0,10}bypass|\"\".{0,10}inject)|\\{\\s*\\$gt\\s*:\\s*\"\"\\s*\\}|\\{.{0,20}\\$regex.{0,30}injection|nosql.{0,20}(\\binject|authentication.{0,10}bypass|operator.{0,10}injection)|mongo(db|ose).{0,20}inject|couchdb.{0,10}view.{0,10}inject)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1504,7 +1504,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects suspicious parent-child process relationships like browsers spawning PowerShell or Adobe Reader spawning cmd.exe.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((AcroRd32|FoxitReader|SumatraPDF|libreoffice).*(cmd\\.exe|powershell|wscript|cscript|mshta)|pdf.*spawn.*shell|reader.*spawn.*script)" },
+      { field: "message", operator: "regex", value: "(?i)((\\bAcroRd32|FoxitReader|\\bSumatraPDF|libreoffice).*(cmd\\.exe|\\bpowershell|\\bwscript|\\bcscript|\\bmshta)|pdf.*spawn.*shell|reader.*spawn.*script)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1627,7 +1627,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // bare `:` or `->` before the port, which re-introduced the same class of
       // bug: an ephemeral SOURCE port of 1080 in "10.0.0.5:1080" matched. If the
       // log does not say which side the port belongs to, this rule must not guess.
-      { field: "message", operator: "regex", value: "(?i)(dport|dpt|dst[\\s_-]?port|destination[\\s_-]?port)\\s*[=:]?\\s*(4444|1337|31337|9090|8443|4443|9443|6667|1080)\\b" },
+      { field: "message", operator: "regex", value: "(?i)(\\bdport|\\bdpt|dst[\\s_-]?port|destination[\\s_-]?port)\\s*[=:]?\\s*(4444|1337|31337|9090|8443|4443|9443|6667|1080)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1679,7 +1679,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // spliced pairs of BENIGN records fired it, more than any other rule in the
       // library. `net use` is a command with a space in it, and the enumeration
       // APIs have names.
-      { field: "message", operator: "regex", value: "(?i)(\\bnet(\\.exe)?\\s{1,3}use\\b|\\bnet(\\.exe)?\\s{1,3}view\\b[^\\n]{0,40}(\\\\\\\\|/domain)|WNetOpenEnum|WNetEnumResource|GetLogicalDriveStrings|NetShareEnum|\\bfsutil\\s{1,3}fsinfo\\s{1,3}drives|Get-PSDrive[^\\n]{0,40}FileSystem|Get-SmbMapping|(mapped|network)[\\s_-]drive[^\\n]{0,20}(enumerat|discover))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bnet(\\.exe)?\\s{1,3}use\\b|\\bnet(\\.exe)?\\s{1,3}view\\b[^\\n]{0,40}(\\\\\\\\|/domain)|WNetOpenEnum|WNetEnumResource|GetLogicalDriveStrings|NetShareEnum|\\bfsutil\\s{1,3}fsinfo\\s{1,3}drives|Get-PSDrive[^\\n]{0,40}FileSystem|Get-SmbMapping|(\\bmapped|\\bnetwork)[\\s_-]drive[^\\n]{0,20}(\\benumerat|\\bdiscover))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "host" },
     timeWindowMinutes: 5,
@@ -1714,7 +1714,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // Survivor of the pair. Keys on the negotiated cipher suite and the
       // certificate's signature algorithm, both of which are named constants —
       // so running `md5sum` on a package no longer reports weak crypto in use.
-      { field: "message", operator: "regex", value: "(?i)((TLS|SSL)_[A-Z0-9_]{0,40}(RC4|DES_CBC|NULL|EXPORT|MD5)[A-Z0-9_]{0,30}|signature[\\s_-]?algorithm[^\\n]{0,30}(md5|sha1)(WithRSA|withRSA|RSA)?|(cipher|negotiated)[^\\n]{0,40}(RC4|3?DES|EXPORT|NULL)\\b|\\b(SSLv2|SSLv3|TLSv?1\\.0|TLSv?1\\.1)\\b[^\\n]{0,60}(negotiat|accept|enabl|handshake)|RSA[^\\n]{0,12}(512|1024)[^\\n]{0,20}bit|weak[\\s_-]?(cipher|crypto|algorithm)[^\\n]{0,20}(negotiat|detect|in use))" },
+      { field: "message", operator: "regex", value: "(?i)((\\bTLS|\\bSSL)_[A-Z0-9_]{0,40}(RC4|DES_CBC|NULL|EXPORT|MD5)[A-Z0-9_]{0,30}|signature[\\s_-]?algorithm[^\\n]{0,30}(\\bmd5|\\bsha1)(WithRSA|withRSA|RSA)?|(\\bcipher|\\bnegotiated)[^\\n]{0,40}(\\bRC4|3?DES|\\bEXPORT|\\bNULL)\\b|\\b(SSLv2|SSLv3|TLSv?1\\.0|TLSv?1\\.1)\\b[^\\n]{0,60}(\\bnegotiat|\\baccept|\\benabl|\\bhandshake)|RSA[^\\n]{0,12}(512|1024)[^\\n]{0,20}bit|weak[\\s_-]?(cipher|crypto|algorithm)[^\\n]{0,20}(\\bnegotiat|\\bdetect|in use))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1761,7 +1761,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects containers with sensitive host paths mounted as writable volumes, enabling host filesystem modification.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(hostPath.*(\\/(etc|bin|usr|sbin|boot|sys|proc)).*readWrite|volume.*host.*path.*/etc.*rw|container.*host.*volume.*sensitive.*write)" },
+      { field: "message", operator: "regex", value: "(?i)(hostPath.*(\\/(\\betc|\\bbin|\\busr|\\bsbin|\\bboot|\\bsys|\\bproc)).*readWrite|volume.*host.*path.*/etc.*rw|container.*host.*volume.*sensitive.*write)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1808,7 +1808,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects active scanning of the OT/ICS network using tools like Redpoint, s7scan, or PLCScan targeting industrial protocols.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(redpoint.*ics|s7scan|PLCScan|ICS.*network.*scan|EtherScan.*OT|Nmap.*ICS.*script|ot-scan.*detected)" },
+      { field: "message", operator: "regex", value: "(?i)(redpoint.*ics|\\bs7scan|\\bPLCScan|ICS.*network.*scan|EtherScan.*OT|Nmap.*ICS.*script|ot-scan.*detected)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

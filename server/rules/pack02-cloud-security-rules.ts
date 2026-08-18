@@ -37,7 +37,7 @@ export const RULES_PACK02: SeedRule[] = [
       // source scoping to AWS, which the generic ones lacked, and gains the
       // PublicAccessBlock case — removing the block is how a bucket is opened up
       // now, and no rule read it. Enabling the block stays quiet.
-      { field: "message", operator: "regex", value: "(?i)((PutBucketAcl|PutBucketPolicy|PutPublicAccessBlock|DeletePublicAccessBlock)[^\\n]{0,400}(AllUsers|AuthenticatedUsers|\"Principal\"\\s*:\\s*\"\\*\"|Principal[^\\n]{0,20}\\*|public-read|public-read-write|\"BlockPublicAcls\"\\s*:\\s*false|RestrictPublicBuckets[^\\n]{0,10}false)|s3[^\\n]{0,40}(bucket|acl)[^\\n]{0,40}public[^\\n]{0,20}(read|access|expose)|bucket[^\\n]{0,20}policy[^\\n]{0,20}(AllowAll|public))" },
+      { field: "message", operator: "regex", value: "(?i)((PutBucketAcl|PutBucketPolicy|PutPublicAccessBlock|DeletePublicAccessBlock)[^\\n]{0,400}(\\bAllUsers|AuthenticatedUsers|\"Principal\"\\s*:\\s*\"\\*\"|Principal[^\\n]{0,20}\\*|public-read|public-read-write|\"BlockPublicAcls\"\\s*:\\s*false|RestrictPublicBuckets[^\\n]{0,10}false)|s3[^\\n]{0,40}(\\bbucket|\\bacl)[^\\n]{0,40}public[^\\n]{0,20}(\\bread|\\baccess|\\bexpose)|bucket[^\\n]{0,20}policy[^\\n]{0,20}(\\bAllowAll|\\bpublic))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -71,7 +71,7 @@ export const RULES_PACK02: SeedRule[] = [
       // Privileged Role Assignment" and "O365 Global Admin Role Assigned", all
       // critical, all saying the same sentence. Union covers both field orders and
       // Privileged Role Administrator, which is the other role worth this alarm.
-      { field: "message", operator: "regex", value: "(?i)((Add member to role|RoleAssignment|roleAssignment)[^\\n]{0,400}(Global Administrator|Company Administrator|Privileged Role Administrator|62e90394-69f5-4237-9190-012177145e10)|(Global Administrator|Company Administrator)[^\\n]{0,300}(Add member to role|RoleAssignment|role[^\\n]{0,10}assign)|(Global|Company|Privileged Role)\\s+Administrator[^\\n]{0,20}(added|granted|assigned)|Role\\.DisplayName[^\\n]{0,60}Global Administrator)" },
+      { field: "message", operator: "regex", value: "(?i)((Add member to role|RoleAssignment|roleAssignment)[^\\n]{0,400}(Global Administrator|Company Administrator|Privileged Role Administrator|62e90394-69f5-4237-9190-012177145e10)|(Global Administrator|Company Administrator)[^\\n]{0,300}(Add member to role|RoleAssignment|role[^\\n]{0,10}assign)|(\\bGlobal|\\bCompany|Privileged Role)\\s+Administrator[^\\n]{0,20}(\\badded|\\bgranted|\\bassigned)|Role\\.DisplayName[^\\n]{0,60}Global Administrator)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -125,7 +125,7 @@ export const RULES_PACK02: SeedRule[] = [
       // access policy raised three alerts plus a fourth from the "Modified" rule.
       // This is the survivor, carrying a hand-merged union of all three that does
       // pass the gate; the other two definitions are removed and declared retired.
-      { field: "message", operator: "regex", value: "(?i)((Update|Delete)[^\\n]{0,20}conditional[^\\n]{0,10}access[^\\n]{0,10}policy[^\\n]{0,200}(disabled|deleted|\"?off\"?)|conditional[^\\n]{0,10}access[^\\n]{0,10}(policy|state)[^\\n]{0,40}(disabled|deleted|removed)|\\bCAP?\\b[^\\n]{0,20}policy[^\\n]{0,20}(disabled|deleted|bypass)|azure[^\\n]{0,20}(MFA|CA)[^\\n]{0,20}policy[^\\n]{0,20}(removed|deleted|disabled|bypass))" },
+      { field: "message", operator: "regex", value: "(?i)((\\bUpdate|\\bDelete)[^\\n]{0,20}conditional[^\\n]{0,10}access[^\\n]{0,10}policy[^\\n]{0,200}(\\bdisabled|\\bdeleted|\"?off\"?)|conditional[^\\n]{0,10}access[^\\n]{0,10}(\\bpolicy|\\bstate)[^\\n]{0,40}(\\bdisabled|\\bdeleted|\\bremoved)|\\bCAP?\\b[^\\n]{0,20}policy[^\\n]{0,20}(\\bdisabled|\\bdeleted|\\bbypass)|azure[^\\n]{0,20}(\\bMFA|\\bCA)[^\\n]{0,20}policy[^\\n]{0,20}(\\bremoved|\\bdeleted|\\bdisabled|\\bbypass))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -152,7 +152,7 @@ export const RULES_PACK02: SeedRule[] = [
       // matched them all — and a real setIamPolicy record settled it: the rule
       // works, the corpus was short. Its twin was prose ("GCP primitive owner role
       // bind") and is folded in.
-      { field: "message", operator: "regex", value: "(?i)((SetIamPolicy|setIamPolicy)[^\\n]{0,400}(roles/owner|roles/editor)|(roles/owner|roles/editor)[^\\n]{0,200}(SetIamPolicy|bindingDeltas|\"action\"\\s*:\\s*\"ADD\")|GCP[^\\n]{0,20}(primitive[^\\n]{0,10})?owner[^\\n]{0,20}role[^\\n]{0,20}(bind|assign|add))" },
+      { field: "message", operator: "regex", value: "(?i)((SetIamPolicy|setIamPolicy)[^\\n]{0,400}(roles/owner|roles/editor)|(roles/owner|roles/editor)[^\\n]{0,200}(SetIamPolicy|bindingDeltas|\"action\"\\s*:\\s*\"ADD\")|GCP[^\\n]{0,20}(primitive[^\\n]{0,10})?owner[^\\n]{0,20}role[^\\n]{0,20}(\\bbind|\\bassign|\\badd))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -192,7 +192,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects when an email gateway or endpoint security solution identifies a malicious attachment.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(malicious.*attachment|attachment.*malware|email.*threat.*detected|attachment.*blocked.*(trojan|ransomware|malware|virus|exploit))" },
+      { field: "message", operator: "regex", value: "(?i)(malicious.*attachment|attachment.*malware|email.*threat.*detected|attachment.*blocked.*(\\btrojan|\\bransomware|\\bmalware|\\bvirus|\\bexploit))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -207,7 +207,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects emails impersonating executives (CEO, CFO, CISO) with suspicious sender domains, commonly used in BEC attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(from.*(ceo|cfo|ciso|president|director).*(gmail|yahoo|hotmail|outlook\\.com|proton)|display.*name.*(ceo|cfo|ciso).*mismatch)" },
+      { field: "message", operator: "regex", value: "(?i)(from.*(\\bceo|\\bcfo|\\bciso|\\bpresident|\\bdirector).*(\\bgmail|\\byahoo|\\bhotmail|outlook\\.com|\\bproton)|display.*name.*(\\bceo|\\bcfo|\\bciso).*mismatch)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -222,7 +222,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects when an inbox forwarding rule is created that forwards emails to an external, non-corporate email address.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "regex", value: "(?i)(Exchange|Office365|Gmail|O365)" },
+      { field: "source", operator: "regex", value: "(?i)(\\bExchange|\\bOffice365|\\bGmail|\\bO365)" },
       // Survivor of FIVE rules on one inbox rule. Two of them were pure analyst
       // vocabulary ("email rule exfil setup", "email data exfil"), and one was a
       // MISLABEL — "Microsoft 365 Mailbox Export Rule Created" fired on a
@@ -233,7 +233,7 @@ export const RULES_PACK02: SeedRule[] = [
       // at the customer's own domain, which is wrong for every customer not called
       // corp or company. Dropped: the forwarding verb plus a consumer mail host is
       // the evidence, and the rule is already scoped to mail sources above.
-      { field: "message", operator: "regex", value: "(?i)((New-InboxRule|Set-InboxRule|createRule|New-TransportRule)[^\\n]{0,300}(ForwardTo|RedirectTo|ForwardAsAttachmentTo|DeleteMessage|MoveToFolder[^\\n]{0,20}Deleted|MarkAsRead[^\\n]{0,20}DeleteMessage)|Set-Mailbox[^\\n]{0,120}(ForwardingSmtpAddress|ForwardingAddress)|(inbox|mail|transport)[^\\n]{0,10}rule[^\\n]{0,30}(forward|redirect)[^\\n]{0,20}external|(gmail|yahoo|hotmail|outlook|proton|aol)\\.(com|me)[^\\n]{0,60}(forward|redirect))" },
+      { field: "message", operator: "regex", value: "(?i)((New-InboxRule|Set-InboxRule|\\bcreateRule|New-TransportRule)[^\\n]{0,300}(\\bForwardTo|\\bRedirectTo|ForwardAsAttachmentTo|DeleteMessage|MoveToFolder[^\\n]{0,20}Deleted|MarkAsRead[^\\n]{0,20}DeleteMessage)|Set-Mailbox[^\\n]{0,120}(ForwardingSmtpAddress|ForwardingAddress)|(\\binbox|\\bmail|\\btransport)[^\\n]{0,10}rule[^\\n]{0,30}(\\bforward|\\bredirect)[^\\n]{0,20}external|(\\bgmail|\\byahoo|\\bhotmail|\\boutlook|\\bproton|\\baol)\\.(\\bcom|\\bme)[^\\n]{0,60}(\\bforward|\\bredirect))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -248,8 +248,8 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects bulk deletion of emails which may indicate an attacker covering tracks or a compromised account being cleaned out.",
     ruleType: "threshold",
     conditions: [
-      { field: "source", operator: "regex", value: "(?i)(Exchange|Office365|Gmail)" },
-      { field: "message", operator: "regex", value: "(?i)(HardDelete|MoveToDeletedItems|Purge|EmptyFolder|batch.*delete.*email)" },
+      { field: "source", operator: "regex", value: "(?i)(\\bExchange|\\bOffice365|\\bGmail)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bHardDelete|MoveToDeletedItems|\\bPurge|EmptyFolder|batch.*delete.*email)" },
     ],
     ruleLogic: { threshold: 50, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -272,7 +272,7 @@ export const RULES_PACK02: SeedRule[] = [
       // API-server audit event has. Stays MEDIUM on purpose: exec into a
       // container happens in every cluster every day, and the rule cannot see
       // the namespace-and-identity context that would make it high.
-      { field: "message", operator: "regex", value: "(?i)(pods/exec|\"?subresource\"?\\s*[:=]\\s*\"?exec|requestURI[^\\n]{0,120}/exec\\?|kubectl[^\\n]{0,60}\\bexec\\b|\"?resource\"?\\s*[:=]\\s*\"?pods\"?[^\\n]{0,120}\"?subresource\"?\\s*[:=]\\s*\"?exec|\\bexec\\b[^\\n]{0,40}(into|inside)[^\\n]{0,20}(container|pod))" },
+      { field: "message", operator: "regex", value: "(?i)(pods/exec|\"?subresource\"?\\s*[:=]\\s*\"?exec|requestURI[^\\n]{0,120}/exec\\?|kubectl[^\\n]{0,60}\\bexec\\b|\"?resource\"?\\s*[:=]\\s*\"?pods\"?[^\\n]{0,120}\"?subresource\"?\\s*[:=]\\s*\"?exec|\\bexec\\b[^\\n]{0,40}(\\binto|\\binside)[^\\n]{0,20}(\\bcontainer|\\bpod))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -336,7 +336,7 @@ export const RULES_PACK02: SeedRule[] = [
     conditions: [
       // Survivor of the pair. Keys on the dump tool, the SQL that writes a file,
       // or a five-figure row count — not on the word 'export'.
-      { field: "message", operator: "regex", value: "(?i)(mysqldump|pg_dump(all)?\\b|\\bbcp\\b[^\\n]{0,60}\\bout\\b|SELECT[^\\n]{0,200}INTO\\s+(OUT|DUMP)FILE|BULK\\s+INSERT|SELECT[^\\n]{0,120}FROM[^\\n]{0,120}LIMIT\\s+\\d{5,}|expdp[^\\n]{0,60}full\\s*=\\s*y|COPY[^\\n]{0,80}TO\\s+PROGRAM|sqlcmd[^\\n]{0,60}-o\\s|\\b\\d{5,}\\s+rows?\\s+(exported|written|selected))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bmysqldump|pg_dump(all)?\\b|\\bbcp\\b[^\\n]{0,60}\\bout\\b|SELECT[^\\n]{0,200}INTO\\s+(\\bOUT|\\bDUMP)FILE|BULK\\s+INSERT|SELECT[^\\n]{0,120}FROM[^\\n]{0,120}LIMIT\\s+\\d{5,}|expdp[^\\n]{0,60}full\\s*=\\s*y|COPY[^\\n]{0,80}TO\\s+PROGRAM|sqlcmd[^\\n]{0,60}-o\\s|\\b\\d{5,}\\s+rows?\\s+(\\bexported|\\bwritten|\\bselected))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 15,
@@ -356,7 +356,7 @@ export const RULES_PACK02: SeedRule[] = [
       // only the xp_cmdshell half. One enabled-and-used xp_cmdshell raised four
       // criticals. Union adds xp_regwrite and the xp_dirtree UNC coercion, which
       // none of the four read.
-      { field: "message", operator: "regex", value: "(?i)(xp_cmdshell|sp_OACreate|sp_OAMethod|OPENROWSET|OPENDATASOURCE|sp_addextendedproc|sp_configure[^\\n]{0,60}xp_cmdshell|sp_executesql[^\\n]{0,80}EXEC|xp_regwrite|xp_dirtree[^\\n]{0,40}\\\\\\\\)" },
+      { field: "message", operator: "regex", value: "(?i)(xp_cmdshell|sp_OACreate|sp_OAMethod|\\bOPENROWSET|OPENDATASOURCE|sp_addextendedproc|sp_configure[^\\n]{0,60}xp_cmdshell|sp_executesql[^\\n]{0,80}EXEC|xp_regwrite|xp_dirtree[^\\n]{0,40}\\\\\\\\)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -398,7 +398,7 @@ export const RULES_PACK02: SeedRule[] = [
       // saves. The storage-host branch now requires an 8-digit byte count
       // (>=10 MB) adjacent to it, so a 41 KB .docx save stays quiet and a
       // multi-gigabyte archive does not.
-      { field: "message", operator: "regex", value: "(?i)((dropbox|onedrive|drive\\.google|googledrive|box\\.com|mega\\.nz|wetransfer|icloud|pcloud|mediafire)[^\\n]{0,120}\\b\\d{8,}\\b|\\b\\d{8,}\\b[^\\n]{0,120}(dropbox|onedrive|drive\\.google|box\\.com|mega\\.nz|wetransfer|icloud)|upload[^\\n]{0,20}(dropbox|mega\\.nz|wetransfer)|bytes[^\\n]{0,10}sent[^\\n]{0,10}\\d{7,})" },
+      { field: "message", operator: "regex", value: "(?i)((\\bdropbox|\\bonedrive|drive\\.google|googledrive|box\\.com|mega\\.nz|\\bwetransfer|\\bicloud|\\bpcloud|\\bmediafire)[^\\n]{0,120}\\b\\d{8,}\\b|\\b\\d{8,}\\b[^\\n]{0,120}(\\bdropbox|\\bonedrive|drive\\.google|box\\.com|mega\\.nz|\\bwetransfer|\\bicloud)|upload[^\\n]{0,20}(\\bdropbox|mega\\.nz|\\bwetransfer)|bytes[^\\n]{0,10}sent[^\\n]{0,10}\\d{7,})" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -425,7 +425,7 @@ export const RULES_PACK02: SeedRule[] = [
       // parser renders the record as `SMB access user=... ip=...` and drops the
       // path entirely, so `file.*access` never matched the one source most
       // likely to carry this event. `opened /path` and `SMB access` are read now.
-      { field: "message", operator: "regex", value: "(?i)(confidential|classified|sensitive|restricted|secret|financial.*report|hr.*data|pii|customer.*data)" },
+      { field: "message", operator: "regex", value: "(?i)(confidential|\\bclassified|\\bsensitive|\\brestricted|\\bsecret|financial.*report|hr.*data|\\bpii|customer.*data)" },
       { field: "message", operator: "regex", value: "(?i)(file[\\s_-]{0,3}(access|open|read)|read[^\\n]{0,20}file|document[^\\n]{0,20}open|sharepoint[^\\n]{0,20}download|\\bopened\\b[^\\n]{0,20}[/\\\\]|smb[^\\n]{0,20}access|object[^\\n]{0,20}access)" },
       { field: "message", operator: "regex", value: "(?i)\\b(19|2[0-3]|0[0-6]):[0-5]\\d:[0-5]\\d\\b" },
     ],
@@ -447,7 +447,7 @@ export const RULES_PACK02: SeedRule[] = [
       // appear. Linux does say it, but only in the usb-storage line — the SCSI
       // attach that follows says "removable disk". Both spellings are now read,
       // and a USB keyboard enumerating is not a storage device.
-      { field: "message", operator: "regex", value: "(?i)(USB[^\\n]{0,20}mass[^\\n]{0,10}storage|usbstor|USBSTOR|removable[^\\n]{0,20}(drive|media|storage)[^\\n]{0,20}(connect|mount|insert|attach)|Kernel-PnP[^\\n]{0,200}(SCSI\\\\Disk&Ven_|USB\\\\VID_)|EventID=(400|410|1006)[^\\n]{0,200}(USB|removable)|Attached SCSI removable disk|new (high-speed |full-speed )?USB device number|DriveLetter[^\\n]{0,20}assigned[^\\n]{0,20}removable)" },
+      { field: "message", operator: "regex", value: "(?i)(USB[^\\n]{0,20}mass[^\\n]{0,10}storage|\\busbstor|\\bUSBSTOR|removable[^\\n]{0,20}(\\bdrive|\\bmedia|\\bstorage)[^\\n]{0,20}(\\bconnect|\\bmount|\\binsert|\\battach)|Kernel-PnP[^\\n]{0,200}(SCSI\\\\Disk&Ven_|USB\\\\VID_)|EventID=(400|410|1006)[^\\n]{0,200}(\\bUSB|\\bremovable)|Attached SCSI removable disk|new (high-speed |full-speed )?USB device number|DriveLetter[^\\n]{0,20}assigned[^\\n]{0,20}removable)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -471,7 +471,7 @@ export const RULES_PACK02: SeedRule[] = [
       // Until this pass the case was not merely uncovered — it was MIS-covered:
       // the only rule that fired on it was "AMSI / ETW Bypass Attempt", because
       // `etw` matched inside "N-etw-ork Address". See that rule.
-      { field: "message", operator: "regex", value: "(?i)((terminated|offboarded|deprovisioned|former\\s+employee|ex.employee|leaver|separated)[^\\n]{0,120}(logon|log[\\s-]?in|logged\\s?on|authenticat|access|4624|sign.?in)|(logon|log[\\s-]?in|logged\\s?on|authenticat|4624|sign.?in)[^\\n]{0,200}(terminated|offboarded|deprovisioned|former\\s+employee|leaver)|disabled\\s+account[^\\n]{0,40}(active|authenticat|logon))" },
+      { field: "message", operator: "regex", value: "(?i)((\\bterminated|\\boffboarded|deprovisioned|former\\s+employee|ex.employee|\\bleaver|\\bseparated)[^\\n]{0,120}(\\blogon|log[\\s-]?in|logged\\s?on|authenticat|\\baccess|4624|sign.?in)|(\\blogon|log[\\s-]?in|logged\\s?on|authenticat|4624|sign.?in)[^\\n]{0,200}(\\bterminated|\\boffboarded|deprovisioned|former\\s+employee|\\bleaver)|disabled\\s+account[^\\n]{0,40}(\\bactive|authenticat|\\blogon))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -488,7 +488,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects unusually large or frequent ICMP packets that may be used to tunnel data out of the network.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ICMP|ping).*(payload.*length.*[0-9]{3,}|type.*8|echo.*request)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bICMP|\\bping).*(payload.*length.*[0-9]{3,}|type.*8|echo.*request)" },
     ],
     ruleLogic: { threshold: 100, groupBy: "source_ip" },
     timeWindowMinutes: 5,
@@ -539,7 +539,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects network signatures associated with common exploit frameworks including Metasploit, Cobalt Strike, and Sliver.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(metasploit|meterpreter|cobalt.*strike|beacon.*staging|sliver.*implant|msf.*payload|msfvenom|shellcode.*detected)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bmetasploit|meterpreter|cobalt.*strike|beacon.*staging|sliver.*implant|msf.*payload|\\bmsfvenom|shellcode.*detected)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -571,7 +571,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects attempts to bypass the Antimalware Scan Interface (AMSI) which is commonly used to evade PowerShell-based detection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AmsiScanBuffer|amsiContext|amsiResult|AmsiUtils|Bypass.*AMSI|Disable.*AMSI|amsi.*patch|reflection.*amsi)" },
+      { field: "message", operator: "regex", value: "(?i)(AmsiScanBuffer|amsiContext|\\bamsiResult|\\bAmsiUtils|Bypass.*AMSI|Disable.*AMSI|amsi.*patch|reflection.*amsi)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -589,7 +589,7 @@ export const RULES_PACK02: SeedRule[] = [
       // Survivor of the three scheduled-task rules. Also fixes a gap all three
       // shared: `crontab -e` adding `/tmp/.x.sh` matched none of them, because the
       // path list said "temp" and Linux says "tmp".
-      { field: "message", operator: "regex", value: "(?i)((schtasks[^\\n]{0,40}/?create|at\\.exe[^\\n]{0,20}add|New-ScheduledTask|Register-ScheduledTask|crontab\\s+-e|cron[^\\n]{0,10}added)[^\\n]{0,300}(temp|/tmp/|appdata|programdata|%public%|\\\\Users\\\\Public|http:|https:|\\\\\\\\|powershell|cmd\\.exe|wscript|cscript|mshta|rundll32)|Task\\s+Scheduler[^\\n]{0,30}new[^\\n]{0,20}task)" },
+      { field: "message", operator: "regex", value: "(?i)((schtasks[^\\n]{0,40}/?create|at\\.exe[^\\n]{0,20}add|New-ScheduledTask|Register-ScheduledTask|crontab\\s+-e|cron[^\\n]{0,10}added)[^\\n]{0,300}(\\btemp|/tmp/|\\bappdata|programdata|%public%|\\\\Users\\\\Public|http:|https:|\\\\\\\\|\\bpowershell|cmd\\.exe|\\bwscript|\\bcscript|\\bmshta|\\brundll32)|Task\\s+Scheduler[^\\n]{0,30}new[^\\n]{0,20}task)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -606,7 +606,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects bulk LDAP queries commonly used for Active Directory reconnaissance to enumerate users, groups, and policies.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LDAP.*query|ldapsearch|Get-ADUser|Get-ADGroup|Get-ADComputer|BloodHound|SharpHound|ldap.*objectClass)" },
+      { field: "message", operator: "regex", value: "(?i)(LDAP.*query|\\bldapsearch|Get-ADUser|Get-ADGroup|Get-ADComputer|\\bBloodHound|\\bSharpHound|ldap.*objectClass)" },
     ],
     ruleLogic: { threshold: 20, groupBy: "source_ip" },
     timeWindowMinutes: 5,
@@ -621,7 +621,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects modifications to the AdminSDHolder object which can be used to establish persistent privileged access in Active Directory.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AdminSDHolder|CN=AdminSDHolder|SDProp|Object.*Modified.*AdminSDHolder|dacl.*AdminSDHolder)" },
+      { field: "message", operator: "regex", value: "(?i)(AdminSDHolder|CN=AdminSDHolder|\\bSDProp|Object.*Modified.*AdminSDHolder|dacl.*AdminSDHolder)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -659,7 +659,7 @@ export const RULES_PACK02: SeedRule[] = [
       // ransomware alert. The extension must now end a filename, and the
       // generic ones (.locked, .encrypted, .enc) need the rename verb or a
       // file count beside them. The family list is current through 2026.
-      { field: "message", operator: "regex", value: "(?i)(\\.(locky|wncry|wannacry|cerber|zepto|ryuk|lockbit|conti|blackcat|alphv|akira|basta|phobos|djvu|makop|medusa|royal|rhysida|8base|cactus)\\b|(rename|renamed|encrypt(ed|ing)?|mass[\\s_-]?rename)[^\\n]{0,80}\\.(locked|encrypted|crypted|crypt|enc|vault|ransom|onion|pay)\\b|\\.(locked|encrypted|crypted|ransom)\\b[^\\n]{0,80}(\\d{2,}\\s*(files?|objects?)|mass[\\s_-]?rename|extension[\\s_-]?change))" },
+      { field: "message", operator: "regex", value: "(?i)(\\.(\\blocky|\\bwncry|\\bwannacry|\\bcerber|\\bzepto|\\bryuk|\\blockbit|\\bconti|\\bblackcat|\\balphv|\\bakira|\\bbasta|\\bphobos|\\bdjvu|\\bmakop|\\bmedusa|\\broyal|\\brhysida|\\b8base|\\bcactus)\\b|(\\brename|\\brenamed|encrypt(ed|ing)?|mass[\\s_-]?rename)[^\\n]{0,80}\\.(\\blocked|\\bencrypted|\\bcrypted|\\bcrypt|\\benc|\\bvault|\\bransom|\\bonion|\\bpay)\\b|\\.(\\blocked|\\bencrypted|\\bcrypted|\\bransom)\\b[^\\n]{0,80}(\\d{2,}\\s*(files?|objects?)|mass[\\s_-]?rename|extension[\\s_-]?change))" },
     ],
     ruleLogic: { threshold: 20, groupBy: "host" },
     timeWindowMinutes: 5,
@@ -752,7 +752,7 @@ export const RULES_PACK02: SeedRule[] = [
       // times. Union of all three: the CVE id, the three vulnerable .aspx
       // endpoints, and the SQLi/webshell/Cl0p wordings. A routine MOVEit file
       // transfer stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(CVE-2023-34362|MOVEit.{0,20}(SQL.{0,10}inject|SQLi|webshell|exploit|Cl0p)|moveit.{0,10}(guestaccess|human|machine)\\.aspx)" },
+      { field: "message", operator: "regex", value: "(?i)(CVE-2023-34362|MOVEit.{0,20}(SQL.{0,10}inject|\\bSQLi|\\bwebshell|\\bexploit|\\bCl0p)|moveit.{0,10}(guestaccess|\\bhuman|\\bmachine)\\.aspx)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -846,7 +846,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects emails containing QR codes that resolve to known phishing domains or suspicious URLs, bypassing traditional link scanning.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(qr.*code.*phish|qrcode.*malicious|quishing|qr.*scan.*suspicious|qr.*url.*blocked|qr.*threat.*detected)" },
+      { field: "message", operator: "regex", value: "(?i)(qr.*code.*phish|qrcode.*malicious|\\bquishing|qr.*scan.*suspicious|qr.*url.*blocked|qr.*threat.*detected)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -899,7 +899,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects secrets, API keys, or credentials being logged or echoed in CI/CD pipeline output.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "regex", value: "(?i)(Jenkins|GitLab.*CI|GitHub.*Actions|CircleCI|TeamCity|Bamboo|Azure.*DevOps)" },
+      { field: "source", operator: "regex", value: "(?i)(\\bJenkins|GitLab.*CI|GitHub.*Actions|\\bCircleCI|\\bTeamCity|\\bBamboo|Azure.*DevOps)" },
       { field: "message", operator: "regex", value: "(?i)(AWS_SECRET|api_key|PRIVATE_KEY|password=|secret=|token=|-----BEGIN.*PRIVATE KEY-----)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -915,7 +915,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects direct pushes to protected production branches bypassing code review requirements.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "regex", value: "(?i)(GitHub|GitLab|Bitbucket|Azure.*Repos)" },
+      { field: "source", operator: "regex", value: "(?i)(\\bGitHub|\\bGitLab|\\bBitbucket|Azure.*Repos)" },
       { field: "message", operator: "regex", value: "(?i)(force.*push.*main|push.*protected.*branch|bypass.*branch.*protection|direct.*push.*production|skip.*review.*main)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -995,7 +995,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects prompt injection attempts targeting AI systems including jailbreak attempts and instruction override patterns.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ignore.*previous.*instructions|disregard.*system.*prompt|jailbreak|DAN.*mode|act.*as.*if.*no.*restrictions|you.*are.*now.*DAN|\\[SYSTEM OVERRIDE\\]|new.*persona.*no.*limits)" },
+      { field: "message", operator: "regex", value: "(?i)(ignore.*previous.*instructions|disregard.*system.*prompt|\\bjailbreak|DAN.*mode|act.*as.*if.*no.*restrictions|you.*are.*now.*DAN|\\[SYSTEM OVERRIDE\\]|new.*persona.*no.*limits)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1042,7 +1042,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects when a corporate mobile device is unenrolled from MDM management, which removes security controls and data wipe capability.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "regex", value: "(?i)(Intune|Jamf|AirWatch|MobileIron|VMware.*Workspace)" },
+      { field: "source", operator: "regex", value: "(?i)(\\bIntune|\\bJamf|\\bAirWatch|\\bMobileIron|VMware.*Workspace)" },
       { field: "message", operator: "regex", value: "(?i)(device.*unenrolled|MDM.*removed|management.*profile.*deleted|device.*compliance.*lost|corporate.*wipe.*pending)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1075,7 +1075,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects behavioral patterns associated with known Advanced Persistent Threat (APT) groups based on MITRE ATT&CK threat intelligence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(apt.*group.*detected|threat.*actor.*match|nation.*state.*indicator|APT28|APT29|Lazarus|Cozy.*Bear|Fancy.*Bear|Sandworm|Turla|TA505)" },
+      { field: "message", operator: "regex", value: "(?i)(apt.*group.*detected|threat.*actor.*match|nation.*state.*indicator|\\bAPT28|\\bAPT29|\\bLazarus|Cozy.*Bear|Fancy.*Bear|\\bSandworm|\\bTurla|\\bTA505)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1122,7 +1122,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects Golden SAML attacks where forged SAML assertions are used to authenticate as any user without password knowledge.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(saml.*assertion.*invalid.*signature|golden.*saml|saml.*forged|ADFSDump|AADInternals.*saml|saml.*from.*unexpected.*issuer)" },
+      { field: "message", operator: "regex", value: "(?i)(saml.*assertion.*invalid.*signature|golden.*saml|saml.*forged|\\bADFSDump|AADInternals.*saml|saml.*from.*unexpected.*issuer)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1137,7 +1137,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects anomalous use of client certificates including expired certificates, unexpected issuers, or certificates used from new locations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certificate.{0,20}verify.{0,10}fail|unable to get local issuer|self.?signed certificate|certificate has expired|cert.{0,16}(untrusted|not trusted|unknown ca)|SSL_ERROR_BAD_CERT|hostname mismatch)" },
+      { field: "message", operator: "regex", value: "(?i)(certificate.{0,20}verify.{0,10}fail|unable to get local issuer|self.?signed certificate|certificate has expired|cert.{0,16}(\\buntrusted|not trusted|unknown ca)|SSL_ERROR_BAD_CERT|hostname mismatch)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1190,8 +1190,8 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects anomalous access patterns to healthcare systems containing Protected Health Information (PHI) that may violate HIPAA regulations.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(patient|\\bphi\\b|\\behr\\b|\\bemr\\b|medical.?record|diagnos|\\bicd10?\\b|epic\\b|cerner|meditech)" },
-      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(sent|returned|affected).{0,3}[0-9]{4,}|limit\\s+[0-9]{4,}|\\bexport\\b|\\bdump\\b|bulk|select\\s+\\*|[0-9]{4,}\\s*(rows|records))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bpatient|\\bphi\\b|\\behr\\b|\\bemr\\b|medical.?record|\\bdiagnos|\\bicd10?\\b|epic\\b|\\bcerner|\\bmeditech)" },
+      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(\\bsent|\\breturned|\\baffected).{0,3}[0-9]{4,}|limit\\s+[0-9]{4,}|\\bexport\\b|\\bdump\\b|\\bbulk|select\\s+\\*|[0-9]{4,}\\s*(\\brows|\\brecords))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -1206,8 +1206,8 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects unauthorized or anomalous access to systems within the PCI DSS cardholder data environment.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cardholder|\\bpan\\b|\\bcvv2?\\b|card.?number|credit.?card|payment.?card|\\bpci\\b|\\bcde\\b)" },
-      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(sent|returned|affected).{0,3}[0-9]{4,}|limit\\s+[0-9]{4,}|\\bexport\\b|\\bdump\\b|bulk|select\\s+\\*|[0-9]{4,}\\s*(rows|records))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bcardholder|\\bpan\\b|\\bcvv2?\\b|card.?number|credit.?card|payment.?card|\\bpci\\b|\\bcde\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(rows.{0,3}(\\bsent|\\breturned|\\baffected).{0,3}[0-9]{4,}|limit\\s+[0-9]{4,}|\\bexport\\b|\\bdump\\b|\\bbulk|select\\s+\\*|[0-9]{4,}\\s*(\\brows|\\brecords))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 15,
@@ -1224,8 +1224,8 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects ARP spoofing attacks where an attacker broadcasts fake ARP replies to associate their MAC address with legitimate IP addresses.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\barp\\b|neighbour|neighbor.{0,10}table|\\bmac\\b.{0,20}address)" },
-      { field: "message", operator: "regex", value: "(?i)(spoof|poison|\\bmoved from\\b|chang\\w*|conflict|duplicat|mismatch|flood|\\bstorm\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(\\barp\\b|\\bneighbour|neighbor.{0,10}table|\\bmac\\b.{0,20}address)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bspoof|\\bpoison|\\bmoved from\\b|chang\\w*|\\bconflict|\\bduplicat|\\bmismatch|\\bflood|\\bstorm\\b)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "source_ip" },
     timeWindowMinutes: 5,
@@ -1261,7 +1261,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects DNS cache poisoning attempts targeting recursive resolvers to redirect users to malicious sites.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cache.{0,10}poison|dns.{0,10}spoof|forged.{0,10}(dns|response)|response from unexpected|unexpected source|bad referral|lame server|resolver.{0,10}poison)" },
+      { field: "message", operator: "regex", value: "(?i)(cache.{0,10}poison|dns.{0,10}spoof|forged.{0,10}(\\bdns|\\bresponse)|response from unexpected|unexpected source|bad referral|lame server|resolver.{0,10}poison)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1285,7 +1285,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // joining the wifi. The explicit exhaustion phrasings stay in the
       // alternation so a server that DOES report the outcome (ISC "no free
       // leases", Windows 1063 "scope is 100% full") counts too.
-      { field: "message", operator: "regex", value: "(?i)(dhcpdiscover|dhcprequest|dhcp.*(no free leases|pool.*exhaust|scope.*(100%|full))|\\byersinia\\b|dhcp.*starvation)" },
+      { field: "message", operator: "regex", value: "(?i)(dhcpdiscover|dhcprequest|dhcp.*(no free leases|pool.*exhaust|scope.*(100%|\\bfull))|\\byersinia\\b|dhcp.*starvation)" },
     ],
     // The client MAC is the entity: a starvation run is hundreds of spoofed MACs,
     // while normal churn in a small office is a handful of real devices. 60
@@ -1307,7 +1307,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // Split out from the starvation counter deliberately: this is a SINGLE
       // authoritative server verdict, so it must fire on one event rather than
       // wait for a threshold that a server-side summary line will never reach.
-      { field: "message", operator: "regex", value: "(?i)(no free leases|dhcp.*pool.*(exhaust|deplet)|scope.*is\\s*100%\\s*full|no ip addresses (are )?available|address pool.*(exhaust|empty))" },
+      { field: "message", operator: "regex", value: "(?i)(no free leases|dhcp.*pool.*(\\bexhaust|\\bdeplet)|scope.*is\\s*100%\\s*full|no ip addresses (are )?available|address pool.*(\\bexhaust|\\bempty))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1350,7 +1350,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // analyst's verdict, so it could never fire -- is what made the duplication
       // visible. A dead rule cannot co-fire, which is the quiet way a library
       // accumulates three rules for one signal without any bench noticing.
-      { field: "message", operator: "regex", value: "(?i)((rogue|unauthori[sz]ed|unknown|fake|honeypot)[\\s_-]{0,3}(ap\\b|bssid|access[\\s_-]?point|ssid|wireless[\\s_-]?(ap|device))|(ap\\b|access[\\s_-]?point|ssid|bssid)[^\\n]{0,30}(classified|marked|flagged|detected)[^\\n]{0,20}(rogue|unauthori[sz]ed)|evil[\\s_-]?twin|karma[\\s_-]?attack|airbase-ng|(wips|wids|air(marshal|magnet|defense))[^\\n]{0,40}(rogue|containment|contained)|wireless[\\s_-]?(impersonation|ids[^\\n]{0,10}rogue)|wifi[^\\n]{0,10}deauth[^\\n]{0,10}(attack|flood))" },
+      { field: "message", operator: "regex", value: "(?i)((\\brogue|unauthori[sz]ed|\\bunknown|\\bfake|\\bhoneypot)[\\s_-]{0,3}(ap\\b|bssid|access[\\s_-]?point|ssid|wireless[\\s_-]?(ap|device))|(ap\\b|access[\\s_-]?point|\\bssid|\\bbssid)[^\\n]{0,30}(\\bclassified|\\bmarked|\\bflagged|\\bdetected)[^\\n]{0,20}(\\brogue|unauthori[sz]ed)|evil[\\s_-]?twin|karma[\\s_-]?attack|airbase-ng|(\\bwips|\\bwids|air(marshal|magnet|defense))[^\\n]{0,40}(\\brogue|containment|\\bcontained)|wireless[\\s_-]?(impersonation|ids[^\\n]{0,10}rogue)|wifi[^\\n]{0,10}deauth[^\\n]{0,10}(\\battack|\\bflood))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1365,7 +1365,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects wireless deauthentication flood attacks used to force clients to reconnect, enabling credential capture.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(deauth.*flood|802\\.11.*deauthentication.*storm|wireless.*client.*disconnect.*flood|aircrack|aireplay.*deauth|wIDS.*deauth)" },
+      { field: "message", operator: "regex", value: "(?i)(deauth.*flood|802\\.11.*deauthentication.*storm|wireless.*client.*disconnect.*flood|\\baircrack|aireplay.*deauth|wIDS.*deauth)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "source" },
     timeWindowMinutes: 2,
@@ -1385,7 +1385,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // Survivor of the pair. One was scoped by vendor SOURCE and the other was
       // not, so the unscoped one called a Zoom meeting recording being stopped
       // a privileged-session tamper. The vendor is now in the message pattern.
-      { field: "message", operator: "regex", value: "(?i)((CyberArk|BeyondTrust|Thycotic|Delinea|\\bPAM\\b|\\bPSM\\b|privileged[\\s_-]?session)[^\\n]{0,80}(session[\\s_-]?record|record\\w*|monitor\\w*|audit)[^\\n]{0,40}(disabl|stopp?ed|turned off|bypass|terminat|paus|suppress)|(session[\\s_-]?record\\w*|keystroke[\\s_-]?logging)[^\\n]{0,40}(disabl|bypass|stopp?ed)[^\\n]{0,80}(CyberArk|BeyondTrust|Delinea|\\bPAM\\b|\\bPSM\\b|privileged))" },
+      { field: "message", operator: "regex", value: "(?i)((\\bCyberArk|BeyondTrust|\\bThycotic|\\bDelinea|\\bPAM\\b|\\bPSM\\b|privileged[\\s_-]?session)[^\\n]{0,80}(session[\\s_-]?record|record\\w*|monitor\\w*|\\baudit)[^\\n]{0,40}(\\bdisabl|stopp?ed|turned off|\\bbypass|\\bterminat|\\bpaus|\\bsuppress)|(session[\\s_-]?record\\w*|keystroke[\\s_-]?logging)[^\\n]{0,40}(\\bdisabl|\\bbypass|stopp?ed)[^\\n]{0,80}(\\bCyberArk|BeyondTrust|\\bDelinea|\\bPAM\\b|\\bPSM\\b|\\bprivileged))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1408,7 +1408,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // phrasing above is specific enough on its own, and a source guard that
       // does not hold silently switches a rule off, which is the defect the
       // googleapis.com guards turned out to be.
-      { field: "message", operator: "regex", value: "(?i)(password[\\s_-]{0,3}(retriev|checked?[\\s_-]{0,3}out|request)|(retriev|checked?[\\s_-]{0,3}out|request)\\w{0,3}[\\s_-]{0,3}(the[\\s_-]{0,3})?(password|credential|secret)|credential[\\s_-]{0,3}(checked?[\\s_-]{0,3}out|retriev)|account[\\s_-]{0,3}password[\\s_-]{0,3}request)" },
+      { field: "message", operator: "regex", value: "(?i)(password[\\s_-]{0,3}(retriev|checked?[\\s_-]{0,3}out|request)|(\\bretriev|checked?[\\s_-]{0,3}out|\\brequest)\\w{0,3}[\\s_-]{0,3}(the[\\s_-]{0,3})?(password|credential|secret)|credential[\\s_-]{0,3}(checked?[\\s_-]{0,3}out|retriev)|account[\\s_-]{0,3}password[\\s_-]{0,3}request)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "account_name" },
     timeWindowMinutes: 30,
@@ -1471,7 +1471,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects access to sensitive Kubernetes API endpoints (secrets, configmaps, service accounts) without proper authentication.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((get|list|watch).*(secrets|serviceaccounts|configmaps|pods).*(anonymous|unauthenticated|system:unauthenticated))" },
+      { field: "message", operator: "regex", value: "(?i)((\\bget|\\blist|\\bwatch).*(\\bsecrets|serviceaccounts|\\bconfigmaps|\\bpods).*(\\banonymous|unauthenticated|system:unauthenticated))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1488,7 +1488,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects file timestamp modification (timestomping) used to hide malware implantation time and confuse forensic timelines.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(timestomp|NtSetInformationFile.*BasicInformation|touchd.*date.*modified|SetFileTime.*suspicious|file.*creation.*time.*modified)" },
+      { field: "message", operator: "regex", value: "(?i)(\\btimestomp|NtSetInformationFile.*BasicInformation|touchd.*date.*modified|SetFileTime.*suspicious|file.*creation.*time.*modified)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1503,7 +1503,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects creation of NTFS Alternate Data Streams (ADS) used to hide malicious content or executables from casual inspection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(alternate.*data.*stream|NTFS.*ADS|\\.(?:txt|pdf|doc|jpg|png):\\w+\\.exe|file.*stream.*created.*:\\w+\\.exe|Get-Item.*-Stream|dir.*/r.*:.*\\.(exe|dll|bat|ps1)|echo.*>.*:\\w|type.*con.*>.*:\\w)" },
+      { field: "message", operator: "regex", value: "(?i)(alternate.*data.*stream|NTFS.*ADS|\\.(?:\\btxt|\\bpdf|\\bdoc|\\bjpg|\\bpng):\\w+\\.exe|file.*stream.*created.*:\\w+\\.exe|Get-Item.*-Stream|dir.*/r.*:.*\\.(\\bexe|\\bdll|\\bbat|\\bps1)|echo.*>.*:\\w|type.*con.*>.*:\\w)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1636,7 +1636,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects bulk printing of sensitive or classified documents which may indicate pre-departure data theft.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(print.*job|document.*printed|PrintService|spooler.*print).*(confidential|restricted|sensitive|classified)" },
+      { field: "message", operator: "regex", value: "(?i)(print.*job|document.*printed|PrintService|spooler.*print).*(confidential|\\brestricted|\\bsensitive|\\bclassified)" },
     ],
     ruleLogic: { threshold: 20, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -1729,7 +1729,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       //
       // Split into the FILE and the WRITE, which is what the record carries.
       { field: "message", operator: "regex", value: "(?i)(/etc/sudoers|\\bvisudo\\b)" },
-      { field: "message", operator: "regex", value: "(?i)(syscall=(?:82|87|263|316|257)|\\btee\\b|\\bsed\\s|>>|truncat|chmod|chown|\\bwrite\\b|creat|rename|NOPASSWD|!authenticate|modif|key=\\S*sudoer)" },
+      { field: "message", operator: "regex", value: "(?i)(syscall=(?:82|87|263|316|257)|\\btee\\b|\\bsed\\s|>>|\\btruncat|\\bchmod|\\bchown|\\bwrite\\b|\\bcreat|\\brename|\\bNOPASSWD|!authenticate|\\bmodif|key=\\S*sudoer)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1744,7 +1744,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects loading of unsigned or unexpected kernel modules which could indicate rootkit installation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(insmod|modprobe|kernel.*module.*loaded|lkm.*loaded|rootkit.*module|/dev/kmem.*access)" },
+      { field: "message", operator: "regex", value: "(?i)(\\binsmod|\\bmodprobe|kernel.*module.*loaded|lkm.*loaded|rootkit.*module|/dev/kmem.*access)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1796,8 +1796,8 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects when the Linux audit daemon is stopped or disabled, eliminating security logging.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(auditd|auditctl|Security Auditing Service)" },
-      { field: "message", operator: "regex", value: "(?i)(\\bstop|disabl|deactivat|\\-D\\b|\\-e\\s*0\\b|mask\\b|kill|terminat|halt)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bauditd|\\bauditctl|Security Auditing Service)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bstop|\\bdisabl|\\bdeactivat|\\-D\\b|\\-e\\s*0\\b|mask\\b|\\bkill|\\bterminat|\\bhalt)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1850,7 +1850,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // were each unique to it, and each was re-checked against this pattern
       // before the retirement was written. `bcdedit /enum` stays quiet — reading
       // the boot store is not modifying it.
-      { field: "message", operator: "regex", value: "(?i)(bcdedit[^\\n]{0,60}(set|modify|delete|deletevalue)|bcdedit[^\\n]{0,60}(safeboot|nointegritychecks|testsigning|recoveryenabled|bootstatuspolicy)|BCD[^\\n]{0,20}(modif|tamper|store[^\\n]{0,20}modif)|bootloader[^\\n]{0,20}chang|Boot[^\\n]{0,20}Configuration[^\\n]{0,20}Data[^\\n]{0,20}tamper)" },
+      { field: "message", operator: "regex", value: "(?i)(bcdedit[^\\n]{0,60}(\\bset|\\bmodify|\\bdelete|deletevalue)|bcdedit[^\\n]{0,60}(\\bsafeboot|nointegritychecks|testsigning|recoveryenabled|bootstatuspolicy)|BCD[^\\n]{0,20}(\\bmodif|\\btamper|store[^\\n]{0,20}modif)|bootloader[^\\n]{0,20}chang|Boot[^\\n]{0,20}Configuration[^\\n]{0,20}Data[^\\n]{0,20}tamper)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1871,7 +1871,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // attackers actually plant, loaded from a user-writable directory. Program
       // Files is excluded on purpose: applications legitimately ship their own
       // copies of dbghelp and friends, and accusing them would drown the real one.
-      { field: "message", operator: "regex", value: "(?i)(DLL[^\\n]{0,10}(hijack|sideload|side-load|planting|preload)|dll[^\\n]{0,20}search[^\\n]{0,10}order[^\\n]{0,10}(hijack|abuse)|phantom[^\\n]{0,10}dll|(Image\\s?[Ll]oad|ImageLoaded)[^\\n]{0,200}\\\\{1,2}(Users|Temp|AppData|Public|Downloads)\\\\{1,2}[^\\n]{0,140}(version|dbghelp|wininet|secur32|msimg32|dwmapi|cryptsp|profapi|textshaping|winmm|userenv|dnsapi|edputil|urlmon)\\.dll)" },
+      { field: "message", operator: "regex", value: "(?i)(DLL[^\\n]{0,10}(\\bhijack|\\bsideload|side-load|\\bplanting|\\bpreload)|dll[^\\n]{0,20}search[^\\n]{0,10}order[^\\n]{0,10}(\\bhijack|\\babuse)|phantom[^\\n]{0,10}dll|(Image\\s?[Ll]oad|ImageLoaded)[^\\n]{0,200}\\\\{1,2}(Users|Temp|AppData|Public|Downloads)\\\\{1,2}[^\\n]{0,140}(\\bversion|\\bdbghelp|\\bwininet|\\bsecur32|\\bmsimg32|\\bdwmapi|\\bcryptsp|\\bprofapi|textshaping|\\bwinmm|\\buserenv|\\bdnsapi|\\bedputil|\\burlmon)\\.dll)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1891,7 +1891,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // absorbs the vendor-neutral phrasing (`real-time protection disabled`) that
       // only the retired twin covered -- which matters, because a Sophos or
       // Bitdefender estate never writes the word Defender.
-      { field: "message", operator: "regex", value: "(?i)(Set-MpPreference[^\\n]{0,60}Disable\\w{0,24}[^\\n]{0,10}(true|\\$true)|Disable(Realtime\\w{0,10}|AntiSpyware|AntiVirus|Behavior\\w{0,10}|IOAVProtection)[^\\n]{0,10}[:= ]{0,3}(1|true)|(real[\\s_-]?time|on[\\s_-]?access)[\\s_-]?(protection|scanning)[^\\n]{0,30}(disabled|turned[\\s_-]?off|stopped)|(antivirus|anti[\\s_-]?malware|defender)[^\\n]{0,30}(disabled|turned[\\s_-]?off|deactivated)|tamper[\\s_-]?protection[^\\n]{0,20}(disabled|off|\\b0\\b)|MpCmdRun[^\\n]{0,30}(RemoveDefinitions|-Remove))" },
+      { field: "message", operator: "regex", value: "(?i)(Set-MpPreference[^\\n]{0,60}Disable\\w{0,24}[^\\n]{0,10}(\\btrue|\\$true)|Disable(Realtime\\w{0,10}|AntiSpyware|AntiVirus|Behavior\\w{0,10}|IOAVProtection)[^\\n]{0,10}[:= ]{0,3}(1|true)|(real[\\s_-]?time|on[\\s_-]?access)[\\s_-]?(protection|scanning)[^\\n]{0,30}(\\bdisabled|turned[\\s_-]?off|\\bstopped)|(\\bantivirus|anti[\\s_-]?malware|\\bdefender)[^\\n]{0,30}(\\bdisabled|turned[\\s_-]?off|deactivated)|tamper[\\s_-]?protection[^\\n]{0,20}(\\bdisabled|\\boff|\\b0\\b)|MpCmdRun[^\\n]{0,30}(RemoveDefinitions|-Remove))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1921,7 +1921,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects named pipe creation and impersonation techniques used to steal authentication tokens from connecting clients.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CreateNamedPipe.*ImpersonateNamedPipeClient|named.*pipe.*impersonat|pipePotato|pipe.*token.*steal)" },
+      { field: "message", operator: "regex", value: "(?i)(CreateNamedPipe.*ImpersonateNamedPipeClient|named.*pipe.*impersonat|\\bpipePotato|pipe.*token.*steal)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

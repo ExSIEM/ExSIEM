@@ -3209,15 +3209,32 @@ export function parsePulseSecure(line: string): NormalizedLog | null {
   const re = /(\w+)="([^"]*)"|(\w+)=(\S+)/g;
   let m;
   while ((m = re.exec(line)) !== null) kv[m[1] || m[3]] = m[2] !== undefined ? m[2] : m[4];
-  const msg = kv.msg || kv.message || line;
+  // The unquoted key=value branch above stops at the first space, so
+  // `msg=Login failed using auth server LDAP (LDAP). Reason: Failed` captured
+  // exactly "Login" — and BOTH the level and the verdict are derived from that
+  // string. A failed VPN authentication therefore came out `action: allow` at
+  // `info`: the single worst thing this parser can say, because a
+  // credential-stuffing run against the VPN then looks like a series of
+  // successful logins. `msg=` is the trailing field in the Pulse/Ivanti syslog
+  // line, so slice it to end-of-line rather than to the first space.
+  const msgTail = /\bmsg=(.*)$/i.exec(line)?.[1]?.trim();
+  const msg = msgTail || kv.message || kv.msg || line;
+  // …and read the verdict from the whole line as a backstop, so a future
+  // truncation cannot silently invert it again.
+  const failed = /\b(fail(ed|ure)?|denied|invalid|reject(ed)?|unauthori[sz]ed)\b/i.test(msg)
+    || /\b(login failed|authentication fail|access denied|logon failure)\b/i.test(line);
   return {
-    timestamp: new Date(),
+    // Hardcoded `new Date()` stamped INGEST time on a VPN record. parseLogLine's
+    // clamp salvage hides that end-to-end whenever the line carries a leading
+    // timestamp, which is why it survived — but a forwarded or replayed batch
+    // then lands outside every time-windowed rule that should have matched it.
+    timestamp: extractTimestamp(line) ?? new Date(),
     source: "pulse-secure-vpn",
-    level: /fail|denied|invalid|reject/i.test(msg) ? "warn" : "info",
+    level: failed ? "warn" : "info",
     category: "vpn",
     message: msg.substring(0, 400),
     sourceIp: safeIp(kv.remoteAddr || extractIPs(line)[0]),
-    action: /fail|denied/i.test(msg) ? "deny" : "allow",
+    action: failed ? "deny" : "allow",
     // The native Pulse/Ivanti syslog format is POSITIONAL, not key=value:
     //   … - ive - [203.0.113.9] jdoe(Users)[Employees] - Login failed …
     // Reading only kv.primaryUsername meant every native-format line — including

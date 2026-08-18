@@ -373,6 +373,34 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "Stamus NDR computed dstIp and proto, rendered them into the message and dropped both; Cisco Meraki split the :port off its endpoints to get a usable address and discarded it; Twingate and AWS Route53 Resolver never set protocol; Panorama and AlgoSec named the reporting device only in the message. Found by a canonical-slot sweep."
+    },
+    {
+      "id": "pulse-secure-failed-login-reads-as-allow",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "msg= is captured by an unquoted key=value scan that stops at the first space, so \"msg=Login failed using auth server LDAP\" became \"Login\" — and both level and verdict derive from it. A failed VPN authentication came out action:allow at info, so credential stuffing against the VPN looked like successful logins. The parser also stamped ingest time."
+    },
+    {
+      "id": "oracle-cloud-iam-eventTypeName-gate",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "eventTypeName is not an Oracle field name; on its own it claimed a MongoDB Atlas admin event and filed it as Oracle Cloud IAM. compartmentId/tenancyId/ocid1 are the OCI-specific markers."
+    },
+    {
+      "id": "ibm-guardium-server-hostname-only",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The gate demanded a server hostname, rejecting Guardium reports that identify the monitored database by address. The server is also the destination of the session and was set on no field."
+    },
+    {
+      "id": "cortex-xdr-alert-name-dropped",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The message named the process and not the detection: obj.name (\"Suspicious process injection\") and the MITRE technique were never read, so two different detections on one process produced the same line."
     }
   ]
 }

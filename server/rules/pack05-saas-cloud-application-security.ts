@@ -52,7 +52,7 @@ export const RULES_PACK05: SeedRule[] = [
       // proxy line. Now it keys on the webhook host plus evidence of scale (a
       // six-digit body) or of automation (requests/curl/Go/PowerShell), so the
       // browser tab talking to Teams stays quiet and the scripted dump does not.
-      { field: "message", operator: "regex", value: "(?i)((hooks\\.slack\\.com|discord(app)?\\.com/api/webhooks|outlook\\.office\\.com/webhook|[a-z0-9-]+\\.webhook\\.office\\.com|api\\.telegram\\.org/bot|hooks\\.zapier\\.com)[^\\n]{0,200}\\b\\d{6,}\\b|(hooks\\.slack\\.com|discord(app)?\\.com/api/webhooks|api\\.telegram\\.org/bot)[^\\n]{0,200}(python-requests|curl/|Go-http-client|powershell|WinHttp)|webhook[^\\n]{0,20}(exfil|bulk[^\\n]{0,10}post))" },
+      { field: "message", operator: "regex", value: "(?i)((hooks\\.slack\\.com|discord(app)?\\.com/api/webhooks|outlook\\.office\\.com/webhook|[a-z0-9-]+\\.webhook\\.office\\.com|api\\.telegram\\.org/bot|hooks\\.zapier\\.com)[^\\n]{0,200}\\b\\d{6,}\\b|(hooks\\.slack\\.com|discord(app)?\\.com/api/webhooks|api\\.telegram\\.org/bot)[^\\n]{0,200}(python-requests|curl/|Go-http-client|\\bpowershell|\\bWinHttp)|webhook[^\\n]{0,20}(\\bexfil|bulk[^\\n]{0,10}post))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -178,7 +178,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects disabling of Windows Driver Signature Enforcement (DSE) which allows loading of unsigned or malicious kernel drivers.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bcdedit.*nointegritychecks.*yes|bcdedit.*testsigning.*on|DSE.*disabled|driver.*signature.*enforcement.*off|ci\\.dll.*tamper|DSEFix)" },
+      { field: "message", operator: "regex", value: "(?i)(bcdedit.*nointegritychecks.*yes|bcdedit.*testsigning.*on|DSE.*disabled|driver.*signature.*enforcement.*off|ci\\.dll.*tamper|\\bDSEFix)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -210,7 +210,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects attempts to bypass Windows Protected Process Light protections to access LSASS or security software processes.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PPLdump|PPL.*bypass|Protected.*Process.*Light.*bypass|lsass.*PPL.*bypass|PPLKiller|mimidrv\\.sys)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bPPLdump|PPL.*bypass|Protected.*Process.*Light.*bypass|lsass.*PPL.*bypass|\\bPPLKiller|mimidrv\\.sys)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -272,7 +272,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects Python or Perl interpreters executing network operations, downloads, or privilege escalation on Windows endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((python|python3|python\\.exe|perl\\.exe).*(socket\\.connect|urllib.*open.*http|subprocess.*shell|os\\.system.*cmd|pty\\.spawn|reverse.*shell))" },
+      { field: "message", operator: "regex", value: "(?i)((\\bpython|\\bpython3|python\\.exe|perl\\.exe).*(socket\\.connect|urllib.*open.*http|subprocess.*shell|os\\.system.*cmd|pty\\.spawn|reverse.*shell))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -383,7 +383,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects bulk retrieval of secrets from AWS Secrets Manager, Azure Key Vault, or GCP Secret Manager indicating a compromised identity.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GetSecretValue|GetSecret|secretsmanager.*get.*bulk|keyvault.*secret.*bulk.*get|SecretManager.*access.*multiple)" },
+      { field: "message", operator: "regex", value: "(?i)(GetSecretValue|\\bGetSecret|secretsmanager.*get.*bulk|keyvault.*secret.*bulk.*get|SecretManager.*access.*multiple)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 5,
@@ -577,7 +577,7 @@ export const RULES_PACK05: SeedRule[] = [
       // blast — and it can now also catch the smaller, nastier case: a mailbox
       // sending colleagues an .iso/.htm/.lnk, which is internal spearphishing
       // regardless of how few people it went to.
-      { field: "message", operator: "regex", value: "(?i)((Operation\"?\\s*:?\\s*\"?(Send|MailItemsSent)|SendAs|SendOnBehalf)[^\\n]{0,400}RecipientCount\"?[^\\n]{0,5}\\b([1-9]\\d{2,})\\b|RecipientCount\"?[^\\n]{0,5}\\b([1-9]\\d{2,})\\b[^\\n]{0,400}(Operation\"?\\s*:?\\s*\"?(Send|MailItemsSent))|AttachmentName\"?[^\\n]{0,10}[^\\n\"]{0,60}\\.(htm|hta|iso|img|lnk|js|vbs|scr|jse|wsf|one)\\b|internal[^\\n]{0,20}(spear)?phish)" },
+      { field: "message", operator: "regex", value: "(?i)((Operation\"?\\s*:?\\s*\"?(Send|MailItemsSent)|\\bSendAs|SendOnBehalf)[^\\n]{0,400}RecipientCount\"?[^\\n]{0,5}\\b([1-9]\\d{2,})\\b|RecipientCount\"?[^\\n]{0,5}\\b([1-9]\\d{2,})\\b[^\\n]{0,400}(Operation\"?\\s*:?\\s*\"?(Send|MailItemsSent))|AttachmentName\"?[^\\n]{0,10}[^\\n\"]{0,60}\\.(\\bhtm|\\bhta|\\biso|\\bimg|\\blnk|\\bjs|\\bvbs|\\bscr|\\bjse|\\bwsf|\\bone)\\b|internal[^\\n]{0,20}(\\bspear)?phish)" },
     ],
     ruleLogic: { threshold: 1, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -594,7 +594,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects NTLM relay attacks using tools like Responder and ntlmrelayx that capture and relay NTLM authentication to other services.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ntlmrelayx|NTLM.*relay.*detected|Responder.*captured.*hash|smbrelayx|MultiRelay|NTLM.*relay.*LDAP|NTLM.*relay.*SMB)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bntlmrelayx|NTLM.*relay.*detected|Responder.*captured.*hash|\\bsmbrelayx|\\bMultiRelay|NTLM.*relay.*LDAP|NTLM.*relay.*SMB)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -646,7 +646,7 @@ export const RULES_PACK05: SeedRule[] = [
       // still on the vendor default password. Cipher suite 0 is the one that
       // matters — it accepts ANY password — and the BMC logs it as `cipher=0`,
       // not as "unauthorized".
-      { field: "message", operator: "regex", value: "(?i)(IPMI[^\\n]{0,60}(unauthorized|anonymous|cipher[^\\n]{0,12}0\\b|null\\s?auth)|cipher=0\\b[^\\n]{0,60}(privilege|ADMINISTRATOR|admin)|(iDRAC|iLO|BMC|IMM|XClarity)[^\\n]{0,80}(unauthorized|unexpected[^\\n]{0,10}login|session opened[^\\n]{0,60}(admin|root))|ipmitool[^\\n]{0,60}(-C\\s*0|user list|user set password))" },
+      { field: "message", operator: "regex", value: "(?i)(IPMI[^\\n]{0,60}(unauthorized|\\banonymous|cipher[^\\n]{0,12}0\\b|null\\s?auth)|cipher=0\\b[^\\n]{0,60}(\\bprivilege|ADMINISTRATOR|\\badmin)|(\\biDRAC|\\biLO|\\bBMC|\\bIMM|\\bXClarity)[^\\n]{0,80}(unauthorized|unexpected[^\\n]{0,10}login|session opened[^\\n]{0,60}(\\badmin|\\broot))|ipmitool[^\\n]{0,60}(-C\\s*0|user list|user set password))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -661,7 +661,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects HID (Human Interface Device) injection attacks where malicious USB devices emulate keyboards to execute commands.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rubber.*ducky|hid.*injection|USB.*keyboard.*rapid.*input|BadUSB|keystroke.*injection|HID.*attack.*detected|USB.*HID.*anomaly)" },
+      { field: "message", operator: "regex", value: "(?i)(rubber.*ducky|hid.*injection|USB.*keyboard.*rapid.*input|\\bBadUSB|keystroke.*injection|HID.*attack.*detected|USB.*HID.*anomaly)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -881,7 +881,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects callback phishing emails that instruct users to call a fake support number to initiate remote access scams.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(callback.*phishing|vishing.*email|call.*number.*subscription|fake.*support.*phone.*email|BazarCall|BazaCall|call.*cancel.*subscription.*phish)" },
+      { field: "message", operator: "regex", value: "(?i)(callback.*phishing|vishing.*email|call.*number.*subscription|fake.*support.*phone.*email|\\bBazarCall|\\bBazaCall|call.*cancel.*subscription.*phish)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -923,7 +923,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects execution of common red team and penetration testing tools on production systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Rubeus|Certify\\.exe|SharpHound|PowerView|PowerSploit|Invoke-Mimikatz|Inveigh|Seatbelt|Watson\\.exe|SharpUp|PrivescCheck|BeRoot|winPEAS|linPEAS)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bRubeus|Certify\\.exe|\\bSharpHound|\\bPowerView|PowerSploit|Invoke-Mimikatz|\\bInveigh|\\bSeatbelt|Watson\\.exe|\\bSharpUp|PrivescCheck|\\bBeRoot|\\bwinPEAS|\\blinPEAS)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1061,7 +1061,7 @@ export const RULES_PACK05: SeedRule[] = [
       //
       // "Container Runtime Escape Detected" is NOT folded in: runc/CVE exploitation
       // is different evidence from a privileged pod being scheduled.
-      { field: "message", operator: "regex", value: "(?i)(\"?privileged\"?\\s*[:=]\\s*true|privileged.{0,20}container.{0,10}(creat|start)|container.{0,20}privileged.{0,10}true|docker.{0,20}run.{0,40}--privileged|securityContext.{0,40}privileged|allowPrivilegeEscalation.{0,10}true|host(PID|Network|IPC).{0,10}:?\\s*true|capabilities.{0,20}add.{0,20}SYS_ADMIN|k8s.{0,20}privileged.{0,20}container)" },
+      { field: "message", operator: "regex", value: "(?i)(\"?privileged\"?\\s*[:=]\\s*true|privileged.{0,20}container.{0,10}(\\bcreat|\\bstart)|container.{0,20}privileged.{0,10}true|docker.{0,20}run.{0,40}--privileged|securityContext.{0,40}privileged|allowPrivilegeEscalation.{0,10}true|host(PID|Network|IPC).{0,10}:?\\s*true|capabilities.{0,20}add.{0,20}SYS_ADMIN|k8s.{0,20}privileged.{0,20}container)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1165,7 +1165,7 @@ export const RULES_PACK05: SeedRule[] = [
       // right two words in the wrong sequence and could not match a real record.
       // Both orders now, plus AddPermission with a wildcard principal — the way a
       // Lambda is actually backdoored for anyone to invoke.
-      { field: "message", operator: "regex", value: "(?i)((UpdateFunctionCode|CreateFunction|UpdateFunctionConfiguration|AddPermission)[^\\n]{0,400}lambda|lambda[^\\n]{0,400}(UpdateFunctionCode|CreateFunction|AddPermission[^\\n]{0,200}(\\*|AllowAll))|lambda[^\\n]{0,40}(backdoor|reverse[\\s_]?shell)|PutFunctionCode)" },
+      { field: "message", operator: "regex", value: "(?i)((UpdateFunctionCode|CreateFunction|UpdateFunctionConfiguration|AddPermission)[^\\n]{0,400}lambda|lambda[^\\n]{0,400}(UpdateFunctionCode|CreateFunction|AddPermission[^\\n]{0,200}(\\*|\\bAllowAll))|lambda[^\\n]{0,40}(\\bbackdoor|reverse[\\s_]?shell)|PutFunctionCode)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1247,7 +1247,7 @@ export const RULES_PACK05: SeedRule[] = [
       // Survivor of the pair. The introspection query is literally `__schema` or
       // `IntrospectionQuery` in the request body; an ordinary GraphQL query is
       // not.
-      { field: "message", operator: "regex", value: "(?i)(__schema\\s*[{(]|\"query\"\\s*:\\s*\"[^\"\\n]{0,60}__schema|IntrospectionQuery|__type\\s*\\(\\s*name|graphql[^\\n]{0,60}introspection|introspection[^\\n]{0,40}(query|enabled|bypass)[^\\n]{0,40}graphql)" },
+      { field: "message", operator: "regex", value: "(?i)(__schema\\s*[{(]|\"query\"\\s*:\\s*\"[^\"\\n]{0,60}__schema|IntrospectionQuery|__type\\s*\\(\\s*name|graphql[^\\n]{0,60}introspection|introspection[^\\n]{0,40}(\\bquery|\\benabled|\\bbypass)[^\\n]{0,40}graphql)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "src_ip" },
     timeWindowMinutes: 5,
@@ -1447,7 +1447,7 @@ export const RULES_PACK05: SeedRule[] = [
       // attributes a LEGITIMATE policy edit touches — versionNumber,
       // gPCMachineExtensionNames — are deliberately NOT matched, because an admin
       // editing a policy is the most ordinary thing in a Windows domain.
-      { field: "message", operator: "regex", value: "(?i)(gPCFileSysPath|\\bSYSVOL[^\\n]{0,120}(ScheduledTasks\\.xml|Groups\\.xml|psscripts\\.ini|\\\\Scripts\\\\)|Set-GPRegistryValue|New-GPLink|Set-GPLink|Set-GPPrefRegistryValue|GPO[^\\n]{0,20}(hijack|unauthoriz))" },
+      { field: "message", operator: "regex", value: "(?i)(gPCFileSysPath|\\bSYSVOL[^\\n]{0,120}(ScheduledTasks\\.xml|Groups\\.xml|psscripts\\.ini|\\\\Scripts\\\\)|Set-GPRegistryValue|New-GPLink|Set-GPLink|Set-GPPrefRegistryValue|GPO[^\\n]{0,20}(\\bhijack|\\bunauthoriz))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1598,7 +1598,7 @@ export const RULES_PACK05: SeedRule[] = [
       // A DLL appearing under spool\drivers is NOT — that is also exactly what a
       // legitimate driver install does — so that branch survives only when the
       // driver came off a UNC share, which is how the public exploit delivers it.
-      { field: "message", operator: "regex", value: "(?i)(PrintNightmare|SpoolFool|CVE-2021-3452[7]|CVE-2021-1675|CVE-2022-21999|ParentImage:?[^\\n]{0,60}spoolsv\\.exe[^\\n]{0,200}(cmd\\.exe|powershell|rundll32|wscript|cscript|mshta)|(cmd\\.exe|powershell|rundll32|wscript)[^\\n]{0,200}ParentImage:?[^\\n]{0,60}spoolsv\\.exe|spoolsv\\.exe[^\\n]{0,200}spool.{0,4}drivers[^\\n]{0,80}\\\\\\\\[^\\n]{0,60}\\.dll|AddPrinterDriverEx[^\\n]{0,60}(remote|\\\\\\\\)|PrintService[^\\n]{0,40}EventID=?\\s*(808|316))" },
+      { field: "message", operator: "regex", value: "(?i)(PrintNightmare|\\bSpoolFool|CVE-2021-3452[7]|CVE-2021-1675|CVE-2022-21999|ParentImage:?[^\\n]{0,60}spoolsv\\.exe[^\\n]{0,200}(cmd\\.exe|\\bpowershell|\\brundll32|\\bwscript|\\bcscript|\\bmshta)|(cmd\\.exe|\\bpowershell|\\brundll32|\\bwscript)[^\\n]{0,200}ParentImage:?[^\\n]{0,60}spoolsv\\.exe|spoolsv\\.exe[^\\n]{0,200}spool.{0,4}drivers[^\\n]{0,80}\\\\\\\\[^\\n]{0,60}\\.dll|AddPrinterDriverEx[^\\n]{0,60}(\\bremote|\\\\\\\\)|PrintService[^\\n]{0,40}EventID=?\\s*(808|316))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1641,7 +1641,7 @@ export const RULES_PACK05: SeedRule[] = [
       // threshold rules, which is only possible if the rule that claims to cover
       // that traffic cannot see it. A corpus template that matches nothing is as
       // informative as one that matches too much.
-operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (listening|success)|\\bdirect-tcpip\\b|\\bdynamic-tcpip\\b|forwarded-tcpip|\\bssh\\b[^\\n]{0,40}\\s-[LRD]\\s*\\d|allow-remote-port-forwarding|permitopen|ssh[^\\n]{0,20}tunnel[^\\n]{0,20}internal)" },
+operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\blistening|\\bsuccess)|\\bdirect-tcpip\\b|\\bdynamic-tcpip\\b|forwarded-tcpip|\\bssh\\b[^\\n]{0,40}\\s-[LRD]\\s*\\d|allow-remote-port-forwarding|\\bpermitopen|ssh[^\\n]{0,20}tunnel[^\\n]{0,20}internal)" },
     ],
     ruleLogic: { threshold: 2, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -1785,7 +1785,7 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (li
       // Was `event_type equals authentication_failure`, but normalized logs have
       // no event_type field, so this single-condition rule never fired. Match the
       // real message field like the sibling brute-force/spray rules.
-      { field: "message", operator: "regex", value: "(?i)(failed|invalid|incorrect)\\s+(login|logon|auth|password)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bfailed|\\binvalid|\\bincorrect)\\s+(\\blogin|\\blogon|\\bauth|\\bpassword)" },
     ],
         // The grouping was INVERTED: groupBy user / uniqueField sourceIp counts
     // "3 distinct IPs failing against ONE account in an hour", which is credential

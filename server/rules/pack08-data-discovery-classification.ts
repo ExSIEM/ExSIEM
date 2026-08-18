@@ -511,7 +511,7 @@ export const RULES_PACK08: SeedRule[] = [
       // command-line forms. `net user X Passw0rd /add` has TWO tokens before
       // /add, which the old \S+ could not span, and `useradd[912]:` has no space
       // after the binary name — both were missed.
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4720\\b|EventID=4720|TargetUserName[^\\n]{0,120}SamAccountName[^\\n]{0,120}4720|(user|account) account was created|net\\s+user\\s+[^\\n]{0,60}/add|\\buseradd\\b|new account name)" },
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4720\\b|EventID=4720|TargetUserName[^\\n]{0,120}SamAccountName[^\\n]{0,120}4720|(\\buser|\\baccount) account was created|net\\s+user\\s+[^\\n]{0,60}/add|\\buseradd\\b|new account name)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -572,7 +572,7 @@ export const RULES_PACK08: SeedRule[] = [
       // what it reads: an interpreter or `su` as the command, `sudo -i`/`-s`, or
       // an interpreter one-liner. Restarting a service, running apt and tailing a
       // log are all quiet now.
-      { field: "message", operator: "regex", value: "(?i)((USER|TARGET_USER)=root[^\\n]{0,90}COMMAND=[^\\n]{0,50}(/(bin|sbin|usr/bin)/(bash|sh|zsh|ksh|csh|dash|fish|su|screen|tmux|nc|ncat|socat|perl|python[\\d.]{0,4}|ruby|env)\\b|-i\\b|-s\\b)|COMMAND=[^\\n]{0,50}/(bin|usr/bin)/(bash|sh|zsh|dash|su)\\b[^\\n]{0,90}(USER|TARGET_USER)=root|sudo\\s{1,3}-[is]\\b|sudo\\s{1,3}su\\b|sudo[^\\n]{0,30}\\b(bash|sh|zsh)\\s{1,3}-[ic]\\b|sudo[^\\n]{0,40}(nsenter|unshare)[^\\n]{0,30}(bash|sh)\\b)" },
+      { field: "message", operator: "regex", value: "(?i)((\\bUSER|TARGET_USER)=root[^\\n]{0,90}COMMAND=[^\\n]{0,50}(/(\\bbin|\\bsbin|usr/bin)/(\\bbash|\\bsh|\\bzsh|\\bksh|\\bcsh|\\bdash|\\bfish|\\bsu|\\bscreen|\\btmux|\\bnc|\\bncat|\\bsocat|\\bperl|python[\\d.]{0,4}|\\bruby|\\benv)\\b|-i\\b|-s\\b)|COMMAND=[^\\n]{0,50}/(\\bbin|usr/bin)/(\\bbash|\\bsh|\\bzsh|\\bdash|\\bsu)\\b[^\\n]{0,90}(\\bUSER|TARGET_USER)=root|sudo\\s{1,3}-[is]\\b|sudo\\s{1,3}su\\b|sudo[^\\n]{0,30}\\b(bash|sh|zsh)\\s{1,3}-[ic]\\b|sudo[^\\n]{0,40}(\\bnsenter|\\bunshare)[^\\n]{0,30}(\\bbash|\\bsh)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -587,7 +587,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects failed administrative login attempts to network devices or firewalls (Fortinet, Cisco, Juniper, etc.) via SSH, console, or web.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admin.*login.*(?:fail|denied)|login.*(?:failed|denied).*(?:ssh|admin)|authentication.*fail.*admin|admin.*auth.*fail|failed.*login.*from.*ssh|login.*fail.*from.*(?:ssh|console|web|telnet)|incorrect.*(?:username|password).*admin|Administrator.*login.*denied|auth_failure.*user=admin|Authentication.*failed.*Invalid)" },
+      { field: "message", operator: "regex", value: "(?i)(admin.*login.*(?:\\bfail|\\bdenied)|login.*(?:\\bfailed|\\bdenied).*(?:\\bssh|\\badmin)|authentication.*fail.*admin|admin.*auth.*fail|failed.*login.*from.*ssh|login.*fail.*from.*(?:\\bssh|\\bconsole|\\bweb|\\btelnet)|incorrect.*(?:\\busername|\\bpassword).*admin|Administrator.*login.*denied|auth_failure.*user=admin|Authentication.*failed.*Invalid)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
@@ -602,7 +602,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects failed administrative login to a firewall or security appliance, which may indicate credential attack against critical infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admin.*login.*(?:fail|denied)|login.*(?:failed|denied).*admin|firewall.*auth.*fail|security.*device.*login.*fail|failed.*to.*auth.*admin|admin.*credential.*fail|login.*denied.*incorrect|Administrator.*login.*denied|incorrect.*username.*or.*password|auth_failure.*user=admin|Authentication.*failed.*Invalid)" },
+      { field: "message", operator: "regex", value: "(?i)(admin.*login.*(?:\\bfail|\\bdenied)|login.*(?:\\bfailed|\\bdenied).*admin|firewall.*auth.*fail|security.*device.*login.*fail|failed.*to.*auth.*admin|admin.*credential.*fail|login.*denied.*incorrect|Administrator.*login.*denied|incorrect.*username.*or.*password|auth_failure.*user=admin|Authentication.*failed.*Invalid)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1183,7 +1183,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects attempts to delete or modify immutable/WORM backup storage.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DeleteObjectVersion|PutObjectLockConfiguration|DeleteObjectLock|BypassGovernanceRetention|object.?lock|\\bWORM\\b|immutab\\w*.{0,24}(delete|remove|disable))" },
+      { field: "message", operator: "regex", value: "(?i)(DeleteObjectVersion|PutObjectLockConfiguration|DeleteObjectLock|BypassGovernanceRetention|object.?lock|\\bWORM\\b|immutab\\w*.{0,24}(\\bdelete|\\bremove|\\bdisable))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1566,7 +1566,7 @@ export const RULES_PACK08: SeedRule[] = [
       // on hosts — SSM SendCommand, Azure RunCommand — not a phrase about blending
       // in. The pattern now requires that tooling AND a payload shape (curl, bash,
       // -enc), so routine patching through the same API stays quiet.
-      { field: "message", operator: "regex", value: "(?i)((ssm[^\\n]{0,60}SendCommand|AWS-RunShellScript|AWS-RunPowerShellScript|RunCommand|Invoke-AzVMRunCommand|gcloud compute ssh)[^\\n]{0,300}(curl|wget|bash|powershell|IEX|base64|-enc)|(OneDrive|Google Docs|Dropbox|SharePoint)[^\\n]{0,20}C2)" },
+      { field: "message", operator: "regex", value: "(?i)((ssm[^\\n]{0,60}SendCommand|AWS-RunShellScript|AWS-RunPowerShellScript|\\bRunCommand|Invoke-AzVMRunCommand|gcloud compute ssh)[^\\n]{0,300}(\\bcurl|\\bwget|\\bbash|\\bpowershell|\\bIEX|\\bbase64|-enc)|(\\bOneDrive|Google Docs|\\bDropbox|\\bSharePoint)[^\\n]{0,20}C2)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -1699,7 +1699,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects a service repeatedly crashing and being restarted — systemd's own restart counter in double figures, start-limit-hit, or 'Start request repeated too quickly'.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(restart\\s+counter\\s+is\\s+at\\s+([5-9]|[1-9][0-9]+)\\b|start-limit-hit|Start\\s+request\\s+repeated\\s+too\\s+quickly|(signal=(SEGV|ABRT|BUS|ILL)|code=dumped)[^\\n]{0,120}restart\\s+counter|Faulting\\s+application\\s+name[^\\n]{0,200}(crash|fault)[^\\n]{0,60}(repeat|loop)|EventID=100[01][^\\n]{0,200}Faulting[^\\n]{0,200}(repeated|loop|[5-9]\\d*\\s*times))" },
+      { field: "message", operator: "regex", value: "(?i)(restart\\s+counter\\s+is\\s+at\\s+([5-9]|[1-9][0-9]+)\\b|start-limit-hit|Start\\s+request\\s+repeated\\s+too\\s+quickly|(signal=(\\bSEGV|\\bABRT|\\bBUS|\\bILL)|code=dumped)[^\\n]{0,120}restart\\s+counter|Faulting\\s+application\\s+name[^\\n]{0,200}(\\bcrash|\\bfault)[^\\n]{0,60}(\\brepeat|\\bloop)|EventID=100[01][^\\n]{0,200}Faulting[^\\n]{0,200}(\\brepeated|\\bloop|[5-9]\\d*\\s*times))" },
     ],
     ruleLogic: { threshold: 1, groupBy: "hostname" },
     timeWindowMinutes: 15,

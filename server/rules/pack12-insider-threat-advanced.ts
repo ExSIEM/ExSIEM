@@ -123,7 +123,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects MuddyWater (MERCURY/Static Kitten) Iran-nexus APT targeting government and telecom sectors.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(muddywater.*APT|MERCURY.*detect|static.*kitten.*APT|muddywater.*moriagent|muddywater.*earth.*vetala|muddywater.*ScreenConnect.*abuse|MOIS.*cyberattack|powerstats|screenconnect\\.clientservice|\\bsyncro\\b.*install)" },
+      { field: "message", operator: "regex", value: "(?i)(muddywater.*APT|MERCURY.*detect|static.*kitten.*APT|muddywater.*moriagent|muddywater.*earth.*vetala|muddywater.*ScreenConnect.*abuse|MOIS.*cyberattack|\\bpowerstats|screenconnect\\.clientservice|\\bsyncro\\b.*install)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -323,7 +323,7 @@ export const RULES_PACK12: SeedRule[] = [
       // (wmiexec, Invoke-WmiMethod) that this one lacked; this one carried the
       // /node: precision that the other lacked, and fired at a higher severity on
       // the same line. Union, and `wmic os get caption` still stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(wmic[^\\n]{0,120}/(node|computername):[^\\n]{0,200}(process[^\\n]{0,20}call[^\\n]{0,20}create|/command:|cmd)|wmic[^\\n]{0,40}process[^\\n]{0,20}call[^\\n]{0,20}create|Win32_Process[^\\n]{0,40}Create|wmiexec|wmipersist|Invoke-WmiMethod[^\\n]{0,120}(-ComputerName|Win32_Process)|Invoke-CimMethod[^\\n]{0,120}Win32_Process)" },
+      { field: "message", operator: "regex", value: "(?i)(wmic[^\\n]{0,120}/(\\bnode|computername):[^\\n]{0,200}(process[^\\n]{0,20}call[^\\n]{0,20}create|/command:|\\bcmd)|wmic[^\\n]{0,40}process[^\\n]{0,20}call[^\\n]{0,20}create|Win32_Process[^\\n]{0,40}Create|\\bwmiexec|\\bwmipersist|Invoke-WmiMethod[^\\n]{0,120}(-ComputerName|Win32_Process)|Invoke-CimMethod[^\\n]{0,120}Win32_Process)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -673,7 +673,7 @@ export const RULES_PACK12: SeedRule[] = [
       // that a strategy or model was MODIFIED, and that a risk limit or kill
       // switch was disabled; it does not editorialise. Orders and startups stay
       // quiet.
-      { field: "message", operator: "regex", value: "(?i)((trading|algo|quant|hft|market[\\s_-]?making|execution)[\\s_-]{0,3}(algorithm|model|strateg|engine|bot|param)[^\\n]{0,60}(modif|chang|updat|deploy|overrid|rollback|edit|writ)|(modif|chang|updat|deploy|overrid|edit)\\w{0,4}[^\\n]{0,60}(trading|algo|quant|hft)[\\s_-]{0,3}(algorithm|model|strateg|engine|bot|param)|(risk[\\s_-]?limit|position[\\s_-]?limit|kill[\\s_-]?switch|circuit[\\s_-]?breaker)[^\\n]{0,40}(disabl|rais|remov|overrid|bypass|off))" },
+      { field: "message", operator: "regex", value: "(?i)((\\btrading|\\balgo|\\bquant|\\bhft|market[\\s_-]?making|\\bexecution)[\\s_-]{0,3}(algorithm|model|strateg|engine|bot|param)[^\\n]{0,60}(\\bmodif|\\bchang|\\bupdat|\\bdeploy|\\boverrid|\\brollback|\\bedit|\\bwrit)|(\\bmodif|\\bchang|\\bupdat|\\bdeploy|\\boverrid|\\bedit)\\w{0,4}[^\\n]{0,60}(\\btrading|\\balgo|\\bquant|\\bhft)[\\s_-]{0,3}(algorithm|model|strateg|engine|bot|param)|(risk[\\s_-]?limit|position[\\s_-]?limit|kill[\\s_-]?switch|circuit[\\s_-]?breaker)[^\\n]{0,40}(\\bdisabl|\\brais|\\bremov|\\boverrid|\\bbypass|\\boff))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -892,7 +892,7 @@ export const RULES_PACK12: SeedRule[] = [
       // Seven LOLBAS binaries, each requiring the word "lateral" next to it. What
       // a command line actually shows is the remote target: msiexec pointed at an
       // https URL, msdeploy with computerName=, bitsadmin downloading.
-      { field: "message", operator: "regex", value: "(?i)(msiexec[^\\n]{0,60}/(i|package)\\s*https?:|msdeploy[^\\n]{0,120}-dest:[^\\n]{0,60}computerName=|diskshadow[^\\n]{0,20}/s\\b|SyncAppvPublishingServer[^\\n]{0,20}[\"']|dfsvc\\.exe[^\\n]{0,80}https?:|presentationhost[^\\n]{0,60}https?:|(expand|extrac32)[^\\n]{0,40}\\\\\\\\[^\\n]{0,60}\\\\|bitsadmin[^\\n]{0,60}(/transfer|/create)[^\\n]{0,80}https?:)" },
+      { field: "message", operator: "regex", value: "(?i)(msiexec[^\\n]{0,60}/(i|\\bpackage)\\s*https?:|msdeploy[^\\n]{0,120}-dest:[^\\n]{0,60}computerName=|diskshadow[^\\n]{0,20}/s\\b|SyncAppvPublishingServer[^\\n]{0,20}[\"']|dfsvc\\.exe[^\\n]{0,80}https?:|presentationhost[^\\n]{0,60}https?:|(\\bexpand|\\bextrac32)[^\\n]{0,40}\\\\\\\\[^\\n]{0,60}\\\\|bitsadmin[^\\n]{0,60}(/transfer|/create)[^\\n]{0,80}https?:)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1385,7 +1385,7 @@ export const RULES_PACK12: SeedRule[] = [
       // Survivor of the NTDS pair. One ntdsutil IFM raised three criticals (this,
       // its twin, and the SAM/NTDS rule); the twin is folded in here and the
       // SAM rule keeps its own scope.
-      { field: "message", operator: "regex", value: "(?i)(ntds\\.dit|ntdsa\\.dll[^\\n]{0,20}copy|ntdsutil[^\\n]{0,60}(ifm|snapshot)|(vss|diskshadow|volume shadow|shadow copy)[^\\n]{0,60}ntds|secretsdump|Active[^\\n]{0,10}Directory[^\\n]{0,10}database[^\\n]{0,20}(steal|theft|copy|extract)|domain[^\\n]{0,10}hashes[^\\n]{0,20}(dump|extract))" },
+      { field: "message", operator: "regex", value: "(?i)(ntds\\.dit|ntdsa\\.dll[^\\n]{0,20}copy|ntdsutil[^\\n]{0,60}(\\bifm|\\bsnapshot)|(\\bvss|\\bdiskshadow|volume shadow|shadow copy)[^\\n]{0,60}ntds|secretsdump|Active[^\\n]{0,10}Directory[^\\n]{0,10}database[^\\n]{0,20}(\\bsteal|\\btheft|\\bcopy|\\bextract)|domain[^\\n]{0,10}hashes[^\\n]{0,20}(\\bdump|\\bextract))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1573,7 +1573,7 @@ export const RULES_PACK12: SeedRule[] = [
       // something that is not a browser. "github … C2" is the analyst's summary
       // written after the fact. A developer browsing github.com over CONNECT, and
       // a git clone, both stay quiet.
-      { field: "message", operator: "regex", value: "(?i)(gist\\.githubusercontent\\.com|gist\\.github\\.com/[^\\n]{0,60}/raw|raw\\.githubusercontent\\.com[^\\n]{0,120}(python-requests|curl/|Go-http-client|powershell|WinHttp)|api\\.github\\.com/(gists|repos/[^\\n]{0,40}/issues)[^\\n]{0,120}(python-requests|curl/|Go-http-client|powershell)|github[^\\n]{0,20}(gist|issue|repo)[^\\n]{0,20}(dead[\\s-]?drop|c2|beacon))" },
+      { field: "message", operator: "regex", value: "(?i)(gist\\.githubusercontent\\.com|gist\\.github\\.com/[^\\n]{0,60}/raw|raw\\.githubusercontent\\.com[^\\n]{0,120}(python-requests|curl/|Go-http-client|\\bpowershell|\\bWinHttp)|api\\.github\\.com/(\\bgists|repos/[^\\n]{0,40}/issues)[^\\n]{0,120}(python-requests|curl/|Go-http-client|\\bpowershell)|github[^\\n]{0,20}(\\bgist|\\bissue|\\brepo)[^\\n]{0,20}(dead[\\s-]?drop|\\bc2|\\bbeacon))" },
     ],
     ruleLogic: { threshold: 5 },
     timeWindowMinutes: 15,
@@ -1687,7 +1687,7 @@ export const RULES_PACK12: SeedRule[] = [
       // Registry.pol. None of that carries the word "malicious", which is what all
       // seven branches were waiting for — so the single most durable domain
       // persistence there is had no working detection.
-      { field: "message", operator: "regex", value: "(?i)((?:^|[^\\d])5136\\b[^\\n]{0,200}(groupPolicyContainer|gPCFileSysPath|gPCMachineExtensionNames)|SYSVOL[^\\n]{0,160}(Machine|User)\\\\{1,2}(Scripts|Preferences|Registry\\.pol)|gPCFileSysPath|Registry\\.pol\\b|(New-GPO|Set-GPRegistryValue|New-GPLink|Set-GPLink|Set-GPPrefRegistryValue|Backup-GPO)\\b|(?:^|[^\\d])(4739|5137|5141)\\b[^\\n]{0,160}(groupPolicyContainer|Group Policy))" },
+      { field: "message", operator: "regex", value: "(?i)((?:^|[^\\d])5136\\b[^\\n]{0,200}(groupPolicyContainer|gPCFileSysPath|gPCMachineExtensionNames)|SYSVOL[^\\n]{0,160}(\\bMachine|\\bUser)\\\\{1,2}(Scripts|Preferences|Registry\\.pol)|gPCFileSysPath|Registry\\.pol\\b|(New-GPO|Set-GPRegistryValue|New-GPLink|Set-GPLink|Set-GPPrefRegistryValue|Backup-GPO)\\b|(?:^|[^\\d])(4739|5137|5141)\\b[^\\n]{0,160}(groupPolicyContainer|Group Policy))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

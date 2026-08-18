@@ -1654,7 +1654,21 @@ export function parseCortexXDR(obj: any): NormalizedLog | null {
     source: "cortex-xdr",
     level: /alert|malware|exploit|ransomware|critical|high/i.test(obj.alert_category || obj.category || obj.severity || obj.event_type || "") ? "error" : "warn",
     category: "edr",
-    message: `[${obj.event_type || obj.category || "alert"}] ${obj.actor_process_image_name} ${obj.actor_process_command_line || ""}`.substring(0, 400),
+    // The alert NAME is the detection — "Suspicious process injection" — and it
+    // was never read, so the message said only `[Malware] winword.exe`: the
+    // process that happened to be involved, not what Cortex found. Two different
+    // detections on the same process produced the same line, and the MITRE
+    // technique the alert carries went with it.
+    message: (() => {
+      const label = obj.name || obj.alert_name || obj.description || "";
+      const mitre = Array.isArray(obj.mitre_technique_id_and_name)
+        ? obj.mitre_technique_id_and_name.slice(0, 2).join(",")
+        : (obj.mitre_technique_id_and_name ?? "");
+      return (`[${obj.event_type || obj.category || obj.alert_category || "alert"}] `
+        + `${label ? label + " — " : ""}`
+        + `${obj.actor_process_image_name ?? ""} ${obj.actor_process_command_line || ""}`
+        + `${mitre ? ` MITRE=${String(mitre).slice(0, 60)}` : ""}`).replace(/\s+/g, " ").trim().substring(0, 400);
+    })(),
     // sourceIp is IP-typed; do NOT fall back to actor_primary_username (a USERNAME).
     // On the alert-export shape (alert_id + actor_process_image_name + host_name, no
     // action_remote_ip) that fallback stuffed a username like "CORP\\jdoe" into

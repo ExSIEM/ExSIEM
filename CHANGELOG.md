@@ -3,6 +3,102 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1018.0] - 2026-08-12
+
+### Checked — every rule in the library, mechanically
+
+Adding scenarios one at a time is the honest way to verify a rule, but at ten a
+pass it would never reach 1,298 untested ones. So this release asks a question
+that can be answered for **all 1,693 at once**: what is the **shortest string
+that satisfies this rule**?
+
+A rule whose shortest match is `reg save HKLM\SAM` cannot fire by accident. A
+rule satisfiable by `wce`, `nmap` or `cme` will fire on any record containing
+those letters — a filename, a hostname, a package name, a request id. The
+shortest match is a computable measure of how much evidence a rule demands
+before it pages someone, and it needs no corpus at all.
+
+**402 rules (23.8%) can be satisfied by fewer than twelve characters.** Most are
+fine: `${${`, `../` and `c99.php` are short because the evidence itself is short
+and distinctive. So a second audit tested which of them actually collide —
+dropping each rule's own shortest string into ordinary benign records, once
+between separators and once **glued inside a longer word**:
+
+- **322 fired mid-word.** `quarterlynmapsummary.pdf` fired the port-scan rule;
+  `showcase` contains `wce`. A rule that fires there is not anchored at all, it
+  is matching a letter sequence.
+- The rest fire only when the token stands alone, which is a judgement about the
+  estate rather than a defect in the rule.
+
+### Fixed — 2,024 bare literals anchored across 328 conditions
+
+The fix is a **leading** word boundary, and "leading" is the whole of it. A
+trailing `\b` would break every product name that legitimately extends the
+token: `\bsysmon\b` does not match `SysmonDrv`, and `\bcrowdstrike\b` does not
+match `CrowdStrikeSensor`. A leading `\b` blocks the accident — a token glued
+**after** other letters — while leaving suffix-extended names working, which is
+exactly the asymmetry the defect has.
+
+Getting the guard right took three attempts, and each failure is recorded in the
+tool because each is a real trap:
+
+1. Anchoring nested branches broke `cap_(sys_admin|setuid)` — **underscore is a
+   word character**, so `\b` can never match between `cap_` and `setuid`. Four
+   detections lost.
+2. Allowing any variable-width prefix broke
+   `threat[_ -]?intel[_ -]?(match)` — `[_ -]?` is variable but everything it can
+   produce is a word character or nothing. One detection lost.
+3. Reading the last **pattern** character instead of the last **matchable** one
+   let that same case through a second time: `?` is not a word character, but it
+   is a quantifier and matches nothing.
+
+The guard now anchors only where the preceding element can genuinely end on a
+non-word character. Mid-word collisions **322 → 228**; the remainder sit behind
+fixed word-character prefixes where a leading `\b` cannot help, and are left
+alone rather than broken.
+
+### Fixed — three scenarios that were passing by coincidence
+
+Anchoring cost three efficacy scenarios, and inspecting them was the most
+valuable thing in this release: **the coverage had never been real**. Two very
+loose rules — *User Accessing Unusual Number of Distinct Resources* and *C2
+Beacon* — had been matching those lines by accident, so the suite was green on
+coincidence rather than on detection. Behind them were two genuine holes:
+
+- **No rule in the library keyed on a Defender exclusion.** Adding one is the
+  step that comes *before* the payload lands: the attacker tells the scanner to
+  ignore the directory they are about to write to, and every later detection
+  that depended on Defender is pre-empted before anything malicious exists on
+  disk. Now covered, at high.
+- **No rule keyed on RDP being ENABLED.** There were rules for RDP lateral
+  movement and for a session disconnecting, but none for
+  `fDenyTSConnections = 0` — a hands-on-keyboard intruder giving themselves a
+  way back in, which happens *before* the logon the other rules read. Now
+  covered.
+
+The third was a fixture defect of the same kind found twice before: the browser-
+extension scenario carried **doubled backslashes**, which no real Sysmon record
+has.
+
+### Measured
+
+Detection efficacy **403/403** scenarios, now on real detections rather than
+three accidental ones; false positives **0.00%** against a 283-template benign
+corpus; single-event alert multiplicity **1.51** mean over **362** detected
+techniques, up from 359. Shipped rules **1,693**; PROVEN **393**, DEAD **0**,
+NOISY **0**; UNTESTED **1,298**. Security-regression gate **3,007** invariants,
+0 failed — four of which had to be de-anchored first, because they assert
+*vocabulary* (which tokens a rule keys on) and `\b` is an anchor, not
+vocabulary. `tsc` clean.
+
+
+## [2.1016.0] - 2026-08-18
+
+- **A failed VPN login no longer reads as allowed.** The unquoted key=value scan truncated `msg=` at the first space, and both level and verdict derived from the truncated string; `msg=` is now sliced to end-of-line, the verdict reads the whole line as a backstop, and the parser reads source event time instead of stamping ingest time.
+- **Oracle Cloud IAM stops claiming other vendors' admin events.** `eventTypeName` alone gated it and captured a MongoDB Atlas record; OCI-specific markers (`compartmentId`, `tenancyId`, `ocid1.`) now qualify.
+- **IBM Guardium accepts a database identified by address**, and sets the monitored server as the session destination.
+- **Cortex XDR reports the detection, not just the process** — the alert name and MITRE technique reach the message.
+
 ## [2.1015.0] - 2026-08-18
 
 - **All six Build-45 audit findings now have regression protection.** They were already fixed on main but shipped without a single test. `parser-universe` 3av holds the audit's verbatim reproductions — including the three non-Windows lines that were being fabricated into Windows logon/process/lockout events — plus three positive Windows shapes proving the provenance gate did not break real telemetry.
