@@ -347,8 +347,42 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
     // and — worse — negation ops (not_contains/not_in) evaluated `!("".includes(x))`
     // === true for EVERY log, firing the rule on the entire stream (false-positive
     // storm). Cached fields keep the O(1) pre-lowered fast path.
+    // Direct column read, then the promoted payload namespace. Parsers now emit a
+    // structured Windows field set (eventId, provider, channel, logonType,
+    // processName, parentProcess, commandLine, …) and the hot-path normalizer
+    // stores it as the ECS tree in normalized_payload — but a rule condition read
+    // ONLY `log[field]`, a flat top-level column. So `field: "eventId"` resolved
+    // to undefined on every log and the promotion was unreachable from the one
+    // place it exists to serve. That is why all 76 Windows-shaped rule conditions
+    // in server/rules/*.ts still match `field: "message"`: structured selectors
+    // were not addressable, so the same event produced different rule decisions
+    // depending on whether it arrived as native XML, Winlogbeat, NXLog or WEF —
+    // each renders the message differently. resolveEntryField already resolves
+    // column → ECS path → rawPayload key → vendor label for grouping; using it
+    // here makes rule authoring transport-neutral without touching a single
+    // shipped rule.
+    //
+    // POSITIVE operators only. Negations keep the narrow read on purpose: going
+    // from "" to a resolved value can only ADD matches for a positive op (safe —
+    // detections are gained), but for `not_equals`/`not_in`/`not_contains` it can
+    // REMOVE them, and the last resolution tier reads vendor-supplied labels. An
+    // attacker who can get a label into a log line must never be able to satisfy
+    // a negation and suppress an alert. Same monotonicity rule the message/raw
+    // widening below follows.
+    const rawVal = (log: BatchLogEntry): unknown => {
+      const direct = (log as any)[field];
+      if (direct != null && direct !== "") return direct;
+      const resolved = resolveEntryField(log, field);
+      return resolved === "" ? direct : resolved;
+    };
     const lcVal = (log: BatchLogEntry, lc: Record<string, string>): string =>
       lc[field] ?? (((log as any)[field] == null) ? "" : String((log as any)[field]).toLowerCase());
+    const lcValWide = (log: BatchLogEntry, lc: Record<string, string>): string => {
+      const cached = lc[field];
+      if (cached != null && cached !== "") return cached;
+      const v = rawVal(log);
+      return v == null ? "" : String(v).toLowerCase();
+    };
     // POSITIVE substring/regex tests on `message` search the message AND the
     // original raw line (see buildLowerCache). Only positives are widened:
     // widening a negation would let raw-line content SUPPRESS an alert, so
@@ -356,7 +390,7 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
     // detections can only be gained.
     const isMsg = field === "message";
     const lcSearch = (log: BatchLogEntry, lc: Record<string, string>): string =>
-      isMsg ? (lc[SEARCHABLE_KEY] ?? lcVal(log, lc)) : lcVal(log, lc);
+      isMsg ? (lc[SEARCHABLE_KEY] ?? lcVal(log, lc)) : lcValWide(log, lc);
     switch (c.operator) {
       case "contains":
         checks.push((log, lc) => lcSearch(log, lc).includes(cLower));
@@ -365,16 +399,16 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         checks.push((log, lc) => !lcVal(log, lc).includes(cLower));
         break;
       case "equals":
-        checks.push((log) => String((log as any)[field] ?? "") === value);
+        checks.push((log) => String(rawVal(log) ?? "") === value);
         break;
       case "not_equals":
         checks.push((log) => String((log as any)[field] ?? "") !== value);
         break;
       case "starts_with":
-        checks.push((log, lc) => lcVal(log, lc).startsWith(cLower));
+        checks.push((log, lc) => lcValWide(log, lc).startsWith(cLower));
         break;
       case "ends_with":
-        checks.push((log, lc) => lcVal(log, lc).endsWith(cLower));
+        checks.push((log, lc) => lcValWide(log, lc).endsWith(cLower));
         break;
       case "regex": {
         // Cap the input fed to a rule regex to 4 KB. ~1750 built-in rules use a
@@ -386,7 +420,7 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         const rx = c.regex;
         checks.push((log, lc) => {
           const s = isMsg ? (lc[SEARCHABLE_KEY] ?? String((log as any)[field] ?? ""))
-                          : String((log as any)[field] ?? "");
+                          : String(rawVal(log) ?? "");
           return regexTest(rx, s.length > 4096 ? s.slice(0, 4096) : s);
         });
         break;
@@ -398,22 +432,22 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
       }
       case "gt": {
         const b = Number(value);
-        checks.push((log) => { const a = Number((log as any)[field]); return !isNaN(a) && !isNaN(b) && a > b; });
+        checks.push((log) => { const a = Number(rawVal(log)); return !isNaN(a) && !isNaN(b) && a > b; });
         break;
       }
       case "lt": {
         const b = Number(value);
-        checks.push((log) => { const a = Number((log as any)[field]); return !isNaN(a) && !isNaN(b) && a < b; });
+        checks.push((log) => { const a = Number(rawVal(log)); return !isNaN(a) && !isNaN(b) && a < b; });
         break;
       }
       case "gte": {
         const b = Number(value);
-        checks.push((log) => { const a = Number((log as any)[field]); return !isNaN(a) && !isNaN(b) && a >= b; });
+        checks.push((log) => { const a = Number(rawVal(log)); return !isNaN(a) && !isNaN(b) && a >= b; });
         break;
       }
       case "lte": {
         const b = Number(value);
-        checks.push((log) => { const a = Number((log as any)[field]); return !isNaN(a) && !isNaN(b) && a <= b; });
+        checks.push((log) => { const a = Number(rawVal(log)); return !isNaN(a) && !isNaN(b) && a <= b; });
         break;
       }
       case "in": {
@@ -422,7 +456,7 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         // (port, destinationPort, payload fields) lc[field] is undefined → "", so
         // `in` never matched and `not_in` was `!set.has("")` === true for EVERY log
         // (a null-inclusive negation no-op), diverging from the interpreted path.
-        checks.push((log, lc) => set.has(lcVal(log, lc)));
+        checks.push((log, lc) => set.has(lcValWide(log, lc)));
         break;
       }
       case "not_in": {
@@ -435,7 +469,7 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         // length cap (a long Sigma `|contains` list collapses past the engine's
         // 500-char regex limit; this replaces that with O(N) substring checks).
         const needles = parseAnyList(value);
-        checks.push((log, lc) => { const s = lcVal(log, lc); return needles.some(n => s.includes(n)); });
+        checks.push((log, lc) => { const s = lcValWide(log, lc); return needles.some(n => s.includes(n)); });
         break;
       }
       case "not_contains_any": {
@@ -448,7 +482,7 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         // the per-tenant cache so member edits take effect without a recompile.
         const setName = value.toLowerCase().trim();
         const tenant = r.tenantId;
-        checks.push((log, lc) => referenceSetHas(tenant, setName, lcVal(log, lc)));
+        checks.push((log, lc) => referenceSetHas(tenant, setName, lcValWide(log, lc)));
         break;
       }
       case "not_in_referenceset": {
@@ -458,7 +492,7 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         break;
       }
       case "exists":
-        checks.push((log) => { const v = (log as any)[field]; return v !== undefined && v !== null && v !== ""; });
+        checks.push((log) => { const v = rawVal(log); return v !== undefined && v !== null && v !== ""; });
         break;
       case "not_exists":
         checks.push((log) => { const v = (log as any)[field]; return v === undefined || v === null || v === ""; });
@@ -1538,14 +1572,20 @@ function resolveEntryField(entry: any, field: string): string {
     return v != null && v !== "" ? String(v) : "";
   }
   const np = entry.normalizedPayload;
-  for (const path of (ownGet(PAYLOAD_FIELD_PATHS, field) ?? ownGet(PAYLOAD_FIELD_PATHS, mapped) ?? [])) {
+  // The path table is keyed snake_case (`event_id`, `logon_type`, `command_line`)
+  // but rules and parsers both speak camelCase (`eventId`, `logonType`,
+  // `commandLine`). Without folding the spelling, a rule authored the way the
+  // parser emits the field missed the ECS path entirely and fell through to the
+  // rawPayload/label tiers, which for a Windows XML record hold nothing.
+  const snakeField = field.replace(/([A-Z])/g, "_$1").toLowerCase();
+  for (const path of (ownGet(PAYLOAD_FIELD_PATHS, field) ?? ownGet(PAYLOAD_FIELD_PATHS, mapped)
+                      ?? ownGet(PAYLOAD_FIELD_PATHS, snakeField) ?? [])) {
     const s = scalarKey(getByPath(np, path));
     if (s !== "") return s;
   }
   const rp = entry.rawPayload;
   if (rp && typeof rp === "object") {
-    const snake = field.replace(/([A-Z])/g, "_$1").toLowerCase();
-    for (const k of [field, mapped, snake]) {
+    for (const k of [field, mapped, snakeField]) {
       // Own-property only: a bare rp[k] walks Object.prototype, so a rule authored
       // with groupBy/uniqueField "constructor" (or "toString"/"valueOf") resolved to
       // the INHERITED function and stringified it into a group key — collapsing
