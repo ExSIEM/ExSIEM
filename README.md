@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1022.0** | Free & Open Source | Enterprise-Grade Security | **3,903 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1023.0** | Free & Open Source | Enterprise-Grade Security | **3,903 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 **Version 2.1019.0** | Free & Open Source | Enterprise-Grade Security | **3,903 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
@@ -119,6 +119,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > **v2.918.0 — the RICH-but-partial list, round four.** Five more parsers where a vendor names a field something no generic reader would try: Check Point calls the destination port `service`, FortiNAC calls the isolated endpoint `hostName`, CyberArk PTA calls the stolen account `account`. 59 → 54.
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
+
+> **Latest (2.1023.0)** — a Fastly WAF record that **blocked a SQL injection** arrived at the rule engine as `info`, with no verdict and no attacker address. A large share of the 896 shared-template sources ship a syslog header with a **JSON body**, where the same explicit keys read `"action":"blocked"` rather than `action=blocked` — and every key read in the template required the bare form. Five more, all found by probing named vendors with realistic records: a blocking verdict no longer leaves the level at `info`; placeholders (`unknown`, `N/A`, `null`, `-`) are no longer carried as verdicts; **BeyondTrust Privilege Management**, which reports its outcome as `Result=`, no longer files a **refused** privileged launch with an empty action and no workstation; **McAfee DAM** records are no longer claimed by the ePO endpoint parser and rendered as "McAfee event" with every database field discarded; and an **Orca** CRITICAL finding — a publicly exposed instance carrying a known-exploited CVE — no longer arrives as `info` with no asset. Corpus-wide the action vocabulary went **202 → 200**: only the two placeholders left, nothing invented.
 
 > **Latest (2.1022.0)** — 896 sources built on one shared syslog template were dropping the verdict and the actor. 893 set no `action` at all and 776 set no `user`, so a blocked database query and an allowed one arrived at the rule engine looking identical, and no threshold rule keyed on user could group those sources. The template now reads an explicitly-keyed verdict and actor and a wider set of severity and source-address keys. Explicit keys only — the word "blocked" inside a human-readable message is prose, not an outcome, and the corpus gained zero new action values.
 

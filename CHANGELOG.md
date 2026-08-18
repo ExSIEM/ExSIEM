@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1023.0] - 2026-08-18
+
+### Parsers
+- **A JSON body behind a syslog header.** A large share of the 896 shared-template sources ship `<header> vendor: {json}`, where the same explicit keys read `"action":"blocked"` rather than `action=blocked`. Every key read in the template required a bare `key=`, so a Fastly WAF record that BLOCKED a SQL injection reached the rule engine at `info` with no verdict and no attacker address. The key patterns now allow the key's own closing quote, and nothing else was loosened.
+- **A blocking verdict did not raise the level.** The level helper recognised only the literal `action=block` spelling, so a product reporting that it stopped something still produced `info` under any other key. It now consults the extracted verdict. An explicit vendor severity still wins — overriding a vendor's own low rating upward would be second-guessing the source.
+- **A placeholder is not a verdict.** `normalizeAction` passed `unknown`, `N/A`, `null` and `-` through as outcomes, so the verdict column carried a value an analyst reads as a finding and a rule keying "not allowed" matched records whose outcome was never reported. Rejected at the choke point. `none`/`noaction` stay — those mean the product considered the event and took no action, which *is* an outcome.
+- **BeyondTrust Privilege Management** reports its outcome as `Result=`, not `action=`, so a refused privileged launch carried an empty action — on the product whose entire job is refusing launches. `hostname` was never set although the workstation is what such a rule groups on, and the key/value scanner excluded quoted values, dropping `Reason=` and `PolicyName=`, the two fields that say why. The PAM session shape sharing this parser is unchanged.
+- **McAfee DAM** records were claimed by the ePO endpoint parser, whose deferral gate named only two of the DAM key spellings; a record using the equally standard `db_user=`/`db_name=`/`statement=` set rendered as the message "McAfee event" with every database field discarded.
+- **Orca** nests severity under `state` and names the resource `asset_name`; only the flat spellings were read. A CRITICAL finding — a publicly exposed instance carrying a known-exploited CVE — arrived as `info` with no hostname, so it could neither alert by severity nor be grouped to the asset it is about. The CVE list now reaches the message.
+- Safety check on all of the above: corpus-wide the distinct `action` vocabulary went **202 → 200** and the records carrying one **2,330 → 2,328** — only the two placeholder values left. Nothing was invented.
+
+### Tests
+- Block 3ay pins the JSON-bodied gain *and* the restraint: `"action":"unknown"` is not an outcome, and the word "blocked" inside a JSON message string is prose, not a verdict.
+- Block 3az pins the four named products, including that the BeyondTrust PAM session shape still parses unchanged.
+- Block 3ba is a scan, not a fixture. 355 parser bodies write `timestamp: new Date()`, which *looks* like 355 parsers discarding the event's own time and re-ordering the analyst's timeline. They do not — dispatch supplies it — and the scan holds that true over 1,866 dated records, because the day it stops being true 355 parsers break at once and nothing else in the suite would notice.
+- Defect ledger: 67 fixed, 0 open, 3 dismissed of 70 confirmed.
+
 ## [2.1022.0] - 2026-08-18
 
 ### Parsers
