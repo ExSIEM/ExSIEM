@@ -2305,7 +2305,14 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // sql_verb= on a db_host=) that this ePO-shaped parser cannot read — it
   // rendered "McAfee event " with an empty message and level info. Defer that
   // shape to parseMcAfeeDamSyslog.
-  if (/\bstatement_risk=/i.test(line) || (/\bdb_host=/i.test(line) && /\bsql_verb=/i.test(line))) return null;
+  // The original gate named only two of the DAM key spellings, so a record
+  // using the equally standard db_user=/db_name=/object=/statement= set was
+  // still claimed here and rendered as "McAfee event" with every database
+  // field discarded. Require an explicit product name or two independent
+  // database-activity keys — one generic key alone would be too eager.
+  const _damKeys = [/\bstatement_risk=/i, /\bsql_verb=/i, /\bdb_host=/i, /\bdb_user=/i,
+    /\bdb_name=/i, /\bstatement=/i, /\bdb_type=/i].reduce((n, re) => n + (re.test(line) ? 1 : 0), 0);
+  if (_damKeys >= 2 || /\bDAM\b/.test(line)) return null;
   // XML format from ePO syslog: <EPOEvent ...> or contains McAfee/Trellix identifiers
   const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|ENS |Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line);
   if (!isMcAfee) return null;

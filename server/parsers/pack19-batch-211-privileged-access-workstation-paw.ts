@@ -12,9 +12,9 @@ export function parseBeyondTrustEPMB211Syslog(line: string): NormalizedLog | nul
   if (!line.includes("BeyondTrust") && !line.includes("beyondtrust") && !line.includes("epm_agent")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BeyondTrust EPM",
@@ -61,9 +61,9 @@ export function parseCyberArkEPMB211Syslog(line: string): NormalizedLog | null {
   if (!line.includes("CyberArk") && !line.includes("cyberark") && !line.includes("epm_policy_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CyberArk EPM",
@@ -110,9 +110,9 @@ export function parseIvantiAppControlSyslog(line: string): NormalizedLog | null 
   if (!line.includes("Ivanti") && !line.includes("ivanti") && !line.includes("app_control_rule")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Ivanti Application Control",
@@ -153,9 +153,9 @@ export function parseThycoticSecretServerSyslog(line: string): NormalizedLog | n
   if (!line.includes("Thycotic") && !line.includes("thycotic") && !line.includes("secret_server")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Thycotic Secret Server",
@@ -196,9 +196,9 @@ export function parseCentrifyPrivilegeSyslog(line: string): NormalizedLog | null
   if (!line.includes("Centrify") && !line.includes("centrify") && !line.includes("privilege_service")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Centrify Privilege Service",
@@ -247,9 +247,9 @@ export function parseDigitalShadowsSyslog(line: string): NormalizedLog | null {
   if (!line.includes("DigitalShadows") && !line.includes("digital_shadows") && !line.includes("searchlight")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Digital Shadows SearchLight",
@@ -296,9 +296,9 @@ export function parseRecordedFutureDigitalSyslog(line: string): NormalizedLog | 
   if (!line.includes("RecordedFuture") && !line.includes("recorded_future") && !line.includes("rf_digital_risk")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Recorded Future Digital Risk",
@@ -344,9 +344,9 @@ export function parseZeroFoxB212Syslog(line: string): NormalizedLog | null {
   if (!line.includes("ZeroFox") && !line.includes("zerofox") && !line.includes("zf_alert_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ZeroFox",
@@ -387,9 +387,9 @@ export function parseIntSightsSyslog(line: string): NormalizedLog | null {
   if (!line.includes("IntSights") && !line.includes("intsights") && !line.includes("rapid7_drp")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IntSights (Rapid7)",
@@ -430,9 +430,9 @@ export function parseTerbiumLabsSyslog(line: string): NormalizedLog | null {
   if (!line.includes("Terbium") && !line.includes("terbium") && !line.includes("matchlight")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Terbium Labs",
@@ -475,9 +475,9 @@ export function parseServiceNowCMDBSyslog(line: string): NormalizedLog | null {
   if (!line.includes("ServiceNow") && !line.includes("servicenow") && !line.includes("cmdb_ci")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ServiceNow CMDB",
@@ -518,9 +518,9 @@ export function parseAxoniusB213Syslog(line: string): NormalizedLog | null {
   if (!line.includes("Axonius") && !line.includes("axonius") && !line.includes("axonius_asset_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Axonius",
@@ -561,9 +561,9 @@ export function parseArmisB213Syslog(line: string): NormalizedLog | null {
   if (!line.includes("Armis") && !line.includes("armis") && !line.includes("armis_device_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Armis",
@@ -604,9 +604,9 @@ export function parseClarotyB213Syslog(line: string): NormalizedLog | null {
   if (!line.includes("Claroty") && !line.includes("claroty") && !line.includes("claroty_asset_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Claroty",
@@ -647,9 +647,9 @@ export function parseForescoutEyeControlB213Syslog(line: string): NormalizedLog 
   if (!line.includes("Forescout") && !line.includes("forescout") && !line.includes("eyecontrol")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Forescout eyeControl",
@@ -751,9 +751,9 @@ export function parseGremlinSyslog(line: string): NormalizedLog | null {
   if (!line.includes("Gremlin") && !line.includes("gremlin") && !line.includes("attack_id=")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Gremlin",
@@ -803,9 +803,9 @@ export function parseChaosMonkeySyslog(line: string): NormalizedLog | null {
   if (!line.includes("ChaosMonkey") && !line.includes("chaos-monkey") && !line.includes("simianarmy")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Chaos Monkey",
@@ -846,9 +846,9 @@ export function parseNetflixChaosSyslog(line: string): NormalizedLog | null {
   if (!line.includes("NetflixChaos") && !line.includes("netflix_chaos") && !line.includes("chaos_experiment")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Netflix Chaos Engineering",
@@ -889,9 +889,9 @@ export function parseLitmusChaosSyslog(line: string): NormalizedLog | null {
   if (!line.includes("LitmusChaos") && !line.includes("litmuschaos") && !line.includes("chaosresult=")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "LitmusChaos",
@@ -938,9 +938,9 @@ export function parseSteadybitSyslog(line: string): NormalizedLog | null {
   if (!line.includes("Steadybit") && !line.includes("steadybit") && !line.includes("experiment_key=")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Steadybit",
@@ -983,9 +983,9 @@ export function parseTaniumB215Syslog(line: string): NormalizedLog | null {
   if (!line.includes("Tanium") && !line.includes("tanium") && !line.includes("tanium_client_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Tanium",
@@ -1026,9 +1026,9 @@ export function parseBigFixB215Syslog(line: string): NormalizedLog | null {
   if (!line.includes("BigFix") && !line.includes("bigfix") && !line.includes("hcl_bigfix") && !line.includes("bes_client")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BigFix (HCL)",
@@ -1069,9 +1069,9 @@ export function parseWorkspaceONEB215Syslog(line: string): NormalizedLog | null 
   if (!line.includes("WorkspaceONE") && !line.includes("workspace_one") && !line.includes("vmware_ws1")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Workspace ONE (VMware)",
@@ -1143,9 +1143,9 @@ export function parseMicrosoftIntuneB215Syslog(line: string): NormalizedLog | nu
   if (!line.includes("Intune") && !line.includes("intune") && !line.includes("ms_intune_device_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Intune",
@@ -1186,9 +1186,9 @@ export function parseJamfProB215Syslog(line: string): NormalizedLog | null {
   if (!line.includes("Jamf") && !line.includes("jamf") && !line.includes("jamfpro_device_id")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Jamf Pro",
@@ -1236,9 +1236,9 @@ export function parseWizB216Syslog(line: string): NormalizedLog | null {
   if (!line.includes("wiz") && !line.includes("Wiz")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wiz",
@@ -1279,9 +1279,9 @@ export function parseOrcaB216Syslog(line: string): NormalizedLog | null {
   if (!line.includes("orca") && !line.includes("Orca")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Orca Security",
@@ -1322,9 +1322,9 @@ export function parseLaceworkB216Syslog(line: string): NormalizedLog | null {
   if (!line.includes("lacework") && !line.includes("Lacework")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Lacework",
@@ -1365,9 +1365,9 @@ export function parsePrismaCloudB216Syslog(line: string): NormalizedLog | null {
   if (!line.includes("prismacloud") && !line.includes("PrismaCloud") && !line.includes("prisma_cloud")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Prisma Cloud",
@@ -1408,9 +1408,9 @@ export function parseSysdigB216Syslog(line: string): NormalizedLog | null {
   if (!line.includes("sysdig") && !line.includes("Sysdig")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Sysdig Cloud",
@@ -1453,9 +1453,9 @@ export function parseVirusTotalEnterpriseSyslog(line: string): NormalizedLog | n
   if (!line.includes("virustotal") && !line.includes("VirusTotal")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "VirusTotal Enterprise",
@@ -1496,9 +1496,9 @@ export function parseShodanMonitorSyslog(line: string): NormalizedLog | null {
   if (!line.includes("shodan") && !line.includes("Shodan")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Shodan Monitor",
@@ -1547,9 +1547,9 @@ export function parseCensysSyslog(line: string): NormalizedLog | null {
   if (!line.includes("censys") && !line.includes("Censys")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Censys",
@@ -1595,9 +1595,9 @@ export function parseBinaryEdgeSyslog(line: string): NormalizedLog | null {
   if (!line.includes("binaryedge") && !line.includes("BinaryEdge")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "BinaryEdge",
@@ -1638,9 +1638,9 @@ export function parseGreyNoiseIntelligenceSyslog(line: string): NormalizedLog | 
   if (!line.includes("greynoise") && !line.includes("GreyNoise")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "GreyNoise Intelligence",
@@ -1693,9 +1693,9 @@ export function parseCloudflareWafB218Syslog(line: string): NormalizedLog | null
   if (!line.includes("cloudflare") && !line.includes("Cloudflare")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cloudflare WAF",
@@ -1736,9 +1736,9 @@ export function parseAwsWafB218Syslog(line: string): NormalizedLog | null {
   if (!line.includes("aws_waf") && !line.includes("AWS WAF") && !line.includes("awswaf")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS WAF",
@@ -1779,9 +1779,9 @@ export function parseAkamaiKonaB218Syslog(line: string): NormalizedLog | null {
   if (!line.includes("akamai") && !line.includes("Akamai") && !line.includes("kona")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Akamai Kona",
@@ -1822,9 +1822,9 @@ export function parseFastlyWafB218Syslog(line: string): NormalizedLog | null {
   if (!line.includes("fastly") && !line.includes("Fastly")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fastly WAF",
@@ -1871,9 +1871,9 @@ export function parseSignalSciencesB218Syslog(line: string): NormalizedLog | nul
   if (!line.includes("sigsci") && !line.includes("signal_sciences") && !line.includes("SignalSciences")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Signal Sciences",
@@ -1924,9 +1924,9 @@ export function parseSplunkItsiSyslog(line: string): NormalizedLog | null {
   if (!line.includes("itsi") && !line.includes("ITSI") && !line.includes("splunk_itsi")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Splunk ITSI",
@@ -1967,9 +1967,9 @@ export function parseServiceNowSecOpsSyslog(line: string): NormalizedLog | null 
   if (!line.includes("servicenow") && !line.includes("ServiceNow") && !line.includes("snow_secops")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ServiceNow SecOps",
@@ -2010,9 +2010,9 @@ export function parseDevoB219Syslog(line: string): NormalizedLog | null {
   if (!line.includes("devo") && !line.includes("Devo")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Devo",
@@ -2053,9 +2053,9 @@ export function parseSwimlaneB219Syslog(line: string): NormalizedLog | null {
   if (!line.includes("swimlane") && !line.includes("Swimlane")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Swimlane",
@@ -2096,9 +2096,9 @@ export function parseRapid7InsightOpsSyslog(line: string): NormalizedLog | null 
   if (!line.includes("insightops") && !line.includes("InsightOps") && !line.includes("rapid7.*ops")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Rapid7 InsightOps",
@@ -2141,9 +2141,9 @@ export function parseDuoSecurityB220Syslog(line: string): NormalizedLog | null {
   if (!line.includes("duo") && !line.includes("Duo")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Duo Security",
@@ -2184,9 +2184,9 @@ export function parseRsaSecurIdSyslog(line: string): NormalizedLog | null {
   if (!line.includes("securid") && !line.includes("SecurID") && !line.includes("rsa_securid")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RSA SecurID",
@@ -2227,9 +2227,9 @@ export function parseHyprSyslog(line: string): NormalizedLog | null {
   if (!line.includes("hypr") && !line.includes("HYPR")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HYPR",
@@ -2270,9 +2270,9 @@ export function parseSecretDoubleOctopusSyslog(line: string): NormalizedLog | nu
   if (!line.includes("octopus") && !line.includes("Octopus") && !line.includes("double_octopus")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Secret Double Octopus",
@@ -2313,9 +2313,9 @@ export function parseBeyondIdentitySyslog(line: string): NormalizedLog | null {
   if (!line.includes("beyond_identity") && !line.includes("BeyondIdentity") && !line.includes("beyondidentity")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Beyond Identity",
@@ -2358,9 +2358,9 @@ export function parseKongB221Syslog(line: string): NormalizedLog | null {
   if (!line.includes("kong")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Kong Gateway",
@@ -2401,9 +2401,9 @@ export function parseApigeeB221Syslog(line: string): NormalizedLog | null {
   if (!line.includes("apigee") && !line.includes("Apigee")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Apigee",
@@ -2444,9 +2444,9 @@ export function parseAwsApiGatewayExtSyslog(line: string): NormalizedLog | null 
   if (!line.includes("aws-apigateway") && !line.includes("AWS_API_GW")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "AWS API Gateway",
@@ -2493,9 +2493,9 @@ export function parseAzureApimSyslog(line: string): NormalizedLog | null {
   if (!line.includes("azure-apim") && !line.includes("AzureAPIM") && !line.includes("apim")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Azure API Management",
@@ -2536,9 +2536,9 @@ export function parseMuleSoftB221Syslog(line: string): NormalizedLog | null {
   if (!line.includes("mulesoft") && !line.includes("MuleSoft") && !line.includes("anypoint")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "MuleSoft Anypoint",
@@ -2581,9 +2581,9 @@ export function parseIbmGuardiumExtSyslog(line: string): NormalizedLog | null {
   if (!line.includes("guardium") && !line.includes("Guardium")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM Guardium",
@@ -2630,9 +2630,9 @@ export function parseMcAfeeDatabaseSyslog(line: string): NormalizedLog | null {
   if (!line.includes("mcafee-db") && !line.includes("McAfeeDB") && !line.includes("database_security")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "McAfee Database Security",
@@ -2673,9 +2673,9 @@ export function parseImpervaSonarSyslog(line: string): NormalizedLog | null {
   if (!line.includes("imperva-sonar") && !line.includes("ImpervaSonar") && !line.includes("sonar_db")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Imperva Sonar",
@@ -2716,9 +2716,9 @@ export function parseTrustwaveDbProtectSyslog(line: string): NormalizedLog | nul
   if (!line.includes("dbprotect") && !line.includes("DbProtect") && !line.includes("trustwave-db")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Trustwave DbProtect",
@@ -2759,9 +2759,9 @@ export function parseDataSunriseB222Syslog(line: string): NormalizedLog | null {
   if (!line.includes("datasunrise") && !line.includes("DataSunrise")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "DataSunrise",
@@ -2804,9 +2804,9 @@ export function parsePaloAltoAnalyticsSyslog(line: string): NormalizedLog | null
   if (!line.includes("paloalto-analytics") && !line.includes("PA-ANALYTICS") && !line.includes("panw-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Palo Alto Networks",
@@ -2847,9 +2847,9 @@ export function parseFortiGateExtSyslog(line: string): NormalizedLog | null {
   if (!line.includes("fortigate-ext") && !line.includes("FGT-EXT") && !line.includes("fortinet-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fortinet FortiGate",
@@ -2890,9 +2890,9 @@ export function parseCheckPointExtSyslog(line: string): NormalizedLog | null {
   if (!line.includes("checkpoint-ext") && !line.includes("CP-EXT") && !line.includes("checkpoint-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Check Point",
@@ -2943,9 +2943,9 @@ export function parseCiscoFirepowerExtSyslog(line: string): NormalizedLog | null
   if (!line.includes("firepower-ext") && !line.includes("FTD-EXT") && !line.includes("cisco-fmc-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cisco Firepower",
@@ -2986,9 +2986,9 @@ export function parseJuniperSrxExtSyslog(line: string): NormalizedLog | null {
   if (!line.includes("juniper-srx-ext") && !line.includes("JSRX-EXT") && !line.includes("srx-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Juniper SRX",
@@ -3031,9 +3031,9 @@ export function parseCortexXsoarExtSyslog(line: string): NormalizedLog | null {
   if (!line.includes("xsoar-ext") && !line.includes("XSOAR_EXT") && !line.includes("cortex-xsoar-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Cortex XSOAR",
@@ -3074,9 +3074,9 @@ export function parseSplunkSoarExtSyslog(line: string): NormalizedLog | null {
   if (!line.includes("splunk-soar-ext") && !line.includes("PHANTOM-EXT") && !line.includes("soar-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Splunk SOAR",
@@ -3117,9 +3117,9 @@ export function parseMicrosoftSentinelSoarSyslog(line: string): NormalizedLog | 
   if (!line.includes("sentinel-soar") && !line.includes("SentinelSOAR") && !line.includes("ms-sentinel-playbook")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Microsoft Sentinel SOAR",
@@ -3160,9 +3160,9 @@ export function parseIbmSoarExtSyslog(line: string): NormalizedLog | null {
   if (!line.includes("ibm-soar-ext") && !line.includes("resilient-ext") && !line.includes("IBM-SOAR-EXT")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IBM SOAR",
@@ -3203,9 +3203,9 @@ export function parseServiceNowItsmSecuritySyslog(line: string): NormalizedLog |
   if (!line.includes("servicenow-itsm") && !line.includes("ServiceNow-Security") && !line.includes("snow-security")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ServiceNow ITSM",
@@ -3248,9 +3248,9 @@ export function parseElasticBeatsExtSyslog(line: string): NormalizedLog | null {
   if (!line.includes("elastic-beats-ext") && !line.includes("BEATS-EXT") && !line.includes("filebeat-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Elastic Beats",
@@ -3291,9 +3291,9 @@ export function parseFluentdExtSyslog(line: string): NormalizedLog | null {
   if (!line.includes("fluentd-ext") && !line.includes("FLUENTD-EXT") && !line.includes("td-agent-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Fluentd",
@@ -3334,9 +3334,9 @@ export function parseLogstashExtSyslog(line: string): NormalizedLog | null {
   if (!line.includes("logstash-ext") && !line.includes("LOGSTASH-EXT") && !line.includes("logstash-analytics")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Logstash",
@@ -3377,9 +3377,9 @@ export function parseVectorDatadogSyslog(line: string): NormalizedLog | null {
   if (!line.includes("vector-datadog") && !line.includes("VECTOR-DD") && !line.includes("vector-dd-sink")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Vector",
@@ -3420,9 +3420,9 @@ export function parseOpenTelemetryCollectorSyslog(line: string): NormalizedLog |
   if (!line.includes("otel-collector") && !line.includes("OTEL-COLLECTOR") && !line.includes("opentelemetry")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "OpenTelemetry Collector",
@@ -3465,9 +3465,9 @@ export function parseCorelightB226Syslog(line: string): NormalizedLog | null {
   if (!line.includes("corelight") && !line.includes("Corelight")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Corelight",
@@ -3508,9 +3508,9 @@ export function parseExtraHopB226Syslog(line: string): NormalizedLog | null {
   if (!line.includes("extrahop") && !line.includes("ExtraHop") && !line.includes("reveal(x)")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "ExtraHop Reveal(x)",
@@ -3551,9 +3551,9 @@ export function parseDarktraceB226Syslog(line: string): NormalizedLog | null {
   if (!line.includes("darktrace") && !line.includes("Darktrace") && !line.includes("DARKTRACE")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Darktrace",
@@ -3594,9 +3594,9 @@ export function parseVectraB226Syslog(line: string): NormalizedLog | null {
   if (!line.includes("vectra") && !line.includes("Vectra") && !line.includes("cognito")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Vectra AI",
@@ -3644,9 +3644,9 @@ export function parseIronNetB226Syslog(line: string): NormalizedLog | null {
   if (!line.includes("ironnet") && !line.includes("IronNet") && !line.includes("IRONNET")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "IronNet CyberDefense",
@@ -3689,9 +3689,9 @@ export function parseVaronisB227Syslog(line: string): NormalizedLog | null {
   if (!line.includes("varonis") && !line.includes("Varonis")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Varonis",
@@ -3739,9 +3739,9 @@ export function parseDigitalGuardianB227Syslog(line: string): NormalizedLog | nu
   if (!line.includes("digital_guardian") && !line.includes("DigitalGuardian") && !line.includes("digital guardian")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Digital Guardian",
@@ -3782,9 +3782,9 @@ export function parseNightfallB227Syslog(line: string): NormalizedLog | null {
   if (!line.includes("nightfall") && !line.includes("Nightfall")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Nightfall AI",
@@ -3825,9 +3825,9 @@ export function parsePolymerDlpSyslog(line: string): NormalizedLog | null {
   if (!line.includes("polymer") && !line.includes("Polymer") && !line.includes("polymer_dlp")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Polymer DLP",
@@ -3868,9 +3868,9 @@ export function parseElasticaBroadcomSyslog(line: string): NormalizedLog | null 
   if (!line.includes("elastica") && !line.includes("Elastica") && !line.includes("broadcom.*casb")) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Elastica (Broadcom CASB)",

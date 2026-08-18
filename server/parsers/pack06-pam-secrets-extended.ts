@@ -13,9 +13,9 @@ export function parseVaultExtSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:secret|token|lease|auth)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HashiCorp Vault",
@@ -36,9 +36,9 @@ export function parseSenhaseguraB136Syslog(line: string): NormalizedLog | null {
   if (!/senhasegura|SENHASEGURA/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Senhasegura",
@@ -59,9 +59,9 @@ export function parseWallixSyslog(line: string): NormalizedLog | null {
   if (!/wallix|WALLIX-BASTION/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wallix Bastion",
@@ -83,9 +83,9 @@ export function parseArconSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:pam|session|privilege)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Arcon PAM",
@@ -107,9 +107,9 @@ export function parseCyberarkPtaSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:pta|threat|analytics)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CyberArk PTA",

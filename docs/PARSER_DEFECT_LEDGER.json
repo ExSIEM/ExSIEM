@@ -408,6 +408,48 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "896 parsers share one extended-syslog template that read only severity=, msg=, src= and a hostname. 893 of them set no action at all and 776 set no user, so a blocked or denied event from any of those sources reached the rule engine indistinguishable from an allowed one, and no threshold rule keyed on user could ever group it. The template now reads an explicitly-keyed verdict and actor, widens the severity key set (threat_level, risk_level, priority, criticality) and the source-address key set (client_ip, remote_addr and friends). Explicit keys only: nothing is inferred from free text, so the corpus gained no new action vocabulary."
+    },
+    {
+      "id": "shared-template-blind-to-json-bodied-syslog",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A large share of the 896 shared-template sources ship a syslog header with a JSON body, where the same explicit keys read \"action\":\"blocked\" rather than action=blocked. The template's key reads all required a bare `key=`, so a Fastly WAF record that BLOCKED a SQL injection arrived at the rule engine at info with no verdict and no attacker address. The key patterns now allow the key's own closing quote; nothing else was loosened."
+    },
+    {
+      "id": "blocking-verdict-did-not-raise-level",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "_extRiskLevel recognised only the literal action=block spelling, so a product reporting it stopped something \u2014 under any other key, or in a JSON body \u2014 still produced level info. It now consults the extracted verdict, which covers every explicit spelling at once. An explicit vendor severity still wins: overriding a vendor's own low rating upward would be us second-guessing the source."
+    },
+    {
+      "id": "placeholder-verdict-carried-as-an-outcome",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "normalizeAction passed vendor placeholders (\"unknown\", \"N/A\", \"null\", \"-\") through as verdicts, so the action column carried a value an analyst reads as a finding and a rule keying \"not allowed\" matched records whose outcome was never reported. Rejected at the choke point. \"none\"/\"noaction\" are deliberately kept \u2014 those mean the product considered the event and took no action, which is an outcome."
+    },
+    {
+      "id": "beyondtrust-pm-refusal-had-no-verdict-or-host",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Privilege Management reports its outcome as Result=/Status=, not action=, so a REFUSED privileged launch reached the rule engine with an empty action \u2014 indistinguishable from an allowed one, on the product whose whole job is refusing launches. hostname was never set although the workstation is the entity such a rule groups on, and the kv scanner excluded quoted values, dropping Reason= and PolicyName= \u2014 the two fields that say why. The PAM session shape sharing this parser is unchanged."
+    },
+    {
+      "id": "mcafee-dam-claimed-by-the-epo-endpoint-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The ePO parser's deferral gate named only statement_risk= and db_host=+sql_verb=, so a database-activity record using the equally standard db_user=/db_name=/object=/statement= set was still claimed as an endpoint event and rendered as the message \"McAfee event\" with every database field discarded. The gate now defers on an explicit product name or two independent database-activity keys."
+    },
+    {
+      "id": "orca-critical-finding-read-as-info",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Orca nests severity and status under `state` and names the resource asset_name; only the flat spellings were read. A CRITICAL finding \u2014 a publicly exposed instance carrying a known-exploited CVE \u2014 arrived as level info with no hostname, so it could neither raise an alert by severity nor be grouped to the asset it is about. The CVE list now reaches the message."
     }
   ]
 }

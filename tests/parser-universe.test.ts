@@ -4601,7 +4601,7 @@ const covered = new Set<string>();
     "3t: every defect carries exactly one of the three statuses");
 
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 61;    // may only grow
+  const FIXED_FLOOR = 67;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -4619,6 +4619,114 @@ const covered = new Set<string>();
 
   console.log(`\n  defect ledger: ${fixed} fixed, ${open} open, ${dismissed} dismissed ` +
     `(${defects.length} confirmed; ${Math.round((fixed / (fixed + open)) * 100)}% of live defects closed)`);
+}
+
+
+// ── 3ay. A JSON body behind a syslog header ────────────────────────────────
+// A large share of the shared-template sources ship `<header> vendor: {json}`.
+// The template's explicit-key reads all used `key=`, which cannot see
+// `"key":"value"`, so a Fastly WAF record that BLOCKED a SQL injection reached
+// the rule engine at `info` with no verdict and no attacker address.
+{
+  const waf = `2026-08-11T11:15:00Z sigsci-agent fastly-ngwaf: {"timestamp":"2026-08-11T11:15:00Z","siteName":"acme-prod","remoteIP":"203.0.113.9","method":"POST","path":"/api/login","responseCode":406,"tags":["SQLI"],"agentResponseCode":406,"userAgent":"sqlmap/1.7","action":"blocked"}`;
+  const r: any = parseLogLine(waf);
+  ok(/^(?:block|quarantine)/i.test(String(r?.action ?? "")),
+    `3ay: a JSON-bodied WAF block reaches the verdict field (got ${r?.action})`);
+  ok(r?.sourceIp === "203.0.113.9",
+    `3ay: the attacker address is read from a JSON key (got ${r?.sourceIp})`);
+  ok(r?.level !== "info" && r?.level !== "debug",
+    `3ay: a blocked injection does not sit at info (got ${r?.level})`);
+
+  // The same restraint as 3ax, at the JSON spelling: a key whose value SAYS
+  // nothing is not a verdict, and prose is still not a verdict.
+  const vague: any = parseLogLine(`2026-08-11T11:16:00Z host vendor-waf: {"site":"acme","action":"unknown","msg":"request seen"}`);
+  ok(vague?.action === undefined || vague?.action === null || vague?.action === "",
+    `3ay: "unknown" is not an outcome (got ${vague?.action})`);
+  const prose: any = parseLogLine(`2026-08-11T11:17:00Z host vendor-waf: {"site":"acme","msg":"the request was blocked earlier today by a peer"}`);
+  ok(!/^(?:block|quarantine|deny)/i.test(String(prose?.action ?? "")),
+    `3ay: "blocked" inside a JSON message string is prose, not a verdict (got ${prose?.action})`);
+}
+
+
+// ── 3az. Four named products that dropped the field they exist to report ───
+{
+  const bt: any = parseLogLine(`2026-08-11T11:00:00Z pmc01 BeyondTrust Privilege Management: EventType=ProcessLaunch Result=Denied User=ACME\\jrivera Host=WIN-WKS-0442 Application=C:\\Users\\jrivera\\Downloads\\setup.exe PolicyName="Block-Unsigned" Reason="Publisher not trusted"`);
+  ok(/^(?:block|quarantine|deny)/i.test(String(bt?.action ?? "")),
+    `3az: BeyondTrust — a REFUSED privileged launch carries a verdict (got ${bt?.action})`);
+  ok(bt?.hostname === "WIN-WKS-0442",
+    `3az: BeyondTrust — the workstation is the grouping entity (got ${bt?.hostname})`);
+  ok(/Publisher not trusted/.test(String(bt?.message ?? "")),
+    `3az: BeyondTrust — the quoted reason survives (got ${String(bt?.message).slice(0, 60)})`);
+  // The PAM session shape must keep working; it shares this parser.
+  const pam: any = parseLogLine(`2026-08-11T11:02:00Z bt01 BeyondTrust: action=SESSION_START user=jrivera target=PROD-DB01 protocol=RDP client_ip=10.4.2.19`);
+  ok(String(pam?.action ?? "").length > 0 && pam?.user === "jrivera",
+    `3az: BeyondTrust — the PAM session shape is unchanged (action=${pam?.action} user=${pam?.user})`);
+
+  const dam: any = parseLogLine(`2026-08-11T11:45:00Z dam01 McAfee DAM: rule="Privileged Table Access" severity=high db_user=SYS os_user=oracle client_ip=10.4.2.19 db_name=PROD object=SYS.USER$ statement="SELECT name, password FROM SYS.USER$" action=alert`);
+  ok(/dam/i.test(String(dam?.parserUsed ?? "") + String(dam?.source ?? "")),
+    `3az: McAfee DAM — a database record is not claimed by the ePO endpoint parser (got ${dam?.parserUsed})`);
+  ok(dam?.user === "SYS",
+    `3az: McAfee DAM — the database principal is the actor (got ${dam?.user})`);
+  ok(String(dam?.message ?? "").length > "McAfee event".length + 4,
+    `3az: McAfee DAM — the message is not the bare product name (got ${dam?.message})`);
+
+  const orca: any = parseLogLine(JSON.stringify({ orca_score: 9.1, type: "alert",
+    state: { status: "open", severity: "critical" }, asset_name: "prod-web-01", asset_type: "vm",
+    description: "Publicly exposed instance with critical CVE", cve_list: ["CVE-2024-3094"] }));
+  ok(orca?.level === "error" || orca?.level === "critical",
+    `3az: Orca — a CRITICAL finding does not arrive as info (got ${orca?.level})`);
+  ok(orca?.hostname === "prod-web-01",
+    `3az: Orca — the finding is attached to the asset it is about (got ${orca?.hostname})`);
+  ok(/CVE-2024-3094/.test(String(orca?.message ?? "")),
+    `3az: Orca — the CVE reaches the message (got ${orca?.message})`);
+}
+
+
+// ── 3ba. Event time, not ingest time ───────────────────────────────────────
+// 355 parser bodies write `timestamp: new Date()`. That LOOKS like every one of
+// them stamps ingest time and discards the event's own — which would silently
+// re-order the timeline an analyst reads. It is not what happens: the dispatch
+// layer supplies the extracted event time. This scan holds that true, because
+// the day it stops being true, 355 parsers break at once and nothing else in
+// the suite would notice.
+{
+  const dir = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+  const corpusLines: string[] = [];
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith(".json")) continue;
+    let j: any; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+    for (const c of (Array.isArray(j) ? j : (j.cases || j.lines || []))) {
+      const l = typeof c === "string" ? c : c?.line;
+      if (typeof l === "string" && l.trim()) corpusLines.push(l);
+    }
+  }
+  const ISO = /\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\b/;
+  const now = Date.now();
+  let probed = 0;
+  const offenders = new Map<string, number>();
+  for (const l of corpusLines) {
+    const m = ISO.exec(l);
+    if (!m) continue;
+    const want = Date.parse(m[1]);
+    if (!Number.isFinite(want)) continue;
+    // If the line's own time is close to now, ingest-stamping is indistinguishable.
+    if (Math.abs(now - want) < 6 * 3600 * 1000) continue;
+    let r: any;
+    try { r = parseLogLine(l); } catch { continue; }
+    const pu = String(r?.parserUsed ?? "");
+    if (!pu || pu === "raw" || pu === "error") continue;
+    probed++;
+    const got = Date.parse(new Date(r.timestamp).toISOString());
+    if (Math.abs(got - want) <= 2000) continue;          // event time honoured
+    if (Math.abs(got - now) > 10 * 60 * 1000) continue;  // some third time — a different bug
+    offenders.set(pu, (offenders.get(pu) ?? 0) + 1);
+  }
+  // Vacuity guard: a scan that probed nothing must fail, not pass quietly.
+  ok(probed >= 200,
+    `3ba: the event-time scan actually ran (probed ${probed} records carrying an unambiguous event time)`);
+  ok(offenders.size === 0,
+    `3ba: no parser replaces the event's own time with ingest time (${[...offenders.keys()].slice(0, 6).join(", ")})`);
+  console.log(`\n  event time: ${probed} dated records probed, ${offenders.size} parsers ingest-stamping`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
