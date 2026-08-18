@@ -295,7 +295,8 @@ export function parseSumoCSE(obj: any): NormalizedLog | null {
     message: `[${obj.ruleId}] ${obj.name || obj.signalId} sev=${obj.severity} entity=${entity?.value || ""}`,
     sourceIp: safeIp(entity?.type === "ip" ? entity.value : undefined),
     user: safeUser(entity?.type === "username" ? entity.value : undefined),
-    action: obj.severity >= 3 ? "deny" : "allow",
+    // NO action. A SIEM signal is a detection, not an enforcement decision;
+    // a verdict computed from its severity is a fact the product never stated.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sumo-cse",
   };
@@ -409,7 +410,7 @@ export function parsePantherSIEM(obj: any): NormalizedLog | null {
     message: `[${obj.p_rule_id}] ${obj.p_log_type} sev=${obj.p_severity}`,
     sourceIp: safeIp(obj.sourceIPAddress || obj.p_any_ip_addresses?.[0] || obj.src_ip),
     user: safeUser(obj.p_any_usernames?.[0] || obj.actor || obj.user),
-    action: obj.p_severity === "CRITICAL" || obj.p_severity === "HIGH" ? "deny" : "allow",
+    // NO action — a Panther alert is a detection, not an enforcement decision.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "panther-siem",
   };

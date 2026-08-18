@@ -161,6 +161,31 @@ function main() {
         collisions.length ? `  [${collisions.slice(0, 5).map(([l, fs]) => `${l}: ${[...fs].join(" + ")}`).join("; ")}${collisions.length > 5 ? `, +${collisions.length - 5} more` : ""}]` : ""}`);
   }
 
+  console.log("\n=== the release tool retires the previous Latest banner ===");
+  {
+    // The README may carry exactly one "Latest" banner, and for a long time
+    // demoting the previous one was the author's job. It was forgotten often
+    // enough — most reliably when two sessions cut releases close together —
+    // that a red build reading "found 2 Latest banners" became routine, and
+    // each one had to be repaired on main. The tool now demotes on its own.
+    // This checks the demotion patterns still cover BOTH spellings the README
+    // has used, without running the tool or touching any tracked file.
+    const tool = readFileSync(join(ROOT, "tools/release-notes.mjs"), "utf8");
+    const demotes = /\.replace\(\/\^> \\\*\\\*Latest/.test(tool);
+    ok(demotes,
+      "tools/release-notes.mjs demotes the existing Latest banner rather than leaving it to the author");
+
+    const sample = [
+      '> **Latest (2.1.0)** — parenthesised form.',
+      '> **Latest (2.0.0) — inline form.**',
+    ].join("\n\n");
+    const demoted = sample
+      .replace(/^> \*\*Latest \((\d+\.\d+\.\d+)\)\*\*/gm, "> **$1**")
+      .replace(/^> \*\*Latest \((\d+\.\d+\.\d+)\) — /gm, "> **$1** — **");
+    ok(!/\*\*Latest/.test(demoted),
+      `both banner spellings are demoted by the tool's own patterns  [${demoted.replace(/\n+/g, " | ")}]`);
+  }
+
   console.log(`\nrepo-integrity: ${passed} passed, ${failed} failed`);
   if (failed) { console.log("FAILURES:\n - " + failures.join("\n - ")); process.exit(1); }
   console.log("The tree is buildable and internally consistent.");

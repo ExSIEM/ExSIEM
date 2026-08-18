@@ -2199,7 +2199,10 @@ export function parseAWSMacieJson(obj: any): NormalizedLog | null {
     level: /High|Critical/i.test(severity) ? "error" : "warn",
     category: "cloud",
     message: `[AWS Macie] type=${obj.type} severity=${severity} bucket=${bucket} account=${account} region=${obj.region || ""}`,
-    action: "deny",
+    // NO action. Macie discovers and classifies sensitive data; it denies
+    // nothing. A hardcoded "deny" made every Macie record — including a purely
+    // informational classification result — assert an enforcement that never
+    // occurred.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "aws-macie-json",
   };
@@ -2213,7 +2216,13 @@ export function parseAWSInspectorJson(obj: any): NormalizedLog | null {
   if (!obj?.findingArn || !obj?.type) return null;
   if (!/PACKAGE_VULNERABILITY|NETWORK_REACHABILITY|PACKAGE_VULNERABILITY/i.test(obj.type)) return null;
   if (!obj?.severity || !/CRITICAL|HIGH|MEDIUM|LOW|INFORMATIONAL/i.test(obj.severity)) return null;
-  const cvssScore = obj.packageVulnerabilityDetails?.cvss?.[0]?.score;
+  // Inspector v2's CvssScore object names the value `baseScore`; only `score`
+  // was read, so the CVSS was blank on every real finding and the message
+  // ended with a bare "cvss=". `inspectorScore` is the service's own rating
+  // and is the sensible last resort.
+  const cvssScore = obj.packageVulnerabilityDetails?.cvss?.[0]?.baseScore
+    ?? obj.packageVulnerabilityDetails?.cvss?.[0]?.score
+    ?? obj.inspectorScore;
   const cve = obj.packageVulnerabilityDetails?.vulnerabilityId || "";
   const resource = obj.resources?.[0]?.id || "";
   return {
@@ -2221,8 +2230,17 @@ export function parseAWSInspectorJson(obj: any): NormalizedLog | null {
     source: "aws-inspector",
     level: /CRITICAL|HIGH/i.test(obj.severity) ? "error" : /MEDIUM/i.test(obj.severity) ? "warn" : "info",
     category: "vulnerability",
-    message: `[AWS Inspector] ${cve ? cve + " " : ""}type=${obj.type} severity=${obj.severity} cvss=${cvssScore || ""} resource=${resource}`,
-    action: /CRITICAL|HIGH/i.test(obj.severity) ? "deny" : "allow",
+    message: `[AWS Inspector] ${cve ? cve + " " : ""}type=${obj.type} severity=${obj.severity}${cvssScore !== undefined && cvssScore !== null ? ` cvss=${cvssScore}` : ""} resource=${resource}`,
+    // The instance the finding is ABOUT — the only thing a rule can group a
+    // stream of findings on, and it was dropped.
+    hostname: typeof resource === "string" && resource ? resource : undefined,
+    // NO action. Inspector is a vulnerability scanner: it does not allow or
+    // deny anything. This field was derived from the severity, so every
+    // CRITICAL CVE reached the rule engine asserting a BLOCK that never
+    // happened, and every MEDIUM one asserted that something was ALLOWED —
+    // the more dangerous direction, since it states a permission as fact. A
+    // finding's severity is already in `level`; restating it as a verdict adds
+    // no information and fabricates one.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "aws-inspector-json",
   };
@@ -3097,7 +3115,8 @@ export function parseGCPSCCFinding(obj: any): NormalizedLog | null {
     level: /CRITICAL|HIGH/.test(obj.severity) ? "error" : /MEDIUM/.test(obj.severity) ? "warn" : "info",
     category: "cloud-security",
     message: `[GCP SCC] ${obj.category} sev=${obj.severity} resource=${obj.resourceName} state=${obj.state || ""}`,
-    action: /CRITICAL|HIGH/.test(obj.severity) ? "deny" : "allow",
+    // NO action — see the note on the Inspector parser above. Security
+    // Command Center reports posture findings; it permits and refuses nothing.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "gcp-scc-finding",
   };

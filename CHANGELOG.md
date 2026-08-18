@@ -3,6 +3,130 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1025.0] - 2026-08-18
+
+### Parsers
+- **A finding is not a verdict.** AWS Inspector, AWS Macie, GCP Security Command Center, Sumo Logic CSE and Panther computed `action` from the record's severity, or hardcoded it. None of them enforce anything. Every CRITICAL finding asserted a block that never happened; every MEDIUM one asserted that something had been *allowed*, which is worse — it states a permission as fact. The severity was already in `level`. Two corpus fixtures asserted the fabricated verdict as their expectation and were corrected; the expectation encoded the defect.
+- **Two findings claimed by the wrong product.** A bare `findingId` — emitted by Detective, Security Hub, GuardDuty and a long tail of vendors — made all of them arrive labelled "AWS IAM Access Analyzer", so Detective's own parser never ran and the entity a finding is *about* was never read. Any two of `scan_id`/`vuln_id`/`cvss_score`/`asset_id`, the shared vocabulary of every scanner on the market, made an Acunetix DAST finding arrive as "rapid7-insightvm" under Rapid7's message template. A competing vendor's own marker is now decisive.
+- **CA ACF2** states its outcome as the documented phrase `ACCESS DENIED` rather than key=value, so a refused access to a payroll dataset arrived at `info` with no verdict — on the product whose whole purpose is recording refusals. That phrase read is deliberately confined to this parser: the global helper still refuses to infer a verdict from free text, where the same latitude would apply to 896 sources at once. `LOGONID`/`USERID`/`ACID` joined the global actor keys, which is an explicit key and safe everywhere.
+- **AWS SSM SendCommand** names its targets in `instanceIds` (an array) and never `instanceId`, so remote command execution across a fleet surfaced no resource at all; the document name that separates `AWS-RunShellScript` from ordinary patch automation was dropped too, as were the policy and target of an Organizations `DetachPolicy` — a guardrail removal. The caller-supplied `parameters.commands` body is deliberately **not** surfaced: it is free text people pass credentials through, and the fixed key list exists precisely so nothing secret-valued rides into a message.
+- **Abnormal Security**'s gate accepted `senderAddress`/`recipientAddress` but not the vendor's own `fromAddress`/`toAddresses`, so a Business Email Compromise in its real shape fell through to the generic JSON handler — an auto-remediated wire-transfer impersonation stored with no sender, recipient, attack type or severity.
+- **AWS Inspector** read `cvss[0].score` where the v2 API emits `baseScore`, so the CVSS was blank on every real finding; the instance a finding is about now reaches `hostname`. **Acunetix**'s own severity scale tops out at "high", so a CVSS 9.8 SQL injection under-read to `warn`.
+
+### Tests
+- Blocks 3bb, 3bc and 3bd pin all eight, including that a genuine Rapid7 InsightVM record still routes to Rapid7, that the SSM command body stays out of the message, and that "denied" in another vendor's prose is still not a verdict.
+- Defect ledger: 73 fixed, 0 open, 3 dismissed of 76 confirmed.
+
+## [2.1024.0] - 2026-08-18
+
+### Release tooling
+- `tools/release-notes.mjs` demotes the existing **Latest** banner before inserting the new one, covering both spellings the README has used. The insertion point is recomputed after the version substitution rather than carried across it, where the length change had made it stale.
+- `repo-integrity` checks that the demotion patterns still cover both forms, without running the tool or touching a tracked file.
+
+## [2.1023.0] - 2026-08-18
+
+### Parsers
+- **A JSON body behind a syslog header.** A large share of the 896 shared-template sources ship `<header> vendor: {json}`, where the same explicit keys read `"action":"blocked"` rather than `action=blocked`. Every key read in the template required a bare `key=`, so a Fastly WAF record that BLOCKED a SQL injection reached the rule engine at `info` with no verdict and no attacker address. The key patterns now allow the key's own closing quote, and nothing else was loosened.
+- **A blocking verdict did not raise the level.** The level helper recognised only the literal `action=block` spelling, so a product reporting that it stopped something still produced `info` under any other key. It now consults the extracted verdict. An explicit vendor severity still wins — overriding a vendor's own low rating upward would be second-guessing the source.
+- **A placeholder is not a verdict.** `normalizeAction` passed `unknown`, `N/A`, `null` and `-` through as outcomes, so the verdict column carried a value an analyst reads as a finding and a rule keying "not allowed" matched records whose outcome was never reported. Rejected at the choke point. `none`/`noaction` stay — those mean the product considered the event and took no action, which *is* an outcome.
+- **BeyondTrust Privilege Management** reports its outcome as `Result=`, not `action=`, so a refused privileged launch carried an empty action — on the product whose entire job is refusing launches. `hostname` was never set although the workstation is what such a rule groups on, and the key/value scanner excluded quoted values, dropping `Reason=` and `PolicyName=`, the two fields that say why. The PAM session shape sharing this parser is unchanged.
+- **McAfee DAM** records were claimed by the ePO endpoint parser, whose deferral gate named only two of the DAM key spellings; a record using the equally standard `db_user=`/`db_name=`/`statement=` set rendered as the message "McAfee event" with every database field discarded.
+- **Orca** nests severity under `state` and names the resource `asset_name`; only the flat spellings were read. A CRITICAL finding — a publicly exposed instance carrying a known-exploited CVE — arrived as `info` with no hostname, so it could neither alert by severity nor be grouped to the asset it is about. The CVE list now reaches the message.
+- Safety check on all of the above: corpus-wide the distinct `action` vocabulary went **202 → 200** and the records carrying one **2,330 → 2,328** — only the two placeholder values left. Nothing was invented.
+
+### Tests
+- Block 3ay pins the JSON-bodied gain *and* the restraint: `"action":"unknown"` is not an outcome, and the word "blocked" inside a JSON message string is prose, not a verdict.
+- Block 3az pins the four named products, including that the BeyondTrust PAM session shape still parses unchanged.
+- Block 3ba is a scan, not a fixture. 355 parser bodies write `timestamp: new Date()`, which *looks* like 355 parsers discarding the event's own time and re-ordering the analyst's timeline. They do not — dispatch supplies it — and the scan holds that true over 1,866 dated records, because the day it stops being true 355 parsers break at once and nothing else in the suite would notice.
+- Defect ledger: 67 fixed, 0 open, 3 dismissed of 70 confirmed.
+
+## [2.1022.0] - 2026-08-18
+
+### Parsers
+- 896 parsers share one extended-syslog template that read only `severity=`, `msg=`, `src=` and a hostname. 893 of them set no `action` and 776 set no `user`. The template now reads an explicitly-keyed verdict and actor, and recognises `threat_level`/`risk_level`/`priority`/`criticality` for severity and `client_ip`/`remote_addr` and friends for the source address. Oracle AVDF went from `{level: info}` to `{level: warn, action: block, user: APP_RO, sourceIp: 10.4.2.19}`.
+- The new helpers read explicit keys only and never infer a verdict from free text. Diffing the distinct `action` vocabulary across the whole corpus before and after the change shows zero new values, so 896 sources improved without a single fabricated verdict.
+
+### Tests
+- Block 3ax pins both the gain and the restraint: a line stating no outcome gets no verdict, "blocked"/"allowed" appearing in prose do not become one, and a literal `N/A` actor is dropped.
+- Block 3k compared the endpoint rule's predicates against the *source text* of the rules file rather than the compiled pattern. When word-boundary escapes were added upstream it failed five assertions about a rule that was working correctly; it now reads `OUT_OF_BOX_RULES` directly.
+
+## [2.1021.0] - 2026-08-12
+
+### Checked — 100% of shipped rules are now provably able to fire
+
+The verification ledger reports how many rules a **corpus** has reached. That is
+a statement about the corpus, not about the rule: **1,298 rules sat at UNTESTED**
+not because they were broken but because no scenario happened to touch them, and
+adding scenarios ten at a time was never going to close a gap that size.
+
+So this release answers the other question, for every rule at once, through the
+**same matcher production uses**: build a record that satisfies the rule's own
+conditions and see whether the rule fires.
+
+| | rules | |
+|---|---:|---|
+| **REACHABLE** | **1,693** | **100.0%** |
+| · constructed | 1,684 | a record built from the rule's own conditions fires it |
+| · corpus-proven | 9 | the generator declined; a real attack line already fired it |
+| DEAD-BY-FIELD | 0 | 0.0% |
+| UNKNOWN | 0 | 0.0% |
+
+**REACHABLE is a floor, not a pass.** It proves a rule *can* fire; it says
+nothing about whether the thing that fires it is an attack. Precision is what
+the false-positive bench and the verification ledger measure, and those remain
+separate gates. But a rule that cannot fire protects nobody, and nothing else
+about it matters until this holds.
+
+The audit ships as `tools/rule-reachability-audit.mjs` and `npm run
+rules:reachable`, and **fails the build** when any rule cannot be shown to fire.
+Invariant 834 keeps it wired into the release procedure so it cannot quietly
+become a script nobody runs.
+
+### How the number got from 91.4% to 100%
+
+Every step of the climb was a defect in the **checker**, not in the rules, and
+each is recorded in the tool because each is a trap worth remembering:
+
+- **91.4%** — the first pass used the *shortest* satisfying string. But the
+  shortest string is not always a *satisfying* one:
+  `4672\b[^\n]{0,200}(SeDebugPrivilege|…)` shrinks to `4672SeDebugPrivilege`,
+  where the `\b` cannot match. Bounded wildcards now emit a **space** rather
+  than nothing.
+- **96.7%** — several "dead" rules had passing scenarios, which is proof the
+  *generator* had declined, not that the rule was broken. Ground truth from the
+  ledger now overrides the generator, because accusing a working rule is worse
+  than admitting a tool's limits.
+- **98.3%** — seven Azure rules read `action contains "SetContainerACL"` and
+  nothing else. A checker that filled only source/category/level called them
+  unreachable when the checker was the incomplete thing.
+- **99.1%** — sixteen AI rules are gated on `category ~ ^ai-platform$`, and the
+  generator was testing that **category** pattern against the **message**
+  string. A field condition can never match a message; requiring it to made the
+  rules look unsatisfiable.
+- **100.0%** — a field condition can also be satisfied by a value the parser
+  harvest never saw, so a value is now derived from the pattern itself before
+  any rule is accused of anything.
+
+**DEAD-BY-FIELD is zero**, and that class is the reason the audit exists: a
+`source contains "googleapis.com"` condition switched seven cloud rules off
+silently, because the parsed source of a GCP record is `gcp`. The rule looked
+perfectly reasonable and matched nothing. The audit harvests every
+source/category/level literal the parsers emit — **2,027 sources, 317
+categories, 10 levels** — and reports any rule demanding a value outside them.
+
+### Measured
+
+Detection efficacy **403/403** scenarios; false positives **0.00%** against a
+283-template benign corpus; single-event alert multiplicity **1.51** mean over
+**362** detected techniques; PROVEN **393**, DEAD **0**, NOISY **0**; rule
+reachability **1,693/1,693**. Security-regression gate **3,010** invariants, 0
+failed; repo-integrity 11/11; `tsc` clean.
+
+Still open, and worth stating plainly: **1,298 rules remain UNTESTED by the
+corpus**. Reachability is not precision. Every one of them can fire; how many
+fire on the *right* thing is still measured one scenario at a time, and that
+number is 403.
+
 ## [2.1019.0] - 2026-08-18
 
 - **PowerShell severity no longer comes from the capture boundary.** `HostApplication`'s value is always a spaced command line, so whole-tail validation could never accept it and the capture swallowed the rest of the line; `isSuspicious` then matched `bypass` in the host command line of every scheduled job. Scored on the script alone now — verified both directions: benign shapes stay `warn`/`info`, the semicolon stager and encoded command still reach `error` with the full URL extracted.

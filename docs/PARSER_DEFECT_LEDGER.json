@@ -1,5 +1,5 @@
 {
-  "$schema": "internal — see tests/parser-universe.test.ts block 3t",
+  "$schema": "internal \u2014 see tests/parser-universe.test.ts block 3t",
   "purpose": "Live ledger of adversarially-confirmed parser defects. Each entry is a defect that survived independent refutation, not a raw agent claim (raw claims run ~38% false-positive). status=fixed means a reproduction test shipped alongside the fix.",
   "counts_are_derived": "Do not hand-edit the counts; tests/parser-universe.test.ts derives them and ratchets open downward.",
   "defects": [
@@ -202,7 +202,7 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true,
-      "note": "Fixed with a vendor-grounded gate: the SmartZone Alarm & Event Reference / northbound event export emits camelCase event attributes (eventType, apMac, apName, clientMac, ssid, zoneName, reason). The gate now requires eventType + an AP identity (apMac|apName) + a client/WLAN attribute (clientMac|ssid|zoneName) — the controller's own event fingerprint, no invented marker. The legacy ap+smartzone_version shape stays accepted for old fixtures. Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json (asserts parserUsed, sourceIp, level, hostname, action)."
+      "note": "Fixed with a vendor-grounded gate: the SmartZone Alarm & Event Reference / northbound event export emits camelCase event attributes (eventType, apMac, apName, clientMac, ssid, zoneName, reason). The gate now requires eventType + an AP identity (apMac|apName) + a client/WLAN attribute (clientMac|ssid|zoneName) \u2014 the controller's own event fingerprint, no invented marker. The legacy ap+smartzone_version shape stays accepted for old fixtures. Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json (asserts parserUsed, sourceIp, level, hostname, action)."
     },
     {
       "id": "parseOpenSCAPJson",
@@ -245,7 +245,7 @@
       "severity": "medium",
       "status": "dismissed",
       "hasRealisticFixture": false,
-      "note": "Not a defect to fix: parseWinlogbeat is dead. Every winlogbeat-shaped record probed (4624/4672/4688/4689/5140/1102/7040) is claimed first by elastic-agent-windows-event or a specific Windows JSON parser, all of which produce a strictly better record — correct per-event category, hostname populated, sensible level. Fixing parseWinlogbeat would be fixing unreachable code; the shadow is an improvement, not a loss."
+      "note": "Not a defect to fix: parseWinlogbeat is dead. Every winlogbeat-shaped record probed (4624/4672/4688/4689/5140/1102/7040) is claimed first by elastic-agent-windows-event or a specific Windows JSON parser, all of which produce a strictly better record \u2014 correct per-event category, hostname populated, sensible level. Fixing parseWinlogbeat would be fixing unreachable code; the shadow is an improvement, not a loss."
     },
     {
       "id": "parseCyberArkEPMJson",
@@ -270,21 +270,21 @@
       "severity": "low",
       "status": "fixed",
       "hasRealisticFixture": true,
-      "note": "The defect class: a parser gate demands a literal marker (armis_ot_asset, smartzone_version, claroty_xdome_asset, product=…) that no real vendor record carries, so the parser is unreachable for the product's actual output and real events fall to the generic JSON reader. All three confirmed-loss instances (ruckus-smartzone-json, parseArmisOTAssetJson, parseClarotyXDomeAssetSyslog/Json) now carry vendor-grounded field-combination gates plus realistic fixtures, and the dispatch prefilter literals were updated to match the new gates. Remaining marker-gated identities without corpus evidence are unconfirmed (no known lost record) and are tracked as coverage debt in tests/fixtures/parser-coverage-gaps.txt — new instances of this class are caught by the corpus/misattribution ratchets when a realistic fixture is written."
+      "note": "The defect class: a parser gate demands a literal marker (armis_ot_asset, smartzone_version, claroty_xdome_asset, product=\u2026) that no real vendor record carries, so the parser is unreachable for the product's actual output and real events fall to the generic JSON reader. All three confirmed-loss instances (ruckus-smartzone-json, parseArmisOTAssetJson, parseClarotyXDomeAssetSyslog/Json) now carry vendor-grounded field-combination gates plus realistic fixtures, and the dispatch prefilter literals were updated to match the new gates. Remaining marker-gated identities without corpus evidence are unconfirmed (no known lost record) and are tracked as coverage debt in tests/fixtures/parser-coverage-gaps.txt \u2014 new instances of this class are caught by the corpus/misattribution ratchets when a realistic fixture is written."
     },
     {
       "id": "parseClarotyXDomeAssetSyslog",
       "severity": "low",
       "status": "fixed",
       "hasRealisticFixture": true,
-      "note": "Fixed in parseClarotyXDomeAssetJson (the record that fell to the generic reader is JSON; the syslog variant keeps its text markers): the gate now accepts the xDome asset-export shape — snake_case asset_id plus an OT-risk attribute (purdue_level|insecure_protocols|risk_score) plus a second asset attribute (asset_type|asset_name|ip_address) — three signals, no invented marker. snake_case keys keep it disjoint from the camelCase Armis shape; parseTenableOTJson reads obj.asset/obj.ip and cannot claim it. Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json."
+      "note": "Fixed in parseClarotyXDomeAssetJson (the record that fell to the generic reader is JSON; the syslog variant keeps its text markers): the gate now accepts the xDome asset-export shape \u2014 snake_case asset_id plus an OT-risk attribute (purdue_level|insecure_protocols|risk_score) plus a second asset attribute (asset_type|asset_name|ip_address) \u2014 three signals, no invented marker. snake_case keys keep it disjoint from the camelCase Armis shape; parseTenableOTJson reads obj.asset/obj.ip and cannot claim it. Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json."
     },
     {
       "id": "parseArmisOTAssetJson",
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true,
-      "note": "Fixed with a vendor-grounded gate: the Armis API asset schema is camelCase (id/name/type/category/manufacturer/model/ipAddress/macAddress/riskLevel, with purdueLevel and boundaries on OT assets). The gate now requires an OT-placement field (purdueLevel|boundaries) + a device identity (macAddress|ipAddress) + riskLevel — three independent signals a generic asset inventory cannot satisfy by accident; the invented armis_ot_asset/product markers remain accepted for old fixtures. Numeric riskLevel maps to level (>=8 error, >=5 warn). Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json."
+      "note": "Fixed with a vendor-grounded gate: the Armis API asset schema is camelCase (id/name/type/category/manufacturer/model/ipAddress/macAddress/riskLevel, with purdueLevel and boundaries on OT assets). The gate now requires an OT-placement field (purdueLevel|boundaries) + a device identity (macAddress|ipAddress) + riskLevel \u2014 three independent signals a generic asset inventory cannot satisfy by accident; the invented armis_ot_asset/product markers remain accepted for old fixtures. Numeric riskLevel maps to level (>=8 error, >=5 warn). Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json."
     },
     {
       "id": "parseAWSPermissionBoundariesAuditJson",
@@ -379,7 +379,7 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true,
-      "note": "msg= is captured by an unquoted key=value scan that stops at the first space, so \"msg=Login failed using auth server LDAP\" became \"Login\" — and both level and verdict derive from it. A failed VPN authentication came out action:allow at info, so credential stuffing against the VPN looked like successful logins. The parser also stamped ingest time."
+      "note": "msg= is captured by an unquoted key=value scan that stops at the first space, so \"msg=Login failed using auth server LDAP\" became \"Login\" \u2014 and both level and verdict derive from it. A failed VPN authentication came out action:allow at info, so credential stuffing against the VPN looked like successful logins. The parser also stamped ingest time."
     },
     {
       "id": "oracle-cloud-iam-eventTypeName-gate",
@@ -401,6 +401,97 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "The message named the process and not the detection: obj.name (\"Suspicious process injection\") and the MITRE technique were never read, so two different detections on one process produced the same line."
+    },
+    {
+      "id": "extended-syslog-template-drops-verdict-and-actor",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "896 parsers share one extended-syslog template that read only severity=, msg=, src= and a hostname. 893 of them set no action at all and 776 set no user, so a blocked or denied event from any of those sources reached the rule engine indistinguishable from an allowed one, and no threshold rule keyed on user could ever group it. The template now reads an explicitly-keyed verdict and actor, widens the severity key set (threat_level, risk_level, priority, criticality) and the source-address key set (client_ip, remote_addr and friends). Explicit keys only: nothing is inferred from free text, so the corpus gained no new action vocabulary."
+    },
+    {
+      "id": "shared-template-blind-to-json-bodied-syslog",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A large share of the 896 shared-template sources ship a syslog header with a JSON body, where the same explicit keys read \"action\":\"blocked\" rather than action=blocked. The template's key reads all required a bare `key=`, so a Fastly WAF record that BLOCKED a SQL injection arrived at the rule engine at info with no verdict and no attacker address. The key patterns now allow the key's own closing quote; nothing else was loosened."
+    },
+    {
+      "id": "blocking-verdict-did-not-raise-level",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "_extRiskLevel recognised only the literal action=block spelling, so a product reporting it stopped something \u2014 under any other key, or in a JSON body \u2014 still produced level info. It now consults the extracted verdict, which covers every explicit spelling at once. An explicit vendor severity still wins: overriding a vendor's own low rating upward would be us second-guessing the source."
+    },
+    {
+      "id": "placeholder-verdict-carried-as-an-outcome",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "normalizeAction passed vendor placeholders (\"unknown\", \"N/A\", \"null\", \"-\") through as verdicts, so the action column carried a value an analyst reads as a finding and a rule keying \"not allowed\" matched records whose outcome was never reported. Rejected at the choke point. \"none\"/\"noaction\" are deliberately kept \u2014 those mean the product considered the event and took no action, which is an outcome."
+    },
+    {
+      "id": "beyondtrust-pm-refusal-had-no-verdict-or-host",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Privilege Management reports its outcome as Result=/Status=, not action=, so a REFUSED privileged launch reached the rule engine with an empty action \u2014 indistinguishable from an allowed one, on the product whose whole job is refusing launches. hostname was never set although the workstation is the entity such a rule groups on, and the kv scanner excluded quoted values, dropping Reason= and PolicyName= \u2014 the two fields that say why. The PAM session shape sharing this parser is unchanged."
+    },
+    {
+      "id": "mcafee-dam-claimed-by-the-epo-endpoint-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The ePO parser's deferral gate named only statement_risk= and db_host=+sql_verb=, so a database-activity record using the equally standard db_user=/db_name=/object=/statement= set was still claimed as an endpoint event and rendered as the message \"McAfee event\" with every database field discarded. The gate now defers on an explicit product name or two independent database-activity keys."
+    },
+    {
+      "id": "orca-critical-finding-read-as-info",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Orca nests severity and status under `state` and names the resource asset_name; only the flat spellings were read. A CRITICAL finding \u2014 a publicly exposed instance carrying a known-exploited CVE \u2014 arrived as level info with no hostname, so it could neither raise an alert by severity nor be grouped to the asset it is about. The CVE list now reaches the message."
+    },
+    {
+      "id": "finding-severity-fabricated-as-a-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Five detection products computed `action` from the record's severity, or hardcoded it: AWS Inspector, AWS Macie, GCP Security Command Center, Sumo Logic CSE and Panther. None of them enforce anything. Every CRITICAL finding asserted a block that never happened, and every MEDIUM one asserted that something had been ALLOWED \u2014 the more dangerous direction, because it states a permission as fact. The severity was already in `level`. Two corpus fixtures asserted the fabricated verdict as an expectation and were corrected: the expectation encoded the defect."
+    },
+    {
+      "id": "aws-detective-claimed-by-access-analyzer",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "parseAwsIamAccessAnalyzerJson gated on a bare `findingId`, a universal security-finding key that Detective, Security Hub, GuardDuty and a long tail of vendors all emit, so it claimed them and relabelled the record 'AWS IAM Access Analyzer'. Detective's own parser then never ran, and the entity a Detective finding is ABOUT \u2014 the only thing a correlation rule can group on \u2014 was never read at all."
+    },
+    {
+      "id": "acunetix-claimed-by-rapid7-insightvm",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "parseRapid7InsightVMJson accepted any two of scan_id/vuln_id/cvss_score/asset_id \u2014 the shared vocabulary of every scanner on the market \u2014 so an Acunetix DAST finding was relabelled 'rapid7-insightvm' and rendered with Rapid7's message template. A competing vendor's own marker is now decisive. Acunetix's own parser also dumped record keys instead of naming the vulnerability, and its severity scale tops out at 'high', so a CVSS 9.8 SQL injection under-read to warn."
+    },
+    {
+      "id": "acf2-refusal-had-no-verdict-actor-or-level",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "ACF2 states its outcome as the documented status phrase ACCESS DENIED rather than key=value, so the shared explicit-key read found nothing and a refused access to a payroll dataset arrived at info with no verdict \u2014 on the product whose whole purpose is recording refusals. The phrase read is confined to this parser; the global helper still refuses to infer a verdict from free text, where the same latitude would apply to 896 sources at once. LOGONID/USERID/ACID were added to the global actor keys, which is an explicit key and safe everywhere."
+    },
+    {
+      "id": "cloudtrail-ssm-and-scp-named-no-resource",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "SSM SendCommand names its targets in `instanceIds` (an array) and never `instanceId`, so remote command execution across a fleet surfaced no resource at all. The document name \u2014 what separates AWS-RunShellScript from ordinary patch automation \u2014 was also dropped, as were the policy and target of an Organizations DetachPolicy, which is a guardrail removal. The caller-supplied `parameters.commands` body is deliberately NOT surfaced: it is free text people pass credentials through, and the fixed key list exists so nothing secret-valued rides into the message."
+    },
+    {
+      "id": "abnormal-security-vendor-spelling-unrecognised",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The gate accepted senderAddress/recipientAddress but not Abnormal's own documented fromAddress/toAddresses/recipients, so a Business Email Compromise threat in the vendor's real shape failed the gate and fell through to the generic JSON handler \u2014 an auto-remediated wire-transfer impersonation stored with no sender, recipient, attack type or severity. The attack strategy and subject line now reach the message; they are what separate one BEC from another."
     }
   ]
 }

@@ -131,9 +131,23 @@ const rmFrom = `**Version ${cur}**`;
 if (readme.split(rmFrom).length - 1 !== 1) { console.error(`README.md: expected exactly one ${rmFrom}`); process.exit(1); }
 const bannerAt = readme.search(/^> \*\*Latest \(/m);
 if (bannerAt < 0) { console.error("README.md: no '> **Latest (' banner to insert above"); process.exit(1); }
-const readmeVersioned = readme.replace(rmFrom, `**Version ${next}**`);
-const at = readmeVersioned.search(/^> \*\*Latest \(/m);
-out.set("README.md", readmeVersioned.slice(0, at) + banner + "\n\n" + readmeVersioned.slice(at));
+// Demote whatever is currently labelled "Latest" before inserting the new
+// banner. This used to be left to the author, and it was forgotten often
+// enough — especially when two sessions cut releases close together — that a
+// red build from "found 2 Latest banners" became routine. The label means
+// exactly one thing, so the tool that creates it is the right place to retire
+// the previous one. Both spellings the README has used are handled:
+//   > **Latest (X.Y.Z)** — text     and     > **Latest (X.Y.Z) — text**
+const readmeDemoted = readme
+  .replace(/^> \*\*Latest \((\d+\.\d+\.\d+)\)\*\*/gm, "> **$1**")
+  .replace(/^> \*\*Latest \((\d+\.\d+\.\d+)\) — /gm, "> **$1** — **");
+const readmeVersioned = readmeDemoted.replace(rmFrom, `**Version ${next}**`);
+// After demotion there is no "Latest" left, so insert above the first versioned
+// banner instead. Recomputed on the post-replacement text — an index taken
+// before `**Version X**` was substituted would be off by the length change.
+const insertAt = readmeVersioned.search(/^> \*\*(?:Latest \(|\d+\.\d+\.\d+\*\*)/m);
+if (insertAt < 0) { console.error("README.md: no release banner to insert above"); process.exit(1); }
+out.set("README.md", readmeVersioned.slice(0, insertAt) + banner + "\n\n" + readmeVersioned.slice(insertAt));
 
 const changelog = readFileSync("CHANGELOG.md", "utf8");
 const clAt = changelog.search(/^## \[/m);
