@@ -3,6 +3,12 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1024.0] - 2026-08-18
+
+### Release tooling
+- `tools/release-notes.mjs` demotes the existing **Latest** banner before inserting the new one, covering both spellings the README has used. The insertion point is recomputed after the version substitution rather than carried across it, where the length change had made it stale.
+- `repo-integrity` checks that the demotion patterns still cover both forms, without running the tool or touching a tracked file.
+
 ## [2.1023.0] - 2026-08-18
 
 ### Parsers
