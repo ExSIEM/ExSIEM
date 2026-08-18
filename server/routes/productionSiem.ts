@@ -4941,7 +4941,8 @@ function formatTaskTypeName(taskType: string): string {
     compliance_checking: 'Compliance Checking',
     incident_response: 'Incident Response',
     vulnerability_assessment: 'Vulnerability Assessment',
-    forensic_analysis: 'Forensic Analysis'
+    forensic_analysis: 'Forensic Analysis',
+    parser_generation: 'Custom Parser Generation'
   };
   return names[taskType] || taskType.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
 }
@@ -4961,7 +4962,8 @@ function getTaskTypeDescription(taskType: string): string {
     compliance_checking: 'Verify compliance with security frameworks and policies',
     incident_response: 'Assist with incident investigation and response actions',
     vulnerability_assessment: 'Analyze and assess security vulnerabilities',
-    forensic_analysis: 'Detailed forensic analysis of security incidents'
+    forensic_analysis: 'Detailed forensic analysis of security incidents',
+    parser_generation: 'Generate custom log parsers with field extraction from sample log lines'
   };
   return descriptions[taskType] || 'AI-powered security analysis task';
 }
