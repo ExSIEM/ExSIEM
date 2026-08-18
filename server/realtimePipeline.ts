@@ -354,8 +354,8 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
     // ONLY `log[field]`, a flat top-level column. So `field: "eventId"` resolved
     // to undefined on every log and the promotion was unreachable from the one
     // place it exists to serve. That is why all 76 Windows-shaped rule conditions
-    // in server/rules/*.ts still match `field: "message"`: structured selectors
-    // were not addressable, so the same event produced different rule decisions
+    // in the server/rules packs still match `field: "message"`: structured
+    // selectors were not addressable, so the same event produced different decisions
     // depending on whether it arrived as native XML, Winlogbeat, NXLog or WEF —
     // each renders the message differently. resolveEntryField already resolves
     // column → ECS path → rawPayload key → vendor label for grouping; using it
@@ -1968,7 +1968,7 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     // regex shape is still left untouched.
     case "regex":         return regexTest(cond.regex, fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue);
     case "not_regex":     return !regexTest(cond.regex, fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue);
-    // Numeric ops read `raw` directly (matching compileRule's `Number(log[field])`),
+    // Numeric ops read `raw` directly (matching compileRule's `Number(rawVal(log))`),
     // NOT `fieldValue` — an absent field must be NaN (→ no match), not Number("")===0.
     case "gt":  { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a > b; }
     case "lt":  { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a < b; }

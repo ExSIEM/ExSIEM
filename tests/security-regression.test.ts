@@ -34,8 +34,20 @@ let _ruleSrcCache: string | null = null;
 const readRuleSource = () => (_ruleSrcCache ??= ["server/outOfBoxRules.ts",
   ...readdirSync(join(ROOT, "server", "rules")).filter(f => /^pack\d+.*\.ts$/.test(f)).sort()
     .map(f => "server/rules/" + f)].map(read).join("\n"));
+// LINE comments first, then block comments — the order is load-bearing, not
+// cosmetic. With block-first, a `/*` written inside a line comment (a glob in
+// prose: `server/rules/*.ts`, `gpt-5*/o-series`, `/api/*`) is a real opening
+// delimiter to the naive block regex, which then pairs it with the NEXT `*/`
+// anywhere below and deletes everything between. 38 such globs already sit in
+// server/, and one added during Build 43 silently removed ~5 KB of
+// realtimePipeline.ts from this gate's view: the symptom was an unrelated
+// ReDoS invariant "failing" with no hint that the code it looks for had been
+// erased rather than changed. Stripping line comments first makes the whole
+// class inert, because the stray delimiter is gone before the block regex
+// runs. (A `/*` inside a STRING literal is still a hazard — that is what
+// stripLineComments below exists for.)
 const stripComments = (s: string) =>
-  s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1"); // block + line comments (keep http://)
+  s.replace(/(^|[^:])\/\/[^\n]*/g, "$1").replace(/\/\*[\s\S]*?\*\//g, ""); // line + block comments (keep http://)
 
 // Line-comment-only strip. Unlike stripComments' block-comment regex, this can never
 // over-strip: a naive `/* … */` regex mis-pairs when a stray `/*` sits inside a
@@ -1436,6 +1448,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // still cap the input.
   ok(/case "regex": \{[\s\S]{0,900}?return regexTest\(rx, s\.length > 4096 \? s\.slice\(0, 4096\) : s\);/.test(rp),
     "realtimePipeline.ts: the COMPILED regex path (the one that actually runs) must use regexTest");
+  // This gate reads SOURCE TEXT, so anything that makes a file partly invisible to
+  // it is a silent hole in every invariant above. Two ways that has actually
+  // happened: a raw NUL byte (ripgrep-backed paths skip the file as binary) and a
+  // stray `/*` in a line comment (the naive block-comment strip spans to the next
+  // `*/` and deletes real code). Prove the read+strip pipeline still surfaces code
+  // from the far side of the file's globs, so a future one fails HERE — naming the
+  // cause — instead of as an unrelated invariant that "regressed".
+  ok(!read("server/realtimePipeline.ts").includes("\u0000"),
+    "realtimePipeline.ts: no raw NUL byte (a binary file drops out of every ripgrep-backed scan)");
+  ok(rp.includes("export function compileRule") && rp.includes("function resolveEntryField") &&
+     rp.includes("export function resolveGroupKey"),
+    "realtimePipeline.ts: comment stripping leaves the whole file visible to this gate (no block-comment span swallowed live code)");
   ok(!/cond\.regex\?\.test\(/.test(rp) && !/rx\?\.test\(/.test(rp),
     "realtimePipeline.ts: no raw un-prefiltered .test() remains on a rule-eval path");
 }
