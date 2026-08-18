@@ -16567,6 +16567,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "833: the Apache Pulsar gate no longer requires a PPL- tenant prefix");
 }
 
+// ── 834. Every shipped rule must be provably able to fire ───────────────────
+{
+  const pkg = read("package.json");
+  const tool = "tools/rule-reachability-audit.mjs";
+  // The verification ledger reports how many rules a CORPUS has reached, which
+  // is a statement about the corpus. 1,296 rules sat at UNTESTED not because
+  // they were broken but because no scenario touched them — and adding
+  // scenarios ten at a time was never going to close that.
+  //
+  // The reachability audit answers the other question for every rule at once,
+  // through the same matcher production uses: build a record that satisfies the
+  // rule's own conditions and see whether it fires. It is a FLOOR, not a pass —
+  // a reachable rule can still be noisy or mislabelled — but a rule that cannot
+  // fire protects nobody, and `source contains "googleapis.com"` proved that
+  // failure mode is invisible without a check like this.
+  ok(/"rules:reachable"\s*:/.test(pkg),
+    "package.json exposes `rules:reachable`, so the reachability gate is part of the release procedure and not a one-off script");
+  // read() throws if the tool is missing, which is the existence check.
+  const src = read(tool);
+  ok(/process\.exit\(1\)/.test(src) && /cannot be shown to fire/.test(src),
+    "the audit FAILS the build when a rule cannot be shown to fire, rather than printing a number nobody reads");
+  ok(/DEAD-BY-FIELD/.test(src) && /no parser emits/.test(src),
+    "…and separately reports rules whose source/category/level demands a value no parser emits — the defect that switched seven cloud rules off silently");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

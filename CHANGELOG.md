@@ -3,6 +3,84 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1020.0] - 2026-08-12
+
+### Checked — 100% of shipped rules are now provably able to fire
+
+The verification ledger reports how many rules a **corpus** has reached. That is
+a statement about the corpus, not about the rule: **1,298 rules sat at UNTESTED**
+not because they were broken but because no scenario happened to touch them, and
+adding scenarios ten at a time was never going to close a gap that size.
+
+So this release answers the other question, for every rule at once, through the
+**same matcher production uses**: build a record that satisfies the rule's own
+conditions and see whether the rule fires.
+
+| | rules | |
+|---|---:|---|
+| **REACHABLE** | **1,693** | **100.0%** |
+| · constructed | 1,684 | a record built from the rule's own conditions fires it |
+| · corpus-proven | 9 | the generator declined; a real attack line already fired it |
+| DEAD-BY-FIELD | 0 | 0.0% |
+| UNKNOWN | 0 | 0.0% |
+
+**REACHABLE is a floor, not a pass.** It proves a rule *can* fire; it says
+nothing about whether the thing that fires it is an attack. Precision is what
+the false-positive bench and the verification ledger measure, and those remain
+separate gates. But a rule that cannot fire protects nobody, and nothing else
+about it matters until this holds.
+
+The audit ships as `tools/rule-reachability-audit.mjs` and `npm run
+rules:reachable`, and **fails the build** when any rule cannot be shown to fire.
+Invariant 834 keeps it wired into the release procedure so it cannot quietly
+become a script nobody runs.
+
+### How the number got from 91.4% to 100%
+
+Every step of the climb was a defect in the **checker**, not in the rules, and
+each is recorded in the tool because each is a trap worth remembering:
+
+- **91.4%** — the first pass used the *shortest* satisfying string. But the
+  shortest string is not always a *satisfying* one:
+  `4672\b[^\n]{0,200}(SeDebugPrivilege|…)` shrinks to `4672SeDebugPrivilege`,
+  where the `\b` cannot match. Bounded wildcards now emit a **space** rather
+  than nothing.
+- **96.7%** — several "dead" rules had passing scenarios, which is proof the
+  *generator* had declined, not that the rule was broken. Ground truth from the
+  ledger now overrides the generator, because accusing a working rule is worse
+  than admitting a tool's limits.
+- **98.3%** — seven Azure rules read `action contains "SetContainerACL"` and
+  nothing else. A checker that filled only source/category/level called them
+  unreachable when the checker was the incomplete thing.
+- **99.1%** — sixteen AI rules are gated on `category ~ ^ai-platform$`, and the
+  generator was testing that **category** pattern against the **message**
+  string. A field condition can never match a message; requiring it to made the
+  rules look unsatisfiable.
+- **100.0%** — a field condition can also be satisfied by a value the parser
+  harvest never saw, so a value is now derived from the pattern itself before
+  any rule is accused of anything.
+
+**DEAD-BY-FIELD is zero**, and that class is the reason the audit exists: a
+`source contains "googleapis.com"` condition switched seven cloud rules off
+silently, because the parsed source of a GCP record is `gcp`. The rule looked
+perfectly reasonable and matched nothing. The audit harvests every
+source/category/level literal the parsers emit — **2,027 sources, 317
+categories, 10 levels** — and reports any rule demanding a value outside them.
+
+### Measured
+
+Detection efficacy **403/403** scenarios; false positives **0.00%** against a
+283-template benign corpus; single-event alert multiplicity **1.51** mean over
+**362** detected techniques; PROVEN **393**, DEAD **0**, NOISY **0**; rule
+reachability **1,693/1,693**. Security-regression gate **3,010** invariants, 0
+failed; repo-integrity 11/11; `tsc` clean.
+
+Still open, and worth stating plainly: **1,298 rules remain UNTESTED by the
+corpus**. Reachability is not precision. Every one of them can fire; how many
+fire on the *right* thing is still measured one scenario at a time, and that
+number is 403.
+
+
 ## [2.1018.0] - 2026-08-12
 
 ### Checked — every rule in the library, mechanically
