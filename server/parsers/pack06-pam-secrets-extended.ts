@@ -2,10 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import {
-  NormalizedLog, _extRiskLevel, _extSyslogBody, _isJsonDoc, extractHostname, extractTimestamp, mapSeverity, safeIp,
-  safePort, safeProto, safeUser,
-} from "./common";
+import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, extractHostname, extractTimestamp, mapSeverity, safeIp, safePort, safeProto, safeUser } from "./common";
 
 
 // ── Batch 136 — PAM/Secrets Extended (HashiCorp Vault, Senhasegura, Wallix, Arcon PAM, CyberArk PTA) ──
@@ -16,9 +13,9 @@ export function parseVaultExtSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:secret|token|lease|auth)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "HashiCorp Vault",
@@ -27,6 +24,8 @@ export function parseVaultExtSyslog(line: string): NormalizedLog | null {
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
     sourceIp: safeIp(srcMatch?.[1]),
+    action: _extVerdict(line),
+    user: safeUser(_extActor(line)),
     rawLine: line,
     parserUsed: "parseVaultExtSyslog",
   };
@@ -37,9 +36,9 @@ export function parseSenhaseguraB136Syslog(line: string): NormalizedLog | null {
   if (!/senhasegura|SENHASEGURA/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Senhasegura",
@@ -48,6 +47,8 @@ export function parseSenhaseguraB136Syslog(line: string): NormalizedLog | null {
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
     sourceIp: safeIp(srcMatch?.[1]),
+    action: _extVerdict(line),
+    user: safeUser(_extActor(line)),
     rawLine: line,
     parserUsed: "parseSenhaseguraB136Syslog",
   };
@@ -58,9 +59,9 @@ export function parseWallixSyslog(line: string): NormalizedLog | null {
   if (!/wallix|WALLIX-BASTION/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Wallix Bastion",
@@ -69,6 +70,8 @@ export function parseWallixSyslog(line: string): NormalizedLog | null {
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
     sourceIp: safeIp(srcMatch?.[1]),
+    action: _extVerdict(line),
+    user: safeUser(_extActor(line)),
     rawLine: line,
     parserUsed: "parseWallixSyslog",
   };
@@ -80,9 +83,9 @@ export function parseArconSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:pam|session|privilege)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Arcon PAM",
@@ -91,6 +94,8 @@ export function parseArconSyslog(line: string): NormalizedLog | null {
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
     sourceIp: safeIp(srcMatch?.[1]),
+    action: _extVerdict(line),
+    user: safeUser(_extActor(line)),
     rawLine: line,
     parserUsed: "parseArconSyslog",
   };
@@ -102,9 +107,9 @@ export function parseCyberarkPtaSyslog(line: string): NormalizedLog | null {
   if (!/\b(?:pta|threat|analytics)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
-  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
-  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)[=:]\s*"?([\d.]+)"?/i);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CyberArk PTA",
@@ -113,6 +118,8 @@ export function parseCyberarkPtaSyslog(line: string): NormalizedLog | null {
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
     sourceIp: safeIp(srcMatch?.[1]),
+    action: _extVerdict(line),
+    user: safeUser(_extActor(line)),
     rawLine: line,
     parserUsed: "parseCyberarkPtaSyslog",
   };

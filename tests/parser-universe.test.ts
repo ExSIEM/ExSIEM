@@ -4513,6 +4513,55 @@ const covered = new Set<string>();
 }
 
 
+// ── 3ax. The extended-syslog template: 896 parsers with no verdict ────────
+// 896 parsers in server/parsers/ are instances of ONE template that read
+// exactly four things from a line — `severity=`, `msg=`, `src=` and a hostname.
+// 893 of them therefore set NO `action` at all and 776 set no `user`. `action`
+// is the field 225 shipped rule predicates key on and `user` is a grouping
+// entity, so an Oracle AVDF database-firewall record stating
+// ACTION_TAKEN=BLOCKED on a CARDHOLDER table arrived with no verdict, no actor,
+// no client address, and at `info` — a blocked PCI query filed as routine.
+//
+// The template's severity regex read only `severity=`, so THREAT_LEVEL / risk
+// _level / priority went unread; its source regex read only `src=`, so
+// client_ip / CLIENT_HOST / remote_addr went unread.
+{
+  const avdf: any = parseLogLine(
+    '2026-08-11T11:40:00Z avdf01 Oracle AVDF: EVENT_NAME=SELECT DB_USER=APP_RO OS_USER=svc_app ' +
+    'CLIENT_HOST=10.4.2.19 TARGET_NAME=PROD_DB OBJECT_NAME=CARDHOLDER ACTION_TAKEN=BLOCKED ' +
+    'POLICY_NAME="PCI Sensitive Data" SQL_TEXT="SELECT pan FROM CARDHOLDER" THREAT_LEVEL=HIGH');
+  ok(avdf?.action != null && /deny|block/i.test(String(avdf.action)),
+    `3ax: a BLOCKED database-firewall action reaches the verdict field (got ${avdf?.action})`);
+  ok(avdf?.user === "APP_RO",
+    `3ax: the database user is the actor (got ${avdf?.user})`);
+  ok(avdf?.sourceIp === "10.4.2.19",
+    `3ax: CLIENT_HOST is read as the source address (got ${avdf?.sourceIp})`);
+  ok(avdf?.level === "warn",
+    `3ax: THREAT_LEVEL=HIGH outranks info (got ${avdf?.level})`);
+
+  // The helpers are EXPLICIT-KEY ONLY and must never infer a verdict from free
+  // text. The Build-45 audit's P1 was a parser inventing security meaning from
+  // an incidental token; the same mistake here would be worse, because it would
+  // apply to 896 sources at once.
+  const noVerdict: any = parseLogLine(
+    "2026-08-11T11:41:00Z avdf01 Oracle AVDF: EVENT_NAME=SELECT DB_USER=APP_RO TARGET_NAME=PROD_DB " +
+    "OBJECT_NAME=ORDERS POLICY_NAME=\"Routine\" THREAT_LEVEL=LOW");
+  ok(noVerdict?.action == null,
+    `3ax: a line that states no outcome gets no invented verdict (got ${noVerdict?.action})`);
+  const prose: any = parseLogLine(
+    "2026-08-11T11:42:00Z avdf01 Oracle AVDF: EVENT_NAME=SELECT DB_USER=APP_RO TARGET_NAME=PROD_DB " +
+    "OBJECT_NAME=ORDERS COMMENT=\"the blocked list was reviewed and access allowed by policy\" THREAT_LEVEL=LOW");
+  ok(prose?.action == null,
+    `3ax: the words "blocked" and "allowed" in free text do not become a verdict (got ${prose?.action})`);
+
+  // A placeholder actor must not become a grouping key.
+  const na: any = parseLogLine(
+    "2026-08-11T11:43:00Z avdf01 Oracle AVDF: EVENT_NAME=SELECT DB_USER=N/A TARGET_NAME=PROD_DB THREAT_LEVEL=LOW");
+  ok(na?.user == null,
+    `3ax: a literal N/A actor is dropped rather than stored as a user (got ${JSON.stringify(na?.user)})`);
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -4547,7 +4596,7 @@ const covered = new Set<string>();
     "3t: every defect carries exactly one of the three statuses");
 
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 60;    // may only grow
+  const FIXED_FLOOR = 61;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

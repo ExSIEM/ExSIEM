@@ -1,5 +1,5 @@
 {
-  "$schema": "internal — see tests/parser-universe.test.ts block 3t",
+  "$schema": "internal \u2014 see tests/parser-universe.test.ts block 3t",
   "purpose": "Live ledger of adversarially-confirmed parser defects. Each entry is a defect that survived independent refutation, not a raw agent claim (raw claims run ~38% false-positive). status=fixed means a reproduction test shipped alongside the fix.",
   "counts_are_derived": "Do not hand-edit the counts; tests/parser-universe.test.ts derives them and ratchets open downward.",
   "defects": [
@@ -202,7 +202,7 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true,
-      "note": "Fixed with a vendor-grounded gate: the SmartZone Alarm & Event Reference / northbound event export emits camelCase event attributes (eventType, apMac, apName, clientMac, ssid, zoneName, reason). The gate now requires eventType + an AP identity (apMac|apName) + a client/WLAN attribute (clientMac|ssid|zoneName) — the controller's own event fingerprint, no invented marker. The legacy ap+smartzone_version shape stays accepted for old fixtures. Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json (asserts parserUsed, sourceIp, level, hostname, action)."
+      "note": "Fixed with a vendor-grounded gate: the SmartZone Alarm & Event Reference / northbound event export emits camelCase event attributes (eventType, apMac, apName, clientMac, ssid, zoneName, reason). The gate now requires eventType + an AP identity (apMac|apName) + a client/WLAN attribute (clientMac|ssid|zoneName) \u2014 the controller's own event fingerprint, no invented marker. The legacy ap+smartzone_version shape stays accepted for old fixtures. Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json (asserts parserUsed, sourceIp, level, hostname, action)."
     },
     {
       "id": "parseOpenSCAPJson",
@@ -245,7 +245,7 @@
       "severity": "medium",
       "status": "dismissed",
       "hasRealisticFixture": false,
-      "note": "Not a defect to fix: parseWinlogbeat is dead. Every winlogbeat-shaped record probed (4624/4672/4688/4689/5140/1102/7040) is claimed first by elastic-agent-windows-event or a specific Windows JSON parser, all of which produce a strictly better record — correct per-event category, hostname populated, sensible level. Fixing parseWinlogbeat would be fixing unreachable code; the shadow is an improvement, not a loss."
+      "note": "Not a defect to fix: parseWinlogbeat is dead. Every winlogbeat-shaped record probed (4624/4672/4688/4689/5140/1102/7040) is claimed first by elastic-agent-windows-event or a specific Windows JSON parser, all of which produce a strictly better record \u2014 correct per-event category, hostname populated, sensible level. Fixing parseWinlogbeat would be fixing unreachable code; the shadow is an improvement, not a loss."
     },
     {
       "id": "parseCyberArkEPMJson",
@@ -270,21 +270,21 @@
       "severity": "low",
       "status": "fixed",
       "hasRealisticFixture": true,
-      "note": "The defect class: a parser gate demands a literal marker (armis_ot_asset, smartzone_version, claroty_xdome_asset, product=…) that no real vendor record carries, so the parser is unreachable for the product's actual output and real events fall to the generic JSON reader. All three confirmed-loss instances (ruckus-smartzone-json, parseArmisOTAssetJson, parseClarotyXDomeAssetSyslog/Json) now carry vendor-grounded field-combination gates plus realistic fixtures, and the dispatch prefilter literals were updated to match the new gates. Remaining marker-gated identities without corpus evidence are unconfirmed (no known lost record) and are tracked as coverage debt in tests/fixtures/parser-coverage-gaps.txt — new instances of this class are caught by the corpus/misattribution ratchets when a realistic fixture is written."
+      "note": "The defect class: a parser gate demands a literal marker (armis_ot_asset, smartzone_version, claroty_xdome_asset, product=\u2026) that no real vendor record carries, so the parser is unreachable for the product's actual output and real events fall to the generic JSON reader. All three confirmed-loss instances (ruckus-smartzone-json, parseArmisOTAssetJson, parseClarotyXDomeAssetSyslog/Json) now carry vendor-grounded field-combination gates plus realistic fixtures, and the dispatch prefilter literals were updated to match the new gates. Remaining marker-gated identities without corpus evidence are unconfirmed (no known lost record) and are tracked as coverage debt in tests/fixtures/parser-coverage-gaps.txt \u2014 new instances of this class are caught by the corpus/misattribution ratchets when a realistic fixture is written."
     },
     {
       "id": "parseClarotyXDomeAssetSyslog",
       "severity": "low",
       "status": "fixed",
       "hasRealisticFixture": true,
-      "note": "Fixed in parseClarotyXDomeAssetJson (the record that fell to the generic reader is JSON; the syslog variant keeps its text markers): the gate now accepts the xDome asset-export shape — snake_case asset_id plus an OT-risk attribute (purdue_level|insecure_protocols|risk_score) plus a second asset attribute (asset_type|asset_name|ip_address) — three signals, no invented marker. snake_case keys keep it disjoint from the camelCase Armis shape; parseTenableOTJson reads obj.asset/obj.ip and cannot claim it. Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json."
+      "note": "Fixed in parseClarotyXDomeAssetJson (the record that fell to the generic reader is JSON; the syslog variant keeps its text markers): the gate now accepts the xDome asset-export shape \u2014 snake_case asset_id plus an OT-risk attribute (purdue_level|insecure_protocols|risk_score) plus a second asset attribute (asset_type|asset_name|ip_address) \u2014 three signals, no invented marker. snake_case keys keep it disjoint from the camelCase Armis shape; parseTenableOTJson reads obj.asset/obj.ip and cannot claim it. Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json."
     },
     {
       "id": "parseArmisOTAssetJson",
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true,
-      "note": "Fixed with a vendor-grounded gate: the Armis API asset schema is camelCase (id/name/type/category/manufacturer/model/ipAddress/macAddress/riskLevel, with purdueLevel and boundaries on OT assets). The gate now requires an OT-placement field (purdueLevel|boundaries) + a device identity (macAddress|ipAddress) + riskLevel — three independent signals a generic asset inventory cannot satisfy by accident; the invented armis_ot_asset/product markers remain accepted for old fixtures. Numeric riskLevel maps to level (>=8 error, >=5 warn). Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json."
+      "note": "Fixed with a vendor-grounded gate: the Armis API asset schema is camelCase (id/name/type/category/manufacturer/model/ipAddress/macAddress/riskLevel, with purdueLevel and boundaries on OT assets). The gate now requires an OT-placement field (purdueLevel|boundaries) + a device identity (macAddress|ipAddress) + riskLevel \u2014 three independent signals a generic asset inventory cannot satisfy by accident; the invented armis_ot_asset/product markers remain accepted for old fixtures. Numeric riskLevel maps to level (>=8 error, >=5 warn). Realistic fixture: tests/fixtures/parser-corpus/ledger_open_defects_closed.json."
     },
     {
       "id": "parseAWSPermissionBoundariesAuditJson",
@@ -379,7 +379,7 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true,
-      "note": "msg= is captured by an unquoted key=value scan that stops at the first space, so \"msg=Login failed using auth server LDAP\" became \"Login\" — and both level and verdict derive from it. A failed VPN authentication came out action:allow at info, so credential stuffing against the VPN looked like successful logins. The parser also stamped ingest time."
+      "note": "msg= is captured by an unquoted key=value scan that stops at the first space, so \"msg=Login failed using auth server LDAP\" became \"Login\" \u2014 and both level and verdict derive from it. A failed VPN authentication came out action:allow at info, so credential stuffing against the VPN looked like successful logins. The parser also stamped ingest time."
     },
     {
       "id": "oracle-cloud-iam-eventTypeName-gate",
@@ -401,6 +401,13 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "The message named the process and not the detection: obj.name (\"Suspicious process injection\") and the MITRE technique were never read, so two different detections on one process produced the same line."
+    },
+    {
+      "id": "extended-syslog-template-drops-verdict-and-actor",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "896 parsers share one extended-syslog template that read only severity=, msg=, src= and a hostname. 893 of them set no action at all and 776 set no user, so a blocked or denied event from any of those sources reached the rule engine indistinguishable from an allowed one, and no threshold rule keyed on user could ever group it. The template now reads an explicitly-keyed verdict and actor, widens the severity key set (threat_level, risk_level, priority, criticality) and the source-address key set (client_ip, remote_addr and friends). Explicit keys only: nothing is inferred from free text, so the corpus gained no new action vocabulary."
     }
   ]
 }

@@ -986,6 +986,35 @@ export function mapSeverity(s: string | undefined | null): "error" | "warn" | "i
 // supply-chain verification all landed at "info", below every alerting
 // threshold. One shared fallback reads those verdict tokens when `severity=`
 // is absent; lines that do carry severity= are unchanged.
+// ── Shared extraction for the "extended syslog" parser template ─────────────
+//
+// 896 parsers in server/parsers/ are instances of one template that reads
+// exactly four things from the line: `severity=`, `msg=`, `src=` and a
+// hostname. 893 of them therefore set NO `action` at all and 776 set no `user`
+// — so an Oracle AVDF database-firewall record that says ACTION_TAKEN=BLOCKED
+// on a CARDHOLDER table, or a BeyondTrust Result=Denied on a privilege
+// elevation, reached storage with no verdict and no actor. `action` is the
+// field 225 shipped rule predicates key on and `user` is a grouping entity.
+//
+// Deliberately EXPLICIT-KEY ONLY. These read a named field or return undefined;
+// they never infer a verdict from free text in the line. The Build-45 audit's
+// P1 was a parser inventing security meaning from an incidental token, and the
+// same mistake here would be worse: a fabricated verdict on 896 sources at once.
+export function _extVerdict(line: string): string | undefined {
+  const m = /\b(?:action_taken|action|result|disposition|verdict|outcome|decision|enforcement)\s*[=:]\s*"?([A-Za-z][A-Za-z_ -]{1,30}?)"?(?=[\s,;"]|$)/i.exec(line);
+  const v = m?.[1]?.trim();
+  return v && v.length <= 32 ? v : undefined;
+}
+
+// The principal a syslog line names, by explicit key. `db_user`/`os_user` are
+// included because the database-activity products in this family identify the
+// actor that way and nothing else in the line does.
+export function _extActor(line: string): string | undefined {
+  const m = /\b(?:username|user_name|user|db_user|dbuser|os_user|osuser|account_name|accountname|principal|actor)\s*[=:]\s*"?([^\s",;]{1,128})"?/i.exec(line);
+  const v = m?.[1];
+  return v && !/^(?:n\/?a|unknown|none|null|-)$/i.test(v) ? v : undefined;
+}
+
 export function _extRiskLevel(line: string): "warn" | "info" {
   return /\b(?:risk_score=(?:[7-9]\d|\d{3})|risk_level=(?:HIGH|CRITICAL)|statement_risk=(?:High|Critical)|bot_score=(?:[7-9]\d|\d{3})|action=(?:block|blocked|deny|denied|terminate)|response=(?:403|406)|status=FAIL|alert_name=|blocked=true)\b/i.test(line)
     ? "warn" : "info";
