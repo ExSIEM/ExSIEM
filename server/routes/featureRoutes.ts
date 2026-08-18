@@ -430,7 +430,12 @@ router.post("/custom-parsers/test", apiLimiter, isAuthenticated, requireContentD
 // limiter class as the other AI generation endpoints.
 const aiGenerateSchema = z.object({
   sampleLines: z.array(z.string().min(1).max(2000)).min(1).max(20),
-  hint: z.string().max(500).optional(),
+  hint: z.string().max(1000).optional(),
+  // Iterative refinement: pass the current editor draft and use `hint` as the
+  // change request — the AI revises this parser instead of starting over.
+  // Passthrough by design: the draft is only serialized into the prompt (size-
+  // capped in the generator); whatever comes back is fully re-validated.
+  currentParser: z.object({}).passthrough().optional(),
 });
 
 router.post("/custom-parsers/ai-generate", aiSearchLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -445,6 +450,7 @@ router.post("/custom-parsers/ai-generate", aiSearchLimiter, isAuthenticated, req
       tenantId,
       userId,
       hint: parsed.data.hint,
+      currentParser: parsed.data.currentParser,
     });
     // 200 for a validated draft AND for a draft that failed validation (the
     // analyst still gets the draft + errors to hand-fix); 502 only when the AI

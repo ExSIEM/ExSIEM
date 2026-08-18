@@ -2435,6 +2435,7 @@ function CustomParsersSection() {
   const [testResult, setTestResult] = useState<any>(null);
   const [editParser, setEditParser] = useState<any>(null);
   const [aiHint, setAiHint] = useState("");
+  const [aiRefineText, setAiRefineText] = useState("");
   const [aiResult, setAiResult] = useState<any>(null);
   // timestampField/Format aren't in the manual form; carry AI-suggested values
   // through to Save so the generated parser keeps its event-time extraction.
@@ -2523,6 +2524,7 @@ function CustomParsersSection() {
     setTestResult(null);
     setTestLines("");
     setAiHint("");
+    setAiRefineText("");
     setAiResult(null);
     setAiExtras({});
   };
@@ -2548,6 +2550,38 @@ function CustomParsersSection() {
     }
     setAiResult(null);
     aiGenerateMutation.mutate({ sampleLines: lines, ...(aiHint.trim() ? { hint: aiHint.trim() } : {}) });
+  };
+
+  // Iterative refinement: send the CURRENT form state plus the analyst's change
+  // request — "also extract the sensor id", "map action deny→blocked" — and the
+  // AI revises the draft instead of starting over.
+  const handleAiRefine = () => {
+    const lines = testLines.split("\n").map(l => l.trim()).filter(Boolean).slice(0, 20);
+    if (lines.length === 0) {
+      return toast({ title: "Paste sample log lines first", description: "Refinement re-tests the revised parser against your samples.", variant: "destructive" });
+    }
+    if (!aiRefineText.trim()) {
+      return toast({ title: "Describe what to change", description: "e.g. 'also extract the ComputerName and SensorId fields'", variant: "destructive" });
+    }
+    let rules: any = [];
+    try { rules = JSON.parse(formData.fieldRules); } catch {
+      return toast({ title: "Invalid JSON in field rules", description: "Fix the field rules JSON before refining.", variant: "destructive" });
+    }
+    const currentParser = {
+      ...(formData.name ? { name: formData.name } : {}),
+      ...(formData.description ? { description: formData.description } : {}),
+      ...(formData.detectRegex ? { detectRegex: formData.detectRegex } : {}),
+      ...(formData.detectContains ? { detectContains: formData.detectContains } : {}),
+      fieldRules: rules,
+      ...(formData.defaultSource ? { defaultSource: formData.defaultSource } : {}),
+      ...(formData.defaultCategory ? { defaultCategory: formData.defaultCategory } : {}),
+      ...(formData.defaultLevel ? { defaultLevel: formData.defaultLevel } : {}),
+      ...(aiExtras.timestampField ? { timestampField: aiExtras.timestampField } : {}),
+      ...(aiExtras.timestampFormat ? { timestampFormat: aiExtras.timestampFormat } : {}),
+    };
+    setAiResult(null);
+    aiGenerateMutation.mutate({ sampleLines: lines, hint: aiRefineText.trim(), currentParser });
+    setAiRefineText("");
   };
 
   const handleTest = () => {
@@ -2607,6 +2641,20 @@ function CustomParsersSection() {
                   )}
                   {(aiResult.validation?.errors || []).map((w: string, i: number) => <p key={`e${i}`} className="text-xs text-red-500">✗ {w}</p>)}
                   {(aiResult.validation?.warnings || []).map((w: string, i: number) => <p key={`w${i}`} className="text-xs text-amber-500">⚠ {w}</p>)}
+                </div>
+              )}
+              {formData.detectRegex && (
+                <div className="flex gap-2 items-center pt-1">
+                  <Input
+                    value={aiRefineText}
+                    onChange={e => setAiRefineText(e.target.value)}
+                    onKeyDown={e => { if (e.key === "Enter" && aiRefineText.trim()) handleAiRefine(); }}
+                    placeholder="Ask for changes, e.g. 'also extract SensorId and ComputerName' or 'map action deny to blocked'"
+                    className="text-sm"
+                  />
+                  <Button size="sm" variant="secondary" onClick={handleAiRefine} disabled={aiGenerateMutation.isPending || !aiRefineText.trim() || !testLines.trim()}>
+                    {aiGenerateMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Refine"}
+                  </Button>
                 </div>
               )}
             </div>

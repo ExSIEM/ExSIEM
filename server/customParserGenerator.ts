@@ -112,6 +112,8 @@ FIELDS:
 - "level" values must normalize to error|warn|info|debug — use "map" to translate vendor severities.
 - Always include a "message" rule when the format has a human-readable message part.
 
+JSON-SHAPED SAMPLES (CrowdStrike, cloud/EDR events, etc.): the parser operates on the RAW line, so write extraction regexes against the JSON text itself, e.g. "\\"UserName\\":\\"([^\\"]+)\\"" or "\\"event_simpleName\\":\\"(\\w+)\\"". Use a distinctive JSON key as detectContains.
+
 TIMESTAMPS:
 - If lines carry an event time, add a rule extracting it (field "timestamp", or a custom field named for what it is) and set "timestampField" to that field name and "timestampFormat" to its moment-style format built from tokens: YYYY YY MM M DD D HH H hh h mm m ss s SSS MMM A Z ZZ, or "X" (epoch seconds) / "x" (epoch millis). Example: "YYYY-MM-DD HH:mm:ss" or "MMM D HH:mm:ss".
 
@@ -220,7 +222,16 @@ export function validateGeneratedParser(candidate: GeneratedParser, sampleLines:
 
 export async function generateCustomParser(
   sampleLines: string[],
-  opts: { tenantId?: string; userId?: string | null; hint?: string } = {},
+  opts: {
+    tenantId?: string;
+    userId?: string | null;
+    hint?: string;
+    // Iterative refinement: the analyst's current draft (from the editor form).
+    // When present, `hint` is the analyst's change request ("also extract the
+    // sensor id", "map action deny→blocked") and the model revises this parser
+    // instead of drafting from scratch. Same validation rails either way.
+    currentParser?: unknown;
+  } = {},
 ): Promise<GenerateParserResult> {
   const samples = sampleLines
     .map((l) => String(l).trim())
@@ -232,10 +243,23 @@ export async function generateCustomParser(
     return { success: false, explanation: "", error: "At least one non-empty sample log line is required." };
   }
 
-  const userPrompt =
-    `${opts.hint ? `Analyst context: ${opts.hint.slice(0, 500)}\n\n` : ""}` +
+  const sampleBlock =
     `Sample log lines (${samples.length}):\n` +
     samples.map((l, i) => `${i + 1}. ${l}`).join("\n");
+
+  // Bound the serialized current draft so a hand-mangled form can't blow the
+  // prompt (and the token budget) up; the model only needs the shape.
+  let currentJson: string | null = null;
+  if (opts.currentParser && typeof opts.currentParser === "object") {
+    try { currentJson = JSON.stringify(opts.currentParser).slice(0, 8000); } catch { currentJson = null; }
+  }
+
+  const userPrompt = currentJson
+    ? `Here is the analyst's CURRENT parser draft:\n${currentJson}\n\n` +
+      `Analyst request: ${(opts.hint || "Extract every remaining operationally useful field the samples carry.").slice(0, 1000)}\n\n` +
+      `Revise the parser to satisfy the request. Keep the rules that already work unless the request says otherwise, and reply with the COMPLETE updated JSON object (all fields, not a diff).\n\n` +
+      sampleBlock
+    : `${opts.hint ? `Analyst context: ${opts.hint.slice(0, 1000)}\n\n` : ""}` + sampleBlock;
 
   const messages: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
     { role: "system", content: SYSTEM_PROMPT },
