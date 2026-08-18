@@ -799,7 +799,7 @@ export async function gateLog(
     // sourceKey = tenant + source (same key shape as checkSourceRate): per-source
     // parser-affinity hint — remembers which parser claims this source's lines so
     // steady-format sources skip re-detection. Performance only; results unchanged.
-    parsed = parseLogLine(text, undefined, `${tenantId ?? ""}\u0000${source}`);
+    parsed = parseLogLine(text, tenantId, `${tenantId ?? ""}\u0000${source}`);
   } catch {
     parsed = null;
   }

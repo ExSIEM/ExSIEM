@@ -42,12 +42,14 @@ import {
   Copy,
   Shield,
   Plug,
+  Radio,
   Activity,
   Clock,
   CheckCircle2,
 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import ForwardersPanel from "@/components/ForwardersPanel";
 
 interface LogSource {
   id: string;
@@ -981,6 +983,10 @@ export default function LogSources() {
                 <Shield className="h-3.5 w-3.5" />
                 Platform API Sources{(collectors as EdrCollectorRow[]).length > 0 ? ` (${(collectors as EdrCollectorRow[]).length})` : ""}
               </TabsTrigger>
+              <TabsTrigger value="forwarders" className="gap-1">
+                <Radio className="h-3.5 w-3.5" />
+                Forwarders
+              </TabsTrigger>
               <TabsTrigger value="custom-parsers">Custom Parsers</TabsTrigger>
               <TabsTrigger value="parse-health">Parse Health</TabsTrigger>
             </TabsList>
@@ -1357,6 +1363,10 @@ export default function LogSources() {
                   </div>
                 </CardContent>
               </Card>
+            </TabsContent>
+
+            <TabsContent value="forwarders">
+              <ForwardersPanel />
             </TabsContent>
 
             <TabsContent value="custom-parsers">
@@ -2516,7 +2526,17 @@ function CustomParsersSection() {
               Custom Parsers
             </CardTitle>
             <CardDescription>
-              Create regex-based parsers for any log format. {stats?.loaded || 0} custom parsers loaded, {stats?.overrides || 0} built-in overrides.
+              Create regex-based parsers for any log format.{" "}
+              {stats?.scope === "tenant" ? (
+                <>
+                  {stats.tenantParserCount} custom parser{stats.tenantParserCount === 1 ? "" : "s"} active for this tenant
+                  {stats.effectiveGlobalParserCount > 0 && (
+                    <>, {stats.effectiveGlobalParserCount} platform-global parser{stats.effectiveGlobalParserCount === 1 ? " also applies" : "s also apply"}</>
+                  )}.
+                </>
+              ) : stats?.scope === "platform" ? (
+                <>{stats.loaded} parser{stats.loaded === 1 ? "" : "s"} compiled platform-wide, {stats.overrides?.length ?? 0} built-in override{(stats.overrides?.length ?? 0) === 1 ? "" : "s"}.</>
+              ) : null}
             </CardDescription>
           </div>
           <Button size="sm" onClick={() => { resetForm(); setShowCreate(!showCreate); }}>

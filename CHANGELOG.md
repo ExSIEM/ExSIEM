@@ -3,6 +3,61 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1028.0] - 2026-08-18
+
+### Fixed — tenant custom parsers were bypassed on live ingest (B47-P1-01, P1)
+
+The Build 47 tenant-isolation audit proved a deployed, UI-tested Tenant A
+custom parser never ran on Tenant A's **fresh** ingested events: the live gate
+had the tenant identifier in scope and passed `undefined` into `parseLogLine`,
+so the custom-parser hook could not select the tenant's concrete parser bucket
+and every line fell through to the built-in parser. The UI live test, the
+direct engine, and reparse all worked — only the path that matters most,
+normal ingest, ignored the tune. One argument fixed
+(`server/logGate.ts`), and the fix is now pinned three ways: a live-gate
+end-to-end regression test (`tests/live-gate-tenant-custom-parser.test.ts` —
+tenant A gets `custom:` attribution, tenant B and tenantless lines do not), a
+source-level invariant in the security-regression gate, and the CI
+db-simulation job.
+
+### Fixed — tenant parser stats disclosed process-wide state (B47-P2-01)
+
+`GET /api/custom-parsers/stats` returned the process-wide compiled count and
+built-in override names to any authenticated tenant, so Tenant B's parser page
+read "1 custom parsers loaded" after Tenant A deployed a rule. The route is
+now tenant-scoped: tenant callers get `tenantParserCount`,
+`effectiveGlobalParserCount`, and `effectiveParserCount` for their own tenant
+only; the platform-wide diagnostics (loaded/overrides/refresh health) require
+superadmin with no tenant selected. The Custom Parsers page renders the counts
+with explicit scope wording ("N custom parsers active for this tenant, M
+platform-global parsers also apply").
+
+### Changed — forwarder agent IDs are server-issued credentials, managed on Log Sources (B47-P2-03)
+
+Tenant Management accepted free-text BindPlane/Fluent Bit agent IDs and then
+advertised upload endpoints the server rejected with 400 before tenant lookup
+(the routes require full UUID syntax). Agent IDs are transport credentials,
+not labels: `POST /api/tenants` now generates opaque UUIDs when none is
+supplied, rejects non-UUID or duplicate values with field-specific errors, and
+a new `POST /api/tenants/:id/rotate-agent-id` rotates a credential —
+invalidating the old endpoint immediately, with an audit event that never logs
+the secret. The configuration moved off the Tenant Management page entirely to
+**Log Sources → Forwarders**, alongside the rest of the ingest surface, which
+leads with the recommended OpenTelemetry (OTLP) endpoints and collector
+snippet; BindPlane/Fluent Bit remain as labelled legacy forwarders with copy
+and rotate controls.
+
+### Fixed — the advertised legacy upload endpoints actually work
+
+Exercising the endpoints end-to-end surfaced two breakages in the routes the
+UI advertises: the Fluent Bit route crashed with a 500 on every valid JSON
+payload (the app-level JSON parser consumed the body before the route's raw
+reader, and `Buffer.byteLength(array)` threw), and the BindPlane route ran
+multer before validating the agent ID, so malformed IDs and rejected files
+surfaced as 500s instead of 400s. Both fixed; `.log` joined the upload
+extension allowlist — a log forwarder's default filename being rejected by a
+log-upload endpoint was an operational trap.
+
 ## [2.1027.0] - 2026-08-12
 
 ### Fixed — sixteen duplicate families the scenario bench could not see

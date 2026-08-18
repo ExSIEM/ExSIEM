@@ -6422,15 +6422,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "netflowRoutes GET /flows: page must be floored to >= 1 so OFFSET can't go negative");
 }
 
-// ── 454. Tenant create must coerce blank agent IDs to null (UNIQUE-constraint collision) ─
+// ── 454. Tenant create must issue valid agent IDs (UUID contract, B47-P2-03) ─
 {
   const rt = stripComments(read("server/routes.ts"));
-  // bindplane_agent_id / fluentbit_agent_id are UNIQUE + nullable; the create form sends ""
-  // for a blank id, so a second blank-id tenant collided on the unique constraint (23505).
-  // POST /api/tenants must coerce empty/whitespace to null so blanks store as NULL, not "".
+  // bindplane_agent_id / fluentbit_agent_id are the upload credentials for the
+  // /api/bindplane|fluentbit/logs/:agentId routes, which require full UUID
+  // syntax. POST /api/tenants must generate an opaque UUID for a blank/omitted
+  // ID (which also removes the historic ""-vs-"" UNIQUE collision) and reject a
+  // supplied non-UUID value — otherwise the UI advertises an endpoint the
+  // server 400s before tenant lookup.
   ok(/for \(const k of \["bindplaneAgentId", "fluentbitAgentId"\] as const\)/.test(rt) &&
-     /\(tenantData as any\)\[k\]\.trim\(\) === ""[\s\S]{0,80}\(tenantData as any\)\[k\] = null;/.test(rt),
-    "routes POST /api/tenants: must coerce blank bindplane/fluentbit agent IDs to null to avoid a UNIQUE collision");
+     /\(tenantData as any\)\[k\] = randomUUID\(\);/.test(rt) &&
+     /AGENT_ID_RE\.test\(v\.trim\(\)\)/.test(rt),
+    "routes POST /api/tenants: must generate UUID agent IDs for blanks and reject non-UUID values (B47-P2-03)");
 }
 
 // ── 455. auditd parser must not store the literal "?" as sourceIp/hostname ─
@@ -7277,8 +7281,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const lg = read("server/logGate.ts");
   ok((sw.match(/parseLogLine\(\s*(?:syslog|parsed)\.raw,\s*undefined,/g) || []).length >= 2,
     "syslogWorker: both parseLogLine call sites must pass a sourceKey (worker + relay normalizer)");
-  ok(/parsed = parseLogLine\(text, undefined, `\$\{tenantId \?\? ""\}/.test(lg),
-    "logGate: gateLog must pass the tenant+source key to parseLogLine");
+  // The tenantId argument must be LIVE, not undefined: the custom-parser hook
+  // selects the tenant's concrete parser bucket from it, and passing undefined
+  // silently bypassed every tenant-scoped custom parser on live ingest
+  // (B47-P1-01 — see tests/live-gate-tenant-custom-parser.test.ts).
+  ok(/parsed = parseLogLine\(text, tenantId, `\$\{tenantId \?\? ""\}/.test(lg),
+    "logGate: gateLog must pass tenantId AND the tenant+source key to parseLogLine");
   ok(/parserAffinity: getParserAffinityStats\(\)/.test(lg),
     "logGate: getGateStats must expose the parser-affinity counters");
 }
