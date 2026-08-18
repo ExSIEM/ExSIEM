@@ -3,6 +3,74 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1022.0] - 2026-08-12
+
+### Fixed — sixteen duplicate families the scenario bench could not see
+
+The alert-multiplicity bench measures how many rules fire on one event **over
+the 403 scenarios that exist**. That left 1,265 rules whose duplication nothing
+could observe — and duplication is exactly the defect that hides in an
+unexercised rule: two rules for one signal cost nothing until the signal
+arrives, and then they cost double, at 02:00, to whoever is on call.
+
+The reachability audit already builds a record that satisfies each rule. Feeding
+those **back through the matcher** measures duplication across the whole library
+without needing a scenario per rule. It found sixteen families:
+
+| one signal | was |
+|---|---|
+| timestomping | **4 rules** |
+| server-side template injection | **4 rules** |
+| UEFI/BIOS firmware implant | **4 rules** |
+| insecure deserialization | **4 rules** |
+| QR-code phishing, Brute Ratel | 3 rules each |
+| Cobalt Strike, PrintNightmare, Metasploit, fast flux, Golden SAML, Docker socket, SS7, BGP hijack, threat-intel feed hit, process doppelgänging | 2 rules each |
+
+Nine folded cleanly by unioning their patterns. **Seven overflowed the 500-char
+shape ceiling** — precisely because near-duplicates repeat each other's
+alternatives — so those were written out by hand, and with the shared evidence
+collapsed each survivor is both **shorter and better** than any single member
+was. `\$STANDARD_INFORMATION` versus `\$FILE_NAME` for timestomping; the
+`\\.\pipe\msagent_` named pipe and the malleable-C2 default URIs for Cobalt
+Strike; `flashrom -w` and Secure Boot being disabled for UEFI; `ysoserial`, the
+`AC ED 00 05` stream header and the gadget-chain names for deserialization.
+
+Library-wide multiplicity fell **1.30 → 1.26** alerts per constructed record.
+Shipped rules **1,693 → 1,667**.
+
+### Fixed — three defects the fold itself introduced, caught by three different gates
+
+Folding by machine is fast and it is not safe on its own. Each of these was
+caught by a gate rather than by reading:
+
+- **The false-positive bench.** The consolidated PrintNightmare rule matched any
+  DLL under `spool\drivers`, and an ordinary printer-driver install writes one
+  there. The corpus decoy `printer-driver-install` had been written for exactly
+  this defect *before* the fold reintroduced it. The remote driver load and the
+  `spoolsv.exe` shell spawn are what separate the two.
+- **The efficacy suite.** Folding two SS7 rules produced a machine union of two
+  **verdict-vocabulary** rules, so every branch still waited for "attack",
+  "intercept" or "fraud" — words an STP never writes. **A union of two bad
+  patterns is still a bad pattern.** Rewritten on the MAP operations that have
+  no business arriving from an untrusted peer: `AnyTimeInterrogation`,
+  `SendRoutingInfoForSM`, `ProvideSubscriberLocation`, plus the SS7 firewall's
+  own screening verdict.
+- **A regression invariant.** The consolidated Cobalt Strike rule dropped two
+  indicators its retired twins carried (`msf…beacon`, `malleable…c2`). A fold
+  that quietly loses an IOC is strictly worse than the duplication it was meant
+  to fix. Both restored.
+
+### Measured
+
+Detection efficacy **421/421** scenarios (floor raised 403 → 421; eighteen new
+scenarios, one per folded family); false positives **0.00%** against a
+283-template benign corpus; single-event alert multiplicity **1.49** mean over
+**380** detected techniques — up from 362, at a lower mean; rule reachability
+**1,667/1,667**, still 100%. PROVEN **400**, DEAD **0**, NOISY **0**; UNTESTED
+1,298 → **1,265**. Security-regression gate **3,010** invariants, 0 failed;
+repo-integrity 11/11; `tsc` clean.
+
+
 ## [2.1021.0] - 2026-08-12
 
 ### Checked — 100% of shipped rules are now provably able to fire

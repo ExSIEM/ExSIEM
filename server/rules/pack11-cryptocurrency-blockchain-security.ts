@@ -1305,21 +1305,6 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1190"],
   },
-  {
-    name: "Insecure Deserialization Attack",
-    description: "Detects insecure deserialization exploitation attempts against Java, .NET, Python, PHP, or Ruby applications.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(insecure.*deserializ.*exploit|java.*deserializ.*attack|ysoserial.*payload|.NET.*deserializ.*exploit|pickle.*deserializ.*attack|PHP.*deserializ.*object.*inject|ruby.*marshal.*deserializ)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Exploitation",
-    alertTitle: "Insecure Deserialization Attack Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1190"],
-  },
 
   // ── Cloud-Native Advanced ─────────────────────────────────────────────────────
   {
@@ -1591,21 +1576,6 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTechniqueIds: ["T1059"],
   },
   {
-    name: "Brute Ratel C4 Post-Exploitation Activity",
-    description: "Detects Brute Ratel C4 (BRC4) activity, a commercial adversarial simulation tool increasingly misused by threat actors.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(brute.*ratel.*C4|BRC4.*beacon|brute.*ratel.*badger|BRC4.*C2.*detect|brute.*ratel.*post.*exploit|brute.*ratel.*keylog|badger.*BRC4.*session)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Brute Ratel C4 Post-Exploitation Activity",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
-  {
     name: "Empire PowerShell Post-Exploitation",
     description: "Detects PowerShell Empire post-exploitation framework activity on endpoints.",
     ruleType: "pattern_match",
@@ -1749,7 +1719,12 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects process doppelgänging technique which uses NTFS transactions to evade file scanning.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(process.*doppelgang|NTFS.*transaction.*process.*inject|transacted.*hollow.*process|NtCreateTransaction.*inject|doppelgang.*evade.*AV|process.*ghosting.*inject)" },
+      // Survivor of 2 rules that all fired on each other's records.
+      // A library-wide multiplicity sweep found them: the alert-multiplicity
+      // bench only sees rules a SCENARIO reaches, and none of these had one, so
+      // 2 rules for one signal cost nothing until the signal arrived. This is
+      // the union of the family, at the highest severity any member carried.
+      { field: "message", operator: "regex", value: "(?i)(?:(process.*doppelgang|NTFS.*transaction.*process.*inject|transacted.*hollow.*process|NtCreateTransaction.*inject|doppelgang.*evade.*AV|process.*ghosting.*inject))|(?:(process.*doppelgang|NtCreateTransaction.*malicious|NTFS.*transaction.*hollow|doppelgang.*TxF.*inject|process.*doppel.*evade))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

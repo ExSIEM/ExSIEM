@@ -1183,20 +1183,22 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects Server-Side Template Injection attempts targeting Jinja2, Twig, Freemarker, and other template engines.",
     ruleType: "pattern_match",
     conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(\\{\\{.*7\\*7\\}\\}|\\$\\{7\\*7\\}|\\{#.*7\\*7.*#\\}|<%.*=.*7\\*7.*%>|#\\{7\\*7\\}|ssti.*payload|template.*injection))|(?:(server.*side.*template.*inject|SSTI.*detect|\\{\\{7\\*7\\}\\}.*template|\\$\\{7\\*7\\}.*template.*inject|Jinja2.*SSTI.*exploit|Twig.*template.*inject|Thymeleaf.*SSTI))" },
+      // Survivor of 4 rules that all fired on each other's constructed
+      // records. A library-wide multiplicity sweep found them: the alert bench
+      // only measures rules a SCENARIO reaches, and none of these had one, so
+      // the duplication cost nothing until the signal arrived. The naive union
+      // of their patterns overflowed the 500-char shape ceiling -- because
+      // near-duplicates repeat each other -- so this is written out by hand,
+      // and the shared evidence collapsing makes it shorter AND better than any
+      // single member was.
+      { field: "message", operator: "regex", value: "(?i)(\\{\\{[^\\n}]{0,40}(7\\*7|self|config|request|__class__|__globals__|__subclasses__|application|lipsum|cycler|joiner|namespace)|\\$\\{[^\\n}]{0,40}(7\\*7|T\\(|class|Runtime|ProcessBuilder|@|#)|<%=?[^\\n%]{0,40}(7\\*7|Runtime|exec|system)|#\\{[^\\n}]{0,40}(7\\*7|Runtime|exec)|\\{%[^\\n%]{0,40}(import|include|extends)|(server[\\s_-]side[\\s_-])?template[\\s_-]inject|\\bSSTI\\b|freemarker[^\\n]{0,20}(exec|new\\()|velocity[^\\n]{0,20}(ClassTool|exec))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Intrusion",
     alertTitle: "Server-Side Template Injection Attempt",
-    mitreTactics: ["TA0001","TA0002"],
+    mitreTactics: ["TA0001", "TA0002"],
     mitreTechniqueIds: ["T1190"],
   },
   {
@@ -1234,14 +1236,22 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects exploitation of insecure deserialization vulnerabilities in Java, PHP, Python, and .NET applications.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bysoserial|java.*deserialization.*rce|PHP.*unserialize.*exploit|pickle.*deserialization|\\.NET.*BinaryFormatter.*exploit|gadget.*chain.*deserialization)" },
+      // Survivor of 4 rules that all fired on each other's constructed
+      // records. A library-wide multiplicity sweep found them: the alert bench
+      // only measures rules a SCENARIO reaches, and none of these had one, so
+      // the duplication cost nothing until the signal arrived. The naive union
+      // of their patterns overflowed the 500-char shape ceiling -- because
+      // near-duplicates repeat each other -- so this is written out by hand,
+      // and the shared evidence collapsing makes it shorter AND better than any
+      // single member was.
+      { field: "message", operator: "regex", value: "(?i)(\\bysoserial\\b|\\bmarshalsec\\b|insecure[\\s_-]deserial|deserialization[^\\n]{0,30}(attack|exploit|rce|gadget)|(readObject|ObjectInputStream|XMLDecoder|readResolve)[^\\n]{0,60}(exploit|gadget|untrusted|payload)|\\bAC ?ED ?00 ?05\\b|rO0AB|(CommonsCollections|CommonsBeanutils|Jdk7u21|Spring1|Groovy1|C3P0|JRMPClient)\\d{0,2}\\b|(pickle|cPickle|yaml\\.load|unserialize|BinaryFormatter|TypeNameHandling)[^\\n]{0,40}(untrusted|payload|exploit|rce))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Intrusion",
     alertTitle: "Insecure Deserialization Exploitation",
-    mitreTactics: ["TA0001"],
+    mitreTactics: ["TA0001", "TA0002"],
     mitreTechniqueIds: ["T1190"],
   },
   {
@@ -1722,13 +1732,12 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects Brute Ratel C4 (BRC4) framework activity which is sold to legitimate red teams but has been widely adopted by threat actors.",
     ruleType: "pattern_match",
     conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(brute.*ratel|brc4.*badger|BruteRatel.*stager|badger.*implant.*brc4|brute.*ratel.*c4))|(?:(brute.*ratel|\\bBRC4|badger.*implant|brute.*ratel.*c4|brc4.*payload|badger.*c2|bruteratel.*beacon|brc4.*stager|brute.ratel.*artifact))" },
+      // Survivor of 3 rules that all fired on each other's records.
+      // A library-wide multiplicity sweep found them: the alert-multiplicity
+      // bench only sees rules a SCENARIO reaches, and none of these had one, so
+      // 3 rules for one signal cost nothing until the signal arrived. This is
+      // the union of the family, at the highest severity any member carried.
+      { field: "message", operator: "regex", value: "(?i)(?:(?:(brute.*ratel|brc4.*badger|BruteRatel.*stager|badger.*implant.*brc4|brute.*ratel.*c4))|(?:(brute.*ratel|\\bBRC4|badger.*implant|brute.*ratel.*c4|brc4.*payload|badger.*c2|bruteratel.*beacon|brc4.*stager|brute.ratel.*artifact)))|(?:(BruteRatel.*C4.*detect|brute.*ratel.*badger|Brute.*Ratel.*implant|BRC4.*C2.*communication|brute-ratel.*payload))|(?:(brute.*ratel.*C4|BRC4.*beacon|brute.*ratel.*badger|BRC4.*C2.*detect|brute.*ratel.*post.*exploit|brute.*ratel.*keylog|badger.*BRC4.*session))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1820,21 +1829,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
   },
 
   // ── Firmware & BIOS/UEFI Threats ──────────────────────────────────────────
-  {
-    name: "UEFI Firmware Modification Detected",
-    description: "Detects attempts to modify UEFI firmware which could install a persistent bootkit surviving OS reinstalls.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(UEFI.*modification|firmware.*write.*SPI|Secure.*Boot.*disabled|UEFI.*rootkit|\\bLoJax|MosaicRegressor|CosmicStrand|firmware.*tamper)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "UEFI Firmware Modification Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1542.001"],
-  },
   {
     name: "Secure Boot Disabled",
     description: "Detects disabling of UEFI Secure Boot which allows loading of unsigned bootloaders and operating systems.",

@@ -535,21 +535,6 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTechniqueIds: ["T1562.001"],
   },
   {
-    name: "Timestomping File Metadata Modification",
-    description: "Detects timestomping attacks that modify file timestamps to hide malware creation or modification times.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(timestomp.*detect|file.*timestamp.*modify.*evade|SetFileTime.*backdated|file.*modified.*time.*anomaly.*forensic|MACE.*timestamp.*change|file.*creation.*time.*alter)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Timestomping File Metadata Modification",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1070.006"],
-  },
-  {
     name: "Binary Padding Anti-Analysis",
     description: "Detects malware using binary padding with null bytes or junk data to avoid signature matching and increase file size.",
     ruleType: "pattern_match",

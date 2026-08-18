@@ -457,21 +457,6 @@ export const RULES_PACK13: SeedRule[] = [
 
   // ── Advanced Email Security ───────────────────────────────────────────────────
   {
-    name: "QR Code Phishing (Quishing) Attack",
-    description: "Detects QR code-based phishing (quishing) attacks in emails bypassing URL scanning.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(QR.*code.*phishing|quishing.*attack.*email|QR.*phish.*email.*detect|QR.*code.*malicious.*email|quishing.*MFA.*bypass|QR.*code.*credential.*harvest.*email)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "QR Code Phishing (Quishing) Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
-  },
-  {
     name: "Email Thread Hijacking Attack",
     description: "Detects email thread hijacking where attackers inject themselves into legitimate email conversations.",
     ruleType: "pattern_match",
@@ -644,21 +629,6 @@ export const RULES_PACK13: SeedRule[] = [
   },
 
   // ── Batch 62: Hardware / Firmware Attacks ────────────────────────────────
-  {
-    name: "UEFI/BIOS Firmware Implant Detected",
-    description: "Detects indicators of UEFI or BIOS firmware modification or implant installation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(UEFI.*rootkit|BIOS.*implant.*detect|firmware.*backdoor.*UEFI|MosaicRegressor.*detect|LoJax.*detect|CosmicStrand.*detect|firmware.*integrity.*fail|Secure.*Boot.*bypass.*detect|UEFI.*module.*unsigned.*load)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "UEFI/BIOS Firmware Implant Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1542.001"],
-  },
   {
     name: "Bootkit Installation Detected",
     description: "Detects bootkit installation that modifies the master boot record or boot sector.",
@@ -1057,7 +1027,21 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects exploitation of PrintNightmare (CVE-2021-1675/34527) Windows Print Spooler vulnerability.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PrintNightmare.*detect|CVE-2021-1675|CVE-2021-34527|spoolsv.*DLL.*inject|print.*spooler.*RCE.*detect|AddPrinterDriverEx.*malicious|print.*spooler.*privilege.*escalat)" },
+      // Survivor of 2 rules that all fired on each other's constructed
+      // records. A library-wide multiplicity sweep found them: the alert bench
+      // only measures rules a SCENARIO reaches, and none of these had one, so
+      // the duplication cost nothing until the signal arrived. The naive union
+      // of their patterns overflowed the 500-char shape ceiling -- because
+      // near-duplicates repeat each other -- so this is written out by hand,
+      // and the shared evidence collapsing makes it shorter AND better than any
+      // single member was.
+      //
+      // The bare `spool\\drivers\\...dll` branch was dropped after the clean
+      // corpus caught it: an ordinary printer driver install writes a DLL to
+      // exactly that directory, and the decoy `printer-driver-install` had been
+      // written for this defect before the rule reintroduced it. The remote
+      // driver load and the spoolsv shell spawn are what separate the two.
+      { field: "message", operator: "regex", value: "(?i)(PrintNightmare|CVE-2021-3452[7]|CVE-2021-1675|CVE-2021-36958|(spoolsv\\.exe)[^\\n]{0,120}(ParentImage|spawn|child)[^\\n]{0,60}(cmd\\.exe|powershell|rundll32|wscript)|(cmd\\.exe|powershell|rundll32)[^\\n]{0,120}(ParentImage|parent)[^\\n]{0,60}spoolsv\\.exe|AddPrinterDriverEx|RpcAddPrinterDriver|(spool(er|sv)?)[^\\n]{0,40}(driver)[^\\n]{0,40}(\\\\\\\\|UNC|remote)|Point and Print[^\\n]{0,30}(restriction|NoWarning))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1651,21 +1635,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.001"],
   },
-  {
-    name: "Timestamp Forgery Detected",
-    description: "Detects timestomping where file timestamps are modified to evade forensic analysis.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(timestomp.*detect|file.*timestamp.*modify.*past|SetFileTime.*suspicious|touch.*file.*timestamp.*forge|mace.*attribute.*modify.*detect|file.*mtime.*atime.*ctime.*change.*suspicious|powershell.*timestamp.*manipulat)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "File Timestamp Forgery (Timestomping) Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1070.006"],
-  },
 
   // ── Batch 81: Active Directory Advanced Attacks ──────────────────────────────
   {
@@ -1690,21 +1659,6 @@ export const RULES_PACK13: SeedRule[] = [
   },
 
   // ── Batch 82: Container/Docker Security ──────────────────────────────────────
-  {
-    name: "Docker Socket Abuse Detected",
-    description: "Detects attempts to access the Docker socket for privilege escalation",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(docker\\.sock|/var/run/docker.*access|docker.*socket.*mount|curl.*docker\\.sock|docker.*privileged.*container|--privileged.*docker|docker.*socket.*escape|container.*docker.*socket)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Docker Socket Abuse - Container Escape Risk",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
   {
     name: "Container Runtime Escape Detected",
     description: "Detects container escape attempts via runtime vulnerabilities",
@@ -1869,25 +1823,6 @@ export const RULES_PACK13: SeedRule[] = [
   },
 
   // ── Batch 87: DNS Advanced Threats ───────────────────────────────────────────
-  {
-    name: "DNS Fast-Flux Infrastructure",
-    description: "Detects fast-flux DNS patterns associated with botnet C2",
-    ruleType: "pattern_match",
-    conditions: [
-      // Fast flux is a COUNT and a TTL, both of which DNS analytics emit. The old
-      // pattern wanted a literal zero TTL — real flux uses 60 to 300 — and one
-      // fixed word order. A CDN with a low TTL and ONE address stays quiet, which
-      // is the whole distinction.
-      { field: "message", operator: "regex", value: "(?i)(fast[\\s-]?flux|\\bTTL\\s*[=:]?\\s*([0-9]|[1-9][0-9]|1[0-7][0-9])\\b[^\\n]{0,120}(\\b\\d{2,}\\b[^\\n]{0,30}(\\bdistinct|\\bunique|\\bdifferent)[^\\n]{0,20}(A record|\\bIP|\\baddress)|distinct[^\\n]{0,20}ASN)|\\b\\d{2,}[^\\n]{0,30}(\\bdistinct|\\bunique)[^\\n]{0,20}(A record|\\bIP|\\baddress)[^\\n]{0,60}TTL|domain[^\\n]{0,10}flux|dns[^\\n]{0,20}rapid[^\\n]{0,20}ip[^\\n]{0,20}(\\bchange|\\brotat))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "DNS Fast-Flux Botnet Infrastructure Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1568.001"],
-  },
   {
     name: "DNS Rebinding Attack",
     description: "Detects DNS rebinding attacks targeting internal resources",

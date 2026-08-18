@@ -1167,21 +1167,6 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1599"],
   },
-  {
-    name: "BGP Hijacking/Route Injection",
-    description: "Detects BGP route injection or hijacking attacks that redirect internet traffic.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BGP.*route.*inject|BGP.*hijack|BGP.*prefix.*hijack|BGP.*unauthorized.*AS.*path|BGP.*route.*leak.*anomaly|BGP.*session.*tamper|RPKI.*invalid.*route.*accepted)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Network Attack",
-    alertTitle: "BGP Route Hijacking Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565"],
-  },
 
   // ── Behavioral Analytics / UEBA Advanced ─────────────────────────────────────
   {
@@ -1667,7 +1652,15 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects attempts to modify UEFI/BIOS firmware, which can establish persistent implants that survive OS reinstallation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(UEFI.*firmware.*modify|BIOS.*flash.*unauthorized|secure.*boot.*disable.*firmware|UEFI.*implant.*detect|firmware.*write.*protect.*bypass|UEFI.*rootkit|SPI.*flash.*unauthorized.*write)" },
+      // Survivor of 4 rules that all fired on each other's constructed
+      // records. A library-wide multiplicity sweep found them: the alert bench
+      // only measures rules a SCENARIO reaches, and none of these had one, so
+      // the duplication cost nothing until the signal arrived. The naive union
+      // of their patterns overflowed the 500-char shape ceiling -- because
+      // near-duplicates repeat each other -- so this is written out by hand,
+      // and the shared evidence collapsing makes it shorter AND better than any
+      // single member was.
+      { field: "message", operator: "regex", value: "(?i)(\\bLoJax\\b|\\bMosaicRegressor\\b|\\bMoonBounce\\b|\\bCosmicStrand\\b|\\bBlackLotus\\b|\\bESPecter\\b|\\bTrickBoot\\b|(UEFI|BIOS|SPI\\s?flash|firmware)[^\\n]{0,40}(implant|bootkit|rootkit|infect|unsigned\\s?(write|update)|unauthori[sz]ed\\s?(write|flash|update))|(flashrom|chipsec|afuwin|fpt(w)?64)[^\\n]{0,40}(-w|write|program)|(SecureBoot|Secure Boot)[^\\n]{0,20}(disabl|off|bypass)|BootOrder[^\\n]{0,30}(modif|overwrit)|\\bbootmgfw\\.efi\\b[^\\n]{0,30}(replac|overwrit|modif))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

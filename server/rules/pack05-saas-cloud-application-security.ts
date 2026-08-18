@@ -1210,21 +1210,6 @@ export const RULES_PACK05: SeedRule[] = [
 
   // ── Web Application Security ──────────────────────────────────────────────
   {
-    name: "Server-Side Template Injection Attack",
-    description: "Detects SSTI payloads in web application requests targeting Jinja2, Twig, or Freemarker.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\{\\{.*7\\*7.*\\}\\}|\\{\\{.*config\\.items|\\$\\{7\\*7\\}|\\{\\{.*__class__.*__mro__|SSTI.*payload.*detected)" },
-    ],
-    ruleLogic: { threshold: 2, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Server-Side Template Injection Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "XML External Entity Injection Detected",
     description: "Detects XXE attack patterns in XML-processing web applications.",
     ruleType: "pattern_match",
@@ -1256,21 +1241,6 @@ export const RULES_PACK05: SeedRule[] = [
     alertTitle: "GraphQL API Schema Enumeration via Introspection",
     mitreTactics: ["TA0043"],
     mitreTechniqueIds: ["T1595.002"],
-  },
-  {
-    name: "Deserialization Attack in Java Application",
-    description: "Detects Java deserialization exploitation patterns in application logs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ysoserial.*payload|java.*deserialization.*exploit|ObjectInputStream.*gadget.*chain|CommonsCollections.*payload|Java.*deserialization.*RCE)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Java Deserialization Exploit Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
   },
 
   // ── Mobile & IoT Security ─────────────────────────────────────────────────
@@ -1586,27 +1556,6 @@ export const RULES_PACK05: SeedRule[] = [
     alertTitle: "COM Object Hijacking for Persistence Detected",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1546.015"],
-  },
-  {
-    name: "Print Spooler Exploitation (PrintNightmare)",
-    description: "Detects exploitation of Windows Print Spooler service via PrintNightmare or similar vulnerabilities.",
-    ruleType: "pattern_match",
-    conditions: [
-      // The exploit's fingerprint is spoolsv.exe becoming a PARENT. The print
-      // spooler starts printer drivers; it never starts cmd, powershell or
-      // rundll32, so a shell whose ParentImage is spoolsv.exe is the finding.
-      // A DLL appearing under spool\drivers is NOT — that is also exactly what a
-      // legitimate driver install does — so that branch survives only when the
-      // driver came off a UNC share, which is how the public exploit delivers it.
-      { field: "message", operator: "regex", value: "(?i)(PrintNightmare|\\bSpoolFool|CVE-2021-3452[7]|CVE-2021-1675|CVE-2022-21999|ParentImage:?[^\\n]{0,60}spoolsv\\.exe[^\\n]{0,200}(cmd\\.exe|\\bpowershell|\\brundll32|\\bwscript|\\bcscript|\\bmshta)|(cmd\\.exe|\\bpowershell|\\brundll32|\\bwscript)[^\\n]{0,200}ParentImage:?[^\\n]{0,60}spoolsv\\.exe|spoolsv\\.exe[^\\n]{0,200}spool.{0,4}drivers[^\\n]{0,80}\\\\\\\\[^\\n]{0,60}\\.dll|AddPrinterDriverEx[^\\n]{0,60}(\\bremote|\\\\\\\\)|PrintService[^\\n]{0,40}EventID=?\\s*(808|316))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "PrintNightmare Spooler Exploitation Detected",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1068"],
   },
   {
     name: "Scheduled Task Created via API",

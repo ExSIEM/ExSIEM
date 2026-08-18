@@ -870,21 +870,6 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1548.002"],
   },
-  {
-    name: "Timestomping / File Attribute Manipulation",
-    description: "File timestamp modification to hide malicious activity",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\btimestomp|SetFileTime.*0x|touch.*-t.*19[0-9]{2}|file.*timestamp.*modif|MACE.*attribute)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Timestomping Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1070.006"],
-  },
 
   // ── Command & Control ──────────────────────────────────────────────────
   {
@@ -892,7 +877,18 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Network or process indicators matching Cobalt Strike C2 beacon patterns",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cobalt[^\\n]{0,20}strike|cobaltstrike|msf[^\\n]{0,20}beacon|\\\\pipe\\\\msagent_|\\\\pipe\\\\status_|\\\\pipe\\\\postex_|\\\\pipe\\\\MSSE-|msagent_\\w+|artifact\\.exe|beacon\\.(\\bdll|\\bexe|\\bbin)|beacon[^\\n]{0,20}c2|cs[^\\n]{0,20}beacon|sleep[^\\n]{0,20}jitter|malleable[^\\n]{0,20}c2|stageless[^\\n]{0,20}beacon|beacon[^\\n]{0,20}watermark|beacon[^\\n]{0,20}check-?in|\\bteamserver|rundll32\\.exe\\s*$|/[a-z0-9]{4}\\.(\\bgif|\\bpng|\\bjpg)\\?[a-z0-9]{40,})" },
+      // Survivor of 2 rules that all fired on each other's constructed
+      // records. A library-wide multiplicity sweep found them: the alert bench
+      // only measures rules a SCENARIO reaches, and none of these had one, so
+      // the duplication cost nothing until the signal arrived. The naive union
+      // of their patterns overflowed the 500-char shape ceiling -- because
+      // near-duplicates repeat each other -- so this is written out by hand,
+      // and the shared evidence collapsing makes it shorter AND better than any
+      // single member was. Invariant 786 caught the first attempt dropping two
+      // indicators the retired twins carried (`msf…beacon`, `malleable…c2`): a
+      // fold that quietly loses an IOC is strictly worse than the duplication
+      // it was meant to fix, so both are restored here.
+      { field: "message", operator: "regex", value: "(?i)(cobalt\\s?strike|\\bbeacon\\.(dll|exe|x64|smb)\\b|\\bteamserver\\b|msf[^\\n]{0,20}beacon|malleable[^\\n]{0,20}c2|c2profile|c2\\.profile|\\\\\\\\\\.\\\\pipe\\\\(msagent|postex|status|mojo)_[0-9a-f]{2,}|jquery-3\\.3\\.[12]\\.min\\.js[^\\n]{0,40}(POST|/submit\\.php|/pixel)|(/pixel\\.gif|/submit\\.php|/updates\\.rss|/__utm\\.gif)[^\\n]{0,60}(MSIE|Mozilla/4)|\\bartifact(32|64)?\\.exe\\b|rundll32[^\\n]{0,40}\\.dll,?\\s?(StartW|ReflectiveLoader))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
