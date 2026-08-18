@@ -1601,7 +1601,6 @@ export function parsePerimeter81Json(obj: any): NormalizedLog | null {
   const p81Evidence = _present(obj.p81_version)
     || _present(obj.perimeter81) || _present(obj.perimeter_81)
     || _present(obj.nordlayer)
-    || /^P81-/i.test(String(obj.tunnel_id))
     || _namesVendor(obj, /perimeter[\s._-]?81|nordlayer/i);
   if (!p81Evidence) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
@@ -1818,8 +1817,7 @@ export function parseWorkspaceONEJson(obj: any): NormalizedLog | null {
   // ("Workspace ONE (VMware)" / endpoint). Deferring the first group did not
   // remove the second name from the tree, it only moved the line — and moved it
   // onto a rival vendor.
-  const ws1Evidence = /^WS1-/i.test(String(obj.device_id))
-    || _present(obj.ws1_device_uuid) || _present(obj.vmware_ws1)
+  const ws1Evidence = _present(obj.ws1_device_uuid) || _present(obj.vmware_ws1)
     || _present(obj.ws1_version) || _present(obj.workspace_one)
     || _present(obj.airwatch_version) || _present(obj.airwatch_device_id)
     || _namesVendor(obj, /workspace[\s._-]?one|airwatch/i);
@@ -1895,7 +1893,6 @@ export function parseMaaS360Json(obj: any): NormalizedLog | null {
   // unidentifiable record is the smaller error; putting IBM's name on a rival's
   // record, at info, with its action and violation dropped, was the larger one.
   const maas360Evidence = _present(obj.maas360_version)
-    || /^M360-/i.test(String(obj.device_id))
     || _namesVendor(obj, /maas[\s._-]?360/i)
     || Object.entries(obj).some(([k, v]) => /maas360/i.test(k) && _present(v));
   if (!maas360Evidence) return null;
