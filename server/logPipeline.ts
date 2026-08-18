@@ -147,7 +147,8 @@ export interface LogPipelineBlock {
   // Enabled rows the assembler refused to ship, with the validator's exact
   // reason. Emitted on EVERY call (never throttled, unlike the log line) so a
   // caller that renders the block can tell an operator which of their rules are
-  // missing from the fleet and why.
+  // missing from the fleet and why. Consumed by annotateRejectedRules() below
+  // (which drives the admin table) and echoed on GET /api/agents/log-pipeline.
   rejected: RejectedPipelineRule[];
 }
 
@@ -184,7 +185,7 @@ const REJECT_LOG_MAX_KEYS = 500;
 const _rejectLoggedAt = new Map<string, number>();
 
 function reportRejectedRule(r: RejectedPipelineRule): void {
-  const key = `${r.tenantId ?? ""} ${r.id} ${r.reason}`;
+  const key = `${r.tenantId ?? ""}\u0000${r.id}\u0000${r.reason}`;
   const now = Date.now();
   const last = _rejectLoggedAt.get(key);
   if (last !== undefined && now - last < REJECT_LOG_WINDOW_MS) return;
@@ -238,4 +239,35 @@ export function assembleLogPipelineBlock(rows: LogPipelineRule[]): LogPipelineBl
     rules.push({ ...def, id: r.id, enabled: true });
   }
   return { rules, rejected };
+}
+
+// The operator-facing half of the same assembly, for the admin list route.
+//
+// The admin table reads stored rows, so an enabled row the assembler threw away
+// renders exactly like one every agent in the tenant is running: switch on, no
+// difference anywhere in the UI. That is how a `redact` rule stays dead for as
+// long as nobody re-saves it while the console reports it as protecting the
+// tenant's events — the block's `rejected` list already knew, it just never
+// reached anything an operator looks at.
+//
+// Additive by construction: the same rows, same order, same fields, with
+// `rejectedReason` (the validator's verbatim reason) added to exactly the rows
+// assembleLogPipelineBlock refused to ship. Rows it ships, and rows it never
+// considered, come back untouched.
+//
+// Only ENABLED rows can carry the flag, because only they are being withheld
+// from the fleet — a disabled row is not running by the operator's own choice.
+// Enabling a stored-invalid row still surfaces the problem: the toggle's PATCH
+// sends only `enabled`, so it is not re-validated, but the list refetches on
+// success and the row comes back flagged.
+export function annotateRejectedRules<T extends LogPipelineRule>(
+  rows: T[],
+): Array<T & { rejectedReason?: string }> {
+  const { rejected } = assembleLogPipelineBlock(rows);
+  if (rejected.length === 0) return rows;
+  const reasonById = new Map(rejected.map((r) => [r.id, r.reason]));
+  return rows.map((r) => {
+    const reason = reasonById.get(r.id);
+    return reason ? { ...r, rejectedReason: reason } : r;
+  });
 }

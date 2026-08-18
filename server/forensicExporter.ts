@@ -132,12 +132,21 @@ function bundleSignaturePayload(f: {
 }
 
 // The manifest — the list of every file this bundle ships and its SHA-256 — was
-// signed by nothing. It was appended to the bundle AFTER `signatureB64` was computed
-// (the HTML report's entry was literally pushed in after the envelope was sealed), so
-// an attacker could rewrite report_*.html, rewrite its manifest entry's sizeBytes and
-// sha256 to match, and verifyBundleIntegrity still returned valid:true — the
-// human-readable artifact an analyst or a court actually reads was swappable inside a
-// bundle that reported itself intact.
+// signed by nothing. It is appended after `signatureB64` is computed (the HTML
+// report's entry cannot exist any earlier: the report embeds that signature), and
+// nothing sealed it afterwards, so every hash in it was an attacker-editable number.
+// Measured against the pre-countersignature exporter: rewriting the evidence entry's
+// sha256, and replacing the whole manifest with [], BOTH returned valid:true.
+//
+// The recipient carries the loss. The manifest is the only tamper check this bundle's
+// own printed instructions ask for — "hash this file and compare it against its
+// manifest entry" — so an attacker who rewrites report_*.html and rewrites that
+// entry's sha256/sizeBytes to match hands an analyst or a court a rewritten narrative
+// that passes the exact procedure the artifact told them to run. (The automated
+// verifier separately regenerates the report from signed data and did catch that one
+// edit — but only for someone holding this code and the signing key, and
+// verifyBundleIntegrity has no production caller. It is not the check the recipient
+// was given.)
 //
 // The manifest cannot simply move into `bundleSignaturePayload`: it carries
 // sha256(report_*.html), and the report embeds `signatureB64`, so one signature over
@@ -156,6 +165,57 @@ function manifestSignaturePayload(f: { signatureB64: string; manifest: unknown }
     signatureB64: f.signatureB64 ?? "",
     manifest: f.manifest ?? [],
   }));
+}
+
+// ─── Shipped-artifact naming ──────────────────────────────────────────────────
+
+/**
+ * The single place a shipped forensic artifact gets its filename.
+ *
+ * The manifest used to name its two entries `evidence_<offenseId>.json` and
+ * `report_<offenseId>.html` while the download route delivered
+ * `forensic_<offenseId>_<ts>.json` / `.html`. Neither name existed on the
+ * recipient's disk under the other's spelling, so the chain-of-custody procedure
+ * the report itself prints — "hash this file and compare it against its manifest
+ * entry (filename report_ + offense id + .html)" — named a file the recipient did
+ * not have, and the manifest listed hashes for two files nothing ever produced.
+ * For an artifact whose only purpose is to be independently re-verified by an
+ * analyst, a regulator or opposing counsel, verification instructions that cannot
+ * be followed are the failure: the recipient either gives up or concludes the
+ * bundle is incomplete. `verifyBundleIntegrity`'s own manifest lookup keyed on the
+ * same never-shipped names, so its step-5 hash comparison only ever matched
+ * because it built and checked both sides itself.
+ *
+ * Manifest, printed instructions, verifier and download route now all read their
+ * names from here. `offenseId` and `createdAt` are both inside
+ * `bundleSignaturePayload`, so the expected filenames are pinned by the envelope
+ * signature — a recipient cannot be steered to a different entry by editing them.
+ */
+export function forensicArtifactNames(offenseId: string, createdAt: string): {
+  baseFilename: string;
+  evidenceFile: string;
+  reportFile: string;
+  bothFile: string;
+} {
+  // Defang the id before it reaches a Content-Disposition header. In practice a
+  // CRLF/quote-bearing id never gets here (collectEvidence looks the offense up
+  // tenant-scoped and throws first, and real ids are UUIDs), but the safety
+  // shouldn't rely on that lookup — defang like the other download routes.
+  const safeOffenseId = String(offenseId).replace(/[^a-zA-Z0-9._-]/g, "_");
+  // "2026-08-18T02:14:33.000Z" -> "2026-08-18T02-14-33". Read from the bundle's own
+  // signed createdAt, not a fresh clock read: the route used to call new Date() a few
+  // milliseconds after assembly, which would make the delivered name unreproducible
+  // from the bundle even once both sides agreed on the format.
+  const ts = String(createdAt).replace(/[:.]/g, "-").slice(0, 19);
+  const baseFilename = `forensic_${safeOffenseId}_${ts}`;
+  return {
+    baseFilename,
+    evidenceFile: `${baseFilename}.json`,
+    reportFile: `${baseFilename}.html`,
+    // The "both" transport envelope carries the other two inside it, so it cannot be
+    // listed in the manifest it contains; it names them in its own body instead.
+    bothFile: `${baseFilename}_both.json`,
+  };
 }
 
 // ─── PII redaction ────────────────────────────────────────────────────────────
@@ -441,6 +501,14 @@ function buildHtmlReport(
   const offSev = String(offense.severity ?? "low");
   const sevColor = severityColour[offSev] ?? "#555";
 
+  // The names the manifest gives the two shipped artifacts, and the names the export
+  // route delivers them under — one function, so the recipe printed below points at
+  // files the recipient actually has. Derived from bundle.offenseId + bundle.createdAt,
+  // both of which are signed and neither of which depends on this report's own bytes,
+  // so printing them keeps the report a deterministic function of signed data (the
+  // property verifyBundleIntegrity's regeneration step relies on).
+  const names = forensicArtifactNames(bundle.offenseId, bundle.createdAt);
+
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -611,7 +679,15 @@ The manifest — every file shipped with this bundle and its SHA-256, THIS repor
 included — is sealed by a countersignature rather than by the envelope above,
 because this report embeds that envelope signature and so cannot be hashed until
 after it is computed. Verify it too, then hash this file and compare it against its
-manifest entry (filename report_ + offense id + .html):
+manifest entry. This export ships exactly two files, and the manifest and the
+download name them identically:
+  ${esc(names.evidenceFile)}   (the signed bundle JSON)
+  ${esc(names.reportFile)}   (this report)
+If you received a single *_both.json envelope instead, its jsonPackage and
+htmlReport fields are those two files verbatim; save each under the name the
+envelope's evidenceFilename / reportFilename field gives it before hashing.
+
+Countersignature check:
   const mEnvelope = JSON.stringify({ signatureB64: bundleSignatureB64, manifest });
   const mDigest = crypto.createHash('sha256').update(mEnvelope, 'utf8').digest('hex');
   const mSig    = crypto.createHmac('sha256', SIGNING_KEY).update(mDigest, 'utf8').digest('base64');
@@ -721,11 +797,14 @@ export function assembleForensicBundle(
     bundleId, generatedOnHost,
   }));
 
-  // Manifest
+  // Manifest. Entries are named by forensicArtifactNames — the same function the
+  // download route names the delivered files with — so the list of shipped artifacts
+  // this bundle attests to is the list the recipient actually holds.
+  const names = forensicArtifactNames(offenseId, createdAt);
   const bundleJsonRaw = JSON.stringify(evidenceForExport, null, 2);
   const manifest: ManifestEntry[] = [
     {
-      filename: `evidence_${offenseId}.json`,
+      filename: names.evidenceFile,
       description: "Complete evidence payload (JSON)",
       sizeBytes: Buffer.byteLength(bundleJsonRaw, "utf8"),
       sha256: sha256(bundleJsonRaw),
@@ -760,7 +839,7 @@ export function assembleForensicBundle(
 
   // Add HTML to manifest
   manifest.push({
-    filename: `report_${offenseId}.html`,
+    filename: names.reportFile,
     description: "Human-readable HTML forensic report",
     sizeBytes: Buffer.byteLength(reportHtml, "utf8"),
     sha256: sha256(reportHtml),
@@ -894,9 +973,14 @@ export async function verifyBundleIntegrity(bundleJson: string, reportHtml?: str
   // the HTML render path below).
   if (manifestSigValid) {
     const entryFor = (filename: string) => manifestEntries.find((m) => m?.filename === filename);
+    // Same naming function the exporter and the download route use, fed from the
+    // bundle's own signed offenseId + createdAt, so a recipient verifying by hand
+    // (following the recipe printed in the report) and this verifier look up the
+    // same entries for the same files.
+    const names = forensicArtifactNames(bundle.offenseId, bundle.createdAt);
 
     const evidenceRaw = JSON.stringify(evidence, null, 2);
-    const evidenceFile = `evidence_${bundle.offenseId}.json`;
+    const evidenceFile = names.evidenceFile;
     const evidenceEntry = entryFor(evidenceFile);
     if (!evidenceEntry) {
       issues.push(`Signed manifest does not list ${evidenceFile}; the evidence payload shipped in this bundle is unmanifested.`);
@@ -917,7 +1001,7 @@ export async function verifyBundleIntegrity(bundleJson: string, reportHtml?: str
     }
 
     if (reportHtml !== undefined) {
-      const reportFile = `report_${bundle.offenseId}.html`;
+      const reportFile = names.reportFile;
       const reportEntry = entryFor(reportFile);
       if (!reportEntry) {
         issues.push(`An HTML report was supplied but the signed manifest does not list ${reportFile}; it is not part of this bundle.`);
@@ -960,6 +1044,53 @@ export async function verifyBundleIntegrity(bundleJson: string, reportHtml?: str
 
 // ─── HTTP route helper ────────────────────────────────────────────────────────
 
+export interface ForensicExportResponse {
+  /** The name the artifact is delivered under; for json/html it is its manifest entry. */
+  filename: string;
+  contentType: string;
+  body: string;
+}
+
+/**
+ * Shape one download from an assembled bundle. Split out of the route body because
+ * the filename half of this file's chain of custody lived in code no test could
+ * reach without a live database, which is how the delivered names and the manifest
+ * names drifted apart in the first place; as a pure function it can be pinned.
+ */
+export function buildForensicExportResponse(
+  bundle: ForensicBundle,
+  bundleJson: string,
+  reportHtml: string,
+  format: "json" | "html" | "both",
+): ForensicExportResponse {
+  const names = forensicArtifactNames(bundle.offenseId, bundle.createdAt);
+
+  if (format === "json") {
+    return { filename: names.evidenceFile, contentType: "application/json", body: bundleJson };
+  }
+  if (format === "html") {
+    return { filename: names.reportFile, contentType: "text/html; charset=utf-8", body: reportHtml };
+  }
+
+  // "both" — a single envelope carrying each artifact. It also carries the manifest
+  // filename for each, because a recipient who only ever sees this envelope still has
+  // to reproduce the two manifested files to check them against their hashes.
+  const bothPayload = JSON.stringify(
+    {
+      bundleId: bundle.bundleId,
+      evidenceHash: bundle.evidenceHash,
+      signatureB64: bundle.signatureB64,
+      evidenceFilename: names.evidenceFile,
+      reportFilename: names.reportFile,
+      jsonPackage: bundleJson,
+      htmlReport: reportHtml,
+    },
+    null,
+    2
+  );
+  return { filename: names.bothFile, contentType: "application/json", body: bothPayload };
+}
+
 export async function handleForensicExportRequest(
   offenseId: string,
   tenantId: string,
@@ -975,50 +1106,18 @@ export async function handleForensicExportRequest(
       { exportFormat: format }
     );
 
-    const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    // Sanitize offenseId before it reaches the Content-Disposition header. In
-    // practice a CRLF/quote-bearing id never gets here (collectEvidence looks the
-    // offense up tenant-scoped and throws first, and real ids are UUIDs), but the
-    // safety shouldn't rely on that lookup — defang like the other download routes.
-    const safeOffenseId = String(offenseId).replace(/[^a-zA-Z0-9._-]/g, "_");
-    const baseFilename = `forensic_${safeOffenseId}_${ts}`;
+    // Filename, content type and body all come from buildForensicExportResponse, so
+    // what is delivered carries the name the signed manifest gives it (and that the
+    // report's printed verification recipe tells the recipient to look for). The
+    // offense id is defanged and the timestamp taken from the bundle inside
+    // forensicArtifactNames.
+    const out = buildForensicExportResponse(bundle, bundleJson, reportHtml, format);
 
-    if (format === "json") {
-      res.setHeader("Content-Type", "application/json");
-      res.setHeader("Content-Disposition", `attachment; filename="${baseFilename}.json"`);
-      res.setHeader("X-Bundle-Id", bundle.bundleId);
-      res.setHeader("X-Evidence-Hash", bundle.evidenceHash);
-      res.status(200).send(bundleJson);
-      return;
-    }
-
-    if (format === "html") {
-      res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.setHeader("Content-Disposition", `attachment; filename="${baseFilename}.html"`);
-      res.setHeader("X-Bundle-Id", bundle.bundleId);
-      res.setHeader("X-Evidence-Hash", bundle.evidenceHash);
-      res.status(200).send(reportHtml);
-      return;
-    }
-
-    // "both" — send a simple multipart-like JSON envelope containing both
-    const bothPayload = JSON.stringify(
-      {
-        bundleId: bundle.bundleId,
-        evidenceHash: bundle.evidenceHash,
-        signatureB64: bundle.signatureB64,
-        jsonPackage: bundleJson,
-        htmlReport: reportHtml,
-      },
-      null,
-      2
-    );
-
-    res.setHeader("Content-Type", "application/json");
-    res.setHeader("Content-Disposition", `attachment; filename="${baseFilename}_both.json"`);
+    res.setHeader("Content-Type", out.contentType);
+    res.setHeader("Content-Disposition", `attachment; filename="${out.filename}"`);
     res.setHeader("X-Bundle-Id", bundle.bundleId);
     res.setHeader("X-Evidence-Hash", bundle.evidenceHash);
-    res.status(200).send(bothPayload);
+    res.status(200).send(out.body);
   } catch (err: any) {
     log.error(`Forensic export failed for offense ${offenseId} (tenant=${tenantId}, user=${userId}): ${err?.message ?? String(err)}`, { stack: err?.stack });
     if (!res.headersSent) {

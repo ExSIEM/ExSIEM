@@ -13,7 +13,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, queryClient } from "@/lib/queryClient";
-import { Filter, Trash2, Plus, Info, ArrowUp, ArrowDown } from "lucide-react";
+import { Filter, Trash2, Plus, Info, ArrowUp, ArrowDown, AlertTriangle } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 
 interface PipelineRule {
@@ -24,6 +24,12 @@ interface PipelineRule {
   definition: any;
   source?: string | null;
   createdAt?: string;
+  // Set by GET /api/log-pipeline-rules on an ENABLED rule whose stored JSON no
+  // longer passes the validator, so agents skip it on every config pull. It is
+  // the validator's own reason, verbatim. Absent = the rule is being shipped
+  // (or is switched off). Without this the table cannot tell the two apart, and
+  // a skipped `redact` rule reads as protecting data it is not touching.
+  rejectedReason?: string;
 }
 
 type ActionType = "drop" | "sample" | "redact" | "enrich";
@@ -167,6 +173,7 @@ export default function LogPipelineRules() {
   };
 
   const sorted = [...rules].sort((a, b) => (a.priority - b.priority) || a.id.localeCompare(b.id));
+  const rejected = sorted.filter((r) => r.rejectedReason);
 
   // Reordering swaps priorities with the adjacent rule. A naive +/-1 does nothing when
   // priorities are spaced (100/200/300) and flips nothing when two rules tie.
@@ -198,7 +205,9 @@ export default function LogPipelineRules() {
                 mutate and continue. The agent's <strong>own</strong> operational/health events (agent-queue, self-protect,
                 upgrade, live-query, active-response) <strong>always bypass</strong> — you never lose visibility into the fleet.
                 Filtered/enriched events land in the normal log pipeline; the point is <strong>fewer and cleaner</strong> events.
-                Fail-open: a bad rule can never drop an event.
+                Fail-open: a bad rule can never drop an event. Every stored rule is re-validated when agents pull their config —
+                an enabled one that no longer passes is <strong>not distributed</strong>, and is flagged below so it is not
+                mistaken for a rule the fleet is running.
               </CardDescription>
             </CardHeader>
           </Card>
@@ -289,6 +298,19 @@ export default function LogPipelineRules() {
             <CardHeader>
               <CardTitle>Pipeline rules ({rules.length})</CardTitle>
               <CardDescription>Applied top-to-bottom (ascending priority). Disable to stop distributing without deleting.</CardDescription>
+              {rejected.length > 0 && (
+                <div className="mt-3 flex items-start gap-2 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300" data-testid="alert-pr-rejected">
+                  <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                  <span>
+                    <strong>
+                      {rejected.length} enabled rule{rejected.length === 1 ? " is" : "s are"} switched on here but running on no agent.
+                    </strong>{" "}
+                    The server re-validates every stored rule when agents pull their config and skips the ones it cannot run
+                    safely, so these are doing nothing to the event stream. Fix the rule and re-save it. A skipped
+                    <code> redact</code> rule means those events are being shipped unmasked.
+                  </span>
+                </div>
+              )}
             </CardHeader>
             <CardContent>
               {isLoading ? (
@@ -311,7 +333,7 @@ export default function LogPipelineRules() {
                   </TableHeader>
                   <TableBody>
                     {sorted.map((r, i) => (
-                      <TableRow key={r.id} data-testid={`row-pr-${r.id}`}>
+                      <TableRow key={r.id} data-testid={`row-pr-${r.id}`} className={r.rejectedReason ? "bg-red-50/60 dark:bg-red-950/20" : undefined}>
                         <TableCell className="whitespace-nowrap">
                           <Badge variant="outline">{r.priority}</Badge>
                           <Button variant="ghost" size="icon" className="h-6 w-6" disabled={i === 0}
@@ -323,11 +345,26 @@ export default function LogPipelineRules() {
                             aria-label={`Move pipeline rule ${r.id} down`}
                             data-testid={`button-down-${r.id}`}><ArrowDown className="h-3 w-3" /></Button>
                         </TableCell>
-                        <TableCell className="font-medium">{r.name}</TableCell>
+                        <TableCell className="font-medium">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {r.name}
+                            {r.rejectedReason && (
+                              <Badge variant="destructive" data-testid={`badge-pr-invalid-${r.id}`}>Invalid — not shipped</Badge>
+                            )}
+                          </div>
+                          {r.rejectedReason && (
+                            <p className="mt-1 font-normal text-xs text-red-600 dark:text-red-400 whitespace-normal" data-testid={`text-pr-reason-${r.id}`}>
+                              {r.rejectedReason}
+                            </p>
+                          )}
+                        </TableCell>
                         <TableCell className="font-mono text-xs max-w-xs truncate">{matchSummary(r.definition)}</TableCell>
                         <TableCell><Badge variant="secondary">{actionSummary(r.definition)}</Badge></TableCell>
                         <TableCell>
                           <Switch checked={r.enabled} onCheckedChange={(enabled) => toggleMutation.mutate({ id: r.id, enabled })} data-testid={`switch-pr-${r.id}`} />
+                          {r.rejectedReason && (
+                            <p className="mt-1 text-xs text-red-600 dark:text-red-400" data-testid={`text-pr-notshipped-${r.id}`}>on, not running</p>
+                          )}
                         </TableCell>
                         <TableCell className="text-right">
                           <Button variant="ghost" size="sm" onClick={() => deleteMutation.mutate(r.id)} aria-label={`Delete pipeline rule ${r.id}`} data-testid={`button-delete-pr-${r.id}`}>

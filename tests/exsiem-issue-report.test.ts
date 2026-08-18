@@ -495,7 +495,7 @@ console.log("\n═══ issue report · redaction ═══\n");
 // throws on odd input, it fails exactly when the logs are worth collecting.
 {
   const nasty = [
-    "", " ", " ", "a".repeat(100_000),
+    "", " ", "\u0000", "a".repeat(100_000),
     "password=" + "x".repeat(10_000),
     JSON.stringify({ a: "b".repeat(50_000) }),
     "\\\\\\", "%s%s%s", "🔑 emoji key sk-abcdefghijklmnopqrstuvwx",

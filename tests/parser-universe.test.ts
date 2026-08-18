@@ -2198,7 +2198,7 @@ const covered = new Set<string>();
 {
   console.log("\n=== adversarial battery: no parser may throw or stall ===");
   const nasty: string[] = [
-    "", " ", " ", " ".repeat(64),
+    "", " ", "\u0000", "\u0000".repeat(64),
     "{", "}", '{"a":', '{"a":"b"'.repeat(2000), "[[[[[[[[",
     JSON.stringify({ eventName: "x", eventSource: "" }),           // CloudTrail near-miss
     JSON.stringify({ event_type: "alert" }),                        // Suricata near-miss
@@ -2218,7 +2218,7 @@ const covered = new Set<string>();
   for (const e of corpus) {
     nasty.push(e.line.slice(0, Math.max(1, e.line.length >> 1)));
     nasty.push("<134>Aug  1 12:00:00 host tag: " + e.line);
-    nasty.push(e.line.replace(/[ ,|]/, " "));
+    nasty.push(e.line.replace(/[ ,|]/, "\u0000"));
   }
   let threw = 0, slow = 0, worst = 0;
   for (const line of nasty) {

@@ -96,6 +96,31 @@ function normalizeLevel(raw: string | undefined): NormalizedLog["level"] {
   return raw.toLowerCase();
 }
 
+// The window this file is willing to call a time. It is the same 1990-2100 that
+// _flexibleEventTime applies to numeric epochs (server/parsers/common.ts), so a
+// value is now judged on the INSTANT it names rather than on the spelling it
+// arrived in: `123456789` (1973 in epoch seconds) was already refused here,
+// while `"1973-11-29T21:33:09Z"` — the same instant — was accepted. Genuine
+// pre-1990 and post-2100 event times are refused along with the garbage, which
+// is the deliberate half of the trade: nothing this product ingests is real
+// telemetry from 1985, and the alternative is what the epoch branch already
+// rejects reaching the caller through the string branch instead.
+const PLAUSIBLE_MIN_YEAR = 1990;
+const PLAUSIBLE_MAX_YEAR = 2100;
+
+function plausibleEventTime(d: Date): boolean {
+  if (isNaN(d.getTime())) return false;
+  const y = d.getUTCFullYear();
+  return y >= PLAUSIBLE_MIN_YEAR && y <= PLAUSIBLE_MAX_YEAR;
+}
+
+// `Aug 18 02:14:33` standing alone — an RFC 3164 header with no year, which is
+// what reaches this function whenever a shipper copies the syslog header into a
+// record's time field. V8 accepts it and DEFAULTS THE MISSING YEAR TO 2001
+// (executed: `new Date("Aug 18 02:14:33")` is 2001-08-18T02:14:33), so it has to
+// be repaired before `new Date` sees it.
+const YEARLESS_SYSLOG_TS = /^[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?$/;
+
 function normalizeTimestamp(raw: string | number | Date | undefined): string {
   if (raw === null || raw === undefined || raw === "") return new Date().toISOString();
   if (raw instanceof Date) return isNaN(raw.getTime()) ? new Date().toISOString() : raw.toISOString();
@@ -113,21 +138,52 @@ function normalizeTimestamp(raw: string | number | Date | undefined): string {
   // across the parser packs (10 digits seconds, 13 ms, 16 µs, 19 ns; anything
   // landing outside 1990-2100 is not a time we understand). See
   // server/parsers/common.ts and tests/event-time-fidelity.test.ts.
-  if (typeof raw === "number" || /^\d{9,19}$/.test(raw.trim())) {
-    const epoch = _flexibleEventTime(raw);
-    // A bare integer is an epoch or it is nothing: the date-string fallbacks
-    // below cannot read one, so an implausible magnitude degrades to ingest time
-    // instead of being handed to `new Date()` for a garbage answer.
+  if (typeof raw === "number") return (_flexibleEventTime(raw) ?? new Date()).toISOString();
+  const s = raw.trim();
+  // EVERY run of digits goes to the epoch reader, not just 9-to-19-digit ones.
+  // The old `\d{9,19}` floor meant short values skipped it and fell to the bare
+  // `new Date(s)` below, where V8's date grammar reads a bare short integer as a
+  // YEAR: `0` became 2000-01-01, `1` 2001-01-01, `60` 1960-01-01, `86400` the
+  // year 86400. `0` is the conventional "this record has no time" sentinel, so it
+  // arrives as an ordinary value rather than as obvious garbage — and the record
+  // was then filed on 2000-01-01, a quarter-century before it happened. It sat
+  // outside every dashboard range and every correlation window an analyst could
+  // open while still looking like a perfectly well-formed event. Handing the
+  // value to _flexibleEventTime instead makes it fall to ingest time: still not
+  // the event's own time, but visible, and adjacent to its siblings.
+  //
+  // 9-to-19-digit runs are still passed as STRINGS so common.ts keeps whatever
+  // shape handling it has for that width; shorter and longer ones are passed as
+  // NUMBERS, because _flexibleEventTime's own string branch carries the same
+  // 9-digit floor and its tail would hand "0" straight back to `new Date("0")`.
+  // The numeric branch is the one with the `n <= 0` guard and the 1990-2100
+  // window, so a value it cannot read comes back undefined rather than as a year.
+  if (/^\d+$/.test(s)) {
+    const epoch = _flexibleEventTime(/^\d{9,19}$/.test(s) ? s : Number(s));
     return (epoch ?? new Date()).toISOString();
   }
-  const d = new Date(raw);
-  if (!isNaN(d.getTime())) return d.toISOString();
+  // Repair the yearless syslog header BEFORE parsing. `new Date("Aug 18 …")`
+  // succeeds with year 2001, so the repair further down — written for exactly
+  // this input — never ran: the value already satisfied the `!isNaN` test below
+  // and returned. A record shipped this morning was therefore stamped 2001,
+  // older than any retention window the product keeps and outside every
+  // time-bounded search an analyst can run.
+  if (YEARLESS_SYSLOG_TS.test(s)) {
+    const withYear = new Date(s.replace(/^([A-Za-z]{3}\s+\d{1,2})\s+/, `$1 ${new Date().getFullYear()} `));
+    if (plausibleEventTime(withYear)) return withYear.toISOString();
+  }
+  // Plausibility-gated, not just `!isNaN`. parseLogLine clamps its own output
+  // (server/logParsers.ts, +1yr/-50yr) but nothing clamps this path, so whatever
+  // `new Date` returned here reached the caller verbatim — including V8's
+  // year-443 and year-86400 readings of short integers above.
+  const d = new Date(s);
+  if (plausibleEventTime(d)) return d.toISOString();
   // Try common non-ISO formats
-  const cleaned = raw
+  const cleaned = s
     .replace(/(\d{2})\/(\w{3})\/(\d{4}):/, "$2 $1 $3 ") // Apache [01/Jan/2024:
     .replace(/\b(\w{3})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})\b/, `$1 $2 ${new Date().getFullYear()} $3`);
   const d2 = new Date(cleaned);
-  if (!isNaN(d2.getTime())) return d2.toISOString();
+  if (plausibleEventTime(d2)) return d2.toISOString();
   return new Date().toISOString();
 }
 
@@ -356,8 +412,17 @@ function tryApacheNginx(line: string): RuleResult | null {
 // free-form middle column below to address shape is what keeps the widened
 // cs(User-Agent) group from loosening the line's identity.
 const W3C_ADDR = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f.]*:[0-9A-Fa-f.:]*)`;
+// The numeric tail. IIS writes its standard fields in one fixed order — the
+// order the "Select Fields" dialog lists and the #Fields header declares — and
+// that order ends with
+//   sc-status sc-substatus sc-win32-status [sc-bytes] [cs-bytes] time-taken
+// so a stock record ends in 4, 5 or 6 all-numeric columns and TIME-TAKEN IS THE
+// LAST OF THEM. Anything after that run is an IIS "Custom Field" (a header or
+// server variable the operator appended, e.g. X-Forwarded-For); those are
+// carried through untouched rather than being allowed to break the match.
+const W3C_IIS_TAIL = String.raw`(\d{3}(?:\s+\d+){3,5})((?:\s+\S+)*)\s*$`;
 const W3C_IIS_RE = new RegExp(
-  String.raw`^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(${W3C_ADDR})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(${W3C_ADDR})\s+(.+?)\s+(\d{3})\s+(\d+)\s+(\d+)\s+(\d+)`
+  String.raw`^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(${W3C_ADDR})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(${W3C_ADDR})\s+(.+)\s+${W3C_IIS_TAIL}`
 );
 
 function tryW3cIis(line: string): RuleResult | null {
@@ -384,13 +449,47 @@ function tryW3cIis(line: string): RuleResult | null {
   //     still arrives with real whitespace whenever a forwarder decodes it before
   //     writing, which broke the match the same way.
   // So the columns either side of the agent are pinned — an address-shaped c-ip
-  // before it, and the always-numeric sc-status/sc-substatus/sc-win32-status/
-  // time-taken quartet after it — and the middle is free to be any width. Pinning
-  // s-ip and c-ip to address shape also keeps the full `W3SVC1 WEB01 …` layout
-  // declining here, where server/logParsers.ts:parseIIS owns it.
+  // before it, and the always-numeric status/bytes/time-taken run after it — and
+  // the middle is free to be any width. Pinning s-ip and c-ip to address shape
+  // also keeps the full `W3SVC1 WEB01 …` layout declining here, where
+  // server/logParsers.ts:parseIIS owns it.
+  //
+  // The middle is matched GREEDILY and the numeric run is anchored to `$`. It was
+  // lazy and unanchored, which bound the run to the FIRST four numeric columns
+  // after the c-ip rather than the last, and mis-labelled real records:
+  //   • with sc-bytes and cs-bytes enabled (a stock field-picker choice) the tail
+  //     is `200 0 0 1543 402 15`; the first four were taken, so `timetaken` came
+  //     back 1543 — a RESPONSE SIZE recorded as a latency. The real time-taken
+  //     never appeared in the record at all, so anything keyed on it (a slow-
+  //     request threshold, a latency panel) was reading byte counts.
+  //   • a forwarder-decoded agent whose last token is numeric donated that token
+  //     to the run. Executed on
+  //       `… 203.0.113.7 Mozilla/5.0 Chrome 120 500 0 0 15`
+  //     the old regex returned status=120, timetaken=0, level=info: a server
+  //     error, seen by the pipeline as an informational 1xx, with its latency
+  //     zeroed. It now returns status=500, timetaken=15, level=error.
+  // Greedy + end-anchored picks the LAST run that can be the tail, which under
+  // IIS's fixed field order is the real one; `{3,5}` bounds the run so a longer
+  // block of numbers cannot be read as it — `… Chrome 120 0 0 200 0 0 15` now
+  // yields status 200 / time-taken 15 where it used to yield 120 / 200.
+  // Verified against the 4-, 5- and 6-column tails, the IIS 7 and IIS 10 default
+  // layouts, `+`-encoded and forwarder-decoded agents, the referer split, `- -`,
+  // IPv6 (`::1`, `2001:db8::5`), and appended custom fields. Over 200k generated
+  // permutations, every line this pattern claims was also claimed by the old one
+  // — it narrows what is taken here, so it cannot pull a line off another
+  // detector. What it still cannot resolve is an all-DIGIT custom field appended
+  // after time-taken: that is indistinguishable from a bytes column without the
+  // #Fields header, which a single-line API call does not have.
   const m = W3C_IIS_RE.exec(line);
   if (!m) return null;
-  const [, date, time, sip, method, uriStem, uriQuery, port, username, cip, agentBlob, status, substatus, win32, timetaken] = m;
+  const [, date, time, sip, method, uriStem, uriQuery, port, username, cip, agentBlob, tail, custom] = m;
+  // 4 columns: status substatus win32 time-taken. 6 adds sc-bytes and cs-bytes,
+  // in that order. 5 means exactly one of the two is enabled — it occupies the
+  // same position either way, so the record does not say which it is and it is
+  // recorded as a plain `bytes` rather than guessed at.
+  const nums = tail.trim().split(/\s+/);
+  const [status, substatus, win32] = nums;
+  const timetaken = nums[nums.length - 1];
   // Split cs(Referer) back off the free-form middle. That column is present in the
   // IIS 8.5/10 default field list and absent in the IIS 7 one, and IIS only ever
   // writes "-" or a URL into it, so a trailing token of that shape with at least
@@ -410,6 +509,12 @@ function tryW3cIis(line: string): RuleResult | null {
   // same text server/logParsers.ts:parseIIS stores for the same line.
   const userAgent = agent === "-" ? "" : agent.replace(/\+/g, " ");
   const fields: Record<string, string> = { method, uriStem, uriQuery, port, status, substatus, win32, timetaken };
+  if (nums.length === 5) fields["bytes"] = nums[3];
+  if (nums.length === 6) { fields["scBytes"] = nums[3]; fields["csBytes"] = nums[4]; }
+  // Kept, not named: only the #Fields header says what an operator's custom
+  // fields are, and X-Forwarded-For is a common one — dropping the column would
+  // discard the only real client address behind a proxy.
+  if (custom.trim()) fields["customFields"] = custom.trim();
   // A client that sent no agent, and the absent referer column, are recorded by
   // their ABSENCE — "-" is IIS's own placeholder for "the record does not carry
   // this", not a value.

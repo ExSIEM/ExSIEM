@@ -65,10 +65,10 @@ export interface ReparseResult {
   sampleChanges: ReparseFieldChange[]; // up to 20, for operator review
 }
 
-// The fields the reparse can repair. `message`/`category` are re-derived too but
-// only OVERWRITE when the reparse produced a NON-generic result — a reparse must
-// never DOWNGRADE a good stored parse to a generic one (e.g. if a row's raw text
-// is missing and only the generic message remains).
+// The fields the reparse can repair. `category`/`level`/`message` are re-derived
+// too but only OVERWRITE when the reparse produced a NON-generic result — a
+// reparse must never DOWNGRADE a good stored parse to a generic one (e.g. if a
+// row's raw text is missing and only the generic message remains).
 const GENERIC_PARSERS = new Set(["raw", "json", "unknown", "empty", "syslog", "kv", "keyvalue", "kv-generic", "error"]);
 
 // What the patch below is allowed to correct, and what it deliberately is not.
@@ -87,10 +87,25 @@ const GENERIC_PARSERS = new Set(["raw", "json", "unknown", "empty", "syslog", "k
 //     key; a parser is not entitled to rename the log source it was handed.
 //   - `threatScore` — produced by ingestThreatScoring, not by the parser chain.
 //     The reparse holds no value for it, so it must not invent one.
-//   - hostname / application / severity / risk score / signature id — security_logs
-//     has no such columns. They live inside `normalized_payload`
-//     (source.hostname, event.severity, event.risk_score, rule.id), which the
-//     patch already rewrites in full from the fresh parse.
+//   - severity / risk score / signature id — no column on either tier. They live
+//     inside `normalized_payload` (event.severity, event.risk_score, rule.id),
+//     which the patch already rewrites in full from the fresh parse.
+//   - hostname / application. Postgres security_logs has no such columns;
+//     `parsed.hostname` reaches normalized_payload as host.name / host.hostname
+//     (normalizeParsedLine emits both), and `parsed.application` reaches it
+//     nowhere at all — nothing in logNormalizer reads that field. ClickHouse DOES
+//     have `hostname String` and `application LowCardinality(String)`, but its
+//     ingest path does not fill them from the parse: batchLogWriter's
+//     toClickHouseRow writes `hostname: log.source` and never writes
+//     `application`. Repairing them here would make one column mean two different
+//     things depending on whether a row happened to be reparsed, and an analyst
+//     filtering `hostname=` would get the reparsed subset while believing they
+//     had the whole set. Converging those two columns is an ingest-side change.
+//   - deviceVendor / deviceProduct, raised in the original review. There is no
+//     such normalized field to repair: neither name appears in logNormalizer at
+//     all, and the single hit anywhere under server/ is pack18-pingone.ts reading
+//     `obj.deviceVendor` off an ArcSight-shaped INPUT record. A reparse cannot
+//     write a field the normalizer does not produce.
 
 // security_logs.level is enum-typed in the schema, and the level facet, the
 // level filters and idx_security_logs_tenant_level_ts all key on these four
@@ -195,10 +210,11 @@ export async function reparseSecurityLogs(tenantId: string, opts: ReparseOptions
     // time apart from the parser's new Date() fallback by how close the result
     // lands to this instant, so the reference point has to be taken here.
     const parsedAtMs = Date.now();
-    const { parsed, after, changes } = scoreReparse(rawText, tenantId, row.source ?? "", {
+    const { parsed, after, changes, corrections } = scoreReparse(rawText, tenantId, row.source ?? "", {
       sourceIp: row.sourceIp, destinationIp: row.destinationIp, port: row.port,
       protocol: row.protocol, action: row.action, user: row.user, category: row.category,
-      parserBefore: before,
+      level: row.level, message: row.message,
+      parserBefore: before, rawIsStoredMessage: !raw.fromPayload,
     });
     result.parserAfter[after] = (result.parserAfter[after] ?? 0) + 1;
 
@@ -208,35 +224,45 @@ export async function reparseSecurityLogs(tenantId: string, opts: ReparseOptions
     const nowGeneric = GENERIC_PARSERS.has(after);
     if (wasSpecific && nowGeneric) continue;
 
-    // Corrections only the Postgres tier can store, scored on top of the columns
-    // scoreReparse scores for both backends. They stay out of the shared scorer
-    // because ClickHouse's security_logs has no iocs / normalized_payload column
-    // and clickhouseClient.applyReparseRow takes no level/message/timestamp
-    // parameter — counting them there would report rows as `changed` that the CH
-    // apply path can never write, inflating the dry-run estimate an operator
-    // uses to decide whether to run the apply.
-    // `level` carries the same no-downgrade rule as `category`, and for the same
-    // reason: a generic parser emits the DEFAULT "info", so letting a generic
-    // reparse write level back would quietly demote an event a vendor parser had
-    // classified as an error. IOCs and the event timestamp below are exempt —
-    // both come from parser-independent post-parse extraction, so a generic
-    // parse recovers them just as well as a vendor one.
-    const level = parsed && !nowGeneric && typeof parsed.level === "string" && LEVELS.has(parsed.level) ? parsed.level : undefined;
-    if (level && level !== row.level) changes.push(["level", row.level, level]);
+    // Corrections only the POSTGRES tier can store, scored on top of the columns
+    // scoreReparse scores for both backends. `level`, `message` and `category`
+    // are NOT in this group — ClickHouse has all three as ordinary mutable
+    // columns, so they moved into the shared scorer and both tiers now repair the
+    // same set. Splitting them was how a fixed parser came to produce two
+    // different histories: reparse a tenant on PG and its rows got the corrected
+    // level, reparse the same tenant on the CH tier and they kept the buggy
+    // parser's, so a level-keyed rule matched or missed depending only on which
+    // store the tenant's history happened to live in.
+    //
+    // What genuinely cannot cross to ClickHouse:
+    //   - `iocs` and `normalizedPayload` — no such column exists there. The CH
+    //     security_logs columns are id, tenant_id, timestamp, source, level,
+    //     category, message, source_ip, dest_ip, port, protocol, action, user,
+    //     hostname, application, raw_line, parser_used and five ai_* columns
+    //     (clickhouseClient.initSchema).
+    //   - `timestamp` — the column exists, but it is CH's partition key and part
+    //     of its sort key, and the server refuses to mutate it: an ALTER TABLE
+    //     security_logs UPDATE on it returns "Code: 420 … Cannot UPDATE key
+    //     column `timestamp` (CANNOT_UPDATE_COLUMN)".
+    // Keeping these three out of the shared scorer is what stops a CH dry-run
+    // from counting rows as `changed` that the CH apply can never write —
+    // `changed` is the number an operator reads to decide whether to run the
+    // apply, so inflating it there would be lying to that decision.
 
-    const iocs = parsed && Array.isArray(parsed.iocs) && parsed.iocs.length ? parsed.iocs : undefined;
+    // IOCs. A reparse must be able to CLEAR this column, not only overwrite it.
+    // A row whose stored IOC is a FABRICATION — a truncated URL a buggy parser
+    // emitted, say — keeps it forever if an empty fresh result is read as
+    // "nothing to say": threat-intel matching and the IOC pivot keep pointing an
+    // analyst at an indicator that was never in the log. Clearing is only sound
+    // when the reparse read the ORIGINAL line: extraction runs over the parse's
+    // `message`, so an empty result off the stored message (rawTextOf's lossy
+    // fallback) is absence of evidence, not evidence of absence, and deleting on
+    // it would destroy real indicators.
+    const parsedIocs: string[] = parsed && Array.isArray(parsed.iocs) ? (parsed.iocs as string[]) : [];
     const storedIocs: string[] = Array.isArray(row.iocs) ? (row.iocs as string[]) : [];
-    if (iocs && (iocs.length !== storedIocs.length || iocs.some((v, i) => v !== storedIocs[i]))) {
-      changes.push(["iocs", storedIocs, iocs]);
-    }
-
-    // `message` only when the raw line survives in rawPayload. Where the stored
-    // message IS the only copy of the raw text (rawTextOf's fallback), replacing
-    // it with the parser's rendering throws away the input the NEXT reparse has
-    // to read: the repair stops being repeatable and each run degrades the row
-    // further. Same no-downgrade rule as `category`.
-    const message = parsed && raw.fromPayload && !nowGeneric && parsed.message ? parsed.message : undefined;
-    if (message && message !== row.message) changes.push(["message", row.message, message]);
+    const iocsDiffer = parsedIocs.length !== storedIocs.length || parsedIocs.some((v, i) => v !== storedIocs[i]);
+    const iocs = parsed && iocsDiffer && (parsedIocs.length > 0 || raw.fromPayload) ? parsedIocs : undefined;
+    if (iocs) changes.push(["iocs", storedIocs, iocs]);
 
     // Event time, only when the reparse actually recovered one from the record.
     const eventTime = parsed ? recoveredEventTime(parsed, parsedAtMs) : undefined;
@@ -261,15 +287,17 @@ export async function reparseSecurityLogs(tenantId: string, opts: ReparseOptions
         ...(parsed.protocol != null && parsed.protocol !== "" ? { protocol: parsed.protocol } : {}),
         ...(parsed.action != null && parsed.action !== "" ? { action: parsed.action } : {}),
         ...(parsed.user != null && parsed.user !== "" ? { user: parsed.user } : {}),
-        ...(!nowGeneric && parsed.category ? { category: parsed.category } : {}),
         // The detection-facing columns the patch used to omit, so a reparse no
         // longer leaves rules keyed on level, IOC pivots and every time-window
         // query reading the buggy parser's values. Each is set only when the
-        // diff above accepted it (see the guards there); an absent correction
-        // leaves the stored column untouched rather than guessing at one.
-        ...(level ? { level } : {}),
+        // scorer accepted it (see the guards in scoreReparse and above); an
+        // absent correction leaves the stored column untouched rather than
+        // guessing at one. `iocs` is the one field allowed to be written EMPTY —
+        // that is the clear-a-fabrication case, and `[]` is truthy here.
+        ...(corrections.category ? { category: corrections.category } : {}),
+        ...(corrections.level ? { level: corrections.level } : {}),
+        ...(corrections.message ? { message: corrections.message } : {}),
         ...(iocs ? { iocs } : {}),
-        ...(message ? { message } : {}),
         ...(tsCorrection ? { timestamp: tsCorrection } : {}),
         ...(normalized ? { normalizedPayload: normalized as any } : {}),
         // Stamp the new parser + a reparse marker into rawPayload so the change
@@ -311,27 +339,45 @@ export async function reparseSecurityLogs(tenantId: string, opts: ReparseOptions
   return result;
 }
 
+// The corrections whose write policy is identical on both backends, so both
+// backends get them from one place. `undefined` means "the scorer refused this
+// one" — a caller must leave the stored column alone, not blank it.
+interface SharedCorrections { level?: string; message?: string; category?: string }
+
 // Shared diff logic: given the raw text and the stored fields, run the current
-// parser and return { after, changes, downgrade }. Extracted so the PG and CH
-// paths score identically — and BOTH now call it. The PG path used to carry its
-// own copy of this loop, which is how the two ended up building the parser
-// source key with different separators; the copy is gone. Postgres then appends
-// the corrections only its tier can store (level / iocs / message / event
-// timestamp) — see the field policy above GENERIC_PARSERS.
+// parser and return { after, changes, downgrade, corrections }. Extracted so the
+// PG and CH paths score identically — and BOTH now call it. The PG path used to
+// carry its own copy of this loop, which is how the two ended up building the
+// parser source key with different separators; the copy is gone. Postgres then
+// appends only what its tier can store and ClickHouse's cannot (iocs, the
+// normalized payload, the event timestamp) — see the field policy declared
+// just under GENERIC_PARSERS.
 function scoreReparse(
   rawText: string,
   tenantId: string,
   source: string,
-  stored: { sourceIp?: any; destinationIp?: any; port?: any; protocol?: any; action?: any; user?: any; category?: any; parserBefore: string },
-): { parsed: ReturnType<typeof parseLogLine> | null; after: string; changes: Array<[string, unknown, unknown]>; downgrade: boolean } {
+  stored: {
+    sourceIp?: any; destinationIp?: any; port?: any; protocol?: any; action?: any; user?: any;
+    category?: any; level?: any; message?: any;
+    parserBefore: string;
+    // TRUE when `rawText` IS the row's stored message — the last-resort fallback
+    // both backends take when no copy of the original line survived. Gates the
+    // `message` correction below.
+    rawIsStoredMessage: boolean;
+  },
+): {
+  parsed: ReturnType<typeof parseLogLine> | null; after: string;
+  changes: Array<[string, unknown, unknown]>; downgrade: boolean; corrections: SharedCorrections;
+} {
   let parsed;
   try {
     parsed = parseLogLine(rawText, tenantId, parserSourceKey(tenantId, source));
   } catch {
-    return { parsed: null, after: stored.parserBefore, changes: [], downgrade: false };
+    return { parsed: null, after: stored.parserBefore, changes: [], downgrade: false, corrections: {} };
   }
   const after = parsed.parserUsed ?? "unknown";
-  const downgrade = !GENERIC_PARSERS.has(stored.parserBefore) && GENERIC_PARSERS.has(after);
+  const nowGeneric = GENERIC_PARSERS.has(after);
+  const downgrade = !GENERIC_PARSERS.has(stored.parserBefore) && nowGeneric;
   const changes: Array<[string, unknown, unknown]> = [];
   const cmp = (field: string, s: unknown, n: unknown) => {
     if (n != null && n !== "" && String(n) !== String(s ?? "")) changes.push([field, s, n]);
@@ -342,9 +388,30 @@ function scoreReparse(
   cmp("protocol", stored.protocol, parsed.protocol);
   cmp("action", stored.action, parsed.action);
   cmp("user", stored.user, parsed.user);
-  cmp("category", stored.category, parsed.category);
+
+  // category / level / message share one no-downgrade rule: a GENERIC parse says
+  // nothing about the event — `raw` returns category "raw", level "info" and the
+  // input line verbatim as the message, `json` returns category "application" and
+  // level "info" — so letting one write these back would replace a vendor
+  // parser's classification with a placeholder. Deciding them here, rather than
+  // at each call site, is also what keeps the dry-run honest: `changes` is built
+  // from the SAME values the apply writes, so a field can no longer be counted as
+  // changed and then quietly not written.
+  const corrections: SharedCorrections = {};
+  if (!nowGeneric) {
+    if (parsed.category) corrections.category = parsed.category;
+    if (typeof parsed.level === "string" && LEVELS.has(parsed.level)) corrections.level = parsed.level;
+    // `message` only when a copy of the original line survives elsewhere. Where
+    // the stored message IS the only copy of the raw text, replacing it with the
+    // parser's rendering throws away the input the NEXT reparse has to read: the
+    // repair stops being repeatable and each run degrades the row further.
+    if (!stored.rawIsStoredMessage && parsed.message) corrections.message = parsed.message;
+  }
+  cmp("category", stored.category, corrections.category);
+  cmp("level", stored.level, corrections.level);
+  cmp("message", stored.message, corrections.message);
   if (after !== stored.parserBefore) changes.push(["parserUsed", stored.parserBefore, after]);
-  return { parsed, after, changes, downgrade };
+  return { parsed, after, changes, downgrade, corrections };
 }
 
 /**
@@ -373,6 +440,10 @@ export async function reparseClickHouse(tenantId: string, opts: ReparseOptions =
     // or the original line on the go-processor path. Try to unwrap a JSON
     // rawLine; else use raw_line as-is; else the message.
     let rawText = row.raw_line || row.message || "";
+    // Whether we fell through to the stored message, which is the CH twin of
+    // rawTextOf's fallback on the PG side: it gates the `message` correction so a
+    // reparse cannot consume the only surviving copy of the line.
+    const rawIsStoredMessage = !row.raw_line;
     if (rawText.startsWith("{")) {
       try { const o = JSON.parse(rawText); if (typeof o.rawLine === "string" && o.rawLine) rawText = o.rawLine; } catch { /* keep as-is */ }
     }
@@ -381,9 +452,11 @@ export async function reparseClickHouse(tenantId: string, opts: ReparseOptions =
     const before = row.parser_used || "unknown";
     result.parserBefore[before] = (result.parserBefore[before] ?? 0) + 1;
 
-    const { parsed, after, changes, downgrade } = scoreReparse(rawText, tenantId, row.source, {
+    const { parsed, after, changes, downgrade, corrections } = scoreReparse(rawText, tenantId, row.source, {
       sourceIp: row.source_ip, destinationIp: row.dest_ip, port: row.port, protocol: row.protocol,
-      action: row.action, user: row.user, category: row.category, parserBefore: before,
+      action: row.action, user: row.user, category: row.category,
+      level: row.level, message: row.message,
+      parserBefore: before, rawIsStoredMessage,
     });
     result.parserAfter[after] = (result.parserAfter[after] ?? 0) + 1;
     if (downgrade || changes.length === 0 || !parsed) continue;
@@ -399,7 +472,12 @@ export async function reparseClickHouse(tenantId: string, opts: ReparseOptions =
           source_ip: parsed.sourceIp, dest_ip: parsed.destinationIp,
           port: typeof parsed.port === "number" ? parsed.port : undefined,
           protocol: parsed.protocol, action: parsed.action, user: parsed.user,
-          category: GENERIC_PARSERS.has(after) ? undefined : parsed.category,
+          // The same corrections the PG patch writes, from the same scorer, so a
+          // tenant's history reads the same after a reparse whichever tier it
+          // lives on. `iocs` is absent because this table has no such column and
+          // `timestamp` because ClickHouse refuses to mutate a key column; both
+          // are spelled out in reparseSecurityLogs, where they are applied.
+          category: corrections.category, level: corrections.level, message: corrections.message,
           parser_used: after,
         });
         result.applied++;

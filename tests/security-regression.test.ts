@@ -1457,6 +1457,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // cause — instead of as an unrelated invariant that "regressed".
   ok(!read("server/realtimePipeline.ts").includes("\u0000"),
     "realtimePipeline.ts: no raw NUL byte (a binary file drops out of every ripgrep-backed scan)");
+  // …and the same check for the WHOLE tree, because pinning it to one file is why
+  // the last one survived: logPipeline.ts carried two literal U+0000 for a full
+  // release, so `rg REJECT_LOG_WINDOW_MS server/` returned nothing while the
+  // constant sat at line 183 and every ripgrep-backed scan quietly skipped the
+  // file. A separator needs the \u0000 ESCAPE, never the byte.
+  {
+    const roots = ["server", "client/src", "shared", "tools", "tests"];
+    const nulFiles: string[] = [];
+    const walk = (rel: string) => {
+      let entries: import("fs").Dirent[];
+      try { entries = readdirSync(join(ROOT, rel), { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        const child = rel + "/" + e.name;
+        if (e.isDirectory()) { if (e.name !== "node_modules" && e.name !== "fixtures" && e.name[0] !== ".") walk(child); }
+        else if (/\.(ts|tsx|js|mjs|cjs)$/.test(e.name) && read(child).includes("\u0000")) nulFiles.push(child);
+      }
+    };
+    for (const r of roots) walk(r);
+    ok(nulFiles.length === 0,
+      `no source file may contain a raw NUL byte — it turns the file binary and drops it out of every ripgrep-backed scan${nulFiles.length ? ": " + nulFiles.join(", ") : ""}`);
+  }
   ok(rp.includes("export function compileRule") && rp.includes("function resolveEntryField") &&
      rp.includes("export function resolveGroupKey"),
     "realtimePipeline.ts: comment stripping leaves the whole file visible to this gate (no block-comment span swallowed live code)");
@@ -16457,8 +16478,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ...readdirSync(join(ROOT, "server/parsers")).filter((f) => f.endsWith(".ts")).map((f) => `server/parsers/${f}`),
   ].map((f) => stripComments(read(f)));
   const all = srcs.join("\n");
-  const reads = [...all.matchAll(/^\s*const (?:computer|hostname) = .*$/gm)].map((m) => m[0]);
-  const windowsReads = reads.filter((l) => /\bComputer(Name)?\b/.test(l));
+  // Whole DECLARATION, not its first line. A `?? line.match(/\bHostname…)` on the
+  // second line of a chained read counted as blind, which would have pushed the
+  // next author to duplicate the fallback onto line one to appease the check.
+  const reads = [...all.matchAll(/^[ \t]*const (?:computer|hostname) = [\s\S]*?;[ \t]*$/gm)].map((m) => m[0]);
+  // NOT `\bComputer` — the leading word-boundary was itself the hole. A read
+  // spelled `line.match(/\bComputer[=:\s]+(\S+)/i)` has the ESCAPE's own `b`
+  // immediately before the word in SOURCE TEXT, which is a word character, so
+  // the boundary never held and pack01-cef.ts's Windows host read — the busiest
+  // one in the tree — was silently excluded from this scan for as long as it has
+  // existed. It genuinely did not read NXLog's Hostname. A check that skips the
+  // code it is meant to police is worse than no check: it reports coverage.
+  const windowsReads = reads.filter((l) => /Computer(Name)?\b/.test(l));
   ok(windowsReads.length > 10,
     `832: Windows computer reads were actually found (${windowsReads.length}) — a scan over nothing passes vacuously`);
   const blind = windowsReads.filter((l) => !/Hostname/i.test(l));

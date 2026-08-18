@@ -32,18 +32,40 @@ export function parseHuntersSyslog(line: string): NormalizedLog | null {
   const entity = line.match(/\bentity=([^\s,]+)/i)?.[1];
   const lvl = /critical/i.test(severity || "") ? "error" : /high/i.test(severity || "") ? "warn" : "info";
   // Four of Batch 73's syslog parsers — Hunters.ai, Code42 Incydr,
-  // ThreatConnect and Arctic Wolf — hardcoded `timestamp: new Date()`, which
-  // stamps INGEST time onto the event. A Hunters lead raised at 02:14 and
-  // shipped in the 09:00 collector batch was stored as 09:00: outside every
-  // time-windowed rule that should have matched it, ordered after alerts that
-  // actually preceded it in the investigation timeline, invisible to a
-  // retro-hunt over the night it happened, and un-suppressible because the
-  // duplicate arrived with a different time than the original. These are
-  // SOC/threat-intel feeds — batched and replayed by design, so the gap
-  // between event and ingest is the normal case, not the exception.
-  // Every other parser in this file already reads the envelope first; these
-  // four did not. extractTimestamp supplies ingest time itself, and only when
-  // the line carries no time at all.
+  // ThreatConnect and Arctic Wolf — used to hardcode `timestamp: new Date()`.
+  // Reading the envelope here instead is a SOURCE-STYLE change, not a
+  // behavioural one, and it is written down because an earlier version of this
+  // comment claimed it was a fix: a maintainer who believes event-time recovery
+  // lives in this file will eventually delete the code that actually performs
+  // it.
+  //
+  // Where it actually happens: parseLogLine (server/logParsers.ts), in the
+  // timestamp backfill that runs after parseLogLineInternal returns. When a
+  // parser hands back a timestamp within 1s of now — i.e. it declared its own
+  // ingest-time fallback — the wrapper calls this same extractTimestamp(line)
+  // and installs the result. These four are only ever reached through that
+  // wrapper: their sole call sites are the dispatch chain inside
+  // parseLogLineInternal, and _memoHit returns the parse unchanged. So they
+  // were already receiving the event's own time. Measured on this tree by
+  // reverting these four lines to `new Date()` and re-running the same inputs
+  // through parseLogLine — identical instants either way:
+  //   "2026-08-01T10:00:00 host1 hunters-ai: lead_id=HNT-9001 …" -> 2026-08-01T10:00:00Z
+  //   "<134>Aug 18 02:14:33 collector hunters.ai: …"             -> 2026-08-18T02:14:33Z
+  //   "2026-07-30T22:13:19Z host2 code42 incydr: …"              -> 2026-07-30T22:13:19Z
+  //   a line carrying no time at all                             -> ingest time
+  //
+  // What the central backfill is protecting, and why it must not be removed:
+  // these are SOC / threat-intel feeds, batched and replayed by design, so a
+  // gap between event time and ingest time is the normal case. A Hunters lead
+  // raised at 02:14 and shipped in the 09:00 collector batch, stored as 09:00,
+  // falls outside every time-windowed rule that should have matched it, orders
+  // after alerts that actually preceded it in the investigation timeline, and
+  // is invisible to a retro-hunt over the night it happened.
+  //
+  // `?? new Date()` below never fires: extractTimestamp is declared
+  // `(line: string): string` and returns `new Date().toISOString()` on its own
+  // no-match path, so it is never null or undefined. It is written this way
+  // only to match the other 34 timestamp sites in this file.
   const ts = extractTimestamp(line);
   return {
     timestamp: ts ?? new Date(),

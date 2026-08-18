@@ -3240,6 +3240,26 @@ export function parseOracleDBAudit(line: string): NormalizedLog | null {
 }
 
 // ── Batch 29 — Microsoft Products: PowerShell, AMSI, AppLocker, BitLocker, WMI, SCCM, WSUS, RDS ──
+//
+// Every `computer` read from here to the end of the Windows families falls back
+// to `Hostname`. NXLog's im_msvistalog — the most common Windows shipper — emits
+// `Hostname`, not `Computer`, and none of these 15 parsers read it, so an entire
+// NXLog-shipped estate arrived with `hostname` NULL on every Sysmon, logon,
+// process-create, service-install, scheduled-task, AMSI, AppLocker and BitLocker
+// event. That is not a cosmetic gap: `hostname` is a GROUPING entity, so a
+// threshold rule counting events per host cannot fill a window whose group key
+// is null — those rules were enabled and could not fire — and `source` fell back
+// to a literal, collapsing the whole fleet into one bucket.
+//
+// The gate that exists to catch precisely this ("every Windows computer read
+// also accepts NXLog's Hostname") reported zero blind reads while all 16 sat
+// here, because it matched source text with `\bComputer` and the `\b` escape's
+// own `b` — a word character — sits immediately before the word in a regex
+// literal, so the boundary never held. It also read only a declaration's FIRST
+// line, so a chained read that picked up Hostname on line two counted as blind.
+// Both are fixed in the gate; these are the reads it was supposed to be
+// policing. Computer stays first so a record carrying both prefers Windows' own
+// field.
 
 // Windows PowerShell Script Block Logging (EventID 4103/4104/4105/4106) syslog text
 //   EventID=4104 Computer=HOST01 ScriptBlockText=<base64 or powershell code>
@@ -3250,7 +3270,8 @@ export function parseWindowsPowerShell(line: string): NormalizedLog | null {
   if (!eidStr) return null;
   const eid = Number(eidStr);
   if (![4103, 4104, 4105, 4106].includes(eid)) return null;
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const scriptBlock = line.match(/\bScriptBlockText[=:\s]+(.+?)(?:\s+ScriptBlockId=|$)/i)?.[1]?.trim();
   const scriptId = line.match(/\bScriptBlockId[=:\s]+([^\s,;<>]+)/i)?.[1];
   const user = line.match(/\b(?:SubjectUserName|UserId)[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -3280,7 +3301,8 @@ export function parseWindowsAMSI(line: string): NormalizedLog | null {
   const eid = Number(eidStr);
   if (![1116, 1117, 1118, 1119, 1120].includes(eid)) return null;
   if (!/amsi|ContentName=|ScanResult=|antimalware.*scan/i.test(line)) return null;
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const contentName = line.match(/\bContentName[=:\s]+([^\s,;<>]+)/i)?.[1];
   const scanResult = line.match(/\bScanResult[=:\s]+(\d+)/i)?.[1];
   const provider = line.match(/\bProviderName[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -3308,7 +3330,8 @@ export function parseWindowsAppLocker(line: string): NormalizedLog | null {
   if (!eidStr) return null;
   const eid = Number(eidStr);
   if (![8003, 8004, 8006, 8007, 8022, 8025].includes(eid)) return null;
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const filePath = line.match(/\b(?:FilePath|PackageName)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const policyName = line.match(/\b(?:PolicyName|RuleCollection)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const user = line.match(/\b(?:TargetUser|SubjectUserName|UserName)[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -3340,7 +3363,8 @@ export function parseWindowsBitLocker(line: string): NormalizedLog | null {
   const BL_EIDS = new Set([768,769,770,771,772,773,774,775,776,780,781,782,783,784,785,786,787,788,789,790,791,792,793]);
   if (!BL_EIDS.has(eid)) return null;
   if (!/bitlocker|BitLocker|VolumeMountPoint=|KeyProtector|FveVolume/i.test(line)) return null;
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const volume = line.match(/\b(?:VolumeMountPoint|Volume)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const keyProtector = line.match(/\bKeyProtectorType[=:\s]+([^\s,;<>]+)/i)?.[1];
   const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
@@ -3368,7 +3392,8 @@ export function parseWindowsWMI(line: string): NormalizedLog | null {
   const WMI_EIDS = new Set([19, 20, 21, 5857, 5858, 5859, 5860, 5861]);
   if (!WMI_EIDS.has(eid)) return null;
   if (!/wmi|WMI|root.subscription|ConsumerName=|Consumer=/i.test(line)) return null;
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const consumer = line.match(/\b(?:ConsumerName|Consumer)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const namespace = line.match(/\bNamespace[=:\s]+([^\s,;<>]+)/i)?.[1];
   const query = line.match(/\bQuery[=:\s]+(.+?)(?:\s+\w+=|$)/i)?.[1]?.trim();
@@ -3445,7 +3470,8 @@ export function parseWindowsRDS(line: string): NormalizedLog | null {
   const clientName = line.match(/\b(?:ClientName|ClientAddress)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const account = line.match(/\b(?:AccountName|TargetUserName)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const ipAddr = line.match(/\b(?:IpAddress|ClientIP)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
   const evt = eidStr ? WIN_EVENT_MAP[eidStr] : undefined;
   return {
@@ -3479,7 +3505,8 @@ export function parseWinSecurityLogon(line: string): NormalizedLog | null {
   const LOGON_EIDS = new Set([4624, 4625, 4626, 4627, 4634, 4647, 4648, 4649, 4675,
     4778, 4779, 4800, 4801, 4802, 4803, 4964, 5378, 5632, 5633]);
   if (!LOGON_EIDS.has(eid)) return null;
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const targetUser = line.match(/\bTargetUserName[=:\s]+([^\s,;<>]+)/i)?.[1]
     ?? line.match(/\bAccount Name[:\s]+([^\s,;<>]+)/i)?.[1];
   const subjectUser = line.match(/\bSubjectUserName[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -3517,7 +3544,8 @@ export function parseWinAccountManagement(line: string): NormalizedLog | null {
     4735,4737,4738,4740,4754,4755,4756,4757,4758,4764,4765,4766,4767,4780,4781,4783,4784,4785,4786,
     4787,4788,4789,4790,4791,4792,4794,4797,4798,4799,4830]);
   if (!ACCT_EIDS.has(eid)) return null;
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const targetUser = line.match(/\bTargetUserName[=:\s]+([^\s,;<>]+)/i)?.[1];
   const subjectUser = line.match(/\bSubjectUserName[=:\s]+([^\s,;<>]+)/i)?.[1];
   const targetDomain = line.match(/\bTargetDomainName[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -3549,7 +3577,8 @@ export function parseWinKerberosNTLM(line: string): NormalizedLog | null {
   const eid = Number(eidStr);
   const KERB_EIDS = new Set([4768,4769,4770,4771,4774,4775,4776,4777,4821,4822,4823,4824,4825]);
   if (!KERB_EIDS.has(eid)) return null;
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const clientName = line.match(/\b(?:TargetUserName|ClientName|AccountName|Account Name)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const clientAddr = line.match(/\b(?:IpAddress|ClientAddress|SourceAddress)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
   const serviceName = line.match(/\b(?:ServiceName|TargetServerName)[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -3582,7 +3611,8 @@ export function parseWinObjectAccess(line: string): NormalizedLog | null {
   const OBJ_EIDS = new Set([4656,4657,4658,4659,4660,4663,4671,4691,
     5140,5142,5143,5144,5145,5146,5147,5148,5149,5168]);
   if (!OBJ_EIDS.has(eid)) return null;
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const objectName = line.match(/\b(?:ObjectName|ShareName|ObjectPath)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const objectType = line.match(/\bObjectType[=:\s]+([^\s,;<>]+)/i)?.[1];
   const subjectUser = line.match(/\b(?:SubjectUserName|AccountName)[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -3616,7 +3646,8 @@ export function parseWinPolicyChange(line: string): NormalizedLog | null {
     4944,4945,4946,4947,4948,4949,4950,4951,4952,4954,4956,4957,4958,
     5447,6144,6145]);
   if (!POL_EIDS.has(eid)) return null;
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const subjectUser = line.match(/\b(?:SubjectUserName|AccountName)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const ruleName = line.match(/\b(?:RuleName|TaskName|PolicyName|ObjectName)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
@@ -3642,7 +3673,8 @@ export function parseWinPrivilegeUse(line: string): NormalizedLog | null {
   if (!eidStr) return null;
   const eid = Number(eidStr);
   if (![4672, 4673, 4674].includes(eid)) return null;
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const subjectUser = line.match(/\b(?:SubjectUserName|AccountName)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const privileges = line.match(/\bPrivilegeList[=:\s]+([^\r\n;]+)/i)?.[1]?.trim();
   const serviceName = line.match(/\bObjectName[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -3671,7 +3703,8 @@ export function parseWinFirewallAudit(line: string): NormalizedLog | null {
   const FW_EIDS = new Set([4944,4945,4946,4947,4948,4949,4950,4951,4952,4954,4956,4957,4958,
     5024,5025,5027,5028,5029,5030,5032,5033,5034,5035,5037,5146,5147,5148,5149,5447]);
   if (!FW_EIDS.has(eid)) return null;
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const ruleName = line.match(/\b(?:RuleName|RuleId|FilterName)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const profile = line.match(/\b(?:ProfileChanged|ActiveProfile|Profile)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const srcIp = line.match(/\b(?:SourceAddress|SrcAddress|IpAddress)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
@@ -3698,7 +3731,8 @@ export function parseWinProcessEvent(line: string): NormalizedLog | null {
   if (!eidStr) return null;
   const eid = Number(eidStr);
   if (![4688, 4689, 4696].includes(eid)) return null;
-  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;<>]+)/i)?.[1];
   const newProcess = line.match(/\b(?:NewProcessName|ProcessName)[=:\s]+([^\s,;<>]+)/i)?.[1];
   const cmdLine = line.match(/\bCommandLine[=:\s]+(.+?)(?:\s+SubjectUserName=|$)/i)?.[1]?.trim();
   const subjectUser = line.match(/\b(?:SubjectUserName|CreatorUserName)[=:\s]+([^\s,;<>]+)/i)?.[1];
@@ -3730,7 +3764,8 @@ export function parseCrowdStrikeFalcon(line: string): NormalizedLog | null {
   if (!/crowdstrike|CrowdStrike|falcon.*sensor|event_simpleName=|CustomerIdHash=/i.test(line)) return null;
   if (!/event_simpleName=|ComputerName=|aid=|cid=/i.test(line)) return null;
   const eventName = line.match(/\bevent_simpleName[=:\s]+([^\s,;]+)/i)?.[1];
-  const computer = line.match(/\bComputerName[=:\s]+([^\s,;]+)/i)?.[1];
+  const computer = line.match(/\bComputerName[=:\s]+([^\s,;]+)/i)?.[1]
+    ?? line.match(/\bHostname[=:\s]+([^\s,;]+)/i)?.[1];
   const user = line.match(/\bUserName[=:\s]+([^\s,;]+)/i)?.[1];
   const fileName = line.match(/\bFileName[=:\s]+([^\s,;]+)/i)?.[1];
   const cmdLine = line.match(/\bCommandLine[=:\s]+"?([^",;]{0,200})"?/i)?.[1];
