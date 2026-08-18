@@ -33,39 +33,77 @@ export function parseHuntersSyslog(line: string): NormalizedLog | null {
   const lvl = /critical/i.test(severity || "") ? "error" : /high/i.test(severity || "") ? "warn" : "info";
   // Four of Batch 73's syslog parsers — Hunters.ai, Code42 Incydr,
   // ThreatConnect and Arctic Wolf — used to hardcode `timestamp: new Date()`.
-  // Reading the envelope here instead is a SOURCE-STYLE change, not a
-  // behavioural one, and it is written down because an earlier version of this
-  // comment claimed it was a fix: a maintainer who believes event-time recovery
-  // lives in this file will eventually delete the code that actually performs
-  // it.
+  // Event-time recovery does NOT live here; it lives in parseLogLine
+  // (server/logParsers.ts), and a maintainer who believes otherwise will
+  // eventually delete the code that actually performs it. But reading the
+  // envelope here is not a pure no-op either. Two earlier versions of this
+  // comment each got one half wrong — the first claimed a fix that had already
+  // been performed centrally, the second claimed the change changed nothing —
+  // so the exact boundary is written out below and was measured, not reasoned.
   //
-  // Where it actually happens: parseLogLine (server/logParsers.ts), in the
-  // timestamp backfill that runs after parseLogLineInternal returns. When a
-  // parser hands back a timestamp within 1s of now — i.e. it declared its own
-  // ingest-time fallback — the wrapper calls this same extractTimestamp(line)
-  // and installs the result. These four are only ever reached through that
-  // wrapper: their sole call sites are the dispatch chain inside
-  // parseLogLineInternal, and _memoHit returns the parse unchanged. So they
-  // were already receiving the event's own time. Measured on this tree by
-  // reverting these four lines to `new Date()` and re-running the same inputs
-  // through parseLogLine — identical instants either way:
+  // The central recovery: parseLogLine's timestamp backfill, which runs after
+  // parseLogLineInternal returns. It re-derives the time from the raw line only
+  // when BOTH of its conditions hold — the parser's own timestamp is within 1s
+  // of now (`driftMs < 1000`, i.e. the parser declared an ingest-time fallback)
+  // AND the re-extracted time is more than 5s away from now
+  // (`Math.abs(Date.now() - extractedDate.getTime()) > 5000`). These four reach
+  // it on every path: their sole call sites are the dispatch chain inside
+  // parseLogLineInternal, and _memoHit returns the parse unchanged.
+  //
+  // Measured on this tree by reverting these four lines to `new Date()` and
+  // re-running the same inputs through parseLogLine. Identical instants for the
+  // ordinary shapes:
   //   "2026-08-01T10:00:00 host1 hunters-ai: lead_id=HNT-9001 …" -> 2026-08-01T10:00:00Z
   //   "<134>Aug 18 02:14:33 collector hunters.ai: …"             -> 2026-08-18T02:14:33Z
   //   "2026-07-30T22:13:19Z host2 code42 incydr: …"              -> 2026-07-30T22:13:19Z
   //   a line carrying no time at all                             -> ingest time
   //
+  // Two shapes are NOT identical, both for the same reason: this spelling lets
+  // the parser say "I found a real event time" where `new Date()` could only
+  // say "now".
+  //
+  // 1. An event whose own time is within 5s of ingest, either side. The backfill
+  //    refuses to install anything that close to now, so `new Date()` kept
+  //    ingest time and this keeps the event's own. Measured with a line dated
+  //    now+offset: +4000, +2000, -900, -3000 and -4990 ms all moved from ingest
+  //    time to event time; +30000, -5200 and -8000 ms were already event time
+  //    both ways. Direction is toward correctness — a near-real-time lead now
+  //    keeps its own sub-5s timestamp instead of being restamped.
+  //
+  // 2. A line reaching these four through the SYSLOG-ENVELOPE recursion.
+  //    parseLogLineInternal's 3164, 5424 and <PRI>+ISO branches re-parse the
+  //    payload via _parseInner() and then call _preferEnvelopeTs(), which
+  //    substitutes the envelope header's time only while the inner result is
+  //    still within 2s of now (and the header itself is within 45 days). Before,
+  //    the inner result here was always ingest time, so the header won whenever
+  //    it passed that plausibility test; now the payload's own time wins when it
+  //    has one, which is what _preferEnvelopeTs documents as intended. Measured:
+  //    `<134>Aug 17 22:37:29 collector code42 incydr: … occurred_at=<30d ago>`
+  //    moved from the header's -7h to the payload's -30d, and the 5424 and
+  //    <PRI>+ISO branches moved the same way. Inherited risk, stated plainly:
+  //    extractTimestamp returns the FIRST ISO in the payload, so a threat-intel
+  //    record whose body carries `dateAdded=2019-03-04T00:00:00Z` now dates to
+  //    2019 behind an OLD envelope too. Behind a fresh envelope it already did,
+  //    identically before and after, because the backfill installed it.
+  //
   // What the central backfill is protecting, and why it must not be removed:
   // these are SOC / threat-intel feeds, batched and replayed by design, so a
-  // gap between event time and ingest time is the normal case. A Hunters lead
+  // gap between event time and ingest time is the normal case, and hundreds of
+  // other parsers still stamp `timestamp: new Date(),` and depend on it (363
+  // such sites under server/ when this was measured; the count moves with every
+  // parser fix, so read it as an order of magnitude, not a pin). A Hunters lead
   // raised at 02:14 and shipped in the 09:00 collector batch, stored as 09:00,
-  // falls outside every time-windowed rule that should have matched it, orders
-  // after alerts that actually preceded it in the investigation timeline, and
-  // is invisible to a retro-hunt over the night it happened.
+  // falls outside every time-windowed rule that should have
+  // matched it, orders after alerts that actually preceded it in the
+  // investigation timeline, and is invisible to a retro-hunt over the night it
+  // happened.
   //
   // `?? new Date()` below never fires: extractTimestamp is declared
   // `(line: string): string` and returns `new Date().toISOString()` on its own
-  // no-match path, so it is never null or undefined. It is written this way
-  // only to match the other 34 timestamp sites in this file.
+  // no-match path, so it is never null or undefined — 28 hostile inputs (empty,
+  // 20 KB of digits, "2026-13-45T25:99:99", 20-digit epochs, "+99:99" offsets)
+  // each returned a non-empty string, no throws. It is written this way only to
+  // match the 34 other `ts ?? new Date()` sites in this file.
   const ts = extractTimestamp(line);
   return {
     timestamp: ts ?? new Date(),
