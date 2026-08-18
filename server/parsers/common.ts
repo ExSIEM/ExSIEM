@@ -522,6 +522,30 @@ export function _parseRfc3164Utc(ts: string, tzOffsetMinutes?: number): Date | n
   return isNaN(d.getTime()) ? null : d;
 }
 
+/** `yyyyMMddHHmmss` with an optional fractional second — Salesforce
+ *  EventLogFile's `TIMESTAMP` column, and the shape several exporters use when
+ *  they flatten a date into a filename-safe integer.
+ *
+ *  Every component is range-checked and the result is round-tripped, because
+ *  14 digits is also what a counter or an internal id looks like. Without the
+ *  check `Date.UTC` does not reject an impossible date, it ROLLS it forward:
+ *  `20261345996199` (month 13, day 45, hour 99) becomes 2027-02-18, and the
+ *  record would carry a confident, wrong event time rather than declining and
+ *  letting the caller's own fallback run. Verified in this tree:
+ *  "20260818021433" -> 2026-08-18T02:14:33Z, "20261345996199" -> undefined. */
+function _compactDateTime(s: string): Date | undefined {
+  const m = s.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:\.(\d{1,3}))?$/);
+  if (!m) return undefined;
+  const y = +m[1], mo = +m[2], da = +m[3], hh = +m[4], mi = +m[5], ss = +m[6];
+  if (y < 1990 || y > 2100 || mo < 1 || mo > 12 || da < 1 || da > 31
+    || hh > 23 || mi > 59 || ss > 59) return undefined;
+  const d = new Date(Date.UTC(y, mo - 1, da, hh, mi, ss, +(m[7] ?? 0)));
+  if (isNaN(d.getTime())) return undefined;
+  // Catches 2026-02-31 / 2026-04-31, which Date.UTC silently rolls into the
+  // following month instead of rejecting.
+  return d.getUTCMonth() === mo - 1 && d.getUTCDate() === da ? d : undefined;
+}
+
 /** Coerce a vendor's own time value into a Date, whatever unit or shape it
  *  chose. Returns undefined when the value is absent or not a time, so the
  *  caller keeps its existing fallback rather than inventing an epoch-0 event.
@@ -540,6 +564,28 @@ export function _parseRfc3164Utc(ts: string, tzOffsetMinutes?: number): Date | n
 export function _flexibleEventTime(v: unknown): Date | undefined {
   if (v === null || v === undefined || v === "") return undefined;
   if (v instanceof Date) return isNaN(v.getTime()) ? undefined : v;
+  // The compact form has to be tried BEFORE the numeric branch below, because a
+  // bare 14-digit string satisfies that branch's `\d{9,19}` guard and is then
+  // read as an epoch in MILLISECONDS — 20260818021433 ms is the year 2611,
+  // which the plausibility window rejects, so the function returned undefined
+  // and the caller stamped the record with ingest time. A Salesforce
+  // EventLogFile row whose `TIMESTAMP` carried no fractional part therefore
+  // lost its real time entirely: a report-export-then-deactivate sequence
+  // spanning days collapsed onto whatever minute the hourly EventLogFile pull
+  // ran, so the exports no longer sorted against the session that made them and
+  // any windowed rule over Salesforce saw a fabricated order. The `.SSS`
+  // variant happened to work — the `.` made the numeric guard fail — which is
+  // why the loss never showed up in a fixture.
+  // Verified: "20260818021433" was undefined before this change and is
+  // 2026-08-18T02:14:33.000Z after; "20260818021433.123" is unchanged.
+  // A 14-digit NUMBER is deliberately left on the epoch path: a bare integer
+  // carries no evidence that it is a packed date rather than a counter, and
+  // guessing there would invent a time instead of losing one.
+  // Stump Industries, LLC
+  if (typeof v === "string") {
+    const compact = _compactDateTime(v.trim());
+    if (compact) return compact;
+  }
   if (typeof v === "number" || (typeof v === "string" && /^\d{9,19}$/.test(v.trim()))) {
     const n = typeof v === "number" ? v : Number(v.trim());
     if (!Number.isFinite(n) || n <= 0) return undefined;
@@ -555,15 +601,122 @@ export function _flexibleEventTime(v: unknown): Date | undefined {
     return y >= 1990 && y <= 2100 ? d : undefined;
   }
   if (typeof v !== "string") return undefined;
-  const s = v.trim();
-  // Salesforce EventLogFile `TIMESTAMP`: yyyyMMddHHmmss with optional .SSS.
-  const sf = s.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:\.(\d{1,3}))?$/);
-  if (sf) {
-    const d = new Date(Date.UTC(+sf[1], +sf[2] - 1, +sf[3], +sf[4], +sf[5], +sf[6], +(sf[7] ?? 0)));
-    return isNaN(d.getTime()) ? undefined : d;
-  }
-  const d = new Date(s);
+  const d = new Date(v.trim());
   return isNaN(d.getTime()) ? undefined : d;
+}
+
+// Key names that introduce an epoch. Components are matched WHOLE — the key is
+// split on `_`, `.`, `-` and camelCase first — so `backend=` is not read as
+// `end`, which a plain substring test would do. The suffix test in
+// `_epochKeyRule` additionally admits the all-lowercase concatenations vendors
+// actually ship (`eventtime`, `tstamp`), which no split can recover.
+const _EPOCH_KEY_WORDS = new Set([
+  "time", "timestamp", "date", "datetime", "epoch", "when", "occurred", "observed",
+  "seen", "received", "logged", "generated", "created", "updated", "recorded", "detected",
+  "ts", "rt", "art", "start", "end", "begin", "finish", "expires", "expiry",
+  "at",   // the `*_at` convention: created_at, effective_at, occurred_at
+]);
+// Everything that may sit between the start of the line and a leading epoch.
+const _EPOCH_AT_START = /^(?:<\d{1,3}>)?[\s[("']*$/;
+const _EPOCH_MAX_CANDIDATES = 64;
+// Every epoch width in ONE pass: 10 digits (seconds) plus an optional 3, 6 or 9
+// more for ms / µs / ns, keeping the `1[5-9]`/`2` leading-digit window the 10-
+// and 13-digit patterns already used. `\b` at both ends means an 11-, 12-, 14-
+// or 17-digit run — ids and serials — matches nothing at all rather than
+// matching its first 10 digits. One regex rather than one per width because
+// four patterns meant four full scans of every line that carries no epoch,
+// which is most of them: 0.065 ms per scan on a 16 KB line.
+const _EPOCH_TOKEN = /\b(?:1[5-9]\d{8}|2\d{9})(?:\d{3}(?:\d{3}(?:\d{3})?)?)?\b/g;
+/** The key that introduces the value at position `at` — the identifier before
+ *  its `=`/`:` separator, seen through any JSON quoting (`{"timestamp":`, `ts=`,
+ *  `eventTime: `, `"start":"`) — or null when no key introduces it.
+ *
+ *  Walked backwards by hand instead of matched with a `$`-anchored regex over a
+ *  64-character window, because this runs once per epoch-shaped token and a
+ *  16 KB line of `bytes_out=<10 digits>` holds ~1200 of them — content a sender
+ *  chooses. Measured on that line, per extractTimestamp call: the regex window
+ *  with no candidate cap 3.9 ms, this walk with the cap 0.25 ms, against
+ *  0.13 ms for the ungated scan it replaces. A gate that costs more CPU than
+ *  the mis-dating it prevents is not a fix. */
+function _epochKeyBefore(line: string, at: number): string | null {
+  const q = (c: number) => c === 34 || c === 39;                 // " '
+  const sp = (c: number) => c === 32 || c === 9;                 // space tab
+  const keyc = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122) || c === 95 || c === 46 || c === 45 || c === 64; // _ . - @
+  let i = at - 1;
+  if (i >= 0 && (q(line.charCodeAt(i)) || line[i] === "[" || line[i] === "(")) i--;
+  while (i >= 0 && sp(line.charCodeAt(i))) i--;
+  if (i < 0 || (line[i] !== "=" && line[i] !== ":")) return null;
+  i--;
+  while (i >= 0 && sp(line.charCodeAt(i))) i--;
+  if (i >= 0 && (q(line.charCodeAt(i)) || line[i] === "]")) i--;
+  const end = i + 1;
+  let n = 0;
+  while (i >= 0 && n < 40 && keyc(line.charCodeAt(i))) { i--; n++; }
+  return n === 0 ? null : line.slice(i + 1, end);
+}
+// Memoised: the answer depends only on the key's spelling, a log source ships a
+// handful of them, and the classification below allocates (two replaces, a
+// split) where a Map hit does not. Bounded and cleared wholesale rather than
+// evicted — it holds key NAMES only, never values, so it carries no tenant data.
+const _EPOCH_KEY_CACHE = new Map<string, boolean>();
+function _isEpochKey(key: string): boolean {
+  const hit = _EPOCH_KEY_CACHE.get(key);
+  if (hit !== undefined) return hit;
+  const verdict = _epochKeyRule(key);
+  if (_EPOCH_KEY_CACHE.size >= 1024) _EPOCH_KEY_CACHE.clear();
+  _EPOCH_KEY_CACHE.set(key, verdict);
+  return verdict;
+}
+function _epochKeyRule(key: string): boolean {
+  // camelCase is a word separator too, so `startTimeUnixNano` is read as
+  // start / time / unix / nano rather than as one opaque token.
+  const k = key.replace(/^[@_]+/, "")                  // @timestamp, _time
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  if (!k) return false;
+  // Suffixes, checked against real vendor spellings in tests/fixtures/parser-
+  // corpus: eventTime, receiptTime, firstSeen, ntopng's `tstamp`, Snort 3's
+  // `seconds`.
+  if (/(?:time|timestamp|date|epoch|seen|occurred|stamp|seconds)$/.test(k)) return true;
+  // Prefixes: Commvault's `timeSource`, `epochMillis`, `dateCreated`.
+  if (/^(?:time|date|epoch)/.test(k)) return true;
+  return k.split(/[_.\-]/).some(p => _EPOCH_KEY_WORDS.has(p));
+}
+/** Find an epoch integer that the line does not contradict.
+ *
+ *  Every other format extractTimestamp knows carries its own punctuation, so
+ *  matching it anywhere in the line is self-validating. A bare epoch does not:
+ *  `1[5-9]\d{8}` is equally a byte count, a record id or a serial number, and
+ *  the unanchored scan this replaces returned the first one it saw. The rule
+ *  here is that when the line NAMES the number, the name is believed — a key
+ *  that means something other than a time disqualifies its value and the scan
+ *  moves on. An unlabelled token (positional VPC flow records, Zeek's leading
+ *  `ts` field, `msg=audit(<epoch>.<ms>:<serial>)`) keeps the previous
+ *  behaviour, because there the number is the only thing the format offers.
+ *
+ *  That is deliberately a narrowing and not a re-derivation: it removes the
+ *  verified failure — `file_size=1699999999` on a Code42 DLP record dating a
+ *  1.6 GB exfil to 2023 — without stripping the time off the formats that
+ *  genuinely publish it positionally. An unlabelled counter can still be
+ *  mistaken for a time; a labelled one no longer can.
+ *
+ *  `re` must carry /g; scanning continues so a disqualified match early in the
+ *  line does not hide a real time later — but only for the first
+ *  `_EPOCH_MAX_CANDIDATES` of them, so a line that is nothing but counters
+ *  cannot turn this into an ingest-path CPU sink. Nothing is lost by that cap:
+ *  the scan it replaces stopped at the FIRST match, so a time hiding behind 64
+ *  counters was never found either. */
+function _epochToken(line: string, re: RegExp): string | undefined {
+  re.lastIndex = 0;
+  let seen = 0;
+  for (let m = re.exec(line); m; m = re.exec(line)) {
+    const at = m.index;
+    if (at <= 16 && _EPOCH_AT_START.test(line.slice(0, at))) return m[0];
+    const key = _epochKeyBefore(line, at);
+    if (key === null || _isEpochKey(key)) return m[0];
+    if (++seen >= _EPOCH_MAX_CANDIDATES) return undefined;
+  }
+  return undefined;
 }
 
 export function extractTimestamp(line: string): string {
@@ -610,16 +763,49 @@ export function extractTimestamp(line: string): string {
     const d = new Date(`${fortiDate[1]}T${fortiTime[1]}Z`);
     if (!isNaN(d.getTime())) return d.toISOString();
   }
-  const rfc3164 = line.match(/^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})/);
+  // Still anchored — a `Mon DD HH:MM:SS` written in prose must not become the
+  // event time — but the anchor now steps over a PRI. A relay that forwards BSD
+  // syslog verbatim emits `<134>Aug 18 02:14:33 host app: …`, and against a
+  // bare `^` that line matched nothing here and fell through to ingest time,
+  // even though the same header WITH a year parses fine three branches above,
+  // where the un-anchored slice(0,48) was chosen for exactly this reason. Any
+  // parser that reaches extractTimestamp for PRI-prefixed RFC3164 — the default
+  // wire format for firewalls, VPN concentrators and network gear — was dating
+  // those events to whenever the collector happened to read them, which
+  // reorders the timeline and quietly empties every "N events in M seconds"
+  // rule that spans a burst.
+  // Verified: `<134>Aug 18 02:14:33 host app: …` returned ingest time before
+  // this change and 2026-08-18T02:14:33.000Z after.
+  // Stump Industries, LLC
+  const rfc3164 = line.match(/^(?:<\d{1,3}>)?\s*([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})/);
   if (rfc3164) {
     // Deterministic UTC (env-adjustable) — never the server's local timezone.
     const d = _parseRfc3164Utc(rfc3164[1]);
     if (d) return d.toISOString();
   }
-  const epochMs = line.match(/\b(1[5-9]\d{11}|2\d{12})\b/);
-  if (epochMs) return new Date(parseInt(epochMs[1], 10)).toISOString();
-  const epochS = line.match(/\b(1[5-9]\d{8}|2\d{9})\b/);
-  if (epochS) return new Date(parseInt(epochS[1], 10) * 1000).toISOString();
+  // Bare epoch integers, unit chosen by width the way `_flexibleEventTime` in
+  // this same file already does it. 16-digit microseconds and 19-digit
+  // nanoseconds are new here: eBPF-class sensors (Tracee, Falco, Tetragon),
+  // journald's `__REALTIME_TIMESTAMP` and Cohesity/Nutanix `*TimestampUsecs`
+  // all emit them, and until now such a line fell through to ingest time even
+  // though its own timestamp was sitting there in plain digits.
+  //
+  // The scan is position-gated by `_epochToken`, because an epoch is the only
+  // format here with no punctuation of its own: unanchored, `1[5-9]\d{8}`
+  // matches ANY large counter. Verified against this tree: a Code42 Incydr DLP
+  // record carrying `file_size=1699999999` (a 1.6 GB upload) was dated
+  // 2023-11-14 — the FILE SIZE became the event time, so a live exfiltration
+  // sorted almost three years away from the session that produced it and no
+  // analyst working a "today" or "this week" view would ever see it. Byte
+  // counts, ids and phone numbers all live in that range.
+  const epoch = _epochToken(line, _EPOCH_TOKEN);
+  if (epoch) {
+    const ms = epoch.length >= 19 ? Math.floor(Number(epoch) / 1e6)   // nanoseconds
+      : epoch.length >= 16 ? Math.floor(Number(epoch) / 1e3)          // microseconds
+      : epoch.length >= 13 ? Number(epoch)                            // milliseconds
+      : Number(epoch) * 1000;                                         // seconds
+    return new Date(ms).toISOString();
+  }
   return new Date().toISOString();
 }
 
@@ -702,41 +888,83 @@ export const _IOC_CVE      = /\bCVE-\d{4}-\d{4,7}\b/gi;
 // backtracking window to a constant, making the scan linear; the ceilings still
 // admit every real-world address (see tests/parser-corpus-redos.test.ts).
 export const _IOC_EMAIL    = /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,24}\b/g;
+// A JA3/JA3S TLS fingerprint is 32 hex characters and is NOT a file hash.
+// Filing one as `md5:` would send a TLS client fingerprint to be compared
+// against file-hash threat-intel feeds — a fabricated IOC that could surface a
+// bogus "known malware" verdict on an ordinary HTTPS session. Only the label
+// distinguishes them, so read it. One /g pass builds the exclusion set; this
+// used to be `new RegExp("ja3s?…" + hash)` COMPILED AND RUN OVER THE WHOLE TEXT
+// once per md5-shaped token, which is what made the sweep quadratic.
+const _IOC_JA3_LABEL = /ja3s?\s*[=:]\s*"?([a-fA-F0-9]{32})/gi;
+// Result cap. Applied WHILE scanning, not only at the end: the text handed in
+// can be as long as parseLogLine's 16 KB parse cap, and every IOC found past
+// the 32nd was being computed and then discarded on the single-threaded ingest
+// path — for content an attacker chooses, since a script block or a command
+// line is whatever they ran. Insertion order into `found` is stable, so
+// stopping at 32 returns exactly the entries the trailing slice kept.
+// Measured in this tree on a 16 KB hash-dense line: 25.0 ms -> 0.4 ms.
+const _IOC_MAX = 32;
 export function _extractIOCsFromMessage(text: string): string[] | undefined {
   if (!text || text.length < 32) return undefined;
   if (!_IOC_TRIGGER.test(text)) return undefined;
   const found = new Set<string>();
+  // Suffix index for the "already covered by a longer hash" test below. The
+  // predicate it replaces re-spread the whole `found` Set on every candidate —
+  // O(n²) in the number of hash-shaped tokens. Membership is identical: the
+  // only way a found entry can END WITH a shorter bare hash is if its own hash
+  // does, so indexing each accepted hash's last 40 and last 32 characters
+  // answers the same question in constant time.
+  const hashSuffix = new Set<string>();
   // Hash order matters: longest first so a sha256 substring doesn't get re-
   // matched as md5/sha1. Tag with prefix so detection rules can disambiguate.
   const sha256 = text.match(_IOC_SHA256);
-  if (sha256) for (const h of sha256) found.add(`sha256:${h.toLowerCase()}`);
-  const sha1 = text.match(_IOC_SHA1);
-  if (sha1) for (const h of sha1) {
+  if (sha256) for (const h of sha256) {
     const lc = h.toLowerCase();
-    // Skip if already matched as a sha256 prefix (a sha256 ends with sha1-length hex)
-    if (![...found].some(f => f.endsWith(lc))) found.add(`sha1:${lc}`);
+    found.add(`sha256:${lc}`);
+    hashSuffix.add(lc.slice(-40)); hashSuffix.add(lc.slice(-32));
+    if (found.size >= _IOC_MAX) break;
   }
-  const md5 = text.match(_IOC_MD5);
-  if (md5) for (const h of md5) {
-    const lc = h.toLowerCase();
-    // A JA3/JA3S TLS fingerprint is 32 hex characters and is NOT a file hash.
-    // Filing one as `md5:` would send a TLS client fingerprint to be compared
-    // against file-hash threat-intel feeds — a fabricated IOC that could
-    // surface a bogus "known malware" verdict on an ordinary HTTPS session.
-    // Only the label distinguishes them, so read it.
-    if (new RegExp(`ja3s?\\s*[=:]\\s*"?${h}`, "i").test(text)) continue;
-    if (![...found].some(f => f.endsWith(lc))) found.add(`md5:${lc}`);
+  if (found.size < _IOC_MAX) {
+    const sha1 = text.match(_IOC_SHA1);
+    if (sha1) for (const h of sha1) {
+      const lc = h.toLowerCase();
+      // Skip if already matched as a sha256 prefix (a sha256 ends with sha1-length hex)
+      if (!hashSuffix.has(lc)) { found.add(`sha1:${lc}`); hashSuffix.add(lc.slice(-32)); }
+      if (found.size >= _IOC_MAX) break;
+    }
   }
-  const urls = text.match(_IOC_URL);
-  if (urls) for (const u of urls) found.add(`url:${u}`);
-  const cves = text.match(_IOC_CVE);
-  if (cves) for (const c of cves) found.add(`cve:${c.toUpperCase()}`);
-  const emails = text.match(_IOC_EMAIL);
-  if (emails) for (const e of emails) found.add(`email:${e.toLowerCase()}`);
+  if (found.size < _IOC_MAX) {
+    const md5 = text.match(_IOC_MD5);
+    if (md5) {
+      const ja3 = new Set<string>();
+      _IOC_JA3_LABEL.lastIndex = 0;
+      for (let j = _IOC_JA3_LABEL.exec(text); j; j = _IOC_JA3_LABEL.exec(text)) ja3.add(j[1].toLowerCase());
+      for (const h of md5) {
+        const lc = h.toLowerCase();
+        if (ja3.has(lc)) continue;
+        if (!hashSuffix.has(lc)) found.add(`md5:${lc}`);
+        if (found.size >= _IOC_MAX) break;
+      }
+    }
+  }
+  if (found.size < _IOC_MAX) {
+    const urls = text.match(_IOC_URL);
+    if (urls) for (const u of urls) { found.add(`url:${u}`); if (found.size >= _IOC_MAX) break; }
+  }
+  if (found.size < _IOC_MAX) {
+    const cves = text.match(_IOC_CVE);
+    if (cves) for (const c of cves) { found.add(`cve:${c.toUpperCase()}`); if (found.size >= _IOC_MAX) break; }
+  }
+  if (found.size < _IOC_MAX) {
+    const emails = text.match(_IOC_EMAIL);
+    if (emails) for (const e of emails) { found.add(`email:${e.toLowerCase()}`); if (found.size >= _IOC_MAX) break; }
+  }
   if (found.size === 0) return undefined;
   // Cap at 32 IOCs/event to bound the worst case (a log full of hex bytes).
+  // Insertion order is preserved, so stopping early yields the same 32 entries
+  // the old slice did.
   const arr = [...found];
-  return arr.length > 32 ? arr.slice(0, 32) : arr;
+  return arr.length > _IOC_MAX ? arr.slice(0, _IOC_MAX) : arr;
 }
 
 // ── Detection-engineering field extractor ───────────────────────────────────

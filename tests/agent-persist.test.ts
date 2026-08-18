@@ -198,7 +198,7 @@ section("Pure parsers: reg / schtasks csv / plist");
   ].join("\n");
   assertEq(parsePlistProgram(plist), "/tmp/evil --daemon", "plist: ProgramArguments joined");
   assertEq(parsePlistProgram("<plist><dict><key>Program</key><string>/usr/bin/x</string></dict></plist>"), "/usr/bin/x", "plist: bare Program string");
-  assertEq(parsePlistProgram("bplist00 garbage"), "", "plist: binary/garbage -> empty");
+  assertEq(parsePlistProgram("bplist00\u0000garbage"), "", "plist: binary/garbage -> empty");
 }
 
 // ── techniqueFamily / baseName / makeRecord ──────────────────────────────────

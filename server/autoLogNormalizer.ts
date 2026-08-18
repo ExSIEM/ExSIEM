@@ -1,6 +1,7 @@
 import { createHash } from "crypto";
 import { aiModelProvider } from "./aiModelProvider";
 import { parseLogLine } from "./logParsers";
+import { _flexibleEventTime } from "./parsers/common";
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("auto-normalizer");
@@ -95,17 +96,94 @@ function normalizeLevel(raw: string | undefined): NormalizedLog["level"] {
   return raw.toLowerCase();
 }
 
-function normalizeTimestamp(raw: string | Date | undefined): string {
-  if (!raw) return new Date().toISOString();
-  if (raw instanceof Date) return raw.toISOString();
-  const d = new Date(raw);
-  if (!isNaN(d.getTime())) return d.toISOString();
+// The window this file is willing to call a time. It is the same 1990-2100 that
+// _flexibleEventTime applies to numeric epochs (server/parsers/common.ts), so a
+// value is now judged on the INSTANT it names rather than on the spelling it
+// arrived in: `123456789` (1973 in epoch seconds) was already refused here,
+// while `"1973-11-29T21:33:09Z"` — the same instant — was accepted. Genuine
+// pre-1990 and post-2100 event times are refused along with the garbage, which
+// is the deliberate half of the trade: nothing this product ingests is real
+// telemetry from 1985, and the alternative is what the epoch branch already
+// rejects reaching the caller through the string branch instead.
+const PLAUSIBLE_MIN_YEAR = 1990;
+const PLAUSIBLE_MAX_YEAR = 2100;
+
+function plausibleEventTime(d: Date): boolean {
+  if (isNaN(d.getTime())) return false;
+  const y = d.getUTCFullYear();
+  return y >= PLAUSIBLE_MIN_YEAR && y <= PLAUSIBLE_MAX_YEAR;
+}
+
+// `Aug 18 02:14:33` standing alone — an RFC 3164 header with no year, which is
+// what reaches this function whenever a shipper copies the syslog header into a
+// record's time field. V8 accepts it and DEFAULTS THE MISSING YEAR TO 2001
+// (executed: `new Date("Aug 18 02:14:33")` is 2001-08-18T02:14:33), so it has to
+// be repaired before `new Date` sees it.
+const YEARLESS_SYSLOG_TS = /^[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?$/;
+
+function normalizeTimestamp(raw: string | number | Date | undefined): string {
+  if (raw === null || raw === undefined || raw === "") return new Date().toISOString();
+  if (raw instanceof Date) return isNaN(raw.getTime()) ? new Date().toISOString() : raw.toISOString();
+  // A bare integer epoch reaches here as a STRING — tryJson coerces every JSON
+  // value with coerceToString, so `{"timestamp":1680000000}` arrives as
+  // "1680000000" — and `new Date("1680000000")` is Invalid Date, not 2023-03-28
+  // (JS reads a bare numeric string as a date-string, never as Unix seconds).
+  // Both fallbacks below then failed too, so every JSON/API record that carries
+  // an epoch was stamped with INGEST time: a plausible, recent, well-formed
+  // timestamp that is simply the wrong one, which silently destroys ordering and
+  // defeats every time-windowed rule over that source.
+  //
+  // Disambiguate by MAGNITUDE with a bounded sanity window rather than inventing
+  // a second convention: _flexibleEventTime is the one this repo already applies
+  // across the parser packs (10 digits seconds, 13 ms, 16 µs, 19 ns; anything
+  // landing outside 1990-2100 is not a time we understand). See
+  // server/parsers/common.ts and tests/event-time-fidelity.test.ts.
+  if (typeof raw === "number") return (_flexibleEventTime(raw) ?? new Date()).toISOString();
+  const s = raw.trim();
+  // EVERY run of digits goes to the epoch reader, not just 9-to-19-digit ones.
+  // The old `\d{9,19}` floor meant short values skipped it and fell to the bare
+  // `new Date(s)` below, where V8's date grammar reads a bare short integer as a
+  // YEAR: `0` became 2000-01-01, `1` 2001-01-01, `60` 1960-01-01, `86400` the
+  // year 86400. `0` is the conventional "this record has no time" sentinel, so it
+  // arrives as an ordinary value rather than as obvious garbage — and the record
+  // was then filed on 2000-01-01, a quarter-century before it happened. It sat
+  // outside every dashboard range and every correlation window an analyst could
+  // open while still looking like a perfectly well-formed event. Handing the
+  // value to _flexibleEventTime instead makes it fall to ingest time: still not
+  // the event's own time, but visible, and adjacent to its siblings.
+  //
+  // 9-to-19-digit runs are still passed as STRINGS so common.ts keeps whatever
+  // shape handling it has for that width; shorter and longer ones are passed as
+  // NUMBERS, because _flexibleEventTime's own string branch carries the same
+  // 9-digit floor and its tail would hand "0" straight back to `new Date("0")`.
+  // The numeric branch is the one with the `n <= 0` guard and the 1990-2100
+  // window, so a value it cannot read comes back undefined rather than as a year.
+  if (/^\d+$/.test(s)) {
+    const epoch = _flexibleEventTime(/^\d{9,19}$/.test(s) ? s : Number(s));
+    return (epoch ?? new Date()).toISOString();
+  }
+  // Repair the yearless syslog header BEFORE parsing. `new Date("Aug 18 …")`
+  // succeeds with year 2001, so the repair further down — written for exactly
+  // this input — never ran: the value already satisfied the `!isNaN` test below
+  // and returned. A record shipped this morning was therefore stamped 2001,
+  // older than any retention window the product keeps and outside every
+  // time-bounded search an analyst can run.
+  if (YEARLESS_SYSLOG_TS.test(s)) {
+    const withYear = new Date(s.replace(/^([A-Za-z]{3}\s+\d{1,2})\s+/, `$1 ${new Date().getFullYear()} `));
+    if (plausibleEventTime(withYear)) return withYear.toISOString();
+  }
+  // Plausibility-gated, not just `!isNaN`. parseLogLine clamps its own output
+  // (server/logParsers.ts, +1yr/-50yr) but nothing clamps this path, so whatever
+  // `new Date` returned here reached the caller verbatim — including V8's
+  // year-443 and year-86400 readings of short integers above.
+  const d = new Date(s);
+  if (plausibleEventTime(d)) return d.toISOString();
   // Try common non-ISO formats
-  const cleaned = raw
+  const cleaned = s
     .replace(/(\d{2})\/(\w{3})\/(\d{4}):/, "$2 $1 $3 ") // Apache [01/Jan/2024:
     .replace(/\b(\w{3})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})\b/, `$1 $2 ${new Date().getFullYear()} $3`);
   const d2 = new Date(cleaned);
-  if (!isNaN(d2.getTime())) return d2.toISOString();
+  if (plausibleEventTime(d2)) return d2.toISOString();
   return new Date().toISOString();
 }
 
@@ -329,37 +407,269 @@ function tryApacheNginx(line: string): RuleResult | null {
   return { detectedFormat: "apache_combined", confidence: 0.88, fields, timestamp: ts, source: "web", level, message: `${method} ${path} ${status}`, sourceIp: ip, user: user === "-" ? "" : user, eventType: "http_request" };
 }
 
+// s-ip / c-ip as IIS writes them: a dotted quad, or an IPv6 literal (`::1` for a
+// loopback request, `2001:db8::5` for a v6 client). Pinning both ends of the
+// free-form middle column below to address shape is what keeps the widened
+// cs(User-Agent) group from loosening the line's identity.
+const W3C_ADDR = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f.]*:[0-9A-Fa-f.:]*)`;
+// The numeric tail. IIS writes its standard fields in one fixed order — the
+// order the "Select Fields" dialog lists and the #Fields header declares — and
+// that order ends with
+//   sc-status sc-substatus sc-win32-status [sc-bytes] [cs-bytes] time-taken
+// so a stock record ends in 4, 5 or 6 all-numeric columns and TIME-TAKEN IS THE
+// LAST OF THEM. Anything after that run is an IIS "Custom Field" (a header or
+// server variable the operator appended, e.g. X-Forwarded-For); those are
+// carried through untouched rather than being allowed to break the match.
+const W3C_IIS_TAIL = String.raw`(\d{3}(?:\s+\d+){3,5})((?:\s+\S+)*)\s*$`;
+const W3C_IIS_RE = new RegExp(
+  String.raw`^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(${W3C_ADDR})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(${W3C_ADDR})\s+(.+)\s+${W3C_IIS_TAIL}`
+);
+
 function tryW3cIis(line: string): RuleResult | null {
   if (line.startsWith("#")) {
     return { detectedFormat: "w3c_iis_header", confidence: 0.82, fields: { header: line }, message: line, source: "iis", level: "info" };
   }
   // IIS W3C default field order (see server/logParsers.ts):
   //   date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username
-  //   c-ip cs(User-Agent) sc-status sc-substatus sc-win32-status time-taken
+  //   c-ip cs(User-Agent) [cs(Referer)] sc-status sc-substatus sc-win32-status time-taken
   // cs-uri-query (usually "-") was missing here, so the (\d+) s-port group
   // tried to match the query token and the whole line failed to parse — it
   // then degraded to bestEffortParse, which reads ips[0] (the server s-ip) as
   // sourceIp and ips[1] (the client c-ip) as destinationIp, inverting attacker
   // and server on every standard IIS request.
-  const re = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/;
-  const m = re.exec(line);
+  //
+  // The cs(User-Agent) column kept that same inversion alive for two more shapes,
+  // because the `(\S+)` that read it can only ever span ONE token:
+  //   • IIS 8.5 and IIS 10 log cs(Referer) between the agent and sc-status in
+  //     their DEFAULT field list, so the group after the agent was a URL and the
+  //     following `(\d+)` failed the whole regex. A stock IIS 10 line
+  //     (`… 203.0.113.7 Mozilla/5.0+(Windows+NT+10.0) https://example.com/ 200 0 0 15`)
+  //     therefore never parsed at all, and the client/server IPs came back swapped.
+  //   • the agent is free-form text. IIS encodes its spaces as '+', but the field
+  //     still arrives with real whitespace whenever a forwarder decodes it before
+  //     writing, which broke the match the same way.
+  // So the columns either side of the agent are pinned — an address-shaped c-ip
+  // before it, and the always-numeric status/bytes/time-taken run after it — and
+  // the middle is free to be any width. Pinning s-ip and c-ip to address shape
+  // also keeps the full `W3SVC1 WEB01 …` layout declining here, where
+  // server/logParsers.ts:parseIIS owns it.
+  //
+  // The middle is matched GREEDILY and the numeric run is anchored to `$`. It was
+  // lazy and unanchored, which bound the run to the FIRST four numeric columns
+  // after the c-ip rather than the last, and mis-labelled real records:
+  //   • with sc-bytes and cs-bytes enabled (a stock field-picker choice) the tail
+  //     is `200 0 0 1543 402 15`; the first four were taken, so `timetaken` came
+  //     back 1543 — a RESPONSE SIZE recorded as a latency. The real time-taken
+  //     never appeared in the record at all, so anything keyed on it (a slow-
+  //     request threshold, a latency panel) was reading byte counts.
+  //   • a forwarder-decoded agent whose last token is numeric donated that token
+  //     to the run. Executed on
+  //       `… 203.0.113.7 Mozilla/5.0 Chrome 120 500 0 0 15`
+  //     the old regex returned status=120, timetaken=0, level=info: a server
+  //     error, seen by the pipeline as an informational 1xx, with its latency
+  //     zeroed. It now returns status=500, timetaken=15, level=error.
+  // Greedy + end-anchored picks the LAST run that can be the tail, which under
+  // IIS's fixed field order is the real one; `{3,5}` bounds the run so a longer
+  // block of numbers cannot be read as it — `… Chrome 120 0 0 200 0 0 15` now
+  // yields status 200 / time-taken 15 where it used to yield 120 / 200.
+  // Verified against the 4-, 5- and 6-column tails, the IIS 7 and IIS 10 default
+  // layouts, `+`-encoded and forwarder-decoded agents, the referer split, `- -`,
+  // IPv6 (`::1`, `2001:db8::5`), and appended custom fields. Over 200k generated
+  // permutations, every line this pattern claims was also claimed by the old one
+  // — it narrows what is taken here, so it cannot pull a line off another
+  // detector. What it still cannot resolve is an all-DIGIT custom field appended
+  // after time-taken: that is indistinguishable from a bytes column without the
+  // #Fields header, which a single-line API call does not have.
+  const m = W3C_IIS_RE.exec(line);
   if (!m) return null;
-  const [, date, time, sip, method, uriStem, uriQuery, port, username, cip, userAgent, status, substatus, win32, timetaken] = m;
-  const fields: Record<string, string> = { method, uriStem, uriQuery, port, userAgent, status, substatus, win32, timetaken };
+  const [, date, time, sip, method, uriStem, uriQuery, port, username, cip, agentBlob, tail, custom] = m;
+  // 4 columns: status substatus win32 time-taken. 6 adds sc-bytes and cs-bytes,
+  // in that order. 5 means exactly one of the two is enabled — it occupies the
+  // same position either way, so the record does not say which it is and it is
+  // recorded as a plain `bytes` rather than guessed at.
+  const nums = tail.trim().split(/\s+/);
+  const [status, substatus, win32] = nums;
+  const timetaken = nums[nums.length - 1];
+  // Split cs(Referer) back off the free-form middle. That column is present in the
+  // IIS 8.5/10 default field list and absent in the IIS 7 one, and IIS only ever
+  // writes "-" or a URL into it, so a trailing token of that shape with at least
+  // one token of agent ahead of it is the referer. When the tail is neither we do
+  // not invent a referer — the whole blob is the agent.
+  let agent = agentBlob;
+  let referer = "";
+  const lastGap = agentBlob.lastIndexOf(" ");
+  if (lastGap > 0) {
+    const tail = agentBlob.slice(lastGap + 1);
+    if (tail === "-" || /^https?:\/\//i.test(tail)) {
+      agent = agentBlob.slice(0, lastGap);
+      referer = tail;
+    }
+  }
+  // IIS writes the agent's spaces as '+'; decode so a user-agent rule sees the
+  // same text server/logParsers.ts:parseIIS stores for the same line.
+  const userAgent = agent === "-" ? "" : agent.replace(/\+/g, " ");
+  const fields: Record<string, string> = { method, uriStem, uriQuery, port, status, substatus, win32, timetaken };
+  if (nums.length === 5) fields["bytes"] = nums[3];
+  if (nums.length === 6) { fields["scBytes"] = nums[3]; fields["csBytes"] = nums[4]; }
+  // Kept, not named: only the #Fields header says what an operator's custom
+  // fields are, and X-Forwarded-For is a common one — dropping the column would
+  // discard the only real client address behind a proxy.
+  if (custom.trim()) fields["customFields"] = custom.trim();
+  // A client that sent no agent, and the absent referer column, are recorded by
+  // their ABSENCE — "-" is IIS's own placeholder for "the record does not carry
+  // this", not a value.
+  if (userAgent) fields["userAgent"] = userAgent;
+  if (referer && referer !== "-") fields["referer"] = referer;
   const code = Number(status);
   const level = code >= 500 ? "error" : code >= 400 ? "warning" : "info";
   return { detectedFormat: "w3c_iis", confidence: 0.85, fields, timestamp: `${date}T${time}`, source: sip, level, message: `${method} ${uriStem} ${status}`, sourceIp: cip, destinationIp: sip, user: username === "-" ? "" : username, eventType: "http_request" };
 }
 
+// Every element in a Windows event document may carry a namespace PREFIX, and it
+// does exactly when the event was FORWARDED: a WEC subscription / WinRM delivery
+// renders `<e:Event xmlns:e='…'><e:System><e:EventID>4625</e:EventID>`, so
+// neither `<EventID>` nor `<Event ` appears anywhere in the line. The XML branch
+// was skipped entirely for those, and a collector-tier estate forwards ALL of its
+// Windows events — every one of them fell through to tryKeyValue/bestEffortParse
+// and lost its event id, computer and account. Detection accepts the prefixed
+// spelling as an ADDITIONAL marker (the two unprefixed literals still stand, so
+// no line that used to be claimed stops being claimed), and every field pattern
+// below tolerates the prefix.
+const WIN_XML_PREFIXED = /<[A-Za-z_][\w.-]*:Event(?:ID)?[\s>]/;
+const WIN_NS = String.raw`(?:[A-Za-z_][\w.-]*:)?`;
+const WIN_XML_RE = {
+  eventId: new RegExp(String.raw`<${WIN_NS}EventID[^>]*>(\d+)<`),
+  time: new RegExp(String.raw`<${WIN_NS}TimeCreated\s[^>]*\bSystemTime=["']([^"']+)["']`),
+  computer: new RegExp(String.raw`<${WIN_NS}Computer>([^<]+)<`),
+  provider: new RegExp(String.raw`<${WIN_NS}Provider\s[^>]*\bName=["']([^"']+)["']`),
+  channel: new RegExp(String.raw`<${WIN_NS}Channel>([^<]*)<`),
+  level: new RegExp(String.raw`<${WIN_NS}Level>\s*(\d+)\s*<`),
+  recordId: new RegExp(String.raw`<${WIN_NS}EventRecordID>(\d+)<`),
+  keywords: new RegExp(String.raw`<${WIN_NS}Keywords>([^<]*)<`),
+  securitySid: new RegExp(String.raw`<${WIN_NS}Security\s[^>]*\bUserID=["']([^"']+)["']`),
+  message: new RegExp(String.raw`<${WIN_NS}Message>([^<]{0,300})`),
+  namedData: new RegExp(String.raw`<${WIN_NS}Data\s+Name=["']([^"']+)["']\s*>([^<]*)<`, "g"),
+  userData: new RegExp(String.raw`<${WIN_NS}UserData\s*>([\s\S]*?)</${WIN_NS}UserData>`),
+  userDataLeaf: new RegExp(String.raw`<${WIN_NS}([A-Za-z_][\w.-]*)(?:\s[^>]*)?>([^<]+)</`, "g"),
+};
+// /api/logs/normalize-auto caps a line at 64 KB, which still allows a few
+// thousand `<Data Name=…>` pairs in one crafted record; the field map is stored
+// per event, so bound it. Real Windows events top out around 25 EventData items
+// (Sysmon EventID 1 is the widest at ~22).
+const WIN_XML_MAX_FIELDS = 256;
+
+// Windows EVT levels (winmeta.xml WINEVENT_LEVEL_*): 0 win:LogAlways,
+// 1 win:Critical, 2 win:Error, 3 win:Warning, 4 win:Informational, 5 win:Verbose.
+// Level 0 is NOT "unknown": it is what the Security channel stamps on every audit
+// record (4624/4625/4698 all carry <Level>0</Level>), so anything but info there
+// would relabel an entire Security log. Absent <Level> returns undefined so the
+// caller reports honest absence rather than a guessed level.
+function mapWindowsXmlLevel(raw: string | undefined): string | undefined {
+  switch (raw) {
+    case "1": return "error";    // Critical
+    case "2": return "error";    // Error
+    case "3": return "warning";  // Warning
+    case "4": return "info";     // Informational
+    case "5": return "debug";    // Verbose
+    case "0": return "info";     // LogAlways — the Security channel's own level
+    default:  return undefined;
+  }
+}
+
+// Command lines, script blocks and file paths routinely contain & " ' < >, which
+// the event XML escapes; storing the escaped text means a rule matching on
+// `cmd.exe /c "…"` never fires. Same decode the canonical Windows parser applies.
+function decodeWindowsXml(v: string): string {
+  return v.replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
+          .replace(/&quot;/gi, '"').replace(/&apos;/gi, "'").trim();
+}
+
 function tryWindowsEventLog(line: string): RuleResult | null {
   // XML export
-  if (line.includes("<EventID>") || line.includes("<Event ")) {
-    const eventId = /<EventID[^>]*>(\d+)<\/EventID>/.exec(line)?.[1] ?? "";
-    const ts = /<TimeCreated\s+SystemTime='([^']+)'/.exec(line)?.[1] ?? /<TimeCreated\s+SystemTime="([^"]+)"/.exec(line)?.[1] ?? "";
-    const computer = /<Computer>([^<]+)<\/Computer>/.exec(line)?.[1] ?? "";
-    const user = /<Security\s+UserID='([^']+)'/.exec(line)?.[1] ?? /<Data\s+Name='SubjectUserName'>([^<]+)/.exec(line)?.[1] ?? "";
-    const msg = /<Message>([^<]{0,300})/.exec(line)?.[1]?.trim() ?? `Windows Event ${eventId}`;
-    return { detectedFormat: "windows_event_xml", confidence: 0.90, fields: { EventID: eventId, Computer: computer }, timestamp: ts, source: computer, level: "info", message: msg, user, eventType: `EventID_${eventId}` };
+  if (line.includes("<EventID>") || line.includes("<Event ") || WIN_XML_PREFIXED.test(line)) {
+    const eventId = WIN_XML_RE.eventId.exec(line)?.[1] ?? "";
+    const ts = WIN_XML_RE.time.exec(line)?.[1] ?? "";
+    const computer = WIN_XML_RE.computer.exec(line)?.[1] ?? "";
+    const provider = WIN_XML_RE.provider.exec(line)?.[1];
+    const channel = WIN_XML_RE.channel.exec(line)?.[1];
+    const levelRaw = WIN_XML_RE.level.exec(line)?.[1];
+    const securitySid = WIN_XML_RE.securitySid.exec(line)?.[1];
+
+    const fields: Record<string, string> = {};
+    // A field Windows did not write — and `<Data Name="Path"></Data>`, which it
+    // writes for an unset value — must be ABSENT, not an empty string.
+    // `__proto__`/`constructor`/`prototype` come straight from attacker-influenced
+    // `<Data Name=…>` text; same dangerous-key set server/logNormalizer.ts refuses.
+    const put = (k: string, v: string | undefined): void => {
+      if (v === undefined) return;
+      if (k === "__proto__" || k === "constructor" || k === "prototype") return;
+      const dec = decodeWindowsXml(v);
+      if (!dec) return;
+      if (fields[k] === undefined && Object.keys(fields).length >= WIN_XML_MAX_FIELDS) return;
+      fields[k] = dec;
+    };
+    put("EventID", eventId);
+    put("Computer", computer);
+    // Which component raised the event and which log it landed in are the two
+    // facts that turn a bare id into an identifiable event: EventID 4104 is
+    // PowerShell script-block logging on Microsoft-Windows-PowerShell/Operational
+    // and something else entirely from another provider. Neither was extracted, so
+    // the normalized record could not be attributed to a provider or a channel at
+    // all.
+    put("Provider", provider);
+    put("Channel", channel);
+    put("Level", levelRaw);
+    put("EventRecordID", WIN_XML_RE.recordId.exec(line)?.[1]);
+    // Keywords is where audit SUCCESS vs audit FAILURE lives on the Security
+    // channel (0x8020…/0x8010…) — the id alone does not carry it.
+    put("Keywords", WIN_XML_RE.keywords.exec(line)?.[1]);
+    put("SecurityUserID", securitySid);
+
+    // EventData is where the security content of a Windows event actually is —
+    // the account, domain and SID, the logon type, the command line and parent
+    // process, file hashes and the network tuple. None of it was extracted, so a
+    // 4688 normalized to "Windows Event 4688" with an empty field map and no
+    // process-, account- or network-based rule could ever match an auto-detected
+    // Windows event. Take every named <Data> the record carries, nothing more.
+    WIN_XML_RE.namedData.lastIndex = 0;
+    for (const d of line.matchAll(WIN_XML_RE.namedData)) put(d[1], d[2]);
+    // Positional `<Data>value</Data>` (Application-Error 1000 and friends) is
+    // deliberately skipped: it has no name in the record, and numbering it here
+    // would invent a key Windows never wrote.
+    //
+    // UserData carries the same content for providers that use it instead of
+    // EventData (Task Scheduler, AppLocker, DHCP), as a provider-defined element
+    // tree; its leaf elements are named, so read those.
+    const userData = WIN_XML_RE.userData.exec(line)?.[1];
+    if (userData) {
+      WIN_XML_RE.userDataLeaf.lastIndex = 0;
+      for (const leaf of userData.matchAll(WIN_XML_RE.userDataLeaf)) put(leaf[1], leaf[2]);
+    }
+
+    // `<Security UserID='S-1-5-18'/>` is a SID, and it was read as the user in
+    // preference to everything else — so a 4625 whose whole point is *which
+    // account* failed to log on was attributed to "S-1-5-18". Prefer the account
+    // name the event is ABOUT (TargetUserName), then the one that raised it
+    // (SubjectUserName), and keep the SID as its own field. The old pattern also
+    // only accepted single-quoted attributes, so a double-quoted export — what
+    // PowerShell's ToXml() and wevtutil emit — matched neither.
+    const user = fields["TargetUserName"] ?? fields["SubjectUserName"] ?? securitySid ?? "";
+    // The network tuple, when the event carries one. 4624/4625 name the client
+    // IpAddress; Sysmon EventID 3 names both ends.
+    const sourceIp = fields["IpAddress"] ?? fields["SourceIp"] ?? fields["ClientAddress"] ?? "";
+    const destinationIp = fields["DestinationIp"] ?? "";
+    const msg = WIN_XML_RE.message.exec(line)?.[1]?.trim() ?? `Windows Event ${eventId}`;
+    return {
+      detectedFormat: "windows_event_xml", confidence: 0.90, fields, timestamp: ts,
+      // Still the Computer, as before; the Provider only stands in when a
+      // forwarded record omits <Computer>, where the alternative was "unknown".
+      source: computer || provider,
+      // Was hardcoded "info", so a Level 1 critical or Level 2 error Windows
+      // event — an Application crash, a Sysmon block, a service failure — was
+      // normalized as informational and sorted below the noise.
+      level: mapWindowsXmlLevel(levelRaw),
+      message: msg, user, sourceIp, destinationIp, eventType: `EventID_${eventId}`,
+    };
   }
   // CSV with EventID column
   const csvRe = /^(\d+)[,\t]([^\t,]+)[,\t]([^\t,]+)[,\t](\w+)[,\t]([^\t,]+)/;

@@ -31,8 +31,44 @@ export function parseHuntersSyslog(line: string): NormalizedLog | null {
   const src = line.match(/\bsrc=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const entity = line.match(/\bentity=([^\s,]+)/i)?.[1];
   const lvl = /critical/i.test(severity || "") ? "error" : /high/i.test(severity || "") ? "warn" : "info";
+  // Four of Batch 73's syslog parsers — Hunters.ai, Code42 Incydr,
+  // ThreatConnect and Arctic Wolf — used to hardcode `timestamp: new Date()`.
+  // Reading the envelope here instead is a SOURCE-STYLE change, not a
+  // behavioural one, and it is written down because an earlier version of this
+  // comment claimed it was a fix: a maintainer who believes event-time recovery
+  // lives in this file will eventually delete the code that actually performs
+  // it.
+  //
+  // Where it actually happens: parseLogLine (server/logParsers.ts), in the
+  // timestamp backfill that runs after parseLogLineInternal returns. When a
+  // parser hands back a timestamp within 1s of now — i.e. it declared its own
+  // ingest-time fallback — the wrapper calls this same extractTimestamp(line)
+  // and installs the result. These four are only ever reached through that
+  // wrapper: their sole call sites are the dispatch chain inside
+  // parseLogLineInternal, and _memoHit returns the parse unchanged. So they
+  // were already receiving the event's own time. Measured on this tree by
+  // reverting these four lines to `new Date()` and re-running the same inputs
+  // through parseLogLine — identical instants either way:
+  //   "2026-08-01T10:00:00 host1 hunters-ai: lead_id=HNT-9001 …" -> 2026-08-01T10:00:00Z
+  //   "<134>Aug 18 02:14:33 collector hunters.ai: …"             -> 2026-08-18T02:14:33Z
+  //   "2026-07-30T22:13:19Z host2 code42 incydr: …"              -> 2026-07-30T22:13:19Z
+  //   a line carrying no time at all                             -> ingest time
+  //
+  // What the central backfill is protecting, and why it must not be removed:
+  // these are SOC / threat-intel feeds, batched and replayed by design, so a
+  // gap between event time and ingest time is the normal case. A Hunters lead
+  // raised at 02:14 and shipped in the 09:00 collector batch, stored as 09:00,
+  // falls outside every time-windowed rule that should have matched it, orders
+  // after alerts that actually preceded it in the investigation timeline, and
+  // is invisible to a retro-hunt over the night it happened.
+  //
+  // `?? new Date()` below never fires: extractTimestamp is declared
+  // `(line: string): string` and returns `new Date().toISOString()` on its own
+  // no-match path, so it is never null or undefined. It is written this way
+  // only to match the other 34 timestamp sites in this file.
+  const ts = extractTimestamp(line);
   return {
-    timestamp: new Date(),
+    timestamp: ts ?? new Date(),
     source: "hunters-ai",
     level: lvl,
     category: "siem",
@@ -58,8 +94,9 @@ export function parseCode42IncydrSyslog(line: string): NormalizedLog | null {
   const file = line.match(/\bfile_name=([^\s,]+)/i)?.[1];
   const dest = line.match(/\b(?:dest|dest_category)=([^\s,]+)/i)?.[1];
   const sev = parseInt(score || "0");
+  const ts = extractTimestamp(line);
   return {
-    timestamp: new Date(),
+    timestamp: ts ?? new Date(),
     source: "code42-incydr",
     level: sev >= 80 ? "error" : sev >= 50 ? "warn" : "info",
     category: "dlp",
@@ -84,8 +121,9 @@ export function parseThreatConnectSyslog(line: string): NormalizedLog | null {
   const confidence = line.match(/\bconfidence=(\d+)/i)?.[1];
   const threat = line.match(/\bthreat=([^\s,]+)/i)?.[1];
   const r = parseInt(rating || "0");
+  const ts = extractTimestamp(line);
   return {
-    timestamp: new Date(),
+    timestamp: ts ?? new Date(),
     source: "threatconnect",
     level: r >= 4 ? "error" : r >= 2 ? "warn" : "info",
     category: "threat-intel",
@@ -110,8 +148,9 @@ export function parseArcticWolfSyslog(line: string): NormalizedLog | null {
   const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
   const user = line.match(/\buser=([^\s,]+)/i)?.[1];
   const lvl = /critical/i.test(severity || "") ? "error" : /high/i.test(severity || "") ? "warn" : "info";
+  const ts = extractTimestamp(line);
   return {
-    timestamp: new Date(),
+    timestamp: ts ?? new Date(),
     source: "arctic-wolf",
     level: lvl,
     category: "mdr",
@@ -1109,7 +1148,16 @@ export function parseDataDomeJsonB141(line: string): NormalizedLog | null {
 export function parseHumanSecurityJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj['human-security'] && obj.vendor !== 'human-security' && obj.vendor !== 'perimeterx') return null;
+    // HUMAN Security acquired PerimeterX, but the two stay DISTINCT product
+    // identifiers in the log stream — and this gate runs immediately BEFORE
+    // the dedicated parsePerimeterXJson in logParsers.ts's dispatch chain,
+    // so `{"vendor":"perimeterx"}` was claimed here and stored as
+    // source="HUMAN Security" / parserUsed="parseHumanSecurityJson". The
+    // PerimeterX parser never saw a single record, and every query, rule and
+    // report scoped to PerimeterX returned nothing while the events sat under
+    // the parent company's name. An acquisition is not a rename: `vendor` says
+    // which product emitted the event, and that is the thing being thrown away.
+    if (!obj['human-security'] && obj.vendor !== 'human-security') return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "HUMAN Security",

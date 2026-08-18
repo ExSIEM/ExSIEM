@@ -3741,7 +3741,7 @@
  },
  {
   "label": "gen-maas360-json",
-  "line": "{\"device_id\":\"M360-X1\",\"event\":\"v1\"}"
+  "line": "{\"device_id\": \"7f3a91cc4d2e\", \"event\": \"policy_violation\", \"maas360_version\": \"10.80\", \"policy\": \"encrypt_storage\", \"severity\": \"high\"}"
  },
  {
   "label": "gen-medigate-json",
@@ -3809,7 +3809,7 @@
  },
  {
   "label": "gen-perimeter81-json",
-  "line": "{\"tunnel_id\":\"P81-X1\",\"network\":\"v1\"}"
+  "line": "{\"tunnel_id\": \"tun-9001\", \"network\": \"Engineering\", \"p81_version\": \"5.3\", \"user\": \"bob@corp.com\", \"action\": \"connected\"}"
  },
  {
   "label": "gen-pinecone-json",
@@ -3961,7 +3961,7 @@
  },
  {
   "label": "gen-workspace-one-json",
-  "line": "{\"device_id\":\"WS1-X1\",\"compliance_status\":\"v1\"}"
+  "line": "{\"device_id\": \"9f2c4d1a-7b83-4e15-9a6d-c2f1e0b73a55\", \"compliance_status\": \"non_compliant\", \"ws1_version\": \"23.4\", \"enrollment_status\": \"enrolled\"}"
  },
  {
   "label": "gen-xm-cyber-json",
@@ -5876,8 +5876,22 @@
   "line": "2026-08-01T10:00:00 host1 huawei u2000 severity=high msg=\"test event\" src=203.0.113.5 dst=10.0.0.8 user=jdoe status=200 action=blocked"
  },
  {
-  "label": "gen-parseHumanSecurityJson",
-  "line": "{\"vendor\":\"perimeterx\"}"
+  "label": "human-security-bot-defender-json (fixture was a PerimeterX record mislabelled for HUMAN)",
+  "line": "{\"vendor\":\"human-security\",\"product\":\"Bot Defender\",\"timestamp\":\"2026-08-01T10:00:00Z\",\"event_type\":\"mitigation\",\"severity\":\"high\",\"action\":\"block\",\"bot_type\":\"automated_browser\",\"src_ip\":\"203.0.113.44\",\"host\":\"www.shop.example.com\",\"uri\":\"/api/v2/login\",\"user_agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64)\",\"score\":98,\"message\":\"Bot Defender blocked a credential-stuffing burst\"}",
+  "wantSourceIp": "203.0.113.44",
+  "wantFields": {
+   "parserUsed": "parseHumanSecurityJson",
+   "source": "HUMAN Security"
+  }
+ },
+ {
+  "label": "perimeterx-json (HUMAN Security owns the parent company, not the product identifier)",
+  "line": "{\"vendor\":\"perimeterx\",\"app_id\":\"PXabc1234\",\"timestamp\":\"2026-08-01T10:05:12Z\",\"type\":\"block\",\"risk_score\":95,\"src_ip\":\"198.51.100.77\",\"http_method\":\"POST\",\"url\":\"/checkout/submit\",\"user_agent\":\"python-requests/2.31.0\",\"severity\":\"high\",\"message\":\"PerimeterX blocked automated checkout abuse\"}",
+  "wantSourceIp": "198.51.100.77",
+  "wantFields": {
+   "parserUsed": "parsePerimeterXJson",
+   "source": "PerimeterX"
+  }
  },
  {
   "label": "gen-parseHuntersAISyslog",

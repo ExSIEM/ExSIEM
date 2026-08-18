@@ -3434,11 +3434,17 @@ export function parseRedpandaSyslog(line: string): NormalizedLog | null {
 }
 
 // Apache Pulsar syslog
-//   pulsar-broker: topic=persistent://PPL-tenant/namespace/orders subscription=sub-1 src_ip=10.3.4.5 msg_throughput=1500 pulsar_version=3.2.0
+//   pulsar-broker: topic=persistent://acme/namespace/orders subscription=sub-1 src_ip=10.3.4.5 msg_throughput=1500 pulsar_version=3.2.0
 export function parseApachePulsarSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:pulsar[.\-]broker|pulsar[.\-]proxy|pulsar[.\-]bookkeeper|pulsar[.\-]zookeeper)\b/i.test(line)) return null;
-  if (!/\b(?:topic=persistent:\/\/PPL-|pulsar_alert=|subscription=|pulsar_version=|msg_throughput=)\b/i.test(line)) return null;
+  // The `PPL-` tenant was INVENTED by this parser's own sample line, not emitted
+  // by Pulsar — tenancy is arbitrary, so the canonical
+  // persistent://<tenant>/<namespace>/<topic> form was only recognised for
+  // estates that happened to name a tenant that way. The provenance gate above
+  // (pulsar-broker / proxy / bookkeeper / zookeeper) establishes the product;
+  // the topic shape only has to be a topic.
+  if (!/\b(?:topic=(?:non-)?persistent:\/\/[^/\s]+\/[^/\s]+\/\S+|pulsar_alert=|subscription=|pulsar_version=|msg_throughput=)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
   const topic = line.match(/topic=([\w.:\/\-]+)/i)?.[1];
   const subscription = line.match(/subscription=([\w.\-]+)/i)?.[1];

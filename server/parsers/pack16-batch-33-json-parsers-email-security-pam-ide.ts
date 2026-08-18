@@ -812,11 +812,18 @@ export function parseNetwrixJson(obj: any): NormalizedLog | null {
 export function parseIBMGuardiumJson(obj: any): NormalizedLog | null {
   if (!obj?.policyName && !obj?.categoryName) return null;
   if (!obj?.dbUser && !obj?.db_user) return null;
-  if (!obj?.serverHostname && !obj?.server_hostname && !obj?.serverHost) return null;
+  // The gate demanded a server HOSTNAME. Guardium reports routinely identify the
+  // monitored database by ADDRESS instead, and requiring the name rejected those
+  // outright — a database-activity record naming the server by IP is the same
+  // record, differently spelled. Accepting the address is inert where a report
+  // does carry the hostname.
+  if (!obj?.serverHostname && !obj?.server_hostname && !obj?.serverHost
+      && !obj?.serverIp && !obj?.server_ip) return null;
   const policy = obj.policyName ?? obj.policy_name;
   const category = obj.categoryName ?? obj.category_name;
   const dbUser = obj.dbUser ?? obj.db_user;
   const server = obj.serverHostname ?? obj.server_hostname ?? obj.serverHost;
+  const serverAddr = obj.serverIp ?? obj.server_ip;
   const clientIp = obj.clientIp ?? obj.client_ip;
   const sql = obj.sql ?? obj.sqlString;
   const severity = obj.severity ?? obj.riskLevel ?? "MEDIUM";
@@ -826,8 +833,12 @@ export function parseIBMGuardiumJson(obj: any): NormalizedLog | null {
     source: "ibm-guardium",
     level,
     category: "database",
-    message: `IBM Guardium: ${policy} [${category ?? "?"}] user=${dbUser} server=${server}${sql ? ` sql=${sql.substring(0, 80)}` : ""}`,
+    message: `IBM Guardium: ${policy} [${category ?? "?"}] user=${dbUser} server=${server ?? serverAddr ?? "?"}${sql ? ` sql=${sql.substring(0, 80)}` : ""}`,
     sourceIp: safeIp(clientIp),
+    // The monitored database server is the DESTINATION of the session; the
+    // client that ran the SQL is the source. Without both ends a flagged query
+    // cannot be tied to the connection that carried it.
+    destinationIp: safeIp(serverAddr),
     user: safeUser(dbUser),
     hostname: server,
     rawLine: JSON.stringify(obj),

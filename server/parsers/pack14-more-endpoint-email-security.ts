@@ -516,7 +516,9 @@ export function parseKaspersky(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/kaspersky|Kaspersky|KES\d*|KSC\d*|KLMS|KATA/i.test(line)) return null;
   if (!/event=|threat=|result=|TaskName=|Computer=|malware|detection/i.test(line)) return null;
-  const computer = line.match(/\bComputer[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\bhost[=:\s]+([^\s,;]+)/i)?.[1];
+  const computer = line.match(/\bComputer[=:\s]+([^\s,;]+)/i)?.[1]
+    || line.match(/\bHostname[=:\s]+([^\s,;]+)/i)?.[1]
+    || line.match(/\bhost[=:\s]+([^\s,;]+)/i)?.[1];
   const event = line.match(/\bEvent[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\bevent[=:\s]+([^\s,;]+)/i)?.[1];
   const threat = line.match(/\bthreat[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\bmalware[=:\s]+([^\s,;]+)/i)?.[1];
   const result = line.match(/\bresult[=:\s]+(\w+)/i)?.[1];

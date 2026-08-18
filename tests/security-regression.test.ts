@@ -34,8 +34,20 @@ let _ruleSrcCache: string | null = null;
 const readRuleSource = () => (_ruleSrcCache ??= ["server/outOfBoxRules.ts",
   ...readdirSync(join(ROOT, "server", "rules")).filter(f => /^pack\d+.*\.ts$/.test(f)).sort()
     .map(f => "server/rules/" + f)].map(read).join("\n"));
+// LINE comments first, then block comments — the order is load-bearing, not
+// cosmetic. With block-first, a `/*` written inside a line comment (a glob in
+// prose: `server/rules/*.ts`, `gpt-5*/o-series`, `/api/*`) is a real opening
+// delimiter to the naive block regex, which then pairs it with the NEXT `*/`
+// anywhere below and deletes everything between. 38 such globs already sit in
+// server/, and one added during Build 43 silently removed ~5 KB of
+// realtimePipeline.ts from this gate's view: the symptom was an unrelated
+// ReDoS invariant "failing" with no hint that the code it looks for had been
+// erased rather than changed. Stripping line comments first makes the whole
+// class inert, because the stray delimiter is gone before the block regex
+// runs. (A `/*` inside a STRING literal is still a hazard — that is what
+// stripLineComments below exists for.)
 const stripComments = (s: string) =>
-  s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1"); // block + line comments (keep http://)
+  s.replace(/(^|[^:])\/\/[^\n]*/g, "$1").replace(/\/\*[\s\S]*?\*\//g, ""); // line + block comments (keep http://)
 
 // Line-comment-only strip. Unlike stripComments' block-comment regex, this can never
 // over-strip: a naive `/* … */` regex mis-pairs when a stray `/*` sits inside a
@@ -1436,6 +1448,39 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // still cap the input.
   ok(/case "regex": \{[\s\S]{0,900}?return regexTest\(rx, s\.length > 4096 \? s\.slice\(0, 4096\) : s\);/.test(rp),
     "realtimePipeline.ts: the COMPILED regex path (the one that actually runs) must use regexTest");
+  // This gate reads SOURCE TEXT, so anything that makes a file partly invisible to
+  // it is a silent hole in every invariant above. Two ways that has actually
+  // happened: a raw NUL byte (ripgrep-backed paths skip the file as binary) and a
+  // stray `/*` in a line comment (the naive block-comment strip spans to the next
+  // `*/` and deletes real code). Prove the read+strip pipeline still surfaces code
+  // from the far side of the file's globs, so a future one fails HERE — naming the
+  // cause — instead of as an unrelated invariant that "regressed".
+  ok(!read("server/realtimePipeline.ts").includes("\u0000"),
+    "realtimePipeline.ts: no raw NUL byte (a binary file drops out of every ripgrep-backed scan)");
+  // …and the same check for the WHOLE tree, because pinning it to one file is why
+  // the last one survived: logPipeline.ts carried two literal U+0000 for a full
+  // release, so `rg REJECT_LOG_WINDOW_MS server/` returned nothing while the
+  // constant sat at line 183 and every ripgrep-backed scan quietly skipped the
+  // file. A separator needs the \u0000 ESCAPE, never the byte.
+  {
+    const roots = ["server", "client/src", "shared", "tools", "tests"];
+    const nulFiles: string[] = [];
+    const walk = (rel: string) => {
+      let entries: import("fs").Dirent[];
+      try { entries = readdirSync(join(ROOT, rel), { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        const child = rel + "/" + e.name;
+        if (e.isDirectory()) { if (e.name !== "node_modules" && e.name !== "fixtures" && e.name[0] !== ".") walk(child); }
+        else if (/\.(ts|tsx|js|mjs|cjs)$/.test(e.name) && read(child).includes("\u0000")) nulFiles.push(child);
+      }
+    };
+    for (const r of roots) walk(r);
+    ok(nulFiles.length === 0,
+      `no source file may contain a raw NUL byte — it turns the file binary and drops it out of every ripgrep-backed scan${nulFiles.length ? ": " + nulFiles.join(", ") : ""}`);
+  }
+  ok(rp.includes("export function compileRule") && rp.includes("function resolveEntryField") &&
+     rp.includes("export function resolveGroupKey"),
+    "realtimePipeline.ts: comment stripping leaves the whole file visible to this gate (no block-comment span swallowed live code)");
   ok(!/cond\.regex\?\.test\(/.test(rp) && !/rx\?\.test\(/.test(rp),
     "realtimePipeline.ts: no raw un-prefiltered .test() remains on a rule-eval path");
 }
@@ -16440,8 +16485,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ...readdirSync(join(ROOT, "server/parsers")).filter((f) => f.endsWith(".ts")).map((f) => `server/parsers/${f}`),
   ].map((f) => stripComments(read(f)));
   const all = srcs.join("\n");
-  const reads = [...all.matchAll(/^\s*const (?:computer|hostname) = .*$/gm)].map((m) => m[0]);
-  const windowsReads = reads.filter((l) => /\bComputer(Name)?\b/.test(l));
+  // Whole DECLARATION, not its first line. A `?? line.match(/\bHostname…)` on the
+  // second line of a chained read counted as blind, which would have pushed the
+  // next author to duplicate the fallback onto line one to appease the check.
+  const reads = [...all.matchAll(/^[ \t]*const (?:computer|hostname) = [\s\S]*?;[ \t]*$/gm)].map((m) => m[0]);
+  // NOT `\bComputer` — the leading word-boundary was itself the hole. A read
+  // spelled `line.match(/\bComputer[=:\s]+(\S+)/i)` has the ESCAPE's own `b`
+  // immediately before the word in SOURCE TEXT, which is a word character, so
+  // the boundary never held and pack01-cef.ts's Windows host read — the busiest
+  // one in the tree — was silently excluded from this scan for as long as it has
+  // existed. It genuinely did not read NXLog's Hostname. A check that skips the
+  // code it is meant to police is worse than no check: it reports coverage.
+  const windowsReads = reads.filter((l) => /Computer(Name)?\b/.test(l));
   ok(windowsReads.length > 10,
     `832: Windows computer reads were actually found (${windowsReads.length}) — a scan over nothing passes vacuously`);
   const blind = windowsReads.filter((l) => !/Hostname/i.test(l));
@@ -16450,6 +16505,66 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `(${blind.length} blind: ${blind.slice(0, 2).map((l) => l.trim().slice(0, 70)).join(" | ")})`);
   ok(/3au: an NXLog-shipped \$\{what\} names its host/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block proving all five NXLog-shipped Windows event shapes name their host");
+}
+
+// ── 833. Build-45 adversarial audit: the six findings stay fixed ─────────────
+// An external audit of Build 45 reported six parser defects, one P1. All six
+// were already fixed on main (bebeb2d, 5e6ea56) — and NEITHER fix commit
+// shipped a regression test, so every one of them could have come back
+// unnoticed. The audit's own remediation text asks for exactly this.
+{
+  const pack01 = stripComments(read("server/parsers/pack01-cef.ts"));
+  // B45-ADV-01 (P1). A non-Windows line that merely CONTAINS a well-known Event
+  // ID was classified as an authoritative Windows Security event, with the
+  // Windows meaning invented on top: a network appliance reporting "port state
+  // changed" became "User account locked out" at level error. Fabricated
+  // security telemetry — false logons, false lockouts, poisoned UEBA profiles.
+  ok(/export const WIN_PROVENANCE = new RegExp\(\[/.test(pack01),
+    "833: the Windows parser has an explicit provenance discriminator");
+  ok(/if \(!WIN_PROVENANCE\.test\(line\)\) return null;/.test(pack01),
+    "833: …and refuses the line outright when no Windows provenance is present");
+  ok(/3av: a \$\{what\} line carrying a bare Event ID is not claimed as Windows/
+      .test(read("tests/parser-universe.test.ts"))
+     && /3av: a genuine Windows event \(\$\{what\}\) still parses/.test(read("tests/parser-universe.test.ts")),
+    "…with the audit's three negative examples held down behaviourally, plus three positive Windows shapes");
+
+  // B45-ADV-04 (P2). These four hardcoded `timestamp: new Date()`, stamping
+  // INGEST time onto SOC/threat-intel feeds that are batched and replayed by
+  // design. Pinned HERE rather than only behaviourally, because parseLogLine's
+  // clamp salvage independently recovers a leading ISO timestamp — so an
+  // end-to-end assertion passes even with the parser defect present. Only the
+  // source can show the parser reads the envelope itself.
+  const pack08 = stripComments(read("server/parsers/pack08-stellar-cyber-hunters-ai-code42-incydr-threa.ts"));
+  for (const fn of ["parseHuntersSyslog", "parseCode42IncydrSyslog",
+                    "parseThreatConnectSyslog", "parseArcticWolfSyslog"]) {
+    const body = pack08.slice(pack08.indexOf(`export function ${fn}(`));
+    const upToReturn = body.slice(0, body.indexOf("parserUsed"));
+    ok(/const ts = extractTimestamp\(line\)/.test(upToReturn),
+      `833: ${fn} reads the source event time instead of stamping ingest time`);
+    ok(!/timestamp: new Date\(\),/.test(upToReturn),
+      `833: …and no longer hardcodes timestamp: new Date()`);
+  }
+
+  // B45-ADV-05 (P2). Identifier prefixes lifted from sample data — `P81-`,
+  // `WS1-`, `M360-` — rejected real vendor records whose ids do not happen to
+  // start that way, dropping them to generic parsing.
+  const pack11 = stripComments(read("server/parsers/pack11-batch-105-json-parsers.ts"));
+  for (const [fn, prefix] of [["parsePerimeter81Json", "P81-"],
+                              ["parseWorkspaceONEJson", "WS1-"],
+                              ["parseMaaS360Json", "M360-"]] as const) {
+    const body = pack11.slice(pack11.indexOf(`export function ${fn}(`), pack11.indexOf(`export function ${fn}(`) + 900);
+    ok(!new RegExp(`\\^${prefix.replace("-", "-")}`).test(body) || !body.includes("return null"),
+      `833: ${fn} does not gate on the fixture id prefix ${prefix}`);
+  }
+
+  // B45-ADV-03 (P2). Pulsar tenancy is arbitrary; `PPL-` was a tenant name
+  // invented by this parser's own sample line.
+  const pack06 = stripComments(read("server/parsers/pack06-pam-secrets-extended.ts"));
+  // A plain substring check: the gate embeds the tenant prefix as
+  // `topic=persistent:\/\/PPL-` inside a regex literal, and comments carrying the
+  // sample line are stripped above, so any remaining occurrence is a live gate.
+  ok(!pack06.includes("PPL-"),
+    "833: the Apache Pulsar gate no longer requires a PPL- tenant prefix");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

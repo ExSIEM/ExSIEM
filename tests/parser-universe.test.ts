@@ -2198,7 +2198,7 @@ const covered = new Set<string>();
 {
   console.log("\n=== adversarial battery: no parser may throw or stall ===");
   const nasty: string[] = [
-    "", " ", " ", " ".repeat(64),
+    "", " ", "\u0000", "\u0000".repeat(64),
     "{", "}", '{"a":', '{"a":"b"'.repeat(2000), "[[[[[[[[",
     JSON.stringify({ eventName: "x", eventSource: "" }),           // CloudTrail near-miss
     JSON.stringify({ event_type: "alert" }),                        // Suricata near-miss
@@ -2218,7 +2218,7 @@ const covered = new Set<string>();
   for (const e of corpus) {
     nasty.push(e.line.slice(0, Math.max(1, e.line.length >> 1)));
     nasty.push("<134>Aug  1 12:00:00 host tag: " + e.line);
-    nasty.push(e.line.replace(/[ ,|]/, " "));
+    nasty.push(e.line.replace(/[ ,|]/, "\u0000"));
   }
   let threw = 0, slow = 0, worst = 0;
   for (const line of nasty) {
@@ -4332,6 +4332,187 @@ const covered = new Set<string>();
 }
 
 
+// ── 3av. Build-45 adversarial audit — the six findings, held down ─────────
+// An external adversarial audit of Build 45 reported six parser defects, one
+// P1. Every one of them is already fixed on main (commits bebeb2d and 5e6ea56)
+// — and NEITHER commit shipped a regression test, so all six could return
+// unnoticed. The audit's own remediation text asks for exactly this: "the
+// regression suite must include the three negative examples above". These are
+// the audit's verbatim reproductions.
+{
+  // ── B45-ADV-01 (P1): source-attribution integrity ───────────────────────
+  // A non-Windows line that merely CONTAINS a well-known Event ID was being
+  // classified as an authoritative Windows Security event, with the Windows
+  // meaning of that number invented on top: a network appliance reporting
+  // "port state changed" became "User account locked out" at level error. That
+  // is fabricated security telemetry — false logons, false process creations,
+  // false lockouts, poisoned UEBA profiles and incident timelines.
+  for (const [what, line] of [
+    ["custom app", "2026-03-30T10:07:00Z custom-app EventID=4624 session successfully opened for tenant Acme"],
+    ["linux service", "2026-03-30T10:07:01Z linux-service Event ID 4688 worker completed job 4688"],
+    ["network appliance", "2026-03-30T10:07:02Z network-appliance EventID:4740 port state changed"],
+  ] as const) {
+    const r: any = parseLogLine(line);
+    ok(r?.source !== "windows" && r?.parserUsed !== "windows",
+      `3av: a ${what} line carrying a bare Event ID is not claimed as Windows (got ${r?.parserUsed}/${r?.source})`);
+    ok(!/logged on|New process created|locked out/i.test(String(r?.message)),
+      `3av: …and no Windows event meaning is invented for it (got ${String(r?.message).slice(0, 70)})`);
+  }
+  // The gate must not have been bought by breaking real Windows telemetry.
+  const winXml = `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>`
+    + `<Provider Name='Microsoft-Windows-Security-Auditing'/><EventID>4625</EventID>`
+    + `<Channel>Security</Channel><Computer>FIN-DC-01</Computer></System><EventData>`
+    + `<Data Name='TargetUserName'>jrivera</Data><Data Name='IpAddress'>10.4.2.19</Data></EventData></Event>`;
+  for (const [what, line] of [
+    ["native XML", winXml],
+    ["WEF text", "2026-03-30T10:07:00Z FIN-DC-01 Microsoft-Windows-Security-Auditing 4625 An account failed to log on TargetUserName=jrivera IpAddress=10.4.2.19"],
+    ["channel+provider kv", "2026-03-30T10:07:00Z FIN-DC-01 EventID=4624 Channel=Security Provider=Microsoft-Windows-Security-Auditing TargetUserName=svc_backup IpAddress=10.4.2.19 LogonType=3"],
+  ] as const) {
+    const r: any = parseLogLine(line);
+    ok(r?.parserUsed === "windows",
+      `3av: a genuine Windows event (${what}) still parses (got ${r?.parserUsed})`);
+    ok(r?.category === "authentication",
+      `3av: …and keeps its Windows meaning (${what} → ${r?.category})`);
+  }
+
+  // ── B45-ADV-02 (P2): PerimeterX is not HUMAN Security ───────────────────
+  // PerimeterX is historically part of HUMAN Security, but collapsing the
+  // source unconditionally means vendor-specific rule, licence and
+  // parser-health logic cannot tell the input product apart.
+  const px: any = parseLogLine(JSON.stringify({
+    vendor: "perimeterx", message: "blocked bot",
+    timestamp: "2026-03-30T10:00:00Z", severity: "high",
+  }));
+  ok(/perimeterx/i.test(String(px?.source)),
+    `3av: a vendor=perimeterx record names PerimeterX as its source (got ${px?.source})`);
+
+  // ── B45-ADV-03 (P2): Pulsar tenancy is not a fixture prefix ─────────────
+  // The gate required `persistent://PPL-`, a tenant name invented by a test
+  // fixture. Pulsar tenancy is arbitrary, so ordinary broker telemetry was
+  // rejected and fell to generic syslog.
+  for (const [what, line] of [
+    ["ordinary tenant", "2026-03-30T10:00:00Z broker1 pulsar: topic=persistent://acme/prod/orders subscription=sub-1 msg_throughput=1500 pulsar_version=3.2.0"],
+    ["fixture tenant", "2026-03-30T10:00:00Z broker1 pulsar: topic=persistent://PPL-tenant/ns/orders subscription=sub-1 msg_throughput=1500 pulsar_version=3.2.0"],
+  ] as const) {
+    const r: any = parseLogLine(line);
+    ok(/pulsar/i.test(String(r?.source)),
+      `3av: a canonical Pulsar topic with an ${what} is claimed (got ${r?.parserUsed}/${r?.source})`);
+  }
+
+  // ── B45-ADV-04 (P2): event time, not ingest time ────────────────────────
+  // Ingest-time substitution changes event ordering, correlation windows,
+  // dwell-time analysis and offense timelines: a buffered or replayed record
+  // appears to have happened when ExSIEM received it.
+  for (const [what, line] of [
+    ["Hunters AI", "2026-03-30T10:07:00Z sensor hunters-ai: lead_id=HNT-56789 rule=Lateral_Movement_via_SMB severity=critical src=10.1.1.5 entity=jdoe@corp.com"],
+    ["Code42 Incydr", "2026-03-30T10:07:00Z sensor code42 incydr: event_id=C42-78901 type=FILE_EXFILTRATION risk_score=85 user=jdoe@corp.com file_name=Q4.xlsx dest=Dropbox"],
+    ["ThreatConnect", "2026-03-30T10:07:00Z sensor threatconnect: indicator_id=TC-11223 type=Address value=192.168.1.1 rating=5 confidence=75 owner=MyOrg threat=APT28"],
+    ["Arctic Wolf", "2026-03-30T10:07:00Z sensor arctic-wolf: observation_id=AW-44556 type=Escalation severity=critical tactic=Persistence src_ip=10.5.5.5 user=admin"],
+  ] as const) {
+    const r: any = parseLogLine(line);
+    const iso = new Date(r?.timestamp as any).toISOString();
+    ok(iso.startsWith("2026-03-30T10:07:00"),
+      `3av: ${what} keeps the SOURCE event time rather than stamping ingest time (got ${iso})`);
+  }
+
+  // ── B45-ADV-05 (P2): identifier prefixes are fixture artefacts ──────────
+  // These gates required `P81-`, `WS1-` and `M360-` identifier prefixes taken
+  // from sample data. Real records whose ids do not happen to start that way
+  // fell through to generic parsing, losing actor, endpoint, policy and
+  // outcome — a detection coverage gap rather than an overt crash.
+  for (const [what, rec, expect] of [
+    ["Perimeter 81", { tunnel_id: "tun-77213", user: "bob@corp.com", src_ip: "192.168.1.100",
+      network: "Engineering", action: "connected", vpn_protocol: "WireGuard", p81_version: "5.3" }, /perimeter.?81/i],
+    ["Workspace ONE", { device_id: "a1b2c3d4-1111", device_model: "Samsung_Galaxy", user: "jane@corp.com",
+      event_type: "compliance_check", compliance_status: "non_compliant", enrollment_status: "enrolled" }, /workspace.?one/i],
+    ["MaaS360", { device_id: "8890231", device_name: "iPad-hr", user: "hr@corp.com", event: "policy_violation",
+      policy: "encrypt_storage", severity: "high", maas360_version: "10.80" }, /maas360/i],
+  ] as const) {
+    const r: any = parseLogLine(JSON.stringify(rec));
+    ok(expect.test(String(r?.source)) || expect.test(String(r?.parserUsed)),
+      `3av: a real ${what} record without the fixture id prefix still reaches its parser ` +
+      `(got ${r?.parserUsed}/${r?.source})`);
+  }
+}
+
+
+// ── 3aw. Four defects found by covering never-exercised parsers ───────────
+// 1,283 parser identities have no corpus line at all. Writing realistic records
+// for a batch of the named vendors among them — the ones with meaningful ids
+// rather than batch stubs — turned up four defects in twelve probes.
+{
+  // A FAILED VPN authentication read as an ALLOWED one. The unquoted key=value
+  // scan stops at the first space, so `msg=Login failed using auth server LDAP`
+  // captured exactly "Login" — and BOTH the level and the verdict were derived
+  // from that string. A credential-stuffing run against the VPN therefore looked
+  // like a series of successful logins. The parser also stamped ingest time;
+  // parseLogLine's clamp salvage hides that whenever the line has a leading
+  // timestamp, which is why it survived.
+  const vpnFail: any = parseLogLine(
+    "2026-08-11T09:55:00Z ics01 Ivanti Connect Secure: id=ICS31093 msg=Login failed using auth server LDAP (LDAP). Reason: Failed user=jrivera realm=Corp roles= src=203.0.113.44");
+  const vpnOk: any = parseLogLine(
+    "2026-08-11T09:56:00Z ics01 Ivanti Connect Secure: id=ICS24807 msg=Primary authentication successful for jrivera/LDAP from 203.0.113.44 user=jrivera realm=Corp");
+  ok(/deny|block/i.test(String(vpnFail?.action)),
+    `3aw: a FAILED VPN login reads as a denial (got ${vpnFail?.action})`);
+  ok(String(vpnOk?.action) !== String(vpnFail?.action),
+    `3aw: a successful VPN login does not present the failure's verdict ` +
+    `(ok=${vpnOk?.action} fail=${vpnFail?.action})`);
+  ok(vpnFail?.level === "warn" && vpnOk?.level === "info",
+    `3aw: the failure outranks the success (fail=${vpnFail?.level} ok=${vpnOk?.level})`);
+  ok(/failed/i.test(String(vpnFail?.message)),
+    `3aw: the whole msg= tail survives, not just its first word (got ${String(vpnFail?.message).slice(0, 60)})`);
+
+  // A MongoDB Atlas admin event was claimed by the Oracle Cloud IAM parser and
+  // filed as ORACLE CLOUD IAM — `eventTypeName` is not an Oracle field name, and
+  // on its own it claimed any admin-audit record that used the same key.
+  const atlas: any = parseLogLine(JSON.stringify({
+    atlas_event: true, eventTypeName: "ALERT_CONFIG_DELETED", groupId: "5f2b",
+    created: "2026-08-11T09:50:00Z", username: "ops@acme.com",
+    remoteAddress: "203.0.113.44", isGlobalAdmin: false, targetUsername: "svc_reader",
+  }));
+  ok(!/oracle/i.test(String(atlas?.source)),
+    `3aw: an Atlas admin event is not filed as Oracle Cloud IAM (got ${atlas?.source})`);
+  // …and a genuine OCI record still parses: compartmentId IS Oracle-specific.
+  const oci: any = parseLogLine(JSON.stringify({
+    eventTypeName: "com.oraclecloud.identitycontrolplane.deleteuser",
+    compartmentId: "ocid1.compartment.oc1..aaaa", tenancyId: "ocid1.tenancy.oc1..bbbb",
+    eventTime: "2026-08-11T10:10:00Z", principalName: "ops@acme.com",
+    ipAddress: "203.0.113.44", message: "DeleteUser succeeded",
+  }));
+  ok(/oracle/i.test(String(oci?.source)),
+    `3aw: a genuine OCI IAM record still parses (got ${oci?.source})`);
+
+  // Guardium identifies the monitored database by ADDRESS as readily as by name;
+  // the gate demanded a hostname and rejected the former outright.
+  const guard = (server: any) => JSON.stringify({
+    policyName: "Sensitive Table Access", categoryName: "PCI", dbUser: "svc_reporting",
+    clientIp: "10.4.2.19", sql: "SELECT pan, expiry FROM CARDHOLDER WHERE id=?",
+    severity: "HIGH", timestamp: "2026-08-11T09:35:00Z", ...server,
+  });
+  const byIp: any = parseLogLine(guard({ server_ip: "10.7.1.20" }));
+  const byName: any = parseLogLine(guard({ serverHostname: "db-prod-01" }));
+  ok(byIp?.source === "ibm-guardium",
+    `3aw: a Guardium record naming its server by ADDRESS still parses (got ${byIp?.source})`);
+  ok(byName?.source === "ibm-guardium",
+    `3aw: …and one naming it by hostname still does too (got ${byName?.source})`);
+  ok(byIp?.destinationIp === "10.7.1.20",
+    `3aw: the monitored database is the destination of the session (got ${byIp?.destinationIp})`);
+
+  // A Cortex XDR alert named the process and not the detection.
+  const xdr: any = parseLogLine(JSON.stringify({
+    alert_id: "AL-88213", name: "Suspicious process injection", severity: "high",
+    category: "Malware", host_name: "WIN-FIN-0221", host_ip: "10.9.4.12",
+    user_name: "ACME\\mchen", action: "BLOCKED", detection_timestamp: 1786104900000,
+    mitre_technique_id_and_name: ["T1055 - Process Injection"],
+    actor_process_image_name: "winword.exe",
+  }));
+  ok(/Suspicious process injection/.test(String(xdr?.message)),
+    `3aw: the Cortex alert NAME is the detection and reaches the message (got ${String(xdr?.message).slice(0, 80)})`);
+  ok(/T1055/.test(String(xdr?.message)),
+    "3aw: …along with the MITRE technique the alert carries");
+}
+
+
 // ── 3t. The parser defect ledger is a live count, not a remembered one ─────
 // Every confirmed defect is a record in docs/PARSER_DEFECT_LEDGER.json. The
 // counts are DERIVED here rather than written down anywhere, because a hand-
@@ -4366,7 +4547,7 @@ const covered = new Set<string>();
     "3t: every defect carries exactly one of the three statuses");
 
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 56;    // may only grow
+  const FIXED_FLOOR = 60;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,

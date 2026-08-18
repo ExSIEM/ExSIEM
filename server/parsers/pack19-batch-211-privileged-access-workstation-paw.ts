@@ -4,7 +4,7 @@
 // until the barrel's dispatch chain calls it.
 import {
   NormalizedLog, _extRiskLevel, _extSyslogBody, _isJsonDoc, _msgOrSummary, _parseJsonMemo, extractHostname, extractTimestamp,
-  mapSeverity, safeIp, safePort, safeProto, safeUser,
+  mapSeverity, safeIp, safePort, safeProto, safeUser, worstLevel,
 } from "./common";
 
 
@@ -638,14 +638,73 @@ export function parseForescoutEyeControlB213Syslog(line: string): NormalizedLog 
   };
 }
 
+// A device-posture verdict that is not informational. Every alternative is
+// anchored on both sides, so "unblocked" does not match the "block" alarm and
+// plain "compliant" does not match the "non-compliant" one.
+const _POSTURE_ADVERSE = /\b(?:non[\s._-]?compliant|noncompliant|out[\s._-]?of[\s._-]?compliance|quarantined?|isolat(?:e|ed|ion)|block(?:ed)?|den(?:y|ied)|wiped?|fail(?:ed|ure)?)\b/i;
+
+// A vendor-named key counts as evidence when it is present with a value that is
+// not an explicit null or false: `{"eyecontrol_policy": false}` is a forwarder
+// saying the record is NOT that product, so it must not claim it as one.
+const _keyPresent = (v: unknown): boolean => v !== undefined && v !== null && v !== false;
+
 export function parseForescoutEyeControlB213Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.eyecontrol_policy && !obj.forescout_action && !obj.compliance_status) return null;
+    // `compliance_status` used to be a third accepted key ON ITS OWN, and it is
+    // not a Forescout name. It is the generic posture verdict of the whole
+    // MDM / NAC / compliance-scanning market, and the dispatch chain in
+    // server/logParsers.ts calls this gate ahead of parseWorkspaceONEB215Json,
+    // parseMicrosoftIntuneB215Json, parseJamfProB215Json, parseTaniumB215Json
+    // and parseQualysPolicyComplianceJson — so accepting it bare made every
+    // such record Forescout's property by POSITION rather than by evidence.
+    // Measured through parseLogLine, records that were landing here:
+    //   · {qualys_control_id, policy_id, compliance_status:"failed", device_id}
+    //     — a Qualys control failure, filed as a Forescout asset event;
+    //   · {ms_intune_device_id, compliance_policy_name, compliance_status}
+    //     — an Intune non-compliance, same;
+    //   · {jamfpro_device_id, policy_id, compliance_status} — Jamf Pro, same;
+    //   · {tanium_module:"Comply", benchmark:"CIS", compliance_status} — same;
+    //   · {device_id, device_model, event_type:"compliance_check",
+    //     compliance_status:"non_compliant", enrollment_status:"enrolled"}
+    //     — a Workspace ONE non-compliance event, same;
+    //   · {device_id:"WS1-77", ws1_device_uuid, compliance_status} — Workspace
+    //     ONE by name, same.
+    // Each of those now reaches the vendor that names itself in it.
+    //
+    // `eyecontrol_policy` and `forescout_action` carry the product name in the
+    // key, so they stay, and a `vendor`/`source`/`product` string naming
+    // Forescout is added: a real eyeControl record that says so is still
+    // claimed, and one that names nothing at all is not pulled in on a field it
+    // shares with its rivals.
+    //
+    // WHAT THIS DOES NOT FIX, stated because it is the next thing to look at
+    // and because it is reached from here. A posture record that names NO
+    // product — {device_id, compliance_status:"noncompliant"} — is not
+    // attributable, and it does not fall to the generic JSON parser: it is
+    // claimed further down by parseQualysPolicyComplianceJson (pack20), whose
+    // gate accepts a bare `compliance_status` and a bare `policy_id` exactly
+    // the way this one used to. So Cisco ISE and Aruba ClearPass posture
+    // records, and Kandji and Scalefusion compliance records, move from a wrong
+    // Forescout label to a wrong Qualys one. That gate is in another pack and
+    // was not touched here; closing it is what makes an unattributable record
+    // land on `json`, which keeps every field, instead of on a vendor.
+    const forescoutEvidence = _keyPresent(obj.eyecontrol_policy) || _keyPresent(obj.forescout_action)
+      || [obj.vendor, obj.source, obj.product].some((v) => typeof v === "string" && /forescout|eye[\s._-]?control|counteract/i.test(v));
+    if (!forescoutEvidence) return null;
+    // A quarantine or a non-compliant verdict arriving without an explicit
+    // `severity` is still not informational. Take the worse of the two signals
+    // so an explicit severity is never masked by the posture fallback, and the
+    // posture is never masked by the absence of a severity field. Each field is
+    // tested on its own — joining them into one string would let a verdict be
+    // assembled across the boundary out of two halves that say nothing.
+    const posture: "warn" | "info" =
+      [obj.compliance_status, obj.forescout_action].some((v) =>
+        typeof v === "string" && _POSTURE_ADVERSE.test(v)) ? "warn" : "info";
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Forescout eyeControl",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level: worstLevel(mapSeverity(obj.severity || obj.level || "info"), posture),
       category: "asset-management",
       message: _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
@@ -989,10 +1048,41 @@ export function parseWorkspaceONEB215Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.ws1_device_uuid && !obj.vmware_ws1 && !obj.enrollment_status) return null;
+    // This is the LAST-RESORT Workspace ONE claim. parseWorkspaceONEJson
+    // (pack11) is called far earlier and takes the records that NAME the
+    // product and carry `device_id` with a compliance/enrollment status; what
+    // arrives here is the remainder, including a real UEM record whose only
+    // MDM-shaped key is `enrollment_status` and whose device id is the opaque
+    // UDID the product actually emits. Such a record used to be taken a few
+    // lines earlier by parseForescoutEyeControlB213Json on a bare
+    // `compliance_status`; that gate now requires a Forescout name, so the
+    // record reaches its own vendor here.
+    //
+    // Be honest about the third arm of the gate above. `ws1_device_uuid` and
+    // `vmware_ws1` name the product; `enrollment_status` does not — it is UEM
+    // vocabulary, and SOTI MobiControl and Hexnode records carrying
+    // {device_id, enrollment_status, compliance_status} are claimed here and
+    // labelled VMware. That over-claim predates this round and is not closed by
+    // it, for a reason worth writing down rather than hiding: the only other
+    // destination reachable once Forescout stops taking a bare
+    // `compliance_status` is parseQualysPolicyComplianceJson, which claims it
+    // just as bare and files it under category "security". This parser at least
+    // puts a device-posture event in "endpoint" with its fields intact. When
+    // that pack20 gate is tightened too, this arm should go with it and the
+    // remainder should reach the generic JSON parser.
+    //
+    // What this must not also do is file the record as informational.
+    // `severity` and `level` are frequently absent from a UEM compliance event,
+    // so a non-compliant device sat at info, below every alerting threshold.
+    // Take the worse of the explicit level and the posture verdict, testing
+    // each field on its own rather than joined.
+    const posture: "warn" | "info" =
+      [obj.compliance_status, obj.enrollment_status, obj.action].some((v) =>
+        typeof v === "string" && _POSTURE_ADVERSE.test(v)) ? "warn" : "info";
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Workspace ONE (VMware)",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level: worstLevel(mapSeverity(obj.severity || obj.level || "info"), posture),
       category: "endpoint",
       message: _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip),

@@ -1044,7 +1044,7 @@ class ClickHouseService {
   async selectForReparse(opts: {
     tenantId: string; since?: Date; until?: Date; limit: number;
   }): Promise<Array<{
-    id: string; source: string; message: string; raw_line: string;
+    id: string; source: string; level: string; message: string; raw_line: string;
     source_ip: string; dest_ip: string; port: number; protocol: string;
     action: string; user: string; category: string; parser_used: string;
   }>> {
@@ -1054,7 +1054,13 @@ class ClickHouseService {
     if (opts.since) { conds.push("timestamp >= parseDateTime64BestEffort({since:String}, 3)"); params.since = opts.since.toISOString(); }
     if (opts.until) { conds.push("timestamp <= parseDateTime64BestEffort({until:String}, 3)"); params.until = opts.until.toISOString(); }
     const r = await this.read({
-      query: `SELECT id, source, message, raw_line, source_ip, dest_ip, port, protocol, action, user, category, parser_used
+      // `level` is selected because the reparse can now repair it on this tier
+      // too, and repairing a column means diffing against what is stored. Absent
+      // here it would read as undefined, so the scorer would count a level
+      // change on every row whose parse yields one — including the rows already
+      // holding that exact value — and the dry-run `changed` count an operator
+      // reads before committing to a mutation would be inflated by all of them.
+      query: `SELECT id, source, level, message, raw_line, source_ip, dest_ip, port, protocol, action, user, category, parser_used
               FROM security_logs WHERE ${conds.join(" AND ")} ORDER BY timestamp DESC LIMIT {lim:UInt32}`,
       query_params: params, format: "JSONEachRow",
     });
@@ -1064,9 +1070,28 @@ class ClickHouseService {
   // Apply a reparse to ONE row (a distinct field-tuple per row, so unlike the
   // AI-enrichment batch this is per-id). CH mutations are heavy — the reparse
   // engine caps how many it will apply. Tenant-scoped defense-in-depth.
+  //
+  // `level` and `message` are here because they are ordinary, mutable columns of
+  // this table (see initSchema: `level LowCardinality(String)`, `message String`)
+  // and the Postgres reparse repairs both. While this signature omitted them, the
+  // same fixed parser produced two different outcomes depending on which tier a
+  // tenant's history lived in: a PG-tier reparse re-classified a row to
+  // level=warn, a CH-tier reparse left it on the buggy parser's level=info, so a
+  // rule or dashboard keyed on level could not see the corrected event at all on
+  // the at-scale store — which is where the bulk of history actually is.
+  //
+  // `timestamp` is NOT accepted, and that is a property of the table rather than
+  // of this function: it is the partition key (PARTITION BY toYYYYMM(timestamp))
+  // and part of the sort key (ORDER BY (tenant_id, timestamp, source)), so
+  // `ALTER TABLE security_logs UPDATE timestamp = …` is rejected by the server
+  // with "Code: 420 … Cannot UPDATE key column `timestamp`
+  // (CANNOT_UPDATE_COLUMN)". Moving event time on this tier needs a
+  // delete-and-reinsert, which is a heavier operation than the reparse engine
+  // performs; the PG tier keeps its event-time repair.
   async applyReparseRow(id: string, tenantId: string, fields: {
     source_ip?: string; dest_ip?: string; port?: number; protocol?: string;
-    action?: string; user?: string; category?: string; parser_used: string;
+    action?: string; user?: string; category?: string;
+    level?: string; message?: string; parser_used: string;
   }): Promise<void> {
     if (!this.client) throw new Error("ClickHouse not enabled");
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1084,6 +1109,8 @@ class ClickHouseService {
     put("action", "act", "String", fields.action);
     put("user", "usr", "String", fields.user);
     put("category", "cat", "String", fields.category);
+    put("level", "lvl", "String", fields.level);
+    put("message", "msg", "String", fields.message);
     await this.client.command({
       query: `ALTER TABLE security_logs UPDATE ${sets.join(", ")} WHERE id = {id:String} AND tenant_id = {tenantId:String}`,
       query_params: qp,

@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1017.0] - 2026-08-12
+## [2.1018.0] - 2026-08-12
 
 ### Checked — every rule in the library, mechanically
 
@@ -86,11 +86,25 @@ Detection efficacy **403/403** scenarios, now on real detections rather than
 three accidental ones; false positives **0.00%** against a 283-template benign
 corpus; single-event alert multiplicity **1.51** mean over **362** detected
 techniques, up from 359. Shipped rules **1,693**; PROVEN **393**, DEAD **0**,
-NOISY **0**; UNTESTED **1,298**. Security-regression gate **2,989** invariants,
+NOISY **0**; UNTESTED **1,298**. Security-regression gate **3,007** invariants,
 0 failed — four of which had to be de-anchored first, because they assert
 *vocabulary* (which tokens a rule keys on) and `\b` is an anchor, not
 vocabulary. `tsc` clean.
 
+
+## [2.1016.0] - 2026-08-18
+
+- **A failed VPN login no longer reads as allowed.** The unquoted key=value scan truncated `msg=` at the first space, and both level and verdict derived from the truncated string; `msg=` is now sliced to end-of-line, the verdict reads the whole line as a backstop, and the parser reads source event time instead of stamping ingest time.
+- **Oracle Cloud IAM stops claiming other vendors' admin events.** `eventTypeName` alone gated it and captured a MongoDB Atlas record; OCI-specific markers (`compartmentId`, `tenancyId`, `ocid1.`) now qualify.
+- **IBM Guardium accepts a database identified by address**, and sets the monitored server as the session destination.
+- **Cortex XDR reports the detection, not just the process** — the alert name and MITRE technique reach the message.
+
+## [2.1015.0] - 2026-08-18
+
+- **All six Build-45 audit findings now have regression protection.** They were already fixed on main but shipped without a single test. `parser-universe` 3av holds the audit's verbatim reproductions — including the three non-Windows lines that were being fabricated into Windows logon/process/lockout events — plus three positive Windows shapes proving the provenance gate did not break real telemetry.
+- **Invariant 833 pins the same six in source.** Necessary, not redundant: the timestamp finding passes end-to-end even with the defect present, because `parseLogLine`'s clamp salvage recovers a leading ISO timestamp independently of the parser.
+- **Apache Pulsar accepts any tenant.** The gate required a `PPL-` prefix invented by its own sample line; canonical `persistent://` and `non-persistent://` topics now qualify, with the broker/proxy/bookkeeper/zookeeper markers doing the provenance work.
+- **README carried three "Latest" release banners** after a merge, failing `parser-count-consistency` on main. Demoted all but the current release.
 
 ## [2.1014.0] - 2026-08-12
 

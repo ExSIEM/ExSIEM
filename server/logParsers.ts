@@ -25,6 +25,7 @@ import {
   parseContainerLog, parseDHCPLog, parseDNSLog, parseDatabaseLog, parseEDRJson, parseFortinet, parseGCPAuditLog, parseHAProxyLog,
   parseIptables, parseJuniper, parseLEEF, parseMCPJson, parseMcAfeeJSON, parseMcAfeeTrellix, parsePaloAlto, parseRoute53QueryLog,
   parseSuricataEVE, parseSyslog3164, parseSyslog5424, parseVPCFlowLog, parseWebAccessLog, parseWindowsEventLog, parseZeek,
+  WIN_PROVENANCE,
 } from "./parsers/pack01-cef";
 import {
   parseAWSWAF, parseAkamai, parseAmavis, parseApacheError, parseArubaClearPass, parseAwsELBAccess, parseAzureADSignIn, parseBacnet,
@@ -11273,8 +11274,26 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // ── Batch 28 — Windows Security Event Log specialized text parsers ──────────
 
   // 278. Windows Logon/Logoff security events (4624/4625/4648/4740 etc.)
-  if (/\bEventID[=:\s]+\d+/i.test(trimmed) || /<EventID>\d+<\/EventID>/.test(trimmed)) {
-    const eid = Number((trimmed.match(/\bEventID[=:\s]+(\d+)/i) ?? trimmed.match(/<EventID>(\d+)<\/EventID>/))?.[1]);
+  //
+  // Every one of the eight specialists below emits `source: computer ?? "windows"`
+  // and a Windows category, so this `if` is a source classifier and an Event-ID
+  // token alone must not be allowed to satisfy it. Gating parseWindowsEventLog
+  // on WIN_PROVENANCE without gating this block moved the problem rather than
+  // fixing it: the same non-Windows lines simply came back under a different
+  // parser label with the identical Windows semantics —
+  //   `custom-app EventID=4624 session successfully opened for tenant Acme`
+  //     → win-security-logon, cat=authentication, "[EventID 4624] Account successfully logged on"
+  //   `network-appliance EventID:4740 port state changed`
+  //     → win-account-mgmt,  level error, "[EventID 4740] User account locked out"
+  //   `iot-gateway EventID=4688 worker restarted after watchdog timeout`
+  //     → win-process-event, cat=process, "[EventID 4688] New process created"
+  //   `axis-camera EventID:4672 …` / `mqtt-broker EventID=5145 …` / `radius-proxy EventID=4771 …`
+  // Requiring the same provenance evidence here is what actually closes it, and
+  // it keeps the two Windows entry points on one shared definition of "this is a
+  // Windows record" instead of letting them drift apart.
+  if ((/\bEventID[=:\s]+\d+/i.test(trimmed) || /<(?:\w+:)?EventID(?:\s[^>]*)?>\d+</i.test(trimmed))
+      && WIN_PROVENANCE.test(trimmed)) {
+    const eid = Number((trimmed.match(/\bEventID[=:\s]+(\d+)/i) ?? trimmed.match(/<(?:\w+:)?EventID(?:\s[^>]*)?>(\d+)</i))?.[1]);
     if ([4624,4625,4626,4627,4634,4647,4648,4649,4675,4778,4779,4800,4801,4802,4803,4964,5378,5632,5633].includes(eid)) {
       const parsed = parseWinSecurityLogon(trimmed);
       if (parsed) return _memoHit(parseWinSecurityLogon, parsed);
