@@ -3119,9 +3119,25 @@ export const REQ_MARKER_EVENTS = new Set([
 export function cloudTrailResourceMarker(obj: any): string {
   const rp = obj?.requestParameters;
   if (!rp || typeof rp !== "object") return "";
+  // SSM SendCommand names its targets in `instanceIds` (an ARRAY) and never in
+  // `instanceId`, so remote command execution across a fleet surfaced no
+  // resource at all — "SendCommand by jrivera" and nothing else. The document
+  // name is what separates arbitrary shell execution (AWS-RunShellScript) from
+  // ordinary patch automation, and it is the field a rule keys on.
+  //
+  // The `parameters.commands` array — the shell actually run — is deliberately
+  // NOT surfaced. It is caller-supplied free text, and people do pass
+  // credentials through it; the fixed key list above exists precisely so that
+  // no secret-VALUED field can ride along into the message. Naming the
+  // document and the targets says what happened without that risk.
+  const idList = Array.isArray(rp.instanceIds)
+    ? rp.instanceIds.filter((x: unknown) => typeof x === "string").slice(0, 3).join(",")
+    : undefined;
   const v = rp.secretId ?? rp.parameterName ?? rp.keyId ?? rp.target ?? rp.trailName
     ?? rp.functionName ?? rp.tableName ?? rp.queueUrl ?? rp.roleArn ?? rp.instanceId
-    ?? (rp.bucketName && rp.key ? `${rp.bucketName}/${rp.key}` : rp.bucketName) ?? rp.name;
+    ?? (rp.bucketName && rp.key ? `${rp.bucketName}/${rp.key}` : rp.bucketName) ?? rp.name
+    ?? (rp.documentName && idList ? `${rp.documentName} on ${idList}` : rp.documentName ?? idList)
+    ?? (rp.policyId && rp.targetId ? `${rp.policyId} on ${rp.targetId}` : rp.policyId);
   return typeof v === "string" && v ? ` resource=${v.slice(0, 120)}` : "";
 }
 

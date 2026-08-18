@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, _msgOrSummary, _parseJsonMemo, extractHostname, extractTimestamp, mapSeverity, safeIp, safeUser } from "./common";
+import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, _msgOrSummary, _parseJsonMemo, extractHostname, extractTimestamp, mapSeverity, safeIp, safeUser, worstLevel } from "./common";
 
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -824,12 +824,24 @@ export function parseAcunetixJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
     if (!obj.acunetix && obj.product !== "Acunetix" && obj.vendor !== "Invicti") return null;
+    // Acunetix's own severity scale tops out at "high", so a CVSS 9.8 SQL
+    // injection on a live login endpoint mapped to `warn` — under-reading the
+    // worst class of finding the scanner produces. Take the worse of the two
+    // independent signals rather than letting the coarser one mask the finer.
+    const cvss = Number(obj.cvss_score ?? obj.cvss ?? NaN);
+    const bySev = mapSeverity(obj.severity || obj.level || "info");
+    const byCvss = Number.isFinite(cvss) ? (cvss >= 9 ? "error" : cvss >= 7 ? "warn" : "info") : "info";
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Acunetix",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level: worstLevel(bySev as any, byCvss as any),
       category: "security",
-      message: _msgOrSummary(obj),
+      // The vulnerability's NAME is what an analyst reads and what a rule keys
+      // on; the generic summariser dumped the record's keys instead and never
+      // included it.
+      message: obj.vt_name || obj.vuln_name || obj.name
+        ? `Acunetix: ${obj.vt_name || obj.vuln_name || obj.name}${obj.affects_url ? ` at ${obj.affects_url}` : ""}${obj.target ? ` on ${obj.target}` : ""}${Number.isFinite(cvss) ? ` cvss=${cvss}` : ""}`
+        : _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
       user: safeUser(obj.user || obj.username),
@@ -914,7 +926,14 @@ export function parseAwsIamAccessAnalyzerSyslog(line: string): NormalizedLog | n
 export function parseAwsIamAccessAnalyzerJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.analyzerArn && !obj.findingId && obj.service !== "access-analyzer") return null;
+    // `findingId` is a universal security-finding key — Detective, Security
+    // Hub, GuardDuty and a long tail of vendors all emit it — so this parser
+    // claimed any of them and relabelled the record "AWS IAM Access Analyzer".
+    // An AWS Detective finding about unusual API volume from a new geolocation
+    // arrived under the wrong product name, with its entity dropped. Require
+    // something that only Access Analyzer emits.
+    if (!obj.analyzerArn && obj.service !== "access-analyzer"
+      && !(obj.findingId && /access-?analyzer/i.test(String(obj.findingType ?? obj.resourceType ?? obj.source ?? "")))) return null;
     return {
       timestamp: obj.timestamp ?? obj.createdAt ?? new Date().toISOString(),
       source: "AWS IAM Access Analyzer",

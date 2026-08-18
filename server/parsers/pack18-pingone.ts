@@ -603,15 +603,29 @@ export function parseElasticSecurity(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseAbnormalSecurity(obj: any): NormalizedLog | null {
   if (!obj?.threatId || !obj?.attackType || !obj?.severity) return null;
-  if (!obj?.recipientAddress && !obj?.senderAddress) return null;
+  // Abnormal's own API names these `fromAddress` and `toAddresses`/`recipients`;
+  // only the `senderAddress`/`recipientAddress` spellings were accepted, so a
+  // Business Email Compromise threat in the vendor's documented shape failed
+  // this gate and fell through to the generic JSON handler — an
+  // auto-remediated wire-transfer impersonation stored with no sender, no
+  // recipient, no attack type and no severity.
+  const sender = obj.senderAddress ?? obj.fromAddress ?? obj.from_address;
+  const recipientRaw = obj.recipientAddress ?? obj.toAddresses ?? obj.recipients ?? obj.to_addresses;
+  const recipient = Array.isArray(recipientRaw)
+    ? recipientRaw.filter((x: unknown) => typeof x === "string")[0]
+    : recipientRaw;
+  if (!recipient && !sender) return null;
   const sev = String(obj.severity).toLowerCase();
   return {
-    timestamp: obj.firstObserved ? new Date(obj.firstObserved) : new Date(),
+    timestamp: obj.firstObserved ?? obj.receivedTime ? new Date(obj.firstObserved ?? obj.receivedTime) : new Date(),
     source: "abnormal-security",
     level: /critical|extreme|high/.test(sev) ? "error" : /medium/i.test(sev) ? "warn" : "info",
     category: "email_security",
-    message: `[${sev}] ${obj.attackType}: from=${obj.senderAddress || ""} to=${obj.recipientAddress || ""}`,
-    user: safeUser(obj.recipientAddress),
+    // The attack STRATEGY (impersonation of an external party, of the CEO, a
+    // compromised internal account) and the subject line are what separate one
+    // BEC from another; neither reached the message.
+    message: `[${sev}] ${obj.attackType}${obj.attackStrategy ? ` / ${obj.attackStrategy}` : ""}: from=${sender || ""} to=${recipient || ""}${obj.subject ? ` subject="${String(obj.subject).slice(0, 80)}"` : ""}`,
+    user: safeUser(recipient),
     action: obj.remediationStatus || "detected",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "abnormal-security",

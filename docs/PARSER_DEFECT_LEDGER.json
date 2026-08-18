@@ -450,6 +450,48 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "Orca nests severity and status under `state` and names the resource asset_name; only the flat spellings were read. A CRITICAL finding \u2014 a publicly exposed instance carrying a known-exploited CVE \u2014 arrived as level info with no hostname, so it could neither raise an alert by severity nor be grouped to the asset it is about. The CVE list now reaches the message."
+    },
+    {
+      "id": "finding-severity-fabricated-as-a-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Five detection products computed `action` from the record's severity, or hardcoded it: AWS Inspector, AWS Macie, GCP Security Command Center, Sumo Logic CSE and Panther. None of them enforce anything. Every CRITICAL finding asserted a block that never happened, and every MEDIUM one asserted that something had been ALLOWED \u2014 the more dangerous direction, because it states a permission as fact. The severity was already in `level`. Two corpus fixtures asserted the fabricated verdict as an expectation and were corrected: the expectation encoded the defect."
+    },
+    {
+      "id": "aws-detective-claimed-by-access-analyzer",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "parseAwsIamAccessAnalyzerJson gated on a bare `findingId`, a universal security-finding key that Detective, Security Hub, GuardDuty and a long tail of vendors all emit, so it claimed them and relabelled the record 'AWS IAM Access Analyzer'. Detective's own parser then never ran, and the entity a Detective finding is ABOUT \u2014 the only thing a correlation rule can group on \u2014 was never read at all."
+    },
+    {
+      "id": "acunetix-claimed-by-rapid7-insightvm",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "parseRapid7InsightVMJson accepted any two of scan_id/vuln_id/cvss_score/asset_id \u2014 the shared vocabulary of every scanner on the market \u2014 so an Acunetix DAST finding was relabelled 'rapid7-insightvm' and rendered with Rapid7's message template. A competing vendor's own marker is now decisive. Acunetix's own parser also dumped record keys instead of naming the vulnerability, and its severity scale tops out at 'high', so a CVSS 9.8 SQL injection under-read to warn."
+    },
+    {
+      "id": "acf2-refusal-had-no-verdict-actor-or-level",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "ACF2 states its outcome as the documented status phrase ACCESS DENIED rather than key=value, so the shared explicit-key read found nothing and a refused access to a payroll dataset arrived at info with no verdict \u2014 on the product whose whole purpose is recording refusals. The phrase read is confined to this parser; the global helper still refuses to infer a verdict from free text, where the same latitude would apply to 896 sources at once. LOGONID/USERID/ACID were added to the global actor keys, which is an explicit key and safe everywhere."
+    },
+    {
+      "id": "cloudtrail-ssm-and-scp-named-no-resource",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "SSM SendCommand names its targets in `instanceIds` (an array) and never `instanceId`, so remote command execution across a fleet surfaced no resource at all. The document name \u2014 what separates AWS-RunShellScript from ordinary patch automation \u2014 was also dropped, as were the policy and target of an Organizations DetachPolicy, which is a guardrail removal. The caller-supplied `parameters.commands` body is deliberately NOT surfaced: it is free text people pass credentials through, and the fixed key list exists so nothing secret-valued rides into the message."
+    },
+    {
+      "id": "abnormal-security-vendor-spelling-unrecognised",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The gate accepted senderAddress/recipientAddress but not Abnormal's own documented fromAddress/toAddresses/recipients, so a Business Email Compromise threat in the vendor's real shape failed the gate and fell through to the generic JSON handler \u2014 an auto-remediated wire-transfer impersonation stored with no sender, recipient, attack type or severity. The attack strategy and subject line now reach the message; they are what separate one BEC from another."
     }
   ]
 }

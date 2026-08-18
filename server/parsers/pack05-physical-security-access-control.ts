@@ -405,12 +405,22 @@ export function parseCaAcf2Syslog(line: string): NormalizedLog | null {
   return {
     timestamp: ts || new Date().toISOString(),
     source: "CA ACF2",
-    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
+    // ACF2 states its outcome as the documented status phrase "ACCESS
+    // DENIED" / "ACCESS ALLOWED" rather than as key=value, so the shared
+    // explicit-key read found nothing and a refused access to a payroll
+    // dataset arrived at `info` with no verdict — on the product whose whole
+    // purpose is recording refusals. This read is deliberately confined to
+    // this parser: the global helper still refuses to infer a verdict from
+    // free text, because there it would apply to 896 sources at once.
+    level: sevMatch ? mapSeverity(sevMatch[1])
+      : /\bACCESS\s+DENIED\b/i.test(line) ? "warn" : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
     sourceIp: safeIp(srcMatch?.[1]),
-    action: _extVerdict(line),
+    action: _extVerdict(line)
+      ?? (/\bACCESS\s+DENIED\b/i.test(line) ? "deny"
+        : /\bACCESS\s+(?:ALLOWED|PERMITTED|GRANTED)\b/i.test(line) ? "allow" : undefined),
     user: safeUser(_extActor(line)),
     rawLine: line,
     parserUsed: "parseCaAcf2Syslog",

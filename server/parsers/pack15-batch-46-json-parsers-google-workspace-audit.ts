@@ -238,8 +238,18 @@ export function parseAWSDetectiveJson(obj: any): NormalizedLog | null {
   const entityArn = obj?.entityArn ?? obj?.entity_arn;
   const accountId = obj?.accountId ?? obj?.account_id;
   const severity = obj?.severity;
-  const description = obj?.description ?? obj?.title;
-  if (!findingType && !entityArn) return null;
+  const description = obj?.description ?? obj?.title ?? obj?.summary;
+  // Detective findings are ABOUT an entity — an IAM principal, an instance, an
+  // address — and that entity is the only thing a correlation rule can group
+  // on. It was never read, so every Detective record arrived with no subject.
+  const entityType = String(obj?.entityType ?? obj?.entity_type ?? "");
+  const entityValue = obj?.entityValue ?? obj?.entity_value;
+  // `graphArn` is a behaviour graph identifier and belongs to Detective alone,
+  // but the gate accepted only findingType/entityArn — so a Detective finding
+  // that names its graph and its entity some other way fell through to the
+  // generic JSON handler and was stored entirely unparsed.
+  const graphArn = obj?.graphArn ?? obj?.graph_arn;
+  if (!findingType && !entityArn && !(graphArn && /:detective:/i.test(String(graphArn)))) return null;
   if (!accountId && !description) return null;
   if (!obj?.service && !severity) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
@@ -250,7 +260,10 @@ export function parseAWSDetectiveJson(obj: any): NormalizedLog | null {
     source: "aws-detective",
     level: sevMap[(severity ?? "").toUpperCase()] ?? "warn",
     category: "cloud_security",
-    message: `AWS Detective: ${findingType ?? "finding"} [${severity ?? "?"}] ${description ? description.slice(0, 80) : ""} account=${accountId ?? "?"}`,
+    message: `AWS Detective: ${findingType ?? "finding"} [${severity ?? "?"}] ${description ? String(description).slice(0, 80) : ""} account=${accountId ?? "?"}${entityValue ? ` entity=${entityValue}` : ""}`,
+    user: safeUser(/user|principal|role|account/i.test(entityType) ? entityValue : undefined),
+    hostname: /instance|host|resource/i.test(entityType) ? entityValue : undefined,
+    sourceIp: safeIp(/ip|address/i.test(entityType) ? entityValue : undefined),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseAWSDetectiveJson",
   };

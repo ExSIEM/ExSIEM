@@ -1026,7 +1026,7 @@ export function _extVerdict(line: string): string | undefined {
 // included because the database-activity products in this family identify the
 // actor that way and nothing else in the line does.
 export function _extActor(line: string): string | undefined {
-  const m = /\b(?:username|user_name|user|db_user|dbuser|os_user|osuser|account_name|accountname|principal|actor)"?\s*[=:]\s*"?([^\s",;{}[\]]{1,128})"?/i.exec(line);
+  const m = /\b(?:username|user_name|user|db_user|dbuser|os_user|osuser|account_name|accountname|principal|actor|logonid|logon_id|userid|acid)"?\s*[=:]\s*"?([^\s",;{}[\]]{1,128})"?/i.exec(line);
   const v = m?.[1];
   return v && !/^(?:n\/?a|unknown|none|null|-)$/i.test(v) ? v : undefined;
 }
