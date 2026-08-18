@@ -4,6 +4,30 @@
 // until the barrel's dispatch chain calls it.
 import { NormalizedLog, normalizeLevel, safeIp, safePort, safeProto, safeUser } from "./common";
 
+// ── Vendor-evidence helpers, shared by the MDM/ZTNA gates further down ───────
+// Those gates claim a record for a vendor only on POSITIVE evidence: a name the
+// product puts in its own records. Two ways of testing for that name are wrong,
+// and both shipped here before this file was corrected.
+//
+//   1. `obj.k !== undefined` counts an explicit null or false as the product
+//      naming itself. `{"tunnel_id":"t1","nordlayer":false,"action":"connected"}`
+//      is a forwarder saying the record is NOT NordLayer, and it was claimed as
+//      Perimeter 81 / NordLayer anyway. `_present` requires a value that is not
+//      null and not false; every other value, including 0 and "", still counts,
+//      because a product that emits its own key at all has named itself.
+//   2. Testing `vendor` and `source` as one joined string lets the evidence
+//      straddle the field boundary — vendor "maas" plus source "360" becomes
+//      "maas 360" and matched /maas.?360/, though neither field names anything.
+//      `_namesVendor` tests each field on its own.
+//
+// The patterns these helpers are called with also use `[\s._-]?` rather than
+// `.?` between the two halves of a product name, so `workspace-one`,
+// `workspace_one`, `workspace one` and `workspaceone` match while an arbitrary
+// character between them does not.
+const _present = (v: unknown): boolean => v !== undefined && v !== null && v !== false;
+const _namesVendor = (obj: any, re: RegExp): boolean =>
+  [obj?.vendor, obj?.source].some((v) => typeof v === "string" && re.test(v));
+
 
 // ── Batch 105 JSON parsers ────────────────────────────────────────────────────────────────────────
 
@@ -1552,22 +1576,33 @@ export function parsePerimeter81Json(obj: any): NormalizedLog | null {
   // requiring it rejected every real record. But `tunnel_id` plus a bare
   // `network` is not Perimeter 81 evidence either. What matters is not whether
   // some other GATE reads a field, it is whether another vendor's RECORD
-  // carries it: a Versa Networks SD-WAN log carries both, and this gate
-  // dispatches two lines ahead of parseVersaNetworksJson, so it took them. A
-  // Versa `deny` was re-sourced to Perimeter 81, downgraded from warn to info,
-  // its `tenant`/`site` dropped, and its `dst_ip` lost entirely because this
-  // parser emits no destinationIp — an SD-WAN egress block arriving as an
-  // informational ZTNA connect, with nothing left to say what was blocked.
-  // Generic IPsec tunnel records carrying both keys were claimed the same way.
-  // Claim only on a name the product puts in its own records; a record with
-  // none of these is left to the vendor that owns it, or to the generic JSON
-  // parser, which keeps every field rather than dropping two of them.
+  // carries it: a Versa Networks SD-WAN log carries both, and the dispatch
+  // chain in server/logParsers.ts calls this gate two lines ahead of
+  // parseVersaNetworksJson, so it took them. A Versa `deny` was re-sourced to
+  // Perimeter 81, downgraded from warn to info, its `tenant`/`site` dropped,
+  // and its `dst_ip` lost entirely because this parser emits no destinationIp —
+  // an SD-WAN egress block arriving as an informational ZTNA connect, with
+  // nothing left to say what was blocked. Generic IPsec tunnel records carrying
+  // both keys were claimed the same way. Claim only on a name the product puts
+  // in its own records.
+  //
+  // What a rejected record falls through to depends on the record, and the
+  // Versa case is the one worth stating exactly, because it is easy to overstate.
+  // parseVersaNetworksJson requires `tenant` AND `site`, so:
+  //   · a Versa record carrying them, e.g. {vendor:"versa", action:"deny",
+  //     src_ip, dst_ip, tunnel_id:"t-9", network:"branch-1", tenant, site},
+  //     reaches Versa — measured on this tree: versa-networks-json / warn /
+  //     sase / dstIp=10.2.2.2, against perimeter81-json / info / ztna with no
+  //     destinationIp before this gate was corrected;
+  //   · the same record WITHOUT tenant and site does not reach Versa either.
+  //     It returns generic `json`, which keeps every field including `dst_ip`,
+  //     rather than being filed under a vendor it does not belong to.
   if (!obj?.tunnel_id) return null;
-  const p81Evidence = obj.p81_version !== undefined
-    || obj.perimeter81 !== undefined || obj.perimeter_81 !== undefined
-    || obj.nordlayer !== undefined
+  const p81Evidence = _present(obj.p81_version)
+    || _present(obj.perimeter81) || _present(obj.perimeter_81)
+    || _present(obj.nordlayer)
     || /^P81-/i.test(String(obj.tunnel_id))
-    || /perimeter.?81|nordlayer/i.test(`${obj.vendor ?? ""} ${obj.source ?? ""}`);
+    || _namesVendor(obj, /perimeter[\s._-]?81|nordlayer/i);
   if (!p81Evidence) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const user = obj.user;
@@ -1739,39 +1774,64 @@ export function parseMobileIronJson(obj: any): NormalizedLog | null {
 }
 
 // VMware Workspace ONE (AirWatch) JSON event
-//   { "device_id": "WS1-dev002", "device_model": "Samsung_Galaxy", "user": "jane@corp.com", "event_type": "compliance_check", "compliance_status": "non_compliant", "enrollment_status": "enrolled" }
+//   fixture shape:  { "device_id": "WS1-dev002", "device_model": "Samsung_Galaxy", "user": "jane@corp.com", "event_type": "compliance_check", "compliance_status": "non_compliant", "enrollment_status": "enrolled" }
+//   product shape:  { "device_id": "9f2c4d1a-7b83-4e15-9a6d-c2f1e0b73a55", "ws1_device_uuid": "7c1e-99", "device_model": "Samsung_Galaxy", "user": "jane@corp.com", "compliance_status": "non_compliant", "enrollment_status": "enrolled" }
 export function parseWorkspaceONEJson(obj: any): NormalizedLog | null {
   // The `WS1-` prefix was INVENTED by a fixture, not emitted by the product —
   // a real Workspace ONE device id is an opaque UDID/serial — so requiring it
-  // rejected every real record.
+  // rejected every real record. Both shapes above are claimed here; the second
+  // is the one to reason about, because the first is only ever seen in tests.
   if (!obj?.device_id) return null;
   if (!obj?.compliance_status && !obj?.enrollment_status) return null;
-  // `ws1_device_uuid` and `vmware_ws1` are parseWorkspaceONEB215Json's keys.
-  // That parser emits source="Workspace ONE (VMware)" / category=endpoint;
-  // this one emits "workspace-one" / mdm. Claiming those records here split
-  // ONE product across two source names purely on whether the record also
-  // happened to carry `device_id`, so a saved query or dashboard filter pinned
-  // to either name silently reported on half the fleet. Defer to the parser
-  // that already owns those keys.
-  if (obj.ws1_device_uuid !== undefined || obj.vmware_ws1 !== undefined) return null;
-  // parseMaaS360Json keys on `device_id` too. `maas360_version` is IBM naming
-  // itself: a record that carries it is MaaS360's even when it also reports a
-  // compliance or enrollment status, and re-sourcing it to VMware here would
-  // put the wrong vendor on the device in every MDM view.
-  if (obj.maas360_version !== undefined) return null;
   // `device_id` + a compliance/enrollment status is the shape of most of the
-  // MDM, NAC and posture market, not a Workspace ONE signature — and this gate
-  // dispatches ~9500 lines ahead of Forescout eyeControl and Qualys Policy
-  // Compliance. On that pair alone it took a Forescout NAC quarantine and a
-  // Qualys control failure. The quarantine was the worse loss: this parser
-  // emits no sourceIp, so a containment event arrived with no endpoint address
-  // to pivot on, under the wrong vendor and the wrong category. Require a name
-  // only a Workspace ONE / AirWatch record carries.
+  // MDM, NAC and posture market, not a Workspace ONE signature — and the
+  // dispatch chain in server/logParsers.ts calls this gate roughly nine and a
+  // half thousand lines ahead of parseForescoutEyeControlB213Json and
+  // parseQualysPolicyComplianceJson. On that pair alone it took a Forescout NAC
+  // quarantine and a Qualys control failure. The quarantine was the worse loss:
+  // this parser emits no sourceIp, so a containment event arrived with no
+  // endpoint address to pivot on, under the wrong vendor and the wrong
+  // category. Claim only on a name that identifies the product: a KEY named
+  // after it, or a `vendor`/`source` that spells it out. The `WS1-` device-id
+  // prefix stays in the list as a fourth form, but only because the fixtures
+  // emit it — it is not evidence about a production record either way, and
+  // nothing here depends on it: every other test below is a product name.
+  //
+  // `ws1_device_uuid` and `vmware_ws1` are two such names, so they belong in
+  // this list. The previous round instead returned null on them, ahead of this
+  // test, to hand the record to parseWorkspaceONEB215Json — which also emits
+  // Workspace ONE, and which this file could then stop splitting across two
+  // source names. That deferral did not land where it aimed:
+  // parseForescoutEyeControlB213Json is called EARLIER in that same block
+  // than parseWorkspaceONEB215Json and accepted a bare `compliance_status`, so
+  // {"device_id":"WS1-77","ws1_device_uuid":"ab-12","compliance_status":"NonCompliant"}
+  // — Workspace ONE by two of its three keys — was filed as a Forescout
+  // eyeControl asset-management event at info. Forescout's gate no longer
+  // accepts a bare `compliance_status`, which is not a Forescout name, and
+  // these records are claimed here.
+  //
+  // The split is therefore narrowed rather than closed, and the boundary is
+  // stated so it can be reasoned about: a Workspace ONE record carrying
+  // `device_id` AND a compliance/enrollment status is this parser's
+  // ("workspace-one" / mdm); one carrying neither of those, e.g. a bare
+  // {ws1_device_uuid, severity}, is parseWorkspaceONEB215Json's
+  // ("Workspace ONE (VMware)" / endpoint). Deferring the first group did not
+  // remove the second name from the tree, it only moved the line — and moved it
+  // onto a rival vendor.
   const ws1Evidence = /^WS1-/i.test(String(obj.device_id))
-    || obj.ws1_version !== undefined || obj.workspace_one !== undefined
-    || obj.airwatch_version !== undefined || obj.airwatch_device_id !== undefined
-    || /workspace.?one|airwatch/i.test(`${obj.vendor ?? ""} ${obj.source ?? ""}`);
+    || _present(obj.ws1_device_uuid) || _present(obj.vmware_ws1)
+    || _present(obj.ws1_version) || _present(obj.workspace_one)
+    || _present(obj.airwatch_version) || _present(obj.airwatch_device_id)
+    || _namesVendor(obj, /workspace[\s._-]?one|airwatch/i);
   if (!ws1Evidence) return null;
+  // Reached only by a record that has already named Workspace ONE. If it ALSO
+  // carries `maas360_version` it names two products, and IBM's key is about its
+  // own agent, so it decides the tie — rather than the dispatch order, which
+  // calls this gate immediately before parseMaaS360Json and would otherwise
+  // settle it silently. This is a tie-break between two positive names, not a
+  // blocklist: a record naming no Workspace ONE key has already returned null
+  // above, whatever vendor it turns out to be.
+  if (_present(obj.maas360_version)) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const deviceId = obj.device_id;
   const deviceModel = obj.device_model;
@@ -1821,12 +1881,23 @@ export function parseMaaS360Json(obj: any): NormalizedLog | null {
   // at all, so it walked straight through. Claim on positive evidence instead:
   // a field whose NAME carries the product name (`maas360_version`,
   // `maas360DeviceID`, …), the synthetic `M360-` device id the fixtures use,
-  // or a vendor/source that names the product. A genuine MaaS360 record has
-  // one of these; a rival's record has none of them, whatever it is called.
-  const maas360Evidence = obj.maas360_version !== undefined
+  // or a vendor/source that names the product.
+  //
+  // Be precise about what that does and does not buy. It is a sound rule for
+  // REJECTION — a record carrying no MaaS360 name is not evidently MaaS360's,
+  // whatever else it is — and every rival that was being stolen here is
+  // rejected by it. It is not a claim that IBM always emits such a key: nothing
+  // in this repo demonstrates the wire format, and the block above says the
+  // real device id is opaque. So a MaaS360 record that names itself nowhere is
+  // left to the generic JSON parser, which keeps every field, rather than being
+  // guessed at from `{device_id, event}` — a shape shared by Ivanti EPMM,
+  // Absolute and much of the endpoint market. Losing the vendor label on an
+  // unidentifiable record is the smaller error; putting IBM's name on a rival's
+  // record, at info, with its action and violation dropped, was the larger one.
+  const maas360Evidence = _present(obj.maas360_version)
     || /^M360-/i.test(String(obj.device_id))
-    || /maas.?360/i.test(`${obj.vendor ?? ""} ${obj.source ?? ""}`)
-    || Object.keys(obj).some((k) => /maas360/i.test(k));
+    || _namesVendor(obj, /maas[\s._-]?360/i)
+    || Object.entries(obj).some(([k, v]) => /maas360/i.test(k) && _present(v));
   if (!maas360Evidence) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
   const deviceId = obj.device_id;
