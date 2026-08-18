@@ -782,8 +782,8 @@ export const RULES_PACK09: SeedRule[] = [
       // so neither this rule nor its sibling ("Systemd Service Unit File Backdoor",
       // which needs "malicious"/"backdoor"/"malware") fired on a unit file being
       // written. The prose forms are kept for products that pre-label the finding.
-      { field: "message", operator: "regex", value: "(?i)((?:/etc|/run|/usr/lib|/lib)/systemd/system[^\\n]{0,80}\\.(?:service|timer|socket|path)|systemctl[^\\n]{0,60}(?:enable|link|--now)|/etc/systemd/system.*new.*service|systemd.*service.*persistence)" },
-      { field: "message", operator: "regex", value: "(?i)(syscall=(?:82|87|263|316|257)|\\btee\\b|\\bsed\\s|>>|truncat|chmod|chown|creat|rename|\\bwrite\\b|systemctl|daemon-reload|enable)" },
+      { field: "message", operator: "regex", value: "(?i)((?:/etc|/run|/usr/lib|/lib)/systemd/system[^\\n]{0,80}\\.(?:\\bservice|\\btimer|\\bsocket|\\bpath)|systemctl[^\\n]{0,60}(?:\\benable|\\blink|--now)|/etc/systemd/system.*new.*service|systemd.*service.*persistence)" },
+      { field: "message", operator: "regex", value: "(?i)(syscall=(?:82|87|263|316|257)|\\btee\\b|\\bsed\\s|>>|\\btruncat|\\bchmod|\\bchown|\\bcreat|\\brename|\\bwrite\\b|\\bsystemctl|daemon-reload|\\benable)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1296,7 +1296,7 @@ export const RULES_PACK09: SeedRule[] = [
       //
       // Kept at threshold 3 grouped by process, because one API call is a file
       // and three in a window is a channel.
-      { field: "message", operator: "regex", value: "(?i)((content\\.dropboxapi\\.com|api\\.dropboxapi\\.com|api\\.onedrive\\.com|graph\\.microsoft\\.com[^\\n]{0,30}/drive|www\\.googleapis\\.com[^\\n]{0,20}/drive|api\\.box\\.com|api\\.pcloud\\.com)[^\\n]{0,200}(python-requests|curl/|Go-http-client|powershell|WinHttp|libcurl|okhttp|Bearer\\s)|(OneDrive|Dropbox|Google[ _-]?Drive|Box)[^\\n]{0,20}API[^\\n]{0,20}(C2|beacon|command[ _-]?channel))" },
+      { field: "message", operator: "regex", value: "(?i)((content\\.dropboxapi\\.com|api\\.dropboxapi\\.com|api\\.onedrive\\.com|graph\\.microsoft\\.com[^\\n]{0,30}/drive|www\\.googleapis\\.com[^\\n]{0,20}/drive|api\\.box\\.com|api\\.pcloud\\.com)[^\\n]{0,200}(python-requests|curl/|Go-http-client|\\bpowershell|\\bWinHttp|\\blibcurl|\\bokhttp|Bearer\\s)|(\\bOneDrive|\\bDropbox|Google[ _-]?Drive|\\bBox)[^\\n]{0,20}API[^\\n]{0,20}(\\bC2|\\bbeacon|command[ _-]?channel))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "process_name" },
     timeWindowMinutes: 30,
@@ -1580,7 +1580,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
       // it does not write "Active Setup registry backdoor", which is what four of
       // the five branches were waiting for. Active Setup runs its StubPath once
       // per user at logon and is one of the quietest footholds on Windows.
-      { field: "message", operator: "regex", value: "(?i)(Active[\\s_]?Setup[^\\n]{0,60}Installed[\\s_]?Components[^\\n]{0,120}(StubPath|\\{[0-9A-Fa-f-]{36}\\})|StubPath[^\\n]{0,120}(\\.exe|\\.dll|\\.bat|\\.ps1|\\.vbs|cmd|powershell)|Active[\\s_]?Setup[^\\n]{0,40}(persist|backdoor))" },
+      { field: "message", operator: "regex", value: "(?i)(Active[\\s_]?Setup[^\\n]{0,60}Installed[\\s_]?Components[^\\n]{0,120}(\\bStubPath|\\{[0-9A-Fa-f-]{36}\\})|StubPath[^\\n]{0,120}(\\.exe|\\.dll|\\.bat|\\.ps1|\\.vbs|\\bcmd|\\bpowershell)|Active[\\s_]?Setup[^\\n]{0,40}(\\bpersist|\\bbackdoor))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1805,7 +1805,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
       // Root's own authorized_keys is high-value enough to match on the path
       // alone; for any other account the rule wants an append or a key blob, so
       // a login that merely USES a key stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(/root/\\.ssh/authorized_keys|authorized_keys[^\\n]{0,120}(>>|tee\\s+-a|append)|(>>|tee\\s+-a)[^\\n]{0,120}authorized_keys|ssh-(rsa|ed25519|dss|ecdsa)[^\\n]{0,40}AAAA[^\\n]{0,400}authorized_keys|authorized_keys[^\\n]{0,200}ssh-(rsa|ed25519|dss|ecdsa)[^\\n]{0,20}AAAA|authorized_keys2?[^\\n]{0,60}(chmod|chown)[^\\n]{0,40}(600|root))" },
+      { field: "message", operator: "regex", value: "(?i)(/root/\\.ssh/authorized_keys|authorized_keys[^\\n]{0,120}(>>|tee\\s+-a|\\bappend)|(>>|tee\\s+-a)[^\\n]{0,120}authorized_keys|ssh-(\\brsa|\\bed25519|\\bdss|\\becdsa)[^\\n]{0,40}AAAA[^\\n]{0,400}authorized_keys|authorized_keys[^\\n]{0,200}ssh-(\\brsa|\\bed25519|\\bdss|\\becdsa)[^\\n]{0,20}AAAA|authorized_keys2?[^\\n]{0,60}(\\bchmod|\\bchown)[^\\n]{0,40}(600|\\broot))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1850,7 +1850,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
       // telling it from a new starter needs the sign-in that preceded it, which
       // is correlation state, not a pattern. Severity drops to high accordingly —
       // an admin resetting MFA is usually the help desk doing its job.
-      { field: "message", operator: "regex", value: "(?i)(Admin\\s+(registered|updated)\\s+security\\s+info|Admin[^\\n]{0,20}(registered|reset)[^\\n]{0,20}(security\\s?info|MFA|authentication\\s?method)|user\\.mfa\\.factor\\.reset_all|(reset|clear)[^\\n]{0,15}all[^\\n]{0,15}(MFA|factors?|authentication\\s?methods?)|StrongAuthenticationMethod[^\\n]{0,80}(admin|initiatedBy)[^\\n]{0,120}(?:targetResources|targetUser))" },
+      { field: "message", operator: "regex", value: "(?i)(Admin\\s+(\\bregistered|\\bupdated)\\s+security\\s+info|Admin[^\\n]{0,20}(\\bregistered|\\breset)[^\\n]{0,20}(security\\s?info|\\bMFA|authentication\\s?method)|user\\.mfa\\.factor\\.reset_all|(\\breset|\\bclear)[^\\n]{0,15}all[^\\n]{0,15}(\\bMFA|factors?|authentication\\s?methods?)|StrongAuthenticationMethod[^\\n]{0,80}(\\badmin|initiatedBy)[^\\n]{0,120}(?:targetResources|\\btargetUser))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

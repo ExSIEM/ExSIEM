@@ -338,7 +338,7 @@ export const RULES_PACK10: SeedRule[] = [
       // record, so the rule needed a product to narrate the entire kill chain in
       // one line. It now reads what a correlation engine actually emits: ordered
       // stage wording, or three ATT&CK tactic ids in one summary.
-      { field: "message", operator: "regex", value: "(?i)((initial[\\s_-]?access|first[\\s_-]?access)[^\\n]{0,40}(discovery|enumerat|recon)[^\\n]{0,60}(lateral|pivot|remote[\\s_-]?exec)|(discovery|enumerat)[^\\n]{0,40}(lateral[\\s_-]?move|pivot)[^\\n]{0,60}(new[\\s_-]?host|second[\\s_-]?host)|attack[\\s_-]?chain[^\\n]{0,30}(stage|step)[\\s_-]?[2-9]|kill[\\s_-]?chain[^\\n]{0,20}(progress|advanc)|(TA000[1-9])[^\\n]{0,60}(TA000[1-9])[^\\n]{0,60}(TA000[1-9]))" },
+      { field: "message", operator: "regex", value: "(?i)((initial[\\s_-]?access|first[\\s_-]?access)[^\\n]{0,40}(\\bdiscovery|\\benumerat|\\brecon)[^\\n]{0,60}(\\blateral|\\bpivot|remote[\\s_-]?exec)|(\\bdiscovery|\\benumerat)[^\\n]{0,40}(lateral[\\s_-]?move|\\bpivot)[^\\n]{0,60}(new[\\s_-]?host|second[\\s_-]?host)|attack[\\s_-]?chain[^\\n]{0,30}(\\bstage|\\bstep)[\\s_-]?[2-9]|kill[\\s_-]?chain[^\\n]{0,20}(\\bprogress|\\badvanc)|(TA000[1-9])[^\\n]{0,60}(TA000[1-9])[^\\n]{0,60}(TA000[1-9]))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 180,
@@ -390,7 +390,7 @@ export const RULES_PACK10: SeedRule[] = [
       // ingress rule of 0.0.0.0/0 against a management port, and a firewall
       // review saying the same. Port 443 open to the world is a web server and
       // stays out; 22, 3389, 5985, 9200, 6379 and friends do not.
-      { field: "message", operator: "regex", value: "(?i)((management|admin|mgmt)[^\\n]{0,24}(interface|console|panel|port|endpoint)[^\\n]{0,60}(exposed|reachable|open|accessible)[^\\n]{0,40}(internet|0\\.0\\.0\\.0/0|::/0|public|any)|0\\.0\\.0\\.0/0[^\\n]{0,60}(:|port\\s*)(22|23|3389|5985|8443|9200|6379|27017|2375|5601|10000|161)\\b|(security\\s?group|firewall rule)[^\\n]{0,60}0\\.0\\.0\\.0/0[^\\n]{0,60}(ssh|rdp|winrm|admin|mgmt))" },
+      { field: "message", operator: "regex", value: "(?i)((\\bmanagement|\\badmin|\\bmgmt)[^\\n]{0,24}(\\binterface|\\bconsole|\\bpanel|\\bport|\\bendpoint)[^\\n]{0,60}(\\bexposed|\\breachable|\\bopen|\\baccessible)[^\\n]{0,40}(\\binternet|0\\.0\\.0\\.0/0|::/0|\\bpublic|\\bany)|0\\.0\\.0\\.0/0[^\\n]{0,60}(:|port\\s*)(22|23|3389|5985|8443|9200|6379|27017|2375|5601|10000|161)\\b|(security\\s?group|firewall rule)[^\\n]{0,60}0\\.0\\.0\\.0/0[^\\n]{0,60}(\\bssh|\\brdp|\\bwinrm|\\badmin|\\bmgmt))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -659,7 +659,7 @@ export const RULES_PACK10: SeedRule[] = [
       // actually rides in the SESSID cookie, lands under /var/appweb/sslvpndocs,
       // and is reached through /ssl-vpn/hipreport.esp — all of which the firewall
       // logs verbatim.
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-3400|/ssl-vpn/hipreport\\.esp|/var/appweb/sslvpndocs|SESSID=[^\\n]{0,120}(\\.\\./|`|\\$\\(|%60)|GlobalProtect[^\\n]{0,60}(command[^\\n]{0,10}injection|unauthenticated[^\\n]{0,10}rce)|pan-os[^\\n]{0,40}(rce|command injection|arbitrary file))" },
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-3400|/ssl-vpn/hipreport\\.esp|/var/appweb/sslvpndocs|SESSID=[^\\n]{0,120}(\\.\\./|`|\\$\\(|%60)|GlobalProtect[^\\n]{0,60}(command[^\\n]{0,10}injection|unauthenticated[^\\n]{0,10}rce)|pan-os[^\\n]{0,40}(\\brce|command injection|arbitrary file))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -683,7 +683,7 @@ export const RULES_PACK10: SeedRule[] = [
       // FortiOS leaves the request path (/remote/hostcheck_validate,
       // /remote/logincheck) and, when the overflow lands, an sslvpnd crash. An
       // ordinary failed VPN login carries neither.
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-21762|CVE-2022-4247[45]|CVE-2023-2701[3]|/remote/(hostcheck_validate|logincheck|fgt_lang)|fortios?[^\\n]{0,60}(out.of.bounds|buffer overflow|chunked encoding)|sslvpnd?[^\\n]{0,40}(crash|overflow|segfault)|forti[^\\n]{0,40}(unauthenticated[^\\n]{0,20}rce|pre.auth[^\\n]{0,20}rce))" },
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-21762|CVE-2022-4247[45]|CVE-2023-2701[3]|/remote/(hostcheck_validate|\\blogincheck|fgt_lang)|fortios?[^\\n]{0,60}(out.of.bounds|buffer overflow|chunked encoding)|sslvpnd?[^\\n]{0,40}(\\bcrash|\\boverflow|\\bsegfault)|forti[^\\n]{0,40}(unauthenticated[^\\n]{0,20}rce|pre.auth[^\\n]{0,20}rce))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -723,7 +723,7 @@ export const RULES_PACK10: SeedRule[] = [
       // ScreenConnect's bypass is a trailing path segment on SetupWizard.aspx —
       // the wizard itself on a fresh install has none, so the two are
       // distinguishable, and the follow-up CreateUser call is the confirmation.
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-1709|SetupWizard\\.aspx/[^\\s\"]|/Services/PageService\\.ashx[^\\n]{0,80}(CreateUser|AddUser)|screenconnect[^\\n]{0,40}(auth[^\\n]{0,10}bypass|unauthenticated[^\\n]{0,20}admin)|connectwise[^\\n]{0,40}setup[^\\n]{0,10}wizard[^\\n]{0,30}(unauth|bypass))" },
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-1709|SetupWizard\\.aspx/[^\\s\"]|/Services/PageService\\.ashx[^\\n]{0,80}(\\bCreateUser|\\bAddUser)|screenconnect[^\\n]{0,40}(auth[^\\n]{0,10}bypass|unauthenticated[^\\n]{0,20}admin)|connectwise[^\\n]{0,40}setup[^\\n]{0,10}wizard[^\\n]{0,30}(\\bunauth|\\bbypass))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -748,7 +748,7 @@ export const RULES_PACK10: SeedRule[] = [
       // hundreds of pre-auth grace-time expiries from one source. One "Timeout
       // before authentication" is a laptop that closed its lid, so the count has
       // to be part of the match.
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-6387|regresshion|Timeout before authentication[^\\n]{0,200}(\\b[1-9]\\d{1,}\\b[^\\n]{0,40}(timeout|attempt)|SIGALRM|LoginGraceTime)|sshd[^\\n]{0,40}(signal handler|SIGALRM)[^\\n]{0,40}(race|exploit|unsafe)|openssh[^\\n]{0,40}race[^\\n]{0,20}condition[^\\n]{0,20}rce)" },
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-6387|regresshion|Timeout before authentication[^\\n]{0,200}(\\b[1-9]\\d{1,}\\b[^\\n]{0,40}(\\btimeout|\\battempt)|\\bSIGALRM|LoginGraceTime)|sshd[^\\n]{0,40}(signal handler|\\bSIGALRM)[^\\n]{0,40}(\\brace|\\bexploit|\\bunsafe)|openssh[^\\n]{0,40}race[^\\n]{0,20}condition[^\\n]{0,20}rce)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -802,7 +802,7 @@ export const RULES_PACK10: SeedRule[] = [
       // Ivanti's is an overflow in the IF-T/TLS clientCapabilities field, reached
       // through /dana-na/auth/url_default/welcome.cgi. An ordinary VPN login
       // touches neither.
-      { field: "message", operator: "regex", value: "(?i)(CVE-2025-0282|CVE-2023-4696[6]|/dana-na/auth/url_default/welcome\\.cgi|IF-T/TLS[^\\n]{0,80}(clientCapabilities|overflow)|clientCapabilities[^\\n]{0,60}(overflow|buffer)|/dana-na/[^\\n]{0,60}(traversal|\\.\\./)|ivanti[^\\n]{0,40}(connect[^\\n]{0,10}secure|pulse)[^\\n]{0,40}(overflow|rce|unauthenticated))" },
+      { field: "message", operator: "regex", value: "(?i)(CVE-2025-0282|CVE-2023-4696[6]|/dana-na/auth/url_default/welcome\\.cgi|IF-T/TLS[^\\n]{0,80}(clientCapabilities|\\boverflow)|clientCapabilities[^\\n]{0,60}(\\boverflow|\\bbuffer)|/dana-na/[^\\n]{0,60}(\\btraversal|\\.\\./)|ivanti[^\\n]{0,40}(connect[^\\n]{0,10}secure|\\bpulse)[^\\n]{0,40}(\\boverflow|\\brce|unauthenticated))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1019,7 +1019,7 @@ export const RULES_PACK10: SeedRule[] = [
       // Root doing ANYTHING is worth knowing, but when the thing it did was
       // create an access key the rule above says so with the right name on it.
       // Stepping aside there turns four alerts on one event into one.
-      { field: "message", operator: "regex", value: "(?i)(\"userIdentity\"[^\\n]{0,80}\"type\"\\s*:\\s*\"Root\"|arn:aws:iam::\\d{12}:root|ConsoleLogin[^\\n]{0,120}\\broot\\b|\\broot\\b[^\\n]{0,40}(console|API)[^\\n]{0,20}(login|call)|userType[^\\n]{0,6}Root)" },
+      { field: "message", operator: "regex", value: "(?i)(\"userIdentity\"[^\\n]{0,80}\"type\"\\s*:\\s*\"Root\"|arn:aws:iam::\\d{12}:root|ConsoleLogin[^\\n]{0,120}\\broot\\b|\\broot\\b[^\\n]{0,40}(\\bconsole|\\bAPI)[^\\n]{0,20}(\\blogin|\\bcall)|userType[^\\n]{0,6}Root)" },
       { field: "message", operator: "not_contains", value: "CreateAccessKey" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1291,7 +1291,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects a software package installing despite a failed signature, checksum or publisher-certificate check — apt/GPG NO_PUBKEY, npm EINTEGRITY, or an Authenticode failure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(signature\\s+verification\\s+fail|The following signatures couldn'?t be verified|NO_PUBKEY|GPG error[^\\n]{0,80}(NO_PUBKEY|invalid|expired)|integrity check(sum)? fail|EINTEGRITY|sha512 integrity[^\\n]{0,40}fail|package[^\\n]{0,40}(hash|checksum|digest)[^\\n]{0,20}mismatch|publisher\\s+certificate\\s+(changed|mismatch|untrusted)|Authenticode[^\\n]{0,30}(fail|invalid|untrusted))" },
+      { field: "message", operator: "regex", value: "(?i)(signature\\s+verification\\s+fail|The following signatures couldn'?t be verified|NO_PUBKEY|GPG error[^\\n]{0,80}(NO_PUBKEY|\\binvalid|\\bexpired)|integrity check(sum)? fail|\\bEINTEGRITY|sha512 integrity[^\\n]{0,40}fail|package[^\\n]{0,40}(\\bhash|\\bchecksum|\\bdigest)[^\\n]{0,20}mismatch|publisher\\s+certificate\\s+(\\bchanged|\\bmismatch|\\buntrusted)|Authenticode[^\\n]{0,30}(\\bfail|\\binvalid|\\buntrusted))" },
     ],
     ruleLogic: { threshold: 1, groupBy: "hostname" },
     timeWindowMinutes: 15,
@@ -1419,7 +1419,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects indicators associated with APT29 (Cozy Bear) WellMess/WellMail malware used against COVID-19 research.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wellmess.*malware|wellmail.*C2|APT29.*wellmess|cozy.*bear.*malware.*detect|SVR.*wellmess|YTTRIUM.*malware|well.*mess.*golang.*C2|wellmess|wellmail)" },
+      { field: "message", operator: "regex", value: "(?i)(wellmess.*malware|wellmail.*C2|APT29.*wellmess|cozy.*bear.*malware.*detect|SVR.*wellmess|YTTRIUM.*malware|well.*mess.*golang.*C2|\\bwellmess|\\bwellmail)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1685,7 +1685,7 @@ export const RULES_PACK10: SeedRule[] = [
       // Every branch needed the word "attack". The observables are the tool name,
       // DMA protection being off, IOMMU disabled, and a PCIe device appearing at
       // the lock screen. An ordinary Thunderbolt dock stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(thunderspy|(thunderbolt|pcie|firewire)[^\\n]{0,40}(dma|direct[\\s_-]?memory)|(dma|direct[\\s_-]?memory[\\s_-]?access)[^\\n]{0,40}(thunderbolt|pcie|firewire)|(IOMMU|VT-d|DMA[\\s_-]?remapping)[^\\n]{0,30}(disabl|off|bypass)|kernel[\\s_-]?DMA[\\s_-]?protection[^\\n]{0,20}(off|disabl)|(pciehp|thunderbolt)[^\\n]{0,60}(unauthori[sz]ed|not[\\s_-]?approved|denied)|new[\\s_-]?(pci|thunderbolt)[\\s_-]?device[^\\n]{0,40}(boot|locked|screen))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bthunderspy|(thunderbolt|\\bpcie|\\bfirewire)[^\\n]{0,40}(\\bdma|direct[\\s_-]?memory)|(\\bdma|direct[\\s_-]?memory[\\s_-]?access)[^\\n]{0,40}(thunderbolt|\\bpcie|\\bfirewire)|(\\bIOMMU|VT-d|DMA[\\s_-]?remapping)[^\\n]{0,30}(\\bdisabl|\\boff|\\bbypass)|kernel[\\s_-]?DMA[\\s_-]?protection[^\\n]{0,20}(\\boff|\\bdisabl)|(\\bpciehp|thunderbolt)[^\\n]{0,60}(unauthori[sz]ed|not[\\s_-]?approved|\\bdenied)|new[\\s_-]?(pci|thunderbolt)[\\s_-]?device[^\\n]{0,40}(\\bboot|\\blocked|\\bscreen))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1845,7 +1845,7 @@ export const RULES_PACK10: SeedRule[] = [
       // any later "in", then any later "log". A Zoom standup raised a CRITICAL
       // cardholder-data alert. `\\bPAN\\b` now, and the card-number branches keep
       // the issuer prefixes that make a PAN a PAN.
-      { field: "message", operator: "regex", value: "(?i)(\\b4\\d{12}(\\d{3})?\\b|\\b5[1-5]\\d{14}\\b|\\b3[47]\\d{13}\\b|\\b6(?:011|5\\d{2})\\d{12}\\b|\\bPAN\\b[^\\n]{0,40}(exposed|in[\\s_-]clear|plaintext|logged|unmask)|(cardholder|card[\\s_-]?holder)[\\s_-]data[^\\n]{0,40}(exposed|logged|in[\\s_-]clear|plaintext)|(credit|payment)[\\s_-]card[\\s_-]number[^\\n]{0,30}(logged|exposed|plaintext))" },
+      { field: "message", operator: "regex", value: "(?i)(\\b4\\d{12}(\\d{3})?\\b|\\b5[1-5]\\d{14}\\b|\\b3[47]\\d{13}\\b|\\b6(?:011|5\\d{2})\\d{12}\\b|\\bPAN\\b[^\\n]{0,40}(\\bexposed|in[\\s_-]clear|\\bplaintext|\\blogged|\\bunmask)|(\\bcardholder|card[\\s_-]?holder)[\\s_-]data[^\\n]{0,40}(\\bexposed|\\blogged|in[\\s_-]clear|\\bplaintext)|(\\bcredit|\\bpayment)[\\s_-]card[\\s_-]number[^\\n]{0,30}(\\blogged|\\bexposed|\\bplaintext))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -787,7 +787,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // writes. GitLab says "cloned 214 repositories". The observable is a COUNT
       // next to the word repository, in either order — which also keeps a single
       // `git clone` in CI quiet.
-      { field: "message", operator: "regex", value: "(?i)((clone|download)[^\\n]{0,40}\\b\\d{2,}\\b[^\\n]{0,20}(repositor|repos\\b)|\\b\\d{2,}\\b[^\\n]{0,20}(repositor|repos\\b)[^\\n]{0,30}(clone|download)|mass[^\\n]{0,10}repo[^\\n]{0,10}clone|(github|gitlab|bitbucket)[^\\n]{0,20}(bulk|mass)[^\\n]{0,20}(clone|download)|source[^\\n]{0,10}code[^\\n]{0,20}(bulk|mass)[^\\n]{0,10}clone)" },
+      { field: "message", operator: "regex", value: "(?i)((\\bclone|\\bdownload)[^\\n]{0,40}\\b\\d{2,}\\b[^\\n]{0,20}(\\brepositor|repos\\b)|\\b\\d{2,}\\b[^\\n]{0,20}(\\brepositor|repos\\b)[^\\n]{0,30}(\\bclone|\\bdownload)|mass[^\\n]{0,10}repo[^\\n]{0,10}clone|(\\bgithub|\\bgitlab|\\bbitbucket)[^\\n]{0,20}(\\bbulk|\\bmass)[^\\n]{0,20}(\\bclone|\\bdownload)|source[^\\n]{0,10}code[^\\n]{0,20}(\\bbulk|\\bmass)[^\\n]{0,10}clone)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user", uniqueField: "repository" },
     timeWindowMinutes: 30,
@@ -937,7 +937,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // outright by the second condition below: AWS DLM and Azure backup policy
       // name themselves in the caller, so the rule can tell a policy from a person
       // instead of guessing from volume alone.
-      { field: "message", operator: "regex", value: "(?i)(DeleteSnapshot|RemoveSnapshot(_Task)?|RemoveAllSnapshots|SNAPSHOTS/DELETE|snapshots?[^\\n]{0,20}(deleted|removed|destroyed)|(ESXi|vSphere|Veeam)[^\\n]{0,40}(snapshot|restore\\s?point|backup)[^\\n]{0,20}(delete|remove|wipe|destroy)|restore\\s?point[^\\n]{0,20}(deleted|removed))" },
+      { field: "message", operator: "regex", value: "(?i)(DeleteSnapshot|RemoveSnapshot(_Task)?|RemoveAllSnapshots|SNAPSHOTS/DELETE|snapshots?[^\\n]{0,20}(\\bdeleted|\\bremoved|\\bdestroyed)|(\\bESXi|\\bvSphere|\\bVeeam)[^\\n]{0,40}(\\bsnapshot|restore\\s?point|\\bbackup)[^\\n]{0,20}(\\bdelete|\\bremove|\\bwipe|\\bdestroy)|restore\\s?point[^\\n]{0,20}(\\bdeleted|\\bremoved))" },
       { field: "message", operator: "not_contains", value: "DataLifecycleManager" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
@@ -1015,7 +1015,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // grant root — cap_setuid, cap_sys_admin, cap_dac_read_search — so
       // `cap_net_bind_service+ep` on nginx, which every web server package does,
       // stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(setcap[^\\n]{0,60}cap_(sys_admin|setuid|setgid|dac_override|dac_read_search|sys_ptrace|sys_module)[^\\n]{0,20}(ep|eip)\\b|cap_(setuid|sys_admin|dac_read_search|sys_ptrace|sys_module)[^\\n]{0,20}\\+ep[^\\n]{0,80}/[a-z/]{0,12}bin/(bash|sh|python|perl|ruby|php|node|dash|zsh|find|vim|tar)|getcap[^\\n]{0,120}cap_(setuid|sys_admin|dac_read_search)|capsh[^\\n]{0,40}--gid=0)" },
+      { field: "message", operator: "regex", value: "(?i)(setcap[^\\n]{0,60}cap_(sys_admin|setuid|setgid|dac_override|dac_read_search|sys_ptrace|sys_module)[^\\n]{0,20}(\\bep|\\beip)\\b|cap_(setuid|sys_admin|dac_read_search|sys_ptrace|sys_module)[^\\n]{0,20}\\+ep[^\\n]{0,80}/[a-z/]{0,12}bin/(\\bbash|\\bsh|\\bpython|\\bperl|\\bruby|\\bphp|\\bnode|\\bdash|\\bzsh|\\bfind|\\bvim|\\btar)|getcap[^\\n]{0,120}cap_(setuid|sys_admin|dac_read_search)|capsh[^\\n]{0,40}--gid=0)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1199,7 +1199,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // wanted a judgement word beside them — "suspicious", "external", "new" —
       // so full access to the chief executive's mailbox produced nothing.
       // Remove-MailboxPermission stays out: revoking access is not granting it.
-      { field: "message", operator: "regex", value: "(?i)((Add-MailboxPermission|Add-RecipientPermission|Add-MailboxFolderPermission)[^\\n]{0,400}(FullAccess|SendAs|SendOnBehalf|Owner)|(FullAccess|SendAs|SendOnBehalf)[^\\n]{0,300}(Add-MailboxPermission|Add-RecipientPermission)|mailbox[^\\n]{0,20}delegation[^\\n]{0,20}(added|granted)|Set-Mailbox[^\\n]{0,80}GrantSendOnBehalfTo)" },
+      { field: "message", operator: "regex", value: "(?i)((Add-MailboxPermission|Add-RecipientPermission|Add-MailboxFolderPermission)[^\\n]{0,400}(\\bFullAccess|\\bSendAs|SendOnBehalf|\\bOwner)|(\\bFullAccess|\\bSendAs|SendOnBehalf)[^\\n]{0,300}(Add-MailboxPermission|Add-RecipientPermission)|mailbox[^\\n]{0,20}delegation[^\\n]{0,20}(\\badded|\\bgranted)|Set-Mailbox[^\\n]{0,80}GrantSendOnBehalfTo)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1338,7 +1338,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // both. The count is bound to the `bytes_to*` key rather than merely near
       // it, because a loose gap is how an epoch timestamp satisfied a byte-count
       // pattern in the outbound-transfer rule this same pass.
-      { field: "message", operator: "regex", value: "(?i)((DoH|dns.{0,3}over.{0,3}https)[^\\n]{0,30}(C2|tunnel|beacon|exfil)|(cloudflare-dns|dns\\.google|dns\\.quad9|doh\\.opendns|nextdns\\.io|/dns-query|dns-message)[^\\n]{0,160}(python-requests|curl/|Go-http|powershell|WinHttp|urllib|libcurl)|(python-requests|curl/|Go-http|powershell|WinHttp)[^\\n]{0,160}(cloudflare-dns|dns\\.google|/dns-query|dns-message)|(cloudflare-dns|dns\\.google|dns\\.quad9|/dns-query)[^\\n]{0,140}bytes_to(server|client)\\s{0,3}[:=]\\s{0,3}[1-9]\\d{4,})" },
+      { field: "message", operator: "regex", value: "(?i)((\\bDoH|dns.{0,3}over.{0,3}https)[^\\n]{0,30}(\\bC2|\\btunnel|\\bbeacon|\\bexfil)|(cloudflare-dns|dns\\.google|dns\\.quad9|doh\\.opendns|nextdns\\.io|/dns-query|dns-message)[^\\n]{0,160}(python-requests|curl/|Go-http|\\bpowershell|\\bWinHttp|\\burllib|\\blibcurl)|(python-requests|curl/|Go-http|\\bpowershell|\\bWinHttp)[^\\n]{0,160}(cloudflare-dns|dns\\.google|/dns-query|dns-message)|(cloudflare-dns|dns\\.google|dns\\.quad9|/dns-query)[^\\n]{0,140}bytes_to(server|client)\\s{0,3}[:=]\\s{0,3}[1-9]\\d{4,})" },
     ],
     ruleLogic: { threshold: 5, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -1615,7 +1615,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // detection, and it has to sit between the verb and the noun: a first
       // attempt allowed 40 characters of slack and matched the 4412 in
       // `ticket=INC-4412` on a single legitimate checkout.
-      { field: "message", operator: "regex", value: "(?i)((CyberArk|Delinea|Thycotic|BeyondTrust|Secret ?Server|HashiCorp Vault|PAM)[^\\n]{0,160}(retriev|checkout|check-out|fetch)\\w{0,4}[^\\n]{0,4}\\b\\d{2,}\\b[^\\n]{0,4}(password|secret|credential)|\\b\\d{2,}\\b[^\\n]{0,4}(password|secret|credential)s[^\\n]{0,40}(retriev|checkout|check-out)|(PAM|vault)[^\\n]{0,20}(bulk|mass)[^\\n]{0,20}(checkout|retriev))" },
+      { field: "message", operator: "regex", value: "(?i)((\\bCyberArk|\\bDelinea|\\bThycotic|BeyondTrust|Secret ?Server|HashiCorp Vault|\\bPAM)[^\\n]{0,160}(\\bretriev|\\bcheckout|check-out|\\bfetch)\\w{0,4}[^\\n]{0,4}\\b\\d{2,}\\b[^\\n]{0,4}(\\bpassword|\\bsecret|\\bcredential)|\\b\\d{2,}\\b[^\\n]{0,4}(\\bpassword|\\bsecret|\\bcredential)s[^\\n]{0,40}(\\bretriev|\\bcheckout|check-out)|(\\bPAM|\\bvault)[^\\n]{0,20}(\\bbulk|\\bmass)[^\\n]{0,20}(\\bcheckout|\\bretriev))" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -1651,7 +1651,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // `core: vault is unsealed  operation=unseal  remote_address=…`. It never
       // says the unseal was suspicious — that is the SIEM's job, and this rule was
       // waiting for someone else to do it. Measured SILENT on a real unseal.
-      { field: "message", operator: "regex", value: "(?i)(vault[^\\n]{0,40}(is )?unseal(ed)?[^\\n]{0,80}(remote_addr|remote address|from [0-9]{1,3}\\.|root token)|vault[^\\n]{0,20}operator[^\\n]{0,10}unseal|(HashiCorp )?Vault[^\\n]{0,20}unseal[^\\n]{0,20}(unauth|external|unexpected|suspicious)|vault[^\\n]{0,20}generate-root)" },
+      { field: "message", operator: "regex", value: "(?i)(vault[^\\n]{0,40}(is )?unseal(ed)?[^\\n]{0,80}(remote_addr|remote address|from [0-9]{1,3}\\.|root token)|vault[^\\n]{0,20}operator[^\\n]{0,10}unseal|(HashiCorp )?Vault[^\\n]{0,20}unseal[^\\n]{0,20}(\\bunauth|\\bexternal|\\bunexpected|\\bsuspicious)|vault[^\\n]{0,20}generate-root)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1759,7 +1759,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       //
       // `get`/`list`/`watch` are deliberately excluded: reading a webhook config is
       // what every controller and `kubectl get` does.
-      { field: "message", operator: "regex", value: "(?i)((?:create|delete|update|patch|replace)[^\\n]{0,200}(?:validating|mutating)webhookconfiguration|(?:validating|mutating)webhookconfigurations?[^\\n]{0,120}(?:deleted|removed|updated|patched)|admission.*webhook.*delete.*unauth|admission.*controller.*webhook.*tamper)" },
+      { field: "message", operator: "regex", value: "(?i)((?:\\bcreate|\\bdelete|\\bupdate|\\bpatch|\\breplace)[^\\n]{0,200}(?:\\bvalidating|\\bmutating)webhookconfiguration|(?:\\bvalidating|\\bmutating)webhookconfigurations?[^\\n]{0,120}(?:\\bdeleted|\\bremoved|\\bupdated|\\bpatched)|admission.*webhook.*delete.*unauth|admission.*controller.*webhook.*tamper)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
