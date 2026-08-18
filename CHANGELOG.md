@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1020.0] - 2026-08-12
+## [2.1021.0] - 2026-08-12
 
 ### Checked — 100% of shipped rules are now provably able to fire
 
@@ -80,6 +80,11 @@ corpus**. Reachability is not precision. Every one of them can fire; how many
 fire on the *right* thing is still measured one scenario at a time, and that
 number is 403.
 
+## [2.1019.0] - 2026-08-18
+
+- **PowerShell severity no longer comes from the capture boundary.** `HostApplication`'s value is always a spaced command line, so whole-tail validation could never accept it and the capture swallowed the rest of the line; `isSuspicious` then matched `bypass` in the host command line of every scheduled job. Scored on the script alone now — verified both directions: benign shapes stay `warn`/`info`, the semicolon stager and encoded command still reach `error` with the full URL extracted.
+- **A failing custom-parser refresh can no longer amplify into pool exhaustion.** In-flight guard released in `finally`, exponential backoff from 5 s to 5 min stamped on every *attempt* rather than only on success, and a failure log throttled to first-failure-and-each-doubling carrying the consecutive count, the next attempt time, and how many parsers are still served from the last good load. `getCustomParserStats` exposes the counters.
+- New regressions: `b46-refresh-storm` (15 assertions) and WIN-P4 in `b43-audit-findings` (48 total).
 
 ## [2.1018.0] - 2026-08-12
 

@@ -24,12 +24,17 @@ interface PipelineRule {
   definition: any;
   source?: string | null;
   createdAt?: string;
-  // Set by GET /api/log-pipeline-rules on an ENABLED rule whose stored JSON no
-  // longer passes the validator, so agents skip it on every config pull. It is
-  // the validator's own reason, verbatim. Absent = the rule is being shipped
-  // (or is switched off). Without this the table cannot tell the two apart, and
-  // a skipped `redact` rule reads as protecting data it is not touching.
+  // Set by GET /api/log-pipeline-rules on an ENABLED rule that no agent is
+  // running. Absent = the rule is being distributed (or is switched off).
+  // Without this the table cannot tell the two apart, and a skipped `redact`
+  // rule reads as protecting data it is not touching.
   rejectedReason?: string;
+  // Why it is not running: "invalid" = the stored JSON no longer passes the
+  // validator (which enforces the agent's own regex guard too); "over-cap" =
+  // the JSON is fine but the rule sits past the number of rules an agent
+  // compiles. Optional so a response without it still renders — the reason text
+  // is always present and is the authoritative explanation.
+  rejectedKind?: "invalid" | "over-cap";
 }
 
 type ActionType = "drop" | "sample" | "redact" | "enrich";
@@ -37,27 +42,105 @@ type ActionType = "drop" | "sample" | "redact" | "enrich";
 // Built-in redaction pattern-set names — mirror agent/exsiem-logpipe.js.
 const REDACTION_SETS = ["email", "ipv4", "credit-card", "jwt", "aws-key", "secret"];
 
+// ── Render-safe definition summaries ──────────────────────────────────────────
+// These read `definition` straight out of storage, and a row can appear in this
+// table PRECISELY BECAUSE its JSON no longer matches the schema — that is the
+// state the rejected badge exists to report. So nothing below may assume a
+// declared type: `patterns` is an array only in a valid rule, and
+// `(a.patterns || []).join(...)` threw on a string or an object map, which took
+// the whole page down with it. A blank page hides every other rule too, so the
+// operator loses the report instead of reading it. Every helper here is total:
+// an unexpected shape is DESCRIBED, never dereferenced blindly.
+
+function isObj(v: any): boolean {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+// Badge text per reason the fleet is not running a rule. A kind this build does
+// not know — a server ahead of this bundle, or one old enough to send only
+// `rejectedReason` — falls back to the claim that is true of EVERY flagged row
+// rather than guessing "Invalid", which would be a specific and possibly wrong
+// accusation. The row's reason text underneath always says exactly why.
+function rejectedLabel(kind: PipelineRule["rejectedKind"]): string {
+  if (kind === "over-cap") return "Past agent rule cap — not loaded";
+  if (kind === "invalid") return "Invalid — not shipped";
+  return "Not running on any agent";
+}
+
+// A malformed definition is not size-bounded the way a valid one is (the
+// validator caps redact patterns at 32 and enrich keys at 64 — a row that never
+// passed it obeys neither), so every summary is clamped before it reaches a
+// table cell. Trading the crash for one row that renders a megabyte of JSON into
+// a Badge would hide the report just as effectively.
+const SUMMARY_MAX = 160;
+function clamp(s: string): string {
+  return s.length > SUMMARY_MAX ? `${s.slice(0, SUMMARY_MAX - 1)}…` : s;
+}
+
+// One value → display text. Strings pass through so a normal pattern list still
+// reads `redact [email, ipv4]`; anything else is shown as JSON so a malformed
+// entry is visible rather than "[object Object]". JSON.stringify returns
+// undefined for undefined/function values and throws on cycles, so both are
+// funnelled to String().
+function show(v: any): string {
+  if (typeof v === "string") return clamp(v);
+  try {
+    const s = JSON.stringify(v);
+    return clamp(s === undefined ? String(v) : s);
+  } catch {
+    return clamp(String(v));
+  }
+}
+
+// A list-shaped field that may not be a list. Clamped again after joining: the
+// per-entry clamp does not bound the number of entries.
+function showList(v: any): string {
+  if (Array.isArray(v)) return clamp(v.map(show).join(", "));
+  if (v === undefined || v === null) return "";
+  return show(v);
+}
+
+// Object.keys() does not throw on primitives, but it counts a string's
+// CHARACTERS — `tags: "env=prod"` would report 8 tags. Only a real object has
+// keys worth counting.
+function countKeys(v: any): number {
+  return isObj(v) ? Object.keys(v).length : 0;
+}
+
 function actionSummary(def: any): string {
-  const a = def?.action || {};
-  if (a.type === "drop") return "drop";
-  if (a.type === "sample") return `sample rate=${a.rate}`;
-  if (a.type === "redact") return `redact [${(a.patterns || []).join(", ")}]`;
-  if (a.type === "enrich") {
-    const tags = a.tags ? Object.keys(a.tags).length : 0;
-    const fields = a.fields ? Object.keys(a.fields).length : 0;
+  const a = isObj(def) ? (def as any).action : undefined;
+  const type = isObj(a) && typeof (a as any).type === "string" ? (a as any).type : undefined;
+  if (a !== undefined && !isObj(a)) return `action=${show(a)}`;
+  if (type === "drop") return "drop";
+  if (type === "sample") return `sample rate=${show((a as any).rate)}`;
+  if (type === "redact") {
+    const p = (a as any).patterns;
+    // Bracket notation means "a list of patterns". A non-list is reported as the
+    // scalar it is, so `patterns: "email"` cannot be misread as `["email"]`.
+    return (p === undefined || p === null || Array.isArray(p))
+      ? `redact [${showList(p)}]`
+      : `redact patterns=${show(p)}`;
+  }
+  if (type === "enrich") {
+    const tags = countKeys((a as any).tags);
+    const fields = countKeys((a as any).fields);
     return `enrich (${tags} tag${tags === 1 ? "" : "s"}, ${fields} field${fields === 1 ? "" : "s"})`;
   }
+  if (type) return `${type} (unknown action)`;
   return "—";
 }
 
 function matchSummary(def: any): string {
-  const m = def?.match || {};
+  const raw = isObj(def) ? (def as any).match : undefined;
+  if (raw !== undefined && !isObj(raw)) return `match=${show(raw)}`;
+  const m: any = raw || {};
   const parts: string[] = [];
-  if (m.source) parts.push(`source=${m.source}`);
-  if (m.category) parts.push(`category=${m.category}`);
-  if (m.level) parts.push(`level=${m.level}`);
-  if (m.messageRegex) parts.push(`msg~/${m.messageRegex}/`);
-  if (m.field?.name) parts.push(`${m.field.name}~/${m.field.regex}/`);
+  if (m.source) parts.push(`source=${show(m.source)}`);
+  if (m.category) parts.push(`category=${show(m.category)}`);
+  if (m.level) parts.push(`level=${show(m.level)}`);
+  if (m.messageRegex) parts.push(`msg~/${show(m.messageRegex)}/`);
+  if (isObj(m.field) && m.field.name) parts.push(`${show(m.field.name)}~/${show(m.field.regex)}/`);
+  else if (m.field !== undefined && !isObj(m.field)) parts.push(`field=${show(m.field)}`);
   return parts.length ? parts.join(" ∧ ") : "all events";
 }
 
@@ -174,6 +257,11 @@ export default function LogPipelineRules() {
 
   const sorted = [...rules].sort((a, b) => (a.priority - b.priority) || a.id.localeCompare(b.id));
   const rejected = sorted.filter((r) => r.rejectedReason);
+  // Split only for the banner's wording. A row whose kind the server did not
+  // send counts as rejected but in neither bucket, so the banner narrows itself
+  // instead of misattributing the cause; the per-row reason still says why.
+  const rejectedOverCap = rejected.filter((r) => r.rejectedKind === "over-cap").length;
+  const rejectedInvalid = rejected.filter((r) => r.rejectedKind === "invalid").length;
 
   // Reordering swaps priorities with the adjacent rule. A naive +/-1 does nothing when
   // priorities are spaced (100/200/300) and flips nothing when two rules tie.
@@ -205,9 +293,10 @@ export default function LogPipelineRules() {
                 mutate and continue. The agent's <strong>own</strong> operational/health events (agent-queue, self-protect,
                 upgrade, live-query, active-response) <strong>always bypass</strong> — you never lose visibility into the fleet.
                 Filtered/enriched events land in the normal log pipeline; the point is <strong>fewer and cleaner</strong> events.
-                Fail-open: a bad rule can never drop an event. Every stored rule is re-validated when agents pull their config —
-                an enabled one that no longer passes is <strong>not distributed</strong>, and is flagged below so it is not
-                mistaken for a rule the fleet is running.
+                Fail-open: a bad rule can never drop an event. Every stored rule is re-validated when agents pull their config,
+                against the agent's own grammar and regex guard, and agents compile a bounded number of rules. An enabled rule
+                that fails either test is <strong>not distributed</strong> and is flagged below, so it is never mistaken for a
+                rule the fleet is running.
               </CardDescription>
             </CardHeader>
           </Card>
@@ -305,8 +394,21 @@ export default function LogPipelineRules() {
                     <strong>
                       {rejected.length} enabled rule{rejected.length === 1 ? " is" : "s are"} switched on here but running on no agent.
                     </strong>{" "}
-                    The server re-validates every stored rule when agents pull their config and skips the ones it cannot run
-                    safely, so these are doing nothing to the event stream. Fix the rule and re-save it. A skipped
+                    The server distributes a stored rule only if every agent will actually compile it, and agents compile a
+                    bounded number of rules.{" "}
+                    {rejectedInvalid > 0 && (
+                      <>
+                        {rejectedInvalid} {rejectedInvalid === 1 ? "has a stored definition" : "have stored definitions"} the agent
+                        will not run — fix {rejectedInvalid === 1 ? "it" : "them"} and re-save.{" "}
+                      </>
+                    )}
+                    {rejectedOverCap > 0 && (
+                      <>
+                        {rejectedOverCap} {rejectedOverCap === 1 ? "sits" : "sit"} past that cap — delete or disable earlier rules
+                        to make room.{" "}
+                      </>
+                    )}
+                    They are doing nothing to the event stream. A skipped
                     <code> redact</code> rule means those events are being shipped unmasked.
                   </span>
                 </div>
@@ -349,7 +451,9 @@ export default function LogPipelineRules() {
                           <div className="flex items-center gap-2 flex-wrap">
                             {r.name}
                             {r.rejectedReason && (
-                              <Badge variant="destructive" data-testid={`badge-pr-invalid-${r.id}`}>Invalid — not shipped</Badge>
+                              <Badge variant="destructive" data-testid={`badge-pr-invalid-${r.id}`}>
+                                {rejectedLabel(r.rejectedKind)}
+                              </Badge>
                             )}
                           </div>
                           {r.rejectedReason && (

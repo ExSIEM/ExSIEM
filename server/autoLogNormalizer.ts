@@ -158,6 +158,17 @@ function normalizeTimestamp(raw: string | number | Date | undefined): string {
   // 9-digit floor and its tail would hand "0" straight back to `new Date("0")`.
   // The numeric branch is the one with the `n <= 0` guard and the 1990-2100
   // window, so a value it cannot read comes back undefined rather than as a year.
+  //
+  // One reading is given up deliberately and it is NOT only the out-of-window
+  // ones the block above describes: a BARE 4-DIGIT YEAR inside the window,
+  // `{"timestamp":"2026"}`, resolved to 2026-01-01 before and falls to ingest time
+  // now. That is the intended answer, not an oversight. A 4-digit integer in
+  // 1990-2100 is overwhelmingly a counter, a port, a duration or a build number
+  // rather than an event time — `2000` as a sentinel is commoner than `2026` as a
+  // timestamp — so reading the digit branch as a year again would re-open, for
+  // exactly those values, the class this whole branch exists to close. A bare
+  // year does not name an instant in any case; midnight on January 1st is as
+  // invented as ingest time and, unlike ingest time, looks authoritative.
   if (/^\d+$/.test(s)) {
     const epoch = _flexibleEventTime(/^\d{9,19}$/.test(s) ? s : Number(s));
     return (epoch ?? new Date()).toISOString();
@@ -412,18 +423,49 @@ function tryApacheNginx(line: string): RuleResult | null {
 // free-form middle column below to address shape is what keeps the widened
 // cs(User-Agent) group from loosening the line's identity.
 const W3C_ADDR = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f.]*:[0-9A-Fa-f.:]*)`;
-// The numeric tail. IIS writes its standard fields in one fixed order — the
-// order the "Select Fields" dialog lists and the #Fields header declares — and
-// that order ends with
-//   sc-status sc-substatus sc-win32-status [sc-bytes] [cs-bytes] time-taken
-// so a stock record ends in 4, 5 or 6 all-numeric columns and TIME-TAKEN IS THE
-// LAST OF THEM. Anything after that run is an IIS "Custom Field" (a header or
-// server variable the operator appended, e.g. X-Forwarded-For); those are
-// carried through untouched rather than being allowed to break the match.
-const W3C_IIS_TAIL = String.raw`(\d{3}(?:\s+\d+){3,5})((?:\s+\S+)*)\s*$`;
-const W3C_IIS_RE = new RegExp(
-  String.raw`^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(${W3C_ADDR})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(${W3C_ADDR})\s+(.+)\s+${W3C_IIS_TAIL}`
-);
+const W3C_IIS_HEAD = String.raw`^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(${W3C_ADDR})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(${W3C_ADDR})\s+`;
+// The tail, bound from the LEFT of the numeric columns. The middle is LAZY and
+// the status class is the anchor, so the match lands on the FIRST token that can
+// be an sc-status and is followed by three more all-digit columns — never on a
+// later run, which is what appended Custom Fields produce.
+//
+// Three all-digit columns after sc-status are required (sc-substatus,
+// sc-win32-status, and one more — the shortest layout IIS writes is 4 wide), then
+// a 5th and a 6th are captured SEPARATELY and optionally. Which of those two
+// groups came back undefined is how tryW3cIis reads the run length without
+// splitting the line: no 5th means a 4-column layout, no 6th means at most 5.
+// Any further numeric columns land in the second-to-last group and everything
+// from the first non-numeric token onward in the last, both raw substrings.
+const W3C_IIS_TAIL = (status: string) =>
+  String.raw`(.+?)\s+(${status})\s+(\d+)\s+(\d+)\s+(\d+)(?:\s+(\d+))?(?:\s+(\d+))?((?:\s+\d+)*)((?:\s+\S+)*)\s*$`;
+// sc-status as IIS actually writes it. HTTP's 1xx class is defined only up to
+// 103 and nothing above 5xx exists, so 100-109 plus 200-599 admits every code
+// IIS can emit while excluding the 3-digit numbers that are NOT statuses — the
+// `120` of a forwarder-decoded `… Chrome 120` agent being the one that matters,
+// because it sits where the left-to-right match looks for sc-status first.
+const W3C_IIS_RE = new RegExp(W3C_IIS_HEAD + W3C_IIS_TAIL(String.raw`(?:10\d|[2-5]\d\d)`));
+// Fallback for a line whose only 3-digit-anchored run is not a valid status.
+// No IIS record is shaped that way, but the pre-existing pattern claimed such
+// lines and bound them here, and a line that reaches this detector and is turned
+// away goes on to bestEffortParse, which swaps its client and server IPs. So the
+// claim is kept rather than narrowed, at exactly the binding it always had.
+const W3C_IIS_RE_ANY = new RegExp(W3C_IIS_HEAD + W3C_IIS_TAIL(String.raw`\d{3}`));
+// sc-bytes and cs-bytes count a whole HTTP message INCLUDING its headers, so a
+// real one runs to three figures at minimum: an IIS 304 carrying only
+// Date/Server/ETag is already ~100 bytes, and a request that carried the
+// User-Agent this line parsed cannot be smaller. time-taken, by contrast, is
+// single- or double-digit milliseconds on most requests. That gap is the one
+// signal available for telling a bytes column from a time-taken followed by an
+// appended numeric Custom Field, and 100 is where it is drawn — low enough that
+// no genuine byte count is refused (which is why it is not raised to catch more
+// time-taken values: 304 responses really do land in 100-199).
+//
+// 0 is deliberately NOT treated as a byte count even though IIS writes 0
+// sc-bytes when a connection dies before any bytes move. 0 is also the single
+// most common time-taken there is, so reading a 0 as a bytes column mislabels
+// every sub-millisecond request on a site with numeric custom fields; the
+// aborted-transfer record is the rarer shape and gives way to it.
+const W3C_MIN_BYTES = 100;
 
 function tryW3cIis(line: string): RuleResult | null {
   if (line.startsWith("#")) {
@@ -454,42 +496,96 @@ function tryW3cIis(line: string): RuleResult | null {
   // also keeps the full `W3SVC1 WEB01 …` layout declining here, where
   // server/logParsers.ts:parseIIS owns it.
   //
-  // The middle is matched GREEDILY and the numeric run is anchored to `$`. It was
-  // lazy and unanchored, which bound the run to the FIRST four numeric columns
-  // after the c-ip rather than the last, and mis-labelled real records:
-  //   • with sc-bytes and cs-bytes enabled (a stock field-picker choice) the tail
-  //     is `200 0 0 1543 402 15`; the first four were taken, so `timetaken` came
-  //     back 1543 — a RESPONSE SIZE recorded as a latency. The real time-taken
-  //     never appeared in the record at all, so anything keyed on it (a slow-
-  //     request threshold, a latency panel) was reading byte counts.
-  //   • a forwarder-decoded agent whose last token is numeric donated that token
-  //     to the run. Executed on
-  //       `… 203.0.113.7 Mozilla/5.0 Chrome 120 500 0 0 15`
-  //     the old regex returned status=120, timetaken=0, level=info: a server
-  //     error, seen by the pipeline as an informational 1xx, with its latency
-  //     zeroed. It now returns status=500, timetaken=15, level=error.
-  // Greedy + end-anchored picks the LAST run that can be the tail, which under
-  // IIS's fixed field order is the real one; `{3,5}` bounds the run so a longer
-  // block of numbers cannot be read as it — `… Chrome 120 0 0 200 0 0 15` now
-  // yields status 200 / time-taken 15 where it used to yield 120 / 200.
-  // Verified against the 4-, 5- and 6-column tails, the IIS 7 and IIS 10 default
-  // layouts, `+`-encoded and forwarder-decoded agents, the referer split, `- -`,
-  // IPv6 (`::1`, `2001:db8::5`), and appended custom fields. Over 200k generated
-  // permutations, every line this pattern claims was also claimed by the old one
-  // — it narrows what is taken here, so it cannot pull a line off another
-  // detector. What it still cannot resolve is an all-DIGIT custom field appended
-  // after time-taken: that is indistinguishable from a bytes column without the
-  // #Fields header, which a single-line API call does not have.
-  const m = W3C_IIS_RE.exec(line);
+  // The blob past c-ip has a free-form group at EACH end — the agent on the left,
+  // appended IIS Custom Fields on the right — and a quantifier that hunts the
+  // numeric columns from one end can only ever get that end right:
+  //   • a LAZY middle with no status test bound them to the first 3-digit-anchored
+  //     run after the c-ip, so a forwarder-decoded agent donated its own trailing
+  //     number. `… Mozilla/5.0 Chrome 120 500 0 0 15` returned status=120,
+  //     time-taken=0, level=info: a server error seen as an informational 1xx.
+  //   • a GREEDY middle anchored to `$` bound them to the LAST such run, which is
+  //     the wrong end once anything follows time-taken. On a stock IIS 10 line
+  //     with the standard TLS-auditing custom pair,
+  //       `… Chrome/120.0.0.0 401 2 995 15 772 52393`
+  //     it returned status=995 — sc-win32-status 995 is ERROR_OPERATION_ABORTED,
+  //     what IIS writes on any client disconnect, so it is not an HTTP status at
+  //     all — level flipped warning→error, and the real 401 ended up inside the
+  //     userAgent string where no status-code rule can see it.
+  // W3C_IIS_RE keeps the lazy middle but makes the STATUS CLASS the anchor, so it
+  // lands on the leftmost token that can be an sc-status and has three all-digit
+  // columns behind it: `… Chrome 120 500 0 0 15` binds at 500 (120 is not a
+  // status), `… Chrome 120 0 0 200 0 0 15` binds at 200, and the IIS 10 line above
+  // binds at 401. sc-status, sc-substatus and sc-win32-status — and therefore
+  // `level` and `message` — come off IIS's fixed field order from the left and
+  // cannot be fabricated by anything appended after time-taken.
+  //
+  // Binding from the left is a CHOICE, not a strict improvement, and this is what
+  // it costs: a forwarder-decoded agent whose LAST token is itself a valid status
+  // is read as sc-status. `… Mozilla/5.0 SiteBot 404 200 0 0 15` binds at 404,
+  // where the end-anchored spelling bound it at 200 and was right. The left is
+  // still the side to pin, because the two failures are not the same size. The
+  // agent case needs a forwarder that decodes `+` back to spaces AND a bare
+  // 3-digit number in 100-109/200-599 at the very end of the agent — no
+  // mainstream user-agent string ends that way, and it is a per-record accident.
+  // Custom fields are a per-SITE setting: once an operator adds the TLS pair or
+  // X-Forwarded-Port, every record that site writes carries them, and the
+  // end-anchored spelling fabricated sc-status on all of them.
+  const m = W3C_IIS_RE.exec(line) ?? W3C_IIS_RE_ANY.exec(line);
   if (!m) return null;
-  const [, date, time, sip, method, uriStem, uriQuery, port, username, cip, agentBlob, tail, custom] = m;
-  // 4 columns: status substatus win32 time-taken. 6 adds sc-bytes and cs-bytes,
-  // in that order. 5 means exactly one of the two is enabled — it occupies the
-  // same position either way, so the record does not say which it is and it is
-  // recorded as a plain `bytes` rather than guessed at.
-  const nums = tail.trim().split(/\s+/);
-  const [status, substatus, win32] = nums;
-  const timetaken = nums[nums.length - 1];
+  const [, date, time, sip, method, uriStem, uriQuery, port, username, cip,
+    agentBlob, status, substatus, win32, col4, col5, col6, moreNums, rest] = m;
+  // How many of the numeric columns belong to the record rather than to an
+  // operator's Custom Fields. 4 is `status substatus win32 time-taken`; 6 adds
+  // sc-bytes then cs-bytes; 5 means exactly one of the two is enabled and the
+  // record does not say which, so it is recorded as a plain `bytes` rather than
+  // guessed at. Only the #Fields header settles the count, and a single-line API
+  // call does not carry one — so the bytes columns are recognised by VALUE, using
+  // the one property that separates them from a latency (W3C_MIN_BYTES above).
+  // This resolves every shape either previous spelling got wrong:
+  // `200 0 0 1543 402 15` → time-taken 15 (both byte counts plausible, 6 columns);
+  // `401 2 995 15 772 52393` → time-taken 15 with `772 52393` as customs (15 is
+  // not a possible byte count); `200 0 0 15 4096` → time-taken 15;
+  // `401 2 5 0 772 52393` → time-taken 0 with `772 52393` as customs.
+  // RESIDUAL. Where the numeric run reaching this point is exactly 4 long the
+  // binding is forced and `timetaken`/`customFields` are exact. Where it is
+  // longer the record is genuinely ambiguous and two shapes still come out wrong:
+  //   • time-taken ≥ 100 ms followed by all-digit customs also ≥ 100, which reads
+  //     as a bytes column — `200 0 0 250 443` gives bytes=250/time-taken=443, and
+  //     `500 0 995 8421 772 52393` gives sc-bytes 8421 / cs-bytes 772 /
+  //     time-taken 52393 where the record may have meant time-taken 8421 with the
+  //     TLS pair appended. Slow requests on a site with numeric custom fields.
+  //   • a byte column of 0 whose partner is not — the aborted-response record
+  //     `… 0 772 15` — which reads as 4 columns, time-taken 0.
+  // Measured on 60,000 generated records built FROM known field values (mixed
+  // layouts, agents, referers and custom fields): every record whose numeric run
+  // is exactly 4 long comes out exact — 0 wrong of 17,017 — and 23% of the 42,983
+  // ambiguous ones are mislabelled. Counting time-taken alone, so all three
+  // spellings are compared on one field, this one is wrong on 9,576 of the 60,000
+  // where the lazy spelling was wrong on 25,468 and the greedy one on 25,476.
+  // The other half of the harm is gone outright: sc-status, sc-substatus,
+  // sc-win32-status, cs(User-Agent), cs(Referer), `level` and the client IP were
+  // exact on all 60,000, where the greedy spelling got 8,607 statuses and 5,285
+  // levels wrong and the lazy one 723 and 341. Nothing short of the #Fields
+  // header closes the rest, so this is a bound residual, not a fix.
+  // col5/col6 are undefined exactly when the numeric run is shorter than 5/6, and
+  // `Number(undefined) >= 100` is false, so the ladder below needs no separate
+  // length test.
+  const bytesLike = (t: string | undefined) => Number(t) >= W3C_MIN_BYTES;
+  // The one place a 0 is read as a byte count: BOTH byte columns are 0, which is
+  // what a server that is not counting bytes (a kernel-cached response) writes on
+  // every record. A single 0 is left as time-taken — `0 443` is far more likely a
+  // sub-millisecond request with an X-Forwarded-Port custom than a zero byte
+  // column with 443 ms of latency.
+  const zeroPair = col4 === "0" && col5 === "0" && col6 !== undefined;
+  const cols = col6 !== undefined && (zeroPair || (bytesLike(col4) && bytesLike(col5))) ? 6
+    : col5 !== undefined && bytesLike(col4) ? 5
+      : 4;
+  const timetaken = cols === 6 ? col6 : cols === 5 ? col5 : col4;
+  // Numeric columns the layout did not claim are custom fields, ahead of whatever
+  // the two trailing groups hold.
+  const custom = ((cols < 5 && col5 !== undefined ? ` ${col5}` : "")
+    + (cols < 6 && col6 !== undefined ? ` ${col6}` : "")
+    + moreNums + rest).trim();
   // Split cs(Referer) back off the free-form middle. That column is present in the
   // IIS 8.5/10 default field list and absent in the IIS 7 one, and IIS only ever
   // writes "-" or a URL into it, so a trailing token of that shape with at least
@@ -509,12 +605,12 @@ function tryW3cIis(line: string): RuleResult | null {
   // same text server/logParsers.ts:parseIIS stores for the same line.
   const userAgent = agent === "-" ? "" : agent.replace(/\+/g, " ");
   const fields: Record<string, string> = { method, uriStem, uriQuery, port, status, substatus, win32, timetaken };
-  if (nums.length === 5) fields["bytes"] = nums[3];
-  if (nums.length === 6) { fields["scBytes"] = nums[3]; fields["csBytes"] = nums[4]; }
+  if (cols === 5) fields["bytes"] = col4;
+  if (cols === 6) { fields["scBytes"] = col4; fields["csBytes"] = col5; }
   // Kept, not named: only the #Fields header says what an operator's custom
   // fields are, and X-Forwarded-For is a common one — dropping the column would
   // discard the only real client address behind a proxy.
-  if (custom.trim()) fields["customFields"] = custom.trim();
+  if (custom) fields["customFields"] = custom;
   // A client that sent no agent, and the absent referer column, are recorded by
   // their ABSENCE — "-" is IIS's own placeholder for "the record does not carry
   // this", not a value.

@@ -52,3 +52,16 @@ __pycache__/
 # source — regenerated on every run, and committing them is review noise.
 route-diff.json
 verify-results.json
+
+# Throwaway parser/verification probes and their scratch state. Every audit
+# round drives one-off tsx scripts and a local ClickHouse data directory to
+# reproduce a defect before and after a fix; several rounds have ended with
+# such files sitting untracked, and one was nearly committed alongside real
+# work. They are regenerated per run and are never source, so the repository
+# should refuse them by default rather than rely on each round remembering to
+# clean up. Deliberately narrow — a `zz` prefix is not a name anything real
+# uses, and the scratch directory is named explicitly.
+# Root-anchored so it cannot swallow a legitimately-named file deeper in the
+# tree, and extension-free because enumerating them was already wrong once — the
+# first version listed .ts/.mts/.mjs and the next round produced a .sql seed.
+/zz*

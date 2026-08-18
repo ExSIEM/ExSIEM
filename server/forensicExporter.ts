@@ -131,16 +131,16 @@ function bundleSignaturePayload(f: {
   }));
 }
 
-// The manifest — the list of every file this bundle ships and its SHA-256 — was
-// signed by nothing. It is appended after `signatureB64` is computed (the HTML
-// report's entry cannot exist any earlier: the report embeds that signature), and
-// nothing sealed it afterwards, so every hash in it was an attacker-editable number.
-// Measured against the pre-countersignature exporter: rewriting the evidence entry's
-// sha256, and replacing the whole manifest with [], BOTH returned valid:true.
+// The manifest — what this bundle attests and the SHA-256 of each — was signed by
+// nothing. It is appended after `signatureB64` is computed (the HTML report's entry
+// cannot exist any earlier: the report embeds that signature), and nothing sealed it
+// afterwards, so every hash in it was an attacker-editable number. Measured against
+// the pre-countersignature exporter: rewriting the evidence entry's sha256, and
+// replacing the whole manifest with [], BOTH returned valid:true.
 //
 // The recipient carries the loss. The manifest is the only tamper check this bundle's
 // own printed instructions ask for — "hash this file and compare it against its
-// manifest entry" — so an attacker who rewrites report_*.html and rewrites that
+// manifest entry" — so an attacker who rewrites the HTML report and rewrites that
 // entry's sha256/sizeBytes to match hands an analyst or a court a rewritten narrative
 // that passes the exact procedure the artifact told them to run. (The automated
 // verifier separately regenerates the report from signed data and did catch that one
@@ -148,8 +148,8 @@ function bundleSignaturePayload(f: {
 // verifyBundleIntegrity has no production caller. It is not the check the recipient
 // was given.)
 //
-// The manifest cannot simply move into `bundleSignaturePayload`: it carries
-// sha256(report_*.html), and the report embeds `signatureB64`, so one signature over
+// The manifest cannot simply move into `bundleSignaturePayload`: it carries the HTML
+// report's SHA-256, and the report embeds `signatureB64`, so one signature over
 // both would have to exist before the bytes it signs. Hence a countersignature,
 // computed after the report is rendered and CHAINED to the envelope signature.
 // Chaining (rather than signing the manifest alone) is what stops a cut-and-paste: a
@@ -170,51 +170,77 @@ function manifestSignaturePayload(f: { signatureB64: string; manifest: unknown }
 // ─── Shipped-artifact naming ──────────────────────────────────────────────────
 
 /**
- * The single place a shipped forensic artifact gets its filename.
+ * The single place a forensic artifact gets its name — both the names the download
+ * delivers and the names the signed manifest attests.
  *
- * The manifest used to name its two entries `evidence_<offenseId>.json` and
- * `report_<offenseId>.html` while the download route delivered
- * `forensic_<offenseId>_<ts>.json` / `.html`. Neither name existed on the
- * recipient's disk under the other's spelling, so the chain-of-custody procedure
- * the report itself prints — "hash this file and compare it against its manifest
- * entry (filename report_ + offense id + .html)" — named a file the recipient did
- * not have, and the manifest listed hashes for two files nothing ever produced.
- * For an artifact whose only purpose is to be independently re-verified by an
- * analyst, a regulator or opposing counsel, verification instructions that cannot
- * be followed are the failure: the recipient either gives up or concludes the
- * bundle is incomplete. `verifyBundleIntegrity`'s own manifest lookup keyed on the
- * same never-shipped names, so its step-5 hash comparison only ever matched
- * because it built and checked both sides itself.
+ * An export produces at most three byte-strings, and they are NOT one-to-one with
+ * the manifest's entries:
  *
- * Manifest, printed instructions, verifier and download route now all read their
- * names from here. `offenseId` and `createdAt` are both inside
- * `bundleSignaturePayload`, so the expected filenames are pinned by the envelope
- * signature — a recipient cannot be steered to a different entry by editing them.
+ *   reportFile       the HTML report, as delivered. A manifest entry, and the entry
+ *                    is over exactly the delivered bytes: hash the file.
+ *   evidenceSection  the evidence, as it sits inside the delivered bundle JSON. A
+ *                    manifest entry but NOT a file — the bundle JSON carries this
+ *                    manifest, so no entry in it can hold that file's own hash. What
+ *                    the entry covers is the `evidence` member re-serialized at
+ *                    indent 2. Named with an RFC 6901 pointer fragment (`#/evidence`)
+ *                    so nothing — recipient or code — reads it as a name to look for
+ *                    on disk.
+ *   bundleFile       the delivered JSON (envelope + evidence). Deliberately absent
+ *                    from the manifest, for the reason above; nothing in it is
+ *                    unattested even so, because signatureB64 covers the envelope and
+ *                    evidenceHash covers the evidence.
+ *   bothFile         the format=both transport envelope. Carries the other two inside
+ *                    it, so it cannot appear in the manifest it contains; it names
+ *                    them in its own body instead.
+ *
+ * Two ways of getting this wrong are already recorded here. The first scheme named the
+ * entries `evidence_<offenseId>.json` / `report_<offenseId>.html` while the download
+ * delivered `forensic_<offenseId>_<ts>` files, so the procedure the report prints —
+ * "hash this file and compare it against its manifest entry" — named a file the
+ * recipient did not have. The fix for that gave the evidence entry the delivered JSON
+ * file's own name, which made the name resolvable and the hash wrong: a recipient who
+ * followed the printed recipe on an authentic bundle got MISMATCH. On a chain-of-custody
+ * document that is the worse of the two — a name you cannot find reads as broken
+ * instructions, a hash that does not match reads as forged evidence. So the entry that
+ * is not a file no longer pretends to be one, and the report prints the re-serialization
+ * step that reproduces it.
+ *
+ * `offenseId` and `createdAt` are both inside `bundleSignaturePayload`, so every name
+ * here is pinned by the envelope signature: a recipient cannot be steered to a
+ * different entry by editing them.
  */
 export function forensicArtifactNames(offenseId: string, createdAt: string): {
   baseFilename: string;
-  evidenceFile: string;
+  bundleFile: string;
   reportFile: string;
   bothFile: string;
+  evidenceSection: string;
 } {
-  // Defang the id before it reaches a Content-Disposition header. In practice a
+  // Defang BOTH halves before they reach a Content-Disposition header. In practice a
   // CRLF/quote-bearing id never gets here (collectEvidence looks the offense up
-  // tenant-scoped and throws first, and real ids are UUIDs), but the safety
-  // shouldn't rely on that lookup — defang like the other download routes.
+  // tenant-scoped and throws first, and real ids are UUIDs) and createdAt is always
+  // `new Date().toISOString()`, but this is exported API over an arbitrary
+  // ForensicBundle, so the safety must not rely on either caller — defang like the
+  // other download routes. Defanging only the id left the header injectable through
+  // the timestamp half.
   const safeOffenseId = String(offenseId).replace(/[^a-zA-Z0-9._-]/g, "_");
   // "2026-08-18T02:14:33.000Z" -> "2026-08-18T02-14-33". Read from the bundle's own
   // signed createdAt, not a fresh clock read: the route used to call new Date() a few
   // milliseconds after assembly, which would make the delivered name unreproducible
-  // from the bundle even once both sides agreed on the format.
-  const ts = String(createdAt).replace(/[:.]/g, "-").slice(0, 19);
+  // from the bundle even once both sides agreed on the format. The second replace is
+  // a no-op on every ISO-8601 instant — once ':' and '.' are gone every character is
+  // in [0-9A-Z-] — and rewrites anything else.
+  const ts = String(createdAt)
+    .replace(/[:.]/g, "-")
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .slice(0, 19);
   const baseFilename = `forensic_${safeOffenseId}_${ts}`;
   return {
     baseFilename,
-    evidenceFile: `${baseFilename}.json`,
+    bundleFile: `${baseFilename}.json`,
     reportFile: `${baseFilename}.html`,
-    // The "both" transport envelope carries the other two inside it, so it cannot be
-    // listed in the manifest it contains; it names them in its own body instead.
     bothFile: `${baseFilename}_both.json`,
+    evidenceSection: `${baseFilename}.json#/evidence`,
   };
 }
 
@@ -420,8 +446,8 @@ function sectionHeader(title: string): string {
 }
 
 // What the report is allowed to read. The report embeds `signatureB64`, so its bytes
-// exist only after the envelope is sealed — which means the manifest entry for
-// report_*.html and the countersignature over the manifest are both derived FROM this
+// exist only after the envelope is sealed — which means the manifest entry for the
+// HTML report and the countersignature over the manifest are both derived FROM this
 // function's output. Rendering either here would close a signing cycle, so they are
 // excluded at the type level: a later edit that tries to print the manifest in the
 // report fails to compile instead of quietly unsealing the bundle.
@@ -501,12 +527,13 @@ function buildHtmlReport(
   const offSev = String(offense.severity ?? "low");
   const sevColor = severityColour[offSev] ?? "#555";
 
-  // The names the manifest gives the two shipped artifacts, and the names the export
-  // route delivers them under — one function, so the recipe printed below points at
-  // files the recipient actually has. Derived from bundle.offenseId + bundle.createdAt,
-  // both of which are signed and neither of which depends on this report's own bytes,
-  // so printing them keeps the report a deterministic function of signed data (the
-  // property verifyBundleIntegrity's regeneration step relies on).
+  // The names the export delivers and the names the manifest attests, from the one
+  // function that decides both — so the recipe printed below names files the recipient
+  // actually has, and states, for the one entry that is a section of a file rather than
+  // a file, how to reproduce the exact bytes it covers. Derived from bundle.offenseId +
+  // bundle.createdAt, both of which are signed and neither of which depends on this
+  // report's own bytes, so printing them keeps the report a deterministic function of
+  // signed data (the property verifyBundleIntegrity's regeneration step relies on).
   const names = forensicArtifactNames(bundle.offenseId, bundle.createdAt);
 
   const html = `<!DOCTYPE html>
@@ -675,23 +702,41 @@ To verify (Node.js), using the fields from the accompanying signed bundle manife
   const sig    = crypto.createHmac('sha256', SIGNING_KEY).update(digest, 'utf8').digest('base64');
   console.log(sig === bundleSignatureB64 ? 'VALID' : 'TAMPERED');
 
-The manifest — every file shipped with this bundle and its SHA-256, THIS report
-included — is sealed by a countersignature rather than by the envelope above,
-because this report embeds that envelope signature and so cannot be hashed until
-after it is computed. Verify it too, then hash this file and compare it against its
-manifest entry. This export ships exactly two files, and the manifest and the
-download name them identically:
-  ${esc(names.evidenceFile)}   (the signed bundle JSON)
-  ${esc(names.reportFile)}   (this report)
-If you received a single *_both.json envelope instead, its jsonPackage and
-htmlReport fields are those two files verbatim; save each under the name the
-envelope's evidenceFilename / reportFilename field gives it before hashing.
-
-Countersignature check:
+The manifest — everything this bundle attests and its SHA-256, THIS report included
+— is sealed by a countersignature rather than by the envelope above, because this
+report embeds that envelope signature and so cannot be hashed until after it is
+computed. Check the countersignature first:
   const mEnvelope = JSON.stringify({ signatureB64: bundleSignatureB64, manifest });
   const mDigest = crypto.createHash('sha256').update(mEnvelope, 'utf8').digest('hex');
   const mSig    = crypto.createHmac('sha256', SIGNING_KEY).update(mDigest, 'utf8').digest('base64');
   console.log(mSig === manifestSignatureB64 ? 'MANIFEST VALID' : 'MANIFEST TAMPERED');
+
+Then check its two entries against the files you hold. A full export delivers:
+  ${esc(names.reportFile)}   (this report)
+  ${esc(names.bundleFile)}   (the signed bundle JSON: envelope + evidence)
+
+Entry "${esc(names.reportFile)}" is this file exactly as delivered:
+  const html = fs.readFileSync('${esc(names.reportFile)}');
+  crypto.createHash('sha256').update(html).digest('hex')  // === that entry's sha256
+  html.length                                             // === that entry's sizeBytes
+
+Entry "${esc(names.evidenceSection)}" is the evidence INSIDE the bundle
+JSON, not the whole file: the delivered file carries this manifest, so no entry in
+it can hold that file's own hash. What is attested is its 'evidence' member,
+re-serialized — reproduce it exactly:
+  const f = JSON.parse(fs.readFileSync('${esc(names.bundleFile)}', 'utf8'));
+  const evidenceRaw = JSON.stringify(f.evidence, null, 2);
+  crypto.createHash('sha256').update(evidenceRaw, 'utf8').digest('hex') // === sha256
+  Buffer.byteLength(evidenceRaw, 'utf8')                                // === sizeBytes
+The rest of that file is the envelope, which the signature above already covers, and
+the same evidence is bound to that envelope a second time as
+  evidenceHash === crypto.createHash('sha256')
+    .update(JSON.stringify(f.evidence), 'utf8').digest('hex')
+so no part of the delivered JSON is left unattested by the two signatures.
+
+If you received a single ${esc(names.bothFile)} envelope instead, its
+htmlReport and jsonPackage fields are those two files verbatim; save each under the
+name its reportFilename / bundleFilename field gives it and run the same checks.
     </div>
   </div>
 
@@ -797,17 +842,23 @@ export function assembleForensicBundle(
     bundleId, generatedOnHost,
   }));
 
-  // Manifest. Entries are named by forensicArtifactNames — the same function the
-  // download route names the delivered files with — so the list of shipped artifacts
-  // this bundle attests to is the list the recipient actually holds.
+  // Manifest, named by forensicArtifactNames — the same function that names what the
+  // download delivers. Two entries: the HTML report (appended below, once it exists),
+  // covering the delivered bytes verbatim; and the evidence, covering the `evidence`
+  // member of the delivered bundle JSON re-serialized at indent 2, which is NOT the
+  // whole delivered file and is named so it cannot be mistaken for one. The bundle JSON
+  // itself gets no entry: it carries this manifest, so an entry for it would have to
+  // contain its own hash. Nothing is left unattested by that — signatureB64 covers the
+  // envelope and evidenceHash covers the evidence — and the report prints the exact
+  // reproduction step for each entry.
   const names = forensicArtifactNames(offenseId, createdAt);
-  const bundleJsonRaw = JSON.stringify(evidenceForExport, null, 2);
+  const evidenceRaw = JSON.stringify(evidenceForExport, null, 2);
   const manifest: ManifestEntry[] = [
     {
-      filename: names.evidenceFile,
-      description: "Complete evidence payload (JSON)",
-      sizeBytes: Buffer.byteLength(bundleJsonRaw, "utf8"),
-      sha256: sha256(bundleJsonRaw),
+      filename: names.evidenceSection,
+      description: "Evidence payload — the 'evidence' member of " + names.bundleFile + ", re-serialized with 2-space indent",
+      sizeBytes: Buffer.byteLength(evidenceRaw, "utf8"),
+      sha256: sha256(evidenceRaw),
     },
   ];
 
@@ -867,22 +918,30 @@ export async function verifyBundleIntegrity(bundleJson: string, reportHtml?: str
   valid: boolean;
   itemCount: number;
   issues: string[];
+  /**
+   * Facts a reader of the verdict needs that are NOT integrity findings — chiefly
+   * "this bundle was produced by an earlier build". Kept out of `issues` on purpose:
+   * `valid` is `issues.length === 0`, and a format difference must not read as
+   * tampering on an artifact whose whole value is its evidentiary standing.
+   */
+  notes: string[];
 }> {
   const issues: string[] = [];
+  const notes: string[] = [];
   let itemCount = 0;
 
   let parsed: { bundle?: ForensicBundle; evidence?: EvidencePayload };
   try {
     parsed = JSON.parse(bundleJson);
   } catch {
-    return { valid: false, itemCount: 0, issues: ["Bundle JSON is malformed or unparseable."] };
+    return { valid: false, itemCount: 0, issues: ["Bundle JSON is malformed or unparseable."], notes };
   }
 
   const { bundle, evidence } = parsed;
 
   if (!bundle || !evidence) {
     issues.push("Bundle is missing required top-level keys: 'bundle' and/or 'evidence'.");
-    return { valid: false, itemCount: 0, issues };
+    return { valid: false, itemCount: 0, issues, notes };
   }
 
   // 1. Verify evidence hash
@@ -971,16 +1030,52 @@ export async function verifyBundleIntegrity(bundleJson: string, reportHtml?: str
   // same ISO strings the re-parsed bundle holds — so this recomputation matches an
   // authentic bundle instead of reporting it TAMPERED (the trap already recorded on
   // the HTML render path below).
+  let reportAuthenticatedByManifest = false;
   if (manifestSigValid) {
     const entryFor = (filename: string) => manifestEntries.find((m) => m?.filename === filename);
-    // Same naming function the exporter and the download route use, fed from the
-    // bundle's own signed offenseId + createdAt, so a recipient verifying by hand
-    // (following the recipe printed in the report) and this verifier look up the
-    // same entries for the same files.
-    const names = forensicArtifactNames(bundle.offenseId, bundle.createdAt);
+    // Every manifest naming scheme this exporter has shipped, newest first. Bundles
+    // exported by earlier builds are already out in the world and held as evidence:
+    // their envelope signature and countersignature still verify here, and looking
+    // their entries up under a name only the current build writes would report a
+    // signed, authentic artifact as unmanifested and then as a forged report — the
+    // single most damaging thing a forensic verifier can do, because it destroys the
+    // artifact's evidentiary value. Matching an older scheme is not a downgrade an
+    // attacker can force: the manifest is countersigned, and this runs only after that
+    // countersignature verified, so every filename compared here is authenticated.
+    const nameCandidates = (() => {
+      const n = forensicArtifactNames(String(bundle.offenseId ?? ""), String(bundle.createdAt ?? ""));
+      return [
+        { label: "", evidence: n.evidenceSection, report: n.reportFile },
+        {
+          label: "an earlier build, which named the evidence entry after the delivered bundle JSON",
+          evidence: n.bundleFile,
+          report: n.reportFile,
+        },
+        {
+          label: "an earlier build, which named the entries evidence_<offenseId>.json and report_<offenseId>.html",
+          evidence: `evidence_${bundle.offenseId}.json`,
+          report: `report_${bundle.offenseId}.html`,
+        },
+      ];
+    })();
+    // Pick the scheme the signed manifest actually uses: the one whose names are
+    // present. Ties (and a manifest matching nothing) keep the current scheme, so the
+    // "not listed" message below names what this build would have written.
+    let names = nameCandidates[0];
+    let bestHits = -1;
+    for (const c of nameCandidates) {
+      const hits = (entryFor(c.evidence) ? 1 : 0) + (entryFor(c.report) ? 1 : 0);
+      if (hits > bestHits) { bestHits = hits; names = c; }
+    }
+    if (bestHits > 0 && names.label !== "") {
+      notes.push(
+        `This bundle's countersigned manifest uses the naming scheme of ${names.label}. Its entries were ` +
+        `verified under those names. This is a format difference between builds, not evidence of tampering.`
+      );
+    }
 
     const evidenceRaw = JSON.stringify(evidence, null, 2);
-    const evidenceFile = names.evidenceFile;
+    const evidenceFile = names.evidence;
     const evidenceEntry = entryFor(evidenceFile);
     if (!evidenceEntry) {
       issues.push(`Signed manifest does not list ${evidenceFile}; the evidence payload shipped in this bundle is unmanifested.`);
@@ -1001,24 +1096,29 @@ export async function verifyBundleIntegrity(bundleJson: string, reportHtml?: str
     }
 
     if (reportHtml !== undefined) {
-      const reportFile = names.reportFile;
+      const reportFile = names.report;
       const reportEntry = entryFor(reportFile);
       if (!reportEntry) {
         issues.push(`An HTML report was supplied but the signed manifest does not list ${reportFile}; it is not part of this bundle.`);
       } else {
         const reportHash = sha256(reportHtml);
-        if (reportHash !== reportEntry.sha256) {
+        const reportHashOk = reportHash === reportEntry.sha256;
+        if (!reportHashOk) {
           issues.push(
             `Manifest hash mismatch for ${reportFile}. Manifest: ${String(reportEntry.sha256).slice(0, 16)}… ` +
             `Computed: ${reportHash.slice(0, 16)}…`
           );
         }
         const reportSize = Buffer.byteLength(reportHtml, "utf8");
-        if (reportSize !== reportEntry.sizeBytes) {
+        const reportSizeOk = reportSize === reportEntry.sizeBytes;
+        if (!reportSizeOk) {
           issues.push(
             `Manifest size mismatch for ${reportFile}. Manifest: ${reportEntry.sizeBytes} bytes, computed: ${reportSize} bytes.`
           );
         }
+        // The supplied report is byte-for-byte the one this bundle was sealed with.
+        // Step 6 consults this before it calls a regeneration difference tampering.
+        reportAuthenticatedByManifest = reportHashOk && reportSizeOk;
       }
     }
   }
@@ -1029,23 +1129,45 @@ export async function verifyBundleIntegrity(bundleJson: string, reportHtml?: str
   // authenticates the human-readable artifact — the version an analyst or a court
   // actually reads — not just the JSON. Only meaningful once the signature verifies;
   // a bad signature is already reported above, so skip the (then-meaningless) diff.
+  //
+  // A regeneration difference is NOT proof of tampering on its own: it also fires for
+  // an authentic bundle whose report was rendered by a different build of this file,
+  // and the renderer's text has changed more than once. So the difference is only
+  // called tampering when the countersigned manifest did not already authenticate the
+  // supplied bytes; when it did, the report is the one the exporter sealed, and the
+  // manifest entry — not this regeneration — is what says so.
   if (reportHtml !== undefined && sigValid) {
     const regenerated = buildHtmlReport(evidence, bundle);
     if (regenerated !== reportHtml) {
-      issues.push(
-        "HTML report does not match the signed bundle. The human-readable report was " +
-        "altered independently of the evidence (regenerated report differs from the supplied one)."
-      );
+      if (reportAuthenticatedByManifest) {
+        notes.push(
+          "The supplied HTML report matches its countersigned manifest entry byte for byte, so it is the " +
+          "report this bundle was sealed with. It differs from the report this build's renderer produces " +
+          "from the same signed data, which means the bundle was rendered by a different build of ExSIEM. " +
+          "That is a format difference, not an integrity finding."
+        );
+      } else {
+        issues.push(
+          "HTML report does not match the signed bundle. The human-readable report was " +
+          "altered independently of the evidence (regenerated report differs from the supplied one)."
+        );
+      }
     }
   }
 
-  return { valid: issues.length === 0, itemCount, issues };
+  return { valid: issues.length === 0, itemCount, issues, notes };
 }
 
 // ─── HTTP route helper ────────────────────────────────────────────────────────
 
 export interface ForensicExportResponse {
-  /** The name the artifact is delivered under; for json/html it is its manifest entry. */
+  /**
+   * The name the artifact is delivered under. `html` is delivered under its manifest
+   * entry's name and hashes to it byte for byte. `json` and `both` are containers that
+   * carry the manifest, so they are not manifest entries themselves — the evidence
+   * they carry is attested as a section (see `forensicArtifactNames`), and the report
+   * prints the step that reproduces it.
+   */
   filename: string;
   contentType: string;
   body: string;
@@ -1066,22 +1188,24 @@ export function buildForensicExportResponse(
   const names = forensicArtifactNames(bundle.offenseId, bundle.createdAt);
 
   if (format === "json") {
-    return { filename: names.evidenceFile, contentType: "application/json", body: bundleJson };
+    return { filename: names.bundleFile, contentType: "application/json", body: bundleJson };
   }
   if (format === "html") {
     return { filename: names.reportFile, contentType: "text/html; charset=utf-8", body: reportHtml };
   }
 
-  // "both" — a single envelope carrying each artifact. It also carries the manifest
-  // filename for each, because a recipient who only ever sees this envelope still has
-  // to reproduce the two manifested files to check them against their hashes.
+  // "both" — a single envelope carrying each artifact. It also names each of them,
+  // because a recipient who only ever sees this envelope still has to write the two
+  // files back out under the names the report's printed procedure refers to, and has
+  // to know which manifest entry covers the evidence it is carrying.
   const bothPayload = JSON.stringify(
     {
       bundleId: bundle.bundleId,
       evidenceHash: bundle.evidenceHash,
       signatureB64: bundle.signatureB64,
-      evidenceFilename: names.evidenceFile,
+      bundleFilename: names.bundleFile,
       reportFilename: names.reportFile,
+      evidenceManifestEntry: names.evidenceSection,
       jsonPackage: bundleJson,
       htmlReport: reportHtml,
     },
@@ -1107,10 +1231,10 @@ export async function handleForensicExportRequest(
     );
 
     // Filename, content type and body all come from buildForensicExportResponse, so
-    // what is delivered carries the name the signed manifest gives it (and that the
-    // report's printed verification recipe tells the recipient to look for). The
-    // offense id is defanged and the timestamp taken from the bundle inside
-    // forensicArtifactNames.
+    // what is delivered carries the name the report's printed verification procedure
+    // tells the recipient to save it under. Both halves of that name — the offense id
+    // and the bundle's signed createdAt — are defanged inside forensicArtifactNames
+    // before they reach the Content-Disposition header below.
     const out = buildForensicExportResponse(bundle, bundleJson, reportHtml, format);
 
     res.setHeader("Content-Type", out.contentType);

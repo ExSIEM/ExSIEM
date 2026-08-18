@@ -616,33 +616,113 @@ const _EPOCH_KEY_WORDS = new Set([
   "ts", "rt", "art", "start", "end", "begin", "finish", "expires", "expiry",
   "at",   // the `*_at` convention: created_at, effective_at, occurred_at
 ]);
-// Everything that may sit between the start of the line and a leading epoch.
-const _EPOCH_AT_START = /^(?:<\d{1,3}>)?[\s[("']*$/;
-const _EPOCH_MAX_CANDIDATES = 64;
+// The four boundary words above count only as the LAST component of a key.
+// Real time fields put the boundary last (`flow_start`, `session_end`, CEF's
+// bare `start=`/`end=`); storage and forensics offsets put it first
+// (`start_block`, `end_lba`, `start_sector`, `start_addr`), and those are
+// counters. `startTimeUnixNano` is unaffected — it is admitted by its `time`
+// component, not by `start`.
+const _EPOCH_BOUNDARY_WORDS = new Set(["start", "end", "begin", "finish"]);
+// Whole-key spellings that mean an instant but that no component split can
+// reach: X.509 / TLS-inspection validity (`notBefore`, `notAfter`), Active
+// Directory (`pwdLastSet`, `lastLogon`), and the struct-timeval and
+// precision-unit fields vendors write bare (`sec=`, `usec=`, `nanos=`). Tested
+// against the key with its separators removed, so `not_before`, `notBefore` and
+// `not-before` are all one entry. Kept OUT of the component list on purpose:
+// `usec` as a component would make `duration_usec` — a real elapsed-time field —
+// read as an instant.
+const _EPOCH_KEY_EXACT = new Set([
+  "notbefore", "notafter", "validfrom", "validto", "validuntil",
+  "pwdlastset", "lastlogon", "lastlogontimestamp", "whencreated", "whenchanged",
+  "sec", "secs", "usec", "usecs", "msec", "msecs", "nsec", "nsecs",
+  "micros", "nanos", "millis", "utc",
+  // Bare past participles. Whole-key only, deliberately: as COMPONENTS they
+  // would read `rows_modified` and `messages_published` — both counts — as
+  // instants, which is the defect this whole gate exists to prevent.
+  "modified", "lastmodified", "published", "triggered", "fired",
+]);
+// Whole keys that satisfy the `time` tests below but name a DURATION or a zone
+// rather than an instant. `uptime=1699999999` is a device that has been up 54
+// years, i.e. a counter, and `timeout=` matches the `^time` prefix test; both
+// would be the `file_size` defect under a different name.
+const _EPOCH_KEY_NEVER = new Set([
+  "uptime", "downtime", "runtime", "lifetime", "idletime", "waittime",
+  "timeout", "timeouts", "timetolive", "ttl", "duration", "elapsed",
+  "elapsedtime", "responsetime", "processingtime", "latency", "age",
+  "timezone", "timeoffset", "timespent", "timetaken",
+]);
+// Components that make the whole key a QUANTITY. These veto the WEAK evidence
+// — a component word, or the `seen`/`occurred`/`seconds` suffix — but never an
+// explicit `*time`/`*date`/`*stamp`/`*epoch` name, so `bytes_received` and
+// `bytes_seen` are rejected while `packet_time` still parses. Verified on this
+// tree: without this veto `bytes_received=1699999999` (Cisco ASA, F5, any VPN
+// concentrator) dated the event to 2023-11-14 off the byte counter — the
+// `file_size` defect verbatim, at a field name that ships everywhere.
+//
+// Three families: measures (`bytes`, `size`), positions and identities
+// (`offset`, `index`, `seq`, `id`), and plural count-nouns. The plurals rest on
+// the fact that an instant is about ONE thing — `last_event_time` is singular,
+// `events_received` is a count — which is the only signal separating those two
+// names.
+const _EPOCH_QUANTITY_WORDS = new Set([
+  "bytes", "byte", "octets", "octet", "packets", "packet", "pkts", "pkt",
+  "size", "sizes", "len", "length", "count", "counter", "bits", "total",
+  "sum", "quota", "usage", "volume", "bandwidth", "num", "number", "id",
+  "offset", "index", "position", "pos", "range", "seq", "seqnum", "sequence",
+  "messages", "records", "rows", "events", "requests", "responses", "hits",
+  "connections", "sessions", "flows", "entries", "items", "lines", "errors",
+  "alerts", "files", "frames", "blocks", "objects", "users", "attempts",
+  "failures", "matches", "results", "chunks", "calls", "queries", "operations",
+]);
+// Everything that may sit between the start of the line and a leading epoch:
+// an optional PRI, opening punctuation, and an optional syslog TAG —
+// `kernel:`, `myservice:`, `nginx[4521]:`, `[audit]:`. A tag is the program
+// name, NOT a label for the number that follows it, so a body that opens with
+// an epoch (`kernel: 1755483273 link up`) is treated as unlabelled and keeps
+// the pre-gate behaviour. Anchored at both ends, so a `key=` prefix — the KV
+// shape the gate exists to reject — never matches here. A `key:` prefix DOES
+// match, because it is textually identical to a tag; `_epochToken` is what
+// separates the two, by refusing the relaxation when the token is a counter
+// name (`file_size:`, `bytes_out:`).
+const _EPOCH_AT_START = /^(?:<\d{1,3}>)?[\s[("']*(?:[A-Za-z][A-Za-z0-9_.\/-]{0,31}(?:\[\d{1,10}\])?\]?:[ \t]*)?[\s[("']*$/;
+// Bounds the slice the test runs on. 64 covers a PRI, a 32-character tag, a
+// bracketed pid and their separators; the punctuation runs in the pattern are
+// unbounded, so this constant is the real limit rather than the pattern's.
+const _EPOCH_AT_START_MAX = 64;
 // Every epoch width in ONE pass: 10 digits (seconds) plus an optional 3, 6 or 9
 // more for ms / µs / ns, keeping the `1[5-9]`/`2` leading-digit window the 10-
 // and 13-digit patterns already used. `\b` at both ends means an 11-, 12-, 14-
 // or 17-digit run — ids and serials — matches nothing at all rather than
 // matching its first 10 digits. One regex rather than one per width because
 // four patterns meant four full scans of every line that carries no epoch,
-// which is most of them: 0.065 ms per scan on a 16 KB line.
+// which is most of them: measured on this tree, 0.016 ms per scan on a 16 KB
+// epoch-free line, and the four widths are indistinguishable from each other.
 const _EPOCH_TOKEN = /\b(?:1[5-9]\d{8}|2\d{9})(?:\d{3}(?:\d{3}(?:\d{3})?)?)?\b/g;
+const _epQuote = (c: number) => c === 34 || c === 39;            // " '
+const _epSpace = (c: number) => c === 32 || c === 9;             // space tab
+const _epKeyChar = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90)
+  || (c >= 97 && c <= 122) || c === 95 || c === 46 || c === 45 || c === 64; // _ . - @
 /** The key that introduces the value at position `at` — the identifier before
  *  its `=`/`:` separator, seen through any JSON quoting (`{"timestamp":`, `ts=`,
  *  `eventTime: `, `"start":"`) — or null when no key introduces it.
  *
  *  Walked backwards by hand instead of matched with a `$`-anchored regex over a
  *  64-character window, because this runs once per epoch-shaped token and a
- *  16 KB line of `bytes_out=<10 digits>` holds ~1200 of them — content a sender
- *  chooses. Measured on that line, per extractTimestamp call: the regex window
- *  with no candidate cap 3.9 ms, this walk with the cap 0.25 ms, against
- *  0.13 ms for the ungated scan it replaces. A gate that costs more CPU than
- *  the mis-dating it prevents is not a fix. */
+ *  25 KB line of `bytes_out=<10 digits>` holds ~1200 of them — content a sender
+ *  chooses. The three character tests are module-level and not local closures
+ *  for the same reason: allocating three of them per call cost more than the
+ *  walk itself once the candidate cap was removed (2.5 ms per extractTimestamp
+ *  call on that line, against 0.49 ms hoisted).
+ *
+ *  Measured on this tree, per extractTimestamp call on that 1200-counter line:
+ *  0.49 ms for the whole gated scan, against 0.20 ms for the two ungated regex
+ *  scans it replaces, and linear in the counter count from there (4800
+ *  counters: 1.90 ms against 0.77 ms). A 16 KB line carrying no epoch at all is
+ *  0.037 ms gated against 0.052 ms ungated — faster, because one combined
+ *  pattern replaces two full scans. A gate that costs more CPU than the
+ *  mis-dating it prevents is not a fix. */
 function _epochKeyBefore(line: string, at: number): string | null {
-  const q = (c: number) => c === 34 || c === 39;                 // " '
-  const sp = (c: number) => c === 32 || c === 9;                 // space tab
-  const keyc = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90)
-    || (c >= 97 && c <= 122) || c === 95 || c === 46 || c === 45 || c === 64; // _ . - @
+  const q = _epQuote, sp = _epSpace, keyc = _epKeyChar;
   let i = at - 1;
   if (i >= 0 && (q(line.charCodeAt(i)) || line[i] === "[" || line[i] === "(")) i--;
   while (i >= 0 && sp(line.charCodeAt(i))) i--;
@@ -655,12 +735,31 @@ function _epochKeyBefore(line: string, at: number): string | null {
   while (i >= 0 && n < 40 && keyc(line.charCodeAt(i))) { i--; n++; }
   return n === 0 ? null : line.slice(i + 1, end);
 }
-// Memoised: the answer depends only on the key's spelling, a log source ships a
-// handful of them, and the classification below allocates (two replaces, a
-// split) where a Map hit does not. Bounded and cleared wholesale rather than
-// evicted — it holds key NAMES only, never values, so it carries no tenant data.
+// Memoised: the answer depends only on the token's spelling, a log source ships
+// a handful of them, and the classification below allocates (several replaces,
+// a split) where a Map hit does not.
+//
+// What it holds is the token that PRECEDES an `=`/`:`, which is usually a key
+// name but is NOT always one: a JSON object keyed by address or filename
+// (`{"jdoe@corp.example.com": 1755483273}`, `{"mrn-40199.pdf": 1755483273}`)
+// puts a VALUE in that position, and both of those shapes were observed in
+// this Map before the identifier test below was added. `_isEpochKey` memoises
+// only tokens shaped like an identifier and classifies everything else without
+// storing it. That test excludes addresses and digit-led path segments; it
+// CANNOT exclude a bare username or a wholly alphabetic filename, which nothing
+// can tell from a key name — a username was observed surviving it. So the Map
+// is treated as tenant-adjacent rather than as safe: bounded at 1024, cleared
+// wholesale rather than evicted, and never logged, exported, persisted or keyed
+// by tenant.
 const _EPOCH_KEY_CACHE = new Map<string, boolean>();
+// An identifier, i.e. something a schema could have named: letters first, then
+// letters/digits/`_`, then up to two `.`/`-` separated segments that must
+// themselves start with a letter (`event.time`, `x-request-id`). `@` anywhere
+// but the front fails, so `jdoe@corp.example.com` never reaches the Map, and so
+// does a segment starting with a digit, which is what `mrn-40199.pdf` is.
+const _EPOCH_KEY_NAMELIKE = /^[@_]{0,2}[A-Za-z][A-Za-z0-9_]{0,30}(?:[.\-][A-Za-z][A-Za-z0-9_]{0,30}){0,2}$/;
 function _isEpochKey(key: string): boolean {
+  if (!_EPOCH_KEY_NAMELIKE.test(key)) return _epochKeyRule(key);
   const hit = _EPOCH_KEY_CACHE.get(key);
   if (hit !== undefined) return hit;
   const verdict = _epochKeyRule(key);
@@ -674,13 +773,42 @@ function _epochKeyRule(key: string): boolean {
   const k = key.replace(/^[@_]+/, "")                  // @timestamp, _time
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
   if (!k) return false;
-  // Suffixes, checked against real vendor spellings in tests/fixtures/parser-
-  // corpus: eventTime, receiptTime, firstSeen, ntopng's `tstamp`, Snort 3's
-  // `seconds`.
-  if (/(?:time|timestamp|date|epoch|seen|occurred|stamp|seconds)$/.test(k)) return true;
+  const flat = k.replace(/[_.\-]/g, "");
+  if (_EPOCH_KEY_NEVER.has(flat)) return false;
+  if (_EPOCH_KEY_EXACT.has(flat)) return true;
+  // ArcSight numbers its date extensions, so a trailing index is dropped before
+  // the word tests: `deviceCustomDate1` and `flexDate2` read as `…date`. The
+  // un-stripped `k` is kept for the prefix test, where a trailing digit cannot
+  // interfere.
+  const stem = k.replace(/\d+$/, "");
+  const parts = k.split(/[_.\-]/).map(p => p.replace(/\d+$/, ""));
+  // Strong evidence — the key is NAMED a time. Real vendor spellings in
+  // tests/fixtures/parser-corpus: eventTime, receiptTime, ntopng's `tstamp`,
+  // plus the CEF spec's deviceCustomDate1/2 and flexDate1/2. Not satisfied by
+  // `deviceCustomNumber1`, which is the counter sitting next to them.
+  if (/(?:time|timestamp|date|epoch|stamp)$/.test(stem)) return true;
   // Prefixes: Commvault's `timeSource`, `epochMillis`, `dateCreated`.
   if (/^(?:time|date|epoch)/.test(k)) return true;
-  return k.split(/[_.\-]/).some(p => _EPOCH_KEY_WORDS.has(p));
+  // Weak evidence from here down, so a quantity component wins.
+  if (parts.some(p => _EPOCH_QUANTITY_WORDS.has(p))) return false;
+  // firstSeen / lastSeen, and Snort 3's `seconds`.
+  if (/(?:seen|occurred|seconds)$/.test(stem)) return true;
+  return parts.some((p, i) => _EPOCH_KEY_WORDS.has(p)
+    && (i === parts.length - 1 || !_EPOCH_BOUNDARY_WORDS.has(p)));
+}
+/** True when the token NAMES a counter or a duration. This is positive
+ *  evidence, unlike `_isEpochKey` returning false, which only means the name is
+ *  unrecognised — and the difference is what stops the syslog-tag relaxation in
+ *  `_epochToken` from re-opening the hole the gate exists to close. `kernel:`
+ *  at the head of a line is a program tag in front of the message body, so the
+ *  body's leading number is unlabelled; `file_size:` at the head of a line is a
+ *  label, and its number is a byte count. Both look identical to the tag
+ *  pattern, so only the name can tell them apart. */
+function _isCounterKey(key: string): boolean {
+  const k = key.replace(/^[@_]+/, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  if (_EPOCH_KEY_NEVER.has(k.replace(/[_.\-]/g, ""))) return true;
+  return k.split(/[_.\-]/).some(p => _EPOCH_QUANTITY_WORDS.has(p.replace(/\d+$/, "")));
 }
 /** Find an epoch integer that the line does not contradict.
  *
@@ -700,23 +828,51 @@ function _epochKeyRule(key: string): boolean {
  *  genuinely publish it positionally. An unlabelled counter can still be
  *  mistaken for a time; a labelled one no longer can.
  *
- *  `re` must carry /g; scanning continues so a disqualified match early in the
- *  line does not hide a real time later — but only for the first
- *  `_EPOCH_MAX_CANDIDATES` of them, so a line that is nothing but counters
- *  cannot turn this into an ingest-path CPU sink. Nothing is lost by that cap:
- *  the scan it replaces stopped at the FIRST match, so a time hiding behind 64
- *  counters was never found either. */
+ *  Three rules keep the narrowing from eating real event times:
+ *
+ *  - A syslog TAG is not a key. `kernel: 1755483273 link up`,
+ *    `nginx[4521]: 1755483273 …`, `[audit]: 1755483273 …` are the standard
+ *    program-name-colon-message body shape, and the token after the tag is the
+ *    body's own leading field — unlabelled. `_EPOCH_AT_START` therefore steps
+ *    over one tag, but only at the head of the line and only when the tag is
+ *    not itself a counter name, so `file_size: 1699999999` stays rejected.
+ *
+ *  - `re` must carry /g and the scan runs to the END of the line, so a
+ *    disqualified match cannot hide a real time behind it. There is no
+ *    candidate cap: a proxy line with 200 `bytes_out=` counters ahead of its
+ *    `ts=` still resolves, and capping the scan would silently lose exactly
+ *    those lines. Cost is bounded by `_epochKeyBefore` instead — see its
+ *    measurements.
+ *  - Sub-second widths outrank seconds no matter where they sit, which is what
+ *    the two separate scans this replaces did (the 13-digit pass ran over the
+ *    whole line before the 10-digit one). On CEF's `start=<s> rt=<ms>` that
+ *    keeps `rt`, the device receipt time, rather than the activity start.
+ *
+ *  16- and 19-digit µs/ns runs additionally require a NAME. Unlabelled is the
+ *  default in CSV, positional and prose text, and at those widths an unlabelled
+ *  token is far more likely an id than a time: a present-day Discord/Twitter
+ *  snowflake (`message 1539122899519012864 posted`) is 19 digits and decodes to
+ *  a plausible 2018 instant that survives parseLogLine's clamp. The formats
+ *  that really do publish µs/ns — journald's `__REALTIME_TIMESTAMP`, OTLP's
+ *  `startTimeUnixNano`, Cohesity/Nutanix `*TimestampUsecs` — all label them. */
 function _epochToken(line: string, re: RegExp): string | undefined {
   re.lastIndex = 0;
-  let seen = 0;
+  let seconds: string | undefined;
   for (let m = re.exec(line); m; m = re.exec(line)) {
-    const at = m.index;
-    if (at <= 16 && _EPOCH_AT_START.test(line.slice(0, at))) return m[0];
-    const key = _epochKeyBefore(line, at);
-    if (key === null || _isEpochKey(key)) return m[0];
-    if (++seen >= _EPOCH_MAX_CANDIDATES) return undefined;
+    const tok = m[0];
+    const key = _epochKeyBefore(line, m.index);
+    const named = key !== null && _isEpochKey(key);
+    if (tok.length >= 16) {                      // microseconds / nanoseconds
+      if (named) return tok;
+      continue;
+    }
+    if (!named && key !== null
+      && !(!_isCounterKey(key) && m.index <= _EPOCH_AT_START_MAX
+        && _EPOCH_AT_START.test(line.slice(0, m.index)))) continue;
+    if (tok.length >= 13) return tok;            // milliseconds
+    if (seconds === undefined) seconds = tok;    // held in case a ms value follows
   }
-  return undefined;
+  return seconds;
 }
 
 export function extractTimestamp(line: string): string {

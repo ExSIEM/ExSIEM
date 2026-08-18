@@ -4436,10 +4436,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return t && (!acc || t > acc) ? t : acc;
       }, null);
       await storage.updateAgentLastSeen(agent.id, req.ip);
-      // `rejected` = enabled rules withheld from THIS agent because their stored
-      // definition no longer validates. Additive (the agent reads only `rules`),
-      // and it makes the pull itself answer "why is my redact rule not running
-      // on this host" instead of that only being knowable from a server log.
+      // `rejected` = enabled rules withheld from THIS agent, each with a `kind`:
+      // "invalid" (the stored definition no longer passes the validator, which
+      // includes the agent's own regex guard) or "over-cap" (valid, but past the
+      // rule cap this agent compiles to). Additive — the agent reads only
+      // `rules` — and it makes the pull itself answer "why is my redact rule not
+      // running on this host" instead of that being knowable only from a server
+      // log. `rules` is already capped at what the agent will compile, so a host
+      // with NO inline logPipelineRules of its own loads exactly this list.
       res.json({ rules: block.rules, rejected: block.rejected, updatedAt });
     } catch (error: any) {
       routeLog.error(`GET /api/agents/log-pipeline failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -13452,15 +13456,26 @@ Be specific, actionable, and concise. Use security terminology.`;
   // collected/tailed events, so a noisy host stops flooding the SIEM. Rules
   // apply in ascending `priority`. Tenant-scoped; mutations require the
   // content-developer role (same bar as threat-scan rules). The rule JSON is
-  // validated with the SAME validator the agent uses (server/logPipeline).
+  // validated by server/logPipeline, which refuses anything the agent's own
+  // validator would refuse (plus a little more) — so a rule that stores here is
+  // one the fleet can actually run, not one that is dropped on arrival.
   app.get("/api/log-pipeline-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const rules = await storage.getLogPipelineRules((req as any).tenantId);
-      // Rows go out with `rejectedReason` on any that is enabled here but is NOT
-      // running on a single agent (the agent pull re-validates stored JSON and
-      // fails closed). Without it the page shows a rule the fleet threw away as
-      // healthy — a `redact` rule in that state means the tenant has been
-      // shipping the field it was supposed to mask.
+      // Rows go out with `rejectedReason` + `rejectedKind` on any that is enabled
+      // here but that no agent will be running, for either reason an agent drops
+      // one: the stored JSON fails the validator (which enforces the agent's own
+      // regex guard, so the server never ships a pattern the agent refuses), or
+      // the row sits past the rule cap an agent compiles to. Without this the
+      // page shows a rule the fleet is not running as healthy — a `redact` rule
+      // in that state means the tenant has been shipping the field it was
+      // supposed to mask.
+      //
+      // Honest limit: the server sees only the rules IT distributes. An agent
+      // merges its own inline `logPipelineRules` config after the server's, so a
+      // host configured that way can still lose those local rules to the cap,
+      // which nothing here can observe. This call writes nothing and logs
+      // nothing — the alarm belongs to the agent pull.
       res.json(annotateRejectedRules(rules));
     } catch (error: any) {
       routeLog.error(`Error listing log pipeline rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
