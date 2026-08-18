@@ -3,6 +3,13 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1016.0] - 2026-08-18
+
+- **A failed VPN login no longer reads as allowed.** The unquoted key=value scan truncated `msg=` at the first space, and both level and verdict derived from the truncated string; `msg=` is now sliced to end-of-line, the verdict reads the whole line as a backstop, and the parser reads source event time instead of stamping ingest time.
+- **Oracle Cloud IAM stops claiming other vendors' admin events.** `eventTypeName` alone gated it and captured a MongoDB Atlas record; OCI-specific markers (`compartmentId`, `tenancyId`, `ocid1.`) now qualify.
+- **IBM Guardium accepts a database identified by address**, and sets the monitored server as the session destination.
+- **Cortex XDR reports the detection, not just the process** — the alert name and MITRE technique reach the message.
+
 ## [2.1015.0] - 2026-08-18
 
 - **All six Build-45 audit findings now have regression protection.** They were already fixed on main but shipped without a single test. `parser-universe` 3av holds the audit's verbatim reproductions — including the three non-Windows lines that were being fabricated into Windows logon/process/lockout events — plus three positive Windows shapes proving the provenance gate did not break real telemetry.
