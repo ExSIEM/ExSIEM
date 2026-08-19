@@ -5884,7 +5884,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // FIND (IOC): ioc_entries.detection_count was never incremented on a match, so
   // the IOC UI always showed "Detections: 0" even for indicators that fired alerts.
   const rp = read("server/realtimePipeline.ts");
-  ok(/UPDATE ioc_entries[\s\S]{0,120}detection_count = COALESCE\(detection_count, 0\) \+ 1[\s\S]{0,240}lower\(value\) = \$\{\(matchedIoc\.value \|\| ""\)\.toLowerCase\(\)\} AND is_active = true/.test(rp),
+  // The bump is now BATCHED (queueIocDetectionBump → flushIocDetectionBumps),
+  // so the invariant splits across the queue site (keyed on the matched row's
+  // own lowered value + own scope) and the flush UPDATE (COALESCE increment,
+  // matched-scope tenant predicate incl. IS NULL for globals, active-only).
+  ok(/queueIocDetectionBump\(matchedIoc\.tenantId \|\| null, \(matchedIoc\.value \|\| ""\)\.toLowerCase\(\)\)/.test(rp) &&
+     /UPDATE ioc_entries[\s\S]{0,160}detection_count = COALESCE\(detection_count, 0\) \+ \$\{b\.hits\}[\s\S]{0,240}tenant_id IS NULL[\s\S]{0,160}lower\(value\) = \$\{b\.value\} AND is_active = true/.test(rp),
     "realtimePipeline fireIocAlert must increment ioc_entries.detection_count on a match (keyed on the matched IOC's stored value, tenant- + active-scoped)");
   // FIND (TLS): a set-but-missing SSL_CERT_PATH returned status 'ok' (probe skipped),
   // a false-OK that hid a broken TLS config. ENOENT must be critical.
@@ -8507,8 +8512,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline.ts: must not short-circuit the dst-side IOC lookup when the src side matches (dst indicator under-count)");
   ok(!/srcIp === ipIoc\.value \? srcIp : dstIp/.test(rp),
     "realtimePipeline.ts: must not attribute the IOC hit via string-equality against the single stored spelling");
-  ok(/lower\(value\) = \$\{\(matchedIoc\.value \|\| ""\)\.toLowerCase\(\)\}/.test(rp),
-    "realtimePipeline.ts: detection_count UPDATE must key on matchedIoc.value (the stored spelling), not the log's variant hitValue");
+  // Batched form: the queue site is where the stored-spelling key is chosen.
+  ok(/queueIocDetectionBump\(matchedIoc\.tenantId \|\| null, \(matchedIoc\.value \|\| ""\)\.toLowerCase\(\)\)/.test(rp),
+    "realtimePipeline.ts: detection_count bump must key on matchedIoc.value (the stored spelling), not the log's variant hitValue");
 }
 
 // ── 570. Agent file-tail drains the old inode on rotation (no lost trailing lines) (Round 333) ──
@@ -15724,7 +15730,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const fr = stripComments(read("server/routes/featureRoutes.ts"));
   // Scope to the PATCH handler body.
   const at = fr.indexOf('router.patch("/custom-parsers/:id"');
-  const body = at >= 0 ? fr.slice(at, at + 1600) : "";
+  // Window widened for the B47-P2-02 global-row authorization block that now
+  // precedes the validation in the same handler.
+  const body = at >= 0 ? fr.slice(at, at + 2800) : "";
   ok(/try \{ new RegExp\(parsed\.data\.detectRegex\); \} catch/.test(body),
     "featureRoutes custom-parsers PATCH: detectRegex is compile-checked (new RegExp in try/catch)");
   ok(/try \{ new RegExp\(rule\.regex\); \} catch/.test(body),
@@ -16872,6 +16880,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "841: the out-of-hours rule actually reads a clock");
   ok(/uniqueField: "user"/.test(bodyOf("Phishing Link Clicked - Multiple Users")),
     "841: the multiple-users rule counts DISTINCT users, not repeated clicks by one");
+}
+
+// ── 600. Global custom parser authoring is superadmin-only + acknowledged (B47-P2-02) ─
+{
+  const fr = stripComments(read("server/routes/featureRoutes.ts"));
+  // A NULL-tenant parser runs on EVERY tenant's stream. Authoring one must be
+  // (a) superadmin-gated on the SERVER-derived flag, (b) explicitly
+  // acknowledged (confirmGlobal), and (c) never inferred from a missing
+  // tenant: a superadmin with no tenant selected is refused rather than
+  // silently creating a global rule.
+  ok(/wantsGlobal[\s\S]{0,200}isSuperAdmin[\s\S]{0,400}confirmGlobal !== true/.test(fr),
+    "featureRoutes POST /custom-parsers: global scope requires server-derived superadmin AND confirmGlobal");
+  ok(/tenantId: wantsGlobal \? null : tenantId/.test(fr),
+    "featureRoutes POST /custom-parsers: global scope is the ONLY path to a NULL tenant_id insert");
+  // Deleting a global row must match NULL explicitly — eq(col, null) compiles
+  // to `= NULL`, which matches nothing and reported deleted:true as a no-op.
+  ok(/isNull\(customParsers\.tenantId\)/.test(fr),
+    "featureRoutes DELETE /custom-parsers/:id: global rows are deleted with isNull, not eq(NULL)");
+  ok(/only a superadmin may (modify|delete)/.test(fr),
+    "featureRoutes PATCH/DELETE: global rows refuse non-superadmins explicitly (403), not silently");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
