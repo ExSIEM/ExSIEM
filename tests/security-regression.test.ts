@@ -16751,6 +16751,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `838: …and its threshold (${slowT}) is LOWER, so it detects a spray paced under the fast rule rather than duplicating it`);
 }
 
+// ── 839. Short rule tokens must be anchored on BOTH sides ───────────────────
+{
+  // `\bESC8` has a leading word boundary and no trailing one, so it matches the
+  // ticket id ESC81042. `\bzmap` matches zmap1042. `\bphish` matches phish1042.
+  // `\bavml` matches avmlist-2026.csv. `\bBRC4` matched inside an MD5. Ten
+  // shipped rules had this, four at CRITICAL or HIGH — the alphanumeric twin of
+  // the integer collisions tools/rule-integer-collision-audit.mjs already
+  // catches, and nothing checked it.
+  const pkg = read("package.json");
+  const tool = "tools/rule-substring-collision-audit.mjs";
+  ok(/"rules:collide"\s*:/.test(pkg),
+    "839: package.json exposes `rules:collide`, so the substring-collision audit is part of the release procedure");
+  const src = read(tool);
+  ok(/process\.exit\(1\)/.test(src),
+    "839: the audit fails the build rather than printing a count");
+  // Both suppression controls must stay. Either one widened turns the gate into
+  // an unconditional pass, which is exactly how the threshold bench spent
+  // eleven days reporting a clean zero it could not have earned.
+  ok(/withoutToken\.has\(id\)/.test(src),
+    "839: …and keeps the token-removed control, so a carrier that manufactures a match is not reported as a collision");
+  ok(/literal/.test(src) && /includes\(token\.toLowerCase\(\)\)/.test(src),
+    "839: …and the literal-presence control, so a rule matching a SHAPE rather than the token is not reported either");
+  ok(/positive control/.test(src) && /proves nothing/.test(src),
+    "839: …and refuses to report a clean result when its own control cannot flag a deliberately unanchored token");
+  // The tokens that were actually found unanchored stay anchored.
+  const rules = readRuleSource();
+  for (const t of ["ESC8", "APT28", "BYOVD", "zmap", "xmrig", "SSLv3", "b374k"])
+    ok(new RegExp("\\\\\\\\b" + t + "\\\\\\\\b", "i").test(rules),
+      `839: \`${t}\` is anchored on both sides, not just the left`);
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

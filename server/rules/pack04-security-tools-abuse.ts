@@ -222,7 +222,9 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects execution of memory forensics and acquisition tools which may be used by attackers to dump credentials or by defenders for investigation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bvolatility|\\bwinpmem|DumpIt\\.exe|\\bRAMMap|\\bMemDump|\\bavml|lime.*module|memory.*acquisition.*tool)" },
+      // `\bavml` matched "avmlist-2026.csv". A leading boundary alone does not
+      // scope a four-letter tool name.
+      { field: "message", operator: "regex", value: "(?i)(\\bvolatility|\\bwinpmem|DumpIt\\.exe|\\bRAMMap|\\bMemDump|\\bavml\\b|\\blime\\b[^\\n]{0,20}(module|\\.ko\\b)|memory[^\\n]{0,20}acquisition[^\\n]{0,20}tool)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -306,12 +308,17 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects loading of known-vulnerable signed drivers (BYOVD) used to disable security software or escalate privileges.",
     ruleType: "pattern_match",
     conditions: [
+      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
+      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
+      // matches phish1042. Found by embedding each rule's own shortest satisfying
+      // string mid-word in ordinary log lines — the alphanumeric counterpart to
+      // the integer-collision audit, which asks the same question about numbers.
             // The known-driver list is necessary and not sufficient: BYOVD works with
       // whatever vulnerable driver is signed this month, and a name list is always
       // behind. `Driver loaded … Signed: false` is the generic observable and it
       // is what Sysmon actually writes. Signed Microsoft and NVIDIA drivers — which
       // is nearly every driver load on a real machine — stay quiet.
-      { field: "message", operator: "regex", value: "(?i)(\\bBYOVD|vulnerable[^\\n]{0,20}driver[^\\n]{0,20}load|gdrv\\.sys|rtcore64\\.sys|mhyprot2\\.sys|\\bAsrDrv|iqvw64e\\.sys|dbutil_2_3\\.sys|Driver loaded[^\\n]{0,200}Signed:\\s*false|(\\bloaded|\\binstall)[^\\n]{0,40}unsigned[^\\n]{0,20}driver)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bBYOVD\\b|vulnerable[^\\n]{0,20}driver[^\\n]{0,20}load|gdrv\\.sys|rtcore64\\.sys|mhyprot2\\.sys|\\bAsrDrv|iqvw64e\\.sys|dbutil_2_3\\.sys|Driver loaded[^\\n]{0,200}Signed:\\s*false|(\\bloaded|\\binstall)[^\\n]{0,40}unsigned[^\\n]{0,20}driver)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -350,7 +357,12 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects NTLM relay attacks against ADCS web enrollment endpoints (ESC8) to obtain domain controller certificates.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bESC8|ntlm.*relay.*certsrv|petitpotam.*adcs|certipy.*relay|ntlmrelayx.*adcs|certenroll.*ntlm.*relay)" },
+      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
+      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
+      // matches phish1042. Found by embedding each rule's own shortest satisfying
+      // string mid-word in ordinary log lines — the alphanumeric counterpart to
+      // the integer-collision audit, which asks the same question about numbers.
+      { field: "message", operator: "regex", value: "(?i)(\\bESC8\\b|ntlm[^\\n]{0,20}relay[^\\n}]{0,20}certsrv|petitpotam[^\\n]{0,20}adcs|certipy[^\\n]{0,20}relay|ntlmrelayx[^\\n]{0,20}adcs|certenroll[^\\n]{0,20}ntlm[^\\n]{0,20}relay)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1601,7 +1613,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects connections to IP ranges associated with bulletproof hosting providers commonly used to host malware and C2 infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bulletproof.*hosting|BPH.*ip|AS.*bulletproof|hosting.*provider.*abuse.*score|known.*bad.*hosting.*connect)" },
+      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
+      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
+      // matches phish1042. Found by embedding each rule's own shortest satisfying
+      // string mid-word in ordinary log lines — the alphanumeric counterpart to
+      // the integer-collision audit, which asks the same question about numbers.
+      { field: "message", operator: "regex", value: "(?i)(bulletproof[\\s_-]?host|\\bBPH\\b[^\\n]{0,30}(host|provider|\\bASN?\\b)|\\bAS\\d{3,6}\\b[^\\n]{0,40}bulletproof|hosting[^\\n]{0,20}provider[^\\n]{0,20}abuse[^\\n]{0,20}score|known[^\\n]{0,12}bad[^\\n]{0,12}hosting[^\\n]{0,20}connect)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

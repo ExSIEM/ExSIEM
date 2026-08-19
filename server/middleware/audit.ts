@@ -143,7 +143,25 @@ export function auditMiddleware(req: Request, res: Response, next: NextFunction)
 }
 
 // Determine if request should be audited in detail
+// Machine-ingest firehose paths: one POST per EVENT for senders that cannot
+// batch (a PAN-OS/Panorama HTTP server profile is the canonical case), at
+// hundreds of requests per second per worker. Every accepted event is itself
+// durably stored in security_logs — a per-POST audit entry duplicates that
+// record into the 365-day audit log at firehose volume, and building it
+// (header + body sanitisation + serialization) was measured as a top
+// per-request CPU cost on the ingest hot path. Successful firehose POSTs are
+// therefore NOT individually audited; FAILED ones (>=400 — bad credentials,
+// oversize, malformed) still are, so probing and auth failures stay visible.
+const INGEST_FIREHOSE_PREFIXES = [
+  "/services/collector", "/api/hec", "/api/logs/ingest", "/api/agents/logs",
+  "/api/otlp", "/api/siem/logs", "/api/v1/logs",
+];
+function isIngestFirehose(path: string): boolean {
+  return INGEST_FIREHOSE_PREFIXES.some((p) => path.startsWith(p));
+}
+
 function shouldAuditRequest(req: Request, res: Response): boolean {
+  if (isIngestFirehose(req.path) && res.statusCode < 400) return false;
   const auditPaths = [
     '/api/auth',
     '/api/users',
@@ -245,6 +263,13 @@ function sanitizeHeaders(headers: any): any {
 // Sanitize request body to remove sensitive information
 export function sanitizeRequestBody(body: any, _path: string): any {
   if (!body) return body;
+  // Never spread a Buffer (raw-capture HEC bodies): one numeric key PER BYTE
+  // — a 20 MB batch became a 20M-key clone per request, on 401s an
+  // unauthenticated DoS lever. Summarize; raw log bytes are not audit material.
+  if (Buffer.isBuffer(body)) return `[${body.length}-byte raw body omitted]`;
+  if (typeof body === "string" && body.length > 2048) {
+    return body.slice(0, 2048) + `…[truncated, ${body.length} bytes total]`;
+  }
   // Delegate to the recursive, substring-based sanitizer (the same one the response
   // path uses). The old hand-rolled list redacted only password/currentPassword/
   // newPassword/apiKey/accessToken at the TOP LEVEL, so every OTHER secret field —
@@ -295,6 +320,9 @@ function sanitizeResponseBody(body: any, statusCode: number): any {
 // Generic object sanitization
 function sanitizeObject(obj: any): any {
   if (!obj || typeof obj !== 'object') return obj;
+  // Never spread a Buffer (one key per byte — see sanitizeRequestBody); this
+  // also covers Buffers NESTED inside a parsed body.
+  if (Buffer.isBuffer(obj)) return `[${obj.length}-byte buffer omitted]`;
 
   const sanitized = Array.isArray(obj) ? [...obj] : { ...obj };
 

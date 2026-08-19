@@ -719,10 +719,23 @@ export function parseNetBox(line: string): NormalizedLog | null {
 //   metasploit: module=... target=... result=success|failure port=...
 export function parseMetasploit(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/metasploit|Metasploit|msf/i.test(line)) return null;
+  // The gate was a bare `msf` substring, which claimed any line containing those
+  // three letters — `cp /opt/etl/transforms/msf-mapping.yaml /etc/etl/` became a
+  // Metasploit record. That is worse than a mis-parse: the message below is
+  // FABRICATED from the parser's own template, so two exploitation rules then
+  // fired on `[Metasploit] module target= result=` — a sentence no device wrote.
+  // A rule cannot defend itself against a parser that invents its evidence.
+  //
+  // The product names stand on their own; bare `msf` now has to be accompanied
+  // by this parser's actual field syntax.
+  const named = /\bmetasploit\b|\bmsfconsole\b|\bmsfvenom\b|\bmeterpreter\b/i.test(line);
+  if (!named && !/\bmsf\b[^\n]{0,40}\b(module|target|RHOSTS|payload|result)\s*=/i.test(line)) return null;
   const module = line.match(/\bmodule=([^\s,]+)/i)?.[1] || line.match(/\buse\s+(\S+)/)?.[1];
   const target = line.match(/\btarget=([^\s,]+)/i)?.[1] || line.match(/\bRHOSTS=([^\s,]+)/i)?.[1];
   const result = line.match(/\bresult=(\S+)/i)?.[1];
+  // Extracted nothing AND the product is not named: decline rather than emit a
+  // record whose every field is empty and whose message asserts an intrusion.
+  if (!named && !module && !target && !result) return null;
   const isSuccess = /success|exploit/i.test(result || "");
   return {
     timestamp: new Date(),
