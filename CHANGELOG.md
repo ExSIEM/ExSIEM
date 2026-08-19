@@ -3,6 +3,74 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1041.0] - 2026-08-19
+
+### Fixed — 216 parsers that claim lines they cannot read
+
+A parser decides a line is "its" line with an early test, and a surprising
+number of those tests are a bare product token. Last release found the
+Metasploit parser gating on `/metasploit|Metasploit|msf/i` **by accident**. This
+release went looking for the rest of the class, by harvesting every parser's
+claim-gate tokens and injecting each one into a neutral line as an ordinary
+filename or ticket id.
+
+216 specialist parsers claim a line that is not theirs. `cisco-sdwan` claims on
+`vmanage` and emits `event user= status= ip=`. `openldap` claims on `slapd` and
+emits `LDAP bind dn= ip= err=0`. `ftp` claims on `vsftpd` and emits `FTP login
+user= ip=`. Every field empty, the original line gone.
+
+**Rather than re-gate 216 parsers, the guard went in at the one place the damage
+happens.** A specialist may only *override* a good generic syslog parse if its
+output retains something the line actually said — two shared tokens, because the
+trigger token is in the line by construction and one means the parser recognised
+its own name and nothing else. Mis-claims fell to 192 and the parser ledger is
+byte-identical: RICH 2,085 / THIN 520 before and after.
+
+**The number that matters is the second one, and it is the one gated.** A
+mis-claim is untidy; a mis-claim that makes a *rule fire* is an alert about an
+event that did not happen. Two did — `nikto-mapping.yaml`, an ETL config file
+named after the scanner whose logs it parses, raised a HIGH and a MEDIUM. Both
+now zero, and `npm run parsers:claims` fails the build on any recurrence. The
+mis-claim count itself is printed for context and deliberately **not** gated:
+most of those produce a mangled message no rule reads, and failing on all of
+them would mean re-gating hundreds of parsers to buy nothing.
+
+### Fixed — two scanner rules that matched a filename
+
+`\bnikto\b` matched `nikto-mapping.yaml` and `\bsqlmap\b` matched
+`sqlmap-report-2026.csv`. Anchoring cannot help: a leading boundary holds after
+`/` and a trailing one before `-`, so a tool name that is also a legal word in a
+path defeats both. Both are now scoped to the `name/version` form a user-agent
+actually carries, with `-` excluded from the separator set for exactly that
+reason.
+
+**They were briefly moved out of the exploitation rule entirely**, as duplicates
+of "Web Application Vulnerability Scanner". That rule is a *threshold* rule —
+3 requests in 10 minutes — so the move converted "alert on sight of a named
+scanner" into "alert after the third request", and two scenarios lost
+single-event coverage. Same trap invariant 836 exists for, caught the same way:
+the alert-multiplicity bench measures its detected count over single-event rules
+only, and it fell 397 → 395. Both are back, scoped. Burp, ZAP and wpscan did
+move out — they duplicated the scanner rule with nothing this rule adds.
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 443 / 443 | **443 / 443** |
+| false-positive rate | 0.00% | **0.00%** (307 → 311 templates) |
+| parser mis-claims | *unmeasured* | **192**, context only |
+| …that make a rule fire | *unmeasured* | **0**, gated |
+| parser ledger | RICH 2,085 / THIN 520 | **unchanged** |
+| alert multiplicity | 1.45 mean / 397 detected | **1.45 mean / 397 detected** |
+| rule reachability | 1,651 / 1,651 | **1,651 / 1,651** |
+| regression invariants | 3,039 | **3,046** |
+
+Read before quoting: the carriers are plausible, not captured. A filename like
+`nikto-mapping.yaml` is a real thing to find in a log-processing estate and an
+odd thing to find elsewhere, so a hit is a lead about scoping — a parser's or a
+rule's — not proof that any customer sees it. 192 mis-claims remain by design.
+
 ## [2.1040.0] - 2026-08-19
 
 ### Security / Performance — a Buffer walked per byte before auth, and the audit trail taxed the firehose
