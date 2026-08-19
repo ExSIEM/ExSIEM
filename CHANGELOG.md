@@ -3,6 +3,33 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1031.0] - 2026-08-19
+
+### Added — the approval queue becomes actionable
+
+`requiresApproval` playbooks — which every AI draft containing containment
+actions is forced to be — queued as `waiting_approval` with a complete
+backend (separation of duties, compare-and-swap transition, resume on
+approval, timeout expiry) and **no way to act on them from the UI**: the
+execution row showed a passive yellow badge. The Execution History tab now
+surfaces pending approvals first (they expire on the playbook's approval
+timeout, so they must not hide below newer completed runs), shows a count
+badge on the tab, polls for new arrivals, and gives each waiting run
+Approve/Reject buttons wired to the existing guarded transition — the
+server still rejects self-approval and double-approval. Verified live:
+waiting → self-approve 403 → second-admin approve 200 with `approvedBy`
+set → double-approve rejected → run resumed.
+
+### Added — generate a response playbook from the offense you're looking at
+
+The offense investigation header gains **Response Playbook** (content-dev+):
+the AI generation dialog seeded with that offense's title, severity,
+category, and details — the `offenseId` path the generation API already
+supported, now one click from the incident. The dialog moved to a shared
+component (`AiPlaybookGenerateDialog`) used by both the SOAR page and the
+offense page; same grounding, validation, forced-approval, and
+save-disabled semantics everywhere.
+
 ## [2.1030.0] - 2026-08-18
 
 ### Added — AI-authored SOAR playbooks from the model you assign

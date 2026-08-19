@@ -16,6 +16,7 @@ import { useRole } from "@/hooks/useRole";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard } from "@/components/RoleGuard";
+import { AiPlaybookGenerateDialog, type AiDraft } from "@/components/AiPlaybookGenerateDialog";
 import {
   ReactFlow,
   Node,
@@ -973,178 +974,6 @@ function PlaybookIconUpload({ value, onChange }: { value: string | null | undefi
   );
 }
 
-// ── AI playbook generation ───────────────────────────────────────────────────
-// Describe the response in natural language; the model assigned to the
-// "rule_generation" task (AI Task Assignments page) authors a draft, the
-// server validates it against the engine's real action catalog, and saving
-// stores it DISABLED for review. AI output never auto-arms.
-interface AiDraft {
-  saved: boolean;
-  playbookId?: string;
-  playbook: {
-    name: string; description: string; category: string; triggerType: string;
-    triggerConditions: Record<string, any> | null; priority: number;
-    requiresApproval: boolean; cooldownMinutes: number; tags: string[];
-  };
-  steps: Array<{ name: string; description?: string; actionType: string; actionConfig: Record<string, any>; onSuccess: string; onFailure: string; stepOrder: number }>;
-  explanation: string;
-  warnings: string[];
-  modelUsed?: string;
-}
-
-function AiGeneratePlaybookDialog() {
-  const [open, setOpen] = useState(false);
-  const [description, setDescription] = useState("");
-  const [category, setCategory] = useState("incident_response");
-  const [draft, setDraft] = useState<AiDraft | null>(null);
-  const { toast } = useToast();
-  const queryClient = useQueryClient();
-
-  const generateMutation = useMutation({
-    mutationFn: (body: { description: string; category: string }) =>
-      apiJson<AiDraft>("/api/soar/playbooks/ai-generate", "POST", body),
-    onSuccess: (data) => setDraft(data),
-    onError: (e: any) => toast({
-      title: "Generation failed",
-      description: e?.message || "Check that a model is assigned to Rule Generation on the AI Task Assignments page.",
-      variant: "destructive",
-    }),
-  });
-
-  // Persist the EXACT previewed draft through the normal create route (saving
-  // via ai-generate save:true would re-run inference and could store a
-  // different playbook than the one on screen).
-  const saveDraftMutation = useMutation({
-    mutationFn: (d: AiDraft) =>
-      apiJson("/api/soar/playbooks", "POST", { ...d.playbook, isEnabled: false, steps: d.steps }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
-      toast({ title: "Draft playbook saved (disabled)", description: "Review the steps, fill in any endpoints, then enable it." });
-      setOpen(false);
-      setDraft(null);
-      setDescription("");
-    },
-    onError: (e: any) => toast({ title: "Save failed", description: e?.message || "Operation failed", variant: "destructive" }),
-  });
-
-  const busy = generateMutation.isPending || saveDraftMutation.isPending;
-
-  return (
-    <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) { setDraft(null); } }}>
-      <DialogTrigger asChild>
-        <Button variant="outline" data-testid="btn-ai-generate-playbook">
-          <Sparkles className="h-4 w-4 mr-2" />
-          Generate with AI
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Sparkles className="h-5 w-5" />
-            Generate Playbook with AI
-          </DialogTitle>
-        </DialogHeader>
-        <div className="space-y-4 mt-2">
-          <div className="space-y-2">
-            <Label>Describe the response you want to automate</Label>
-            <Textarea
-              rows={4}
-              placeholder="e.g., When a critical brute-force offense fires, check the source IP against threat intel; if it's a known-bad indicator, block it and disable the targeted account, then open a ticket and notify the SOC channel."
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-            />
-            <p className="text-xs text-muted-foreground">
-              Uses the model assigned to <span className="font-medium">Rule Generation</span> on the AI Task Assignments page.
-              Drafts save disabled; containment steps automatically require approval.
-            </p>
-          </div>
-          <div className="space-y-2 max-w-xs">
-            <Label>Category</Label>
-            <Select value={category} onValueChange={setCategory}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {playbookCategories.map((cat) => (
-                  <SelectItem key={cat.value} value={cat.value}>{cat.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <Button
-            onClick={() => generateMutation.mutate({ description, category })}
-            disabled={description.trim().length < 10 || busy}
-          >
-            {busy && !draft ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Sparkles className="h-4 w-4 mr-2" />}
-            {draft ? "Regenerate" : "Generate Draft"}
-          </Button>
-
-          {draft && (
-            <div className="border rounded-lg p-4 space-y-3 bg-muted/30">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <p className="font-semibold">{draft.playbook.name}</p>
-                  <p className="text-sm text-muted-foreground">{draft.playbook.description}</p>
-                </div>
-                <div className="flex flex-col items-end gap-1 shrink-0">
-                  <Badge variant="outline">{triggerLabel(draft.playbook.triggerType)}</Badge>
-                  {draft.playbook.requiresApproval && (
-                    <Badge variant="outline" className="border-amber-500 text-amber-600 dark:text-amber-400">Approval required</Badge>
-                  )}
-                </div>
-              </div>
-
-              {draft.warnings.length > 0 && (
-                <div className="text-xs space-y-1">
-                  {draft.warnings.map((w, i) => (
-                    <p key={i} className="flex items-start gap-1 text-amber-600 dark:text-amber-400">
-                      <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" /> {w}
-                    </p>
-                  ))}
-                </div>
-              )}
-
-              <div className="space-y-2">
-                {draft.steps.map((s) => (
-                  <div key={s.stepOrder} className="flex items-start gap-3 text-sm border rounded-md px-3 py-2 bg-background">
-                    <span className="font-mono text-xs text-muted-foreground mt-0.5">{s.stepOrder}</span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-medium">{s.name}</span>
-                        <Badge variant="secondary" className="text-xs">{humanizeEnum(s.actionType)}</Badge>
-                      </div>
-                      {s.description && <p className="text-xs text-muted-foreground">{s.description}</p>}
-                      {Object.keys(s.actionConfig || {}).length > 0 && (
-                        <code className="text-[11px] text-muted-foreground block truncate" title={JSON.stringify(s.actionConfig)}>
-                          {JSON.stringify(s.actionConfig)}
-                        </code>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {draft.explanation && (
-                <p className="text-xs text-muted-foreground border-t pt-2">{draft.explanation}</p>
-              )}
-              {draft.modelUsed && (
-                <p className="text-[11px] text-muted-foreground">Generated by {draft.modelUsed}</p>
-              )}
-
-              <Button
-                className="w-full"
-                onClick={() => saveDraftMutation.mutate(draft)}
-                disabled={busy}
-              >
-                {saveDraftMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
-                Save as Draft (disabled until you enable it)
-              </Button>
-            </div>
-          )}
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 // ── AI refinement of an existing playbook ────────────────────────────────────
 // "Add a Slack notification after containment", "gate the block behind an
 // approval", … The server sends the model the CURRENT definition with secrets
@@ -1320,6 +1149,9 @@ export default function SoarPlaybooksPage() {
 
   const { data: executionsData = [], isError: executionsError } = useQuery<Execution[]>({
     queryKey: ["/api/soar/executions"],
+    // Poll: waiting_approval runs expire on the playbook's approval timeout,
+    // so a pending approval must surface without a manual refresh.
+    refetchInterval: 30000,
   });
   const executions = Array.isArray(executionsData) ? executionsData : [];
 
@@ -1367,6 +1199,25 @@ export default function SoarPlaybooksPage() {
     },
     onError: (error: any) => {
       toast({ title: "Execution Failed", description: error?.message || "Operation failed", variant: "destructive" });
+    },
+  });
+
+  // Approval workflow: requiresApproval playbooks (which every AI draft with
+  // containment actions is forced to be) queue as waiting_approval — the
+  // server enforces separation of duties (the requester cannot approve their
+  // own run) and a compare-and-swap transition so a double-click can't fire
+  // the actions twice. Approve resumes the run; Reject ends it.
+  const approvalMutation = useMutation({
+    mutationFn: async ({ id, status }: { id: string; status: "approved" | "rejected" }) =>
+      apiJson(`/api/soar/executions/${id}`, "PATCH", { status }),
+    onSuccess: (_data, vars) => {
+      toast(vars.status === "approved"
+        ? { title: "Execution approved", description: "The playbook is now running." }
+        : { title: "Execution rejected", description: "The queued run will not execute." });
+      queryClient.invalidateQueries({ queryKey: ["/api/soar/executions"] });
+    },
+    onError: (error: any) => {
+      toast({ title: "Approval action failed", description: error?.message || "Operation failed", variant: "destructive" });
     },
   });
 
@@ -1522,7 +1373,14 @@ export default function SoarPlaybooksPage() {
     return CATEGORY_TONE_CLASS[tone];
   };
 
-  const recentExecutions = executions.slice(0, 10);
+  // Pending approvals surface FIRST — a queued containment action waiting on a
+  // human should never hide below ten newer completed runs (it also expires on
+  // the playbook's approval timeout, so burying it means losing the window).
+  const pendingApprovals = executions.filter((e) => e.status === "waiting_approval");
+  const recentExecutions = [
+    ...pendingApprovals,
+    ...executions.filter((e) => e.status !== "waiting_approval"),
+  ].slice(0, Math.max(10, pendingApprovals.length + 5));
   const activePlaybooks = playbooks.filter((p) => p.isEnabled);
   const totalExecutions = playbooks.reduce((sum, p) => sum + (p.executionCount || 0), 0);
   const successRate =
@@ -1576,7 +1434,7 @@ export default function SoarPlaybooksPage() {
             <p className="text-muted-foreground">Create and manage automated response playbooks for security incidents</p>
           </div>
           <div className="flex items-center gap-2">
-          <AiGeneratePlaybookDialog />
+          <AiPlaybookGenerateDialog />
           <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
             <DialogTrigger asChild>
               <Button>
@@ -1874,7 +1732,14 @@ export default function SoarPlaybooksPage() {
         <Tabs defaultValue="playbooks" className="space-y-4">
           <TabsList>
             <TabsTrigger value="playbooks">Playbooks</TabsTrigger>
-            <TabsTrigger value="executions">Execution History</TabsTrigger>
+            <TabsTrigger value="executions" className="gap-1.5">
+              Execution History
+              {pendingApprovals.length > 0 && (
+                <Badge className="bg-yellow-500 text-yellow-950 hover:bg-yellow-500 h-5 px-1.5 text-xs" title={`${pendingApprovals.length} execution(s) waiting for approval`}>
+                  {pendingApprovals.length}
+                </Badge>
+              )}
+            </TabsTrigger>
             <TabsTrigger value="templates">Templates</TabsTrigger>
           </TabsList>
 
@@ -2134,6 +1999,31 @@ export default function SoarPlaybooksPage() {
                             </div>
                           </div>
                           <div className="flex items-center gap-4">
+                            {execution.status === "waiting_approval" && (
+                              <div className="flex items-center gap-2">
+                                <Button
+                                  size="sm"
+                                  className="bg-green-600 hover:bg-green-700 text-white"
+                                  disabled={approvalMutation.isPending}
+                                  onClick={() => approvalMutation.mutate({ id: execution.id, status: "approved" })}
+                                  title="Approve and run — a different analyst than the requester must approve"
+                                >
+                                  <CheckCircle className="h-4 w-4 mr-1" />
+                                  Approve
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="border-red-500 text-red-600 hover:bg-red-950/30"
+                                  disabled={approvalMutation.isPending}
+                                  onClick={() => approvalMutation.mutate({ id: execution.id, status: "rejected" })}
+                                  title="Reject — the queued run will not execute"
+                                >
+                                  <XCircle className="h-4 w-4 mr-1" />
+                                  Reject
+                                </Button>
+                              </div>
+                            )}
                             <div className="text-right">
                               <Badge className={getStatusColor(execution.status)}>
                                 {execution.status.replace(/_/g, " ")}
