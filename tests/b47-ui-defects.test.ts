@@ -130,5 +130,30 @@ console.log("\n=== B47-UI-P3-12: navigation does not advertise a page that does 
   ok(/path="\/ai-analyst"/.test(app), "…and /ai-analyst is a registered route");
 }
 
+console.log("\n=== B47-UI-P2-01: a created offense appears without a page reload ===");
+{
+  const src = read("server/routes.ts");
+  // The two routes the offenses page refetches after a create.
+  const list = src.slice(src.indexOf('app.get("/api/offenses"'), src.indexOf('app.get("/api/offenses/counts"'));
+  const counts = src.slice(src.indexOf('app.get("/api/offenses/counts"'), src.indexOf('app.get("/api/offenses/counts"') + 3000);
+
+  ok(!/max-age=\d+/.test(list.match(/Cache-Control[^\n]*/g)?.join("\n") ?? ""),
+    "the offense LIST sends no browser max-age — a refetch after a create must reach the server");
+  ok(!/max-age=\d+/.test(counts.match(/Cache-Control[^\n]*/g)?.join("\n") ?? ""),
+    "…and neither does the COUNTS route that drives the active-offense tile");
+  ok((list.match(/private, no-cache/g) ?? []).length >= 2,
+    "both the cached-hit and freshly-computed list responses revalidate");
+
+  // The server-side cache must still exist (that is where the DB cost is
+  // absorbed) AND still be invalidated on write, or this trade is a regression.
+  ok(/cache\.set\('query', cacheKey, \{ _items: items, _total: total \}/.test(list),
+    "the server-side list cache is retained");
+  const create = src.slice(src.indexOf('app.post("/api/offenses"'), src.indexOf('app.post("/api/offenses"') + 4000);
+  ok(/CacheService\.getInstance\(\)\.delete\('query', `offenses:\$\{\(req as any\)\.tenantId\}`\)/.test(create),
+    "…and creating an offense invalidates the list cache for that tenant");
+  ok(/CacheService\.getInstance\(\)\.delete\('query', `offenses:counts:\$\{\(req as any\)\.tenantId\}`\)/.test(create),
+    "…and the counts cache too");
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:"); for (const f of fails) console.log("  - " + f); process.exit(1); }

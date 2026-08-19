@@ -10508,7 +10508,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           db.select({ n: sql<number>`count(*)::int` }).from(offensesTable).where(whereExpr),
         ]);
         const total = Number((totalRows as any)[0]?.n ?? items.length);
-        res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+        res.set("Cache-Control", "private, no-cache");
         res.setHeader("X-Total-Count", String(total));
         return res.json(items);
       }
@@ -10525,7 +10525,21 @@ Be specific, actionable, and concise. Use security terminology.`;
           // Cached body already includes the count value from the original
           // computation; we still need to set X-Total-Count on every response.
           const total = (cached as any)._total ?? cached.length;
-          res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+      // `no-cache` = the browser MAY store this, but must revalidate before
+      // serving it. It was `max-age=30, stale-while-revalidate=60`, so an analyst
+      // who created an offense and watched the page refetch got their own
+      // browser's copy — the request never reached the server, and the
+      // server-side invalidation this route already performs on write could not
+      // help. The audit saw the success toast, the row persisted under the right
+      // tenant, and the list and active count both unchanged; a full navigation
+      // was the only way to see it. An analyst who creates an incident and cannot
+      // find it in the queue reasonably concludes creation failed and creates it
+      // again.
+      //
+      // The database cost is still absorbed by the server-side CacheService,
+      // which IS invalidated on create/update/delete — that is the layer where
+      // caching a mutable work queue is safe, because it can be made exact.
+          res.set("Cache-Control", "private, no-cache");
           res.setHeader("X-Total-Count", String(total));
           return res.json((cached as any)._items ?? cached);
         }
@@ -10538,7 +10552,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       ]);
       const total = Number((totalRows as any)[0]?.n ?? items.length);
       if (isDefaultPage) cache.set('query', cacheKey, { _items: items, _total: total } as any);
-      res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+      res.set("Cache-Control", "private, no-cache");
       res.setHeader("X-Total-Count", String(total));
       res.json(items);
     } catch (error: any) {
@@ -10562,7 +10576,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       const cacheKey = `offenses:counts:${tenantId}`;
       const cached = cache.get<any>('query', cacheKey);
       if (cached) {
-        res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+        // Same reasoning as the list route above: a browser-cached count is why
+        // the active-offense tile still read 0 immediately after a successful
+        // create. Server-side caching stays; browser caching of a live incident
+        // queue does not.
+        res.set("Cache-Control", "private, no-cache");
         return res.json(cached);
       }
       // Superadmin (tenantId null) aggregates across all tenants — drop the
@@ -10598,7 +10616,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       const payload = { total, open, resolved, activeCritical, totalArtifacts, bySeverity, activeBySeverity, byStatus };
       cache.set('query', cacheKey, payload, 15_000);
-      res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+      res.set("Cache-Control", "private, no-cache");
       res.json(payload);
     } catch (error: any) {
       routeLog.error(`Error fetching offense counts: ${error?.message ?? String(error)}`, { stack: error?.stack });
