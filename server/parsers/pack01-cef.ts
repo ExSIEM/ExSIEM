@@ -2024,49 +2024,214 @@ export function parseHAProxyLog(line: string): NormalizedLog | null {
 // 12. Palo Alto PAN-OS (CSV syslog format)
 // ══════════════════════════════════════════════════════════════════════════════
 
+// Record types this parser claims (column 3 of the PAN-OS CSV). A firewall or
+// Panorama forwarding its FULL log set (syslog or an HTTP server profile
+// pointed at the HEC receiver) emits far more than the TRAFFIC/THREAT/SYSTEM
+// trio — CONFIG audit trails, decryption/tunnel telemetry, HIP posture
+// matches, authentication events, correlated-threat records, IP-tag updates.
+// Those all previously fell through to the generic syslog/raw parsers, losing
+// every column. GLOBALPROTECT and USERID/AUTH are deliberately ABSENT: they
+// have dedicated parsers later in the dispatch chain (parseGlobalProtect,
+// parsePaloAltoAuth) that already claim and extract those records.
+const _PAN_TYPE_RE = /,(?:TRAFFIC|THREAT|SYSTEM|CONFIG|HIP-?MATCH|DECRYPTION|TUNNEL|AUTHENTICATION|CORRELATION|IPTAG|GTP|SCTP),/;
+
+/** Quote-aware PAN-OS CSV split. PAN-OS wraps a field containing commas in
+ *  double quotes ("Apache Log4j, RCE") and doubles embedded quotes (""). The
+ *  naive split(",") this parser used shifted every column after the first
+ *  quoted-comma field — on a THREAT record that puts the port/protocol/action
+ *  reads in the wrong columns. Quotes are honoured only at field START, so a
+ *  stray mid-value quote stays literal; behaves exactly like split(",") on
+ *  lines without a double quote. */
+export function _panCsvSplit(line: string): string[] {
+  if (!line.includes('"')) return line.split(",");
+  const out: string[] = [];
+  let cur = "", inQ = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQ) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') { cur += '"'; i++; }
+        else inQ = false;
+      } else cur += ch;
+    } else if (ch === '"' && cur === "") {
+      inQ = true;
+    } else if (ch === ",") {
+      out.push(cur); cur = "";
+    } else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
 export function parsePaloAlto(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  // PAN-OS CSV: FUTURE_USE,receive_time,serial,...type,subtype,...
-  if (!line.includes(",TRAFFIC,") && !line.includes(",THREAT,") && !line.includes(",SYSTEM,")) return null;
+  // PAN-OS CSV: FUTURE_USE,receive_time,serial,type,subtype,...
+  if (!_PAN_TYPE_RE.test(line)) return null;
 
-  const fields = line.split(",");
-  // We index fields[30] below; accept lines with at least 31 fields.
-  // The previous check `< 30` permitted exactly-30-field lines through and
-  // then crashed on undefined access. Real PAN-OS logs have 50+ fields,
-  // so this gate still admits the common case while preventing the crash.
-  if (fields.length < 31) return null;
+  const fields = _panCsvSplit(line);
+  // The type token must actually sit in its CSV column — a line that merely
+  // CONTAINS ",TRAFFIC," inside some other field is not a PAN-OS record. (A
+  // leading syslog header without commas folds into fields[0] and leaves every
+  // index intact, so relayed lines still line up.)
+  const logType = fields[3] ?? "";
+  if (!/^(?:TRAFFIC|THREAT|SYSTEM|CONFIG|HIPMATCH|HIP-MATCH|DECRYPTION|TUNNEL|AUTHENTICATION|CORRELATION|IPTAG|GTP|SCTP)$/.test(logType)) return null;
+  const subType = fields[4] ?? "";
 
-  const logType = fields[3]; // TRAFFIC, THREAT, SYSTEM
-  const subType = fields[4];
+  // Panorama-relayed short/CONFIG records belong to parsePanorama (#103 in the
+  // dispatch chain), which reads Panorama's own column layout. Claiming them
+  // here would steal its lines and degrade their extraction.
+  const panorama = /panorama/i.test(line);
+  if (panorama && (logType === "CONFIG" || fields.length < 31)) return null;
 
-  return {
-    timestamp: fields[1] ? new Date(fields[1]) : new Date(),
+  // The newer record types are claimed only when the line also carries PAN-OS's
+  // distinctive "YYYY/MM/DD HH:MM:SS" timestamp in the receive_time or
+  // generated_time column — a 4th CSV column reading "CONFIG" or "TUNNEL" is
+  // not, by itself, evidence of a PAN-OS record the way ",TRAFFIC," + 31
+  // columns is. (TRAFFIC/THREAT/SYSTEM keep their original, looser claim.)
+  const legacyType = logType === "TRAFFIC" || logType === "THREAT" || logType === "SYSTEM";
+  const panTime = [fields[1], fields[6]].some((t) => !!t && /^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}/.test(t.trim()));
+  if (!legacyType && !panTime) return null;
+
+  // receive_time (col 1), generated_time (col 6) fallback — both are the
+  // "YYYY/MM/DD HH:MM:SS" PAN-OS shape. A relayed line whose col 1 is not a
+  // date falls back to the syslog-header/ISO scan so the event keeps its own
+  // time instead of ingest time.
+  let timestamp: Date | null = null;
+  for (const t of [fields[1], fields[6]]) {
+    if (t && /^\d{4}\/\d{2}\/\d{2}/.test(t.trim())) {
+      const d = new Date(t);
+      if (!isNaN(d.getTime())) { timestamp = d; break; }
+    }
+  }
+  timestamp ??= new Date(extractTimestamp(line));
+
+  const base = {
+    timestamp,
     source: "paloalto",
-    level: logType === "THREAT" ? "error" : logType === "SYSTEM" ? "warn" : "info",
-    category: logType === "THREAT" ? "threat" : logType === "TRAFFIC" ? "firewall" : "system",
     message: `PAN-OS ${logType}/${subType}: ${fields[fields.length - 1] || ""}`,
-    // SYSTEM logs don't use the TRAFFIC/THREAT column layout — columns 7/8
-    // are timestamps/blanks there, and any relevant IP lives in the free-text
-    // event description ("User admin logged in via Web from 192.168.10.99").
-    sourceIp: safeIp(logType === "SYSTEM" ? extractIPs(line)[0] : fields[7]),
-    // SYSTEM logs don't use the TRAFFIC/THREAT column layout, so destinationIp/
-    // port/protocol/user must NOT be read from those fixed positions — doing so
-    // stored the Event-ID string in destinationIp and the Module name in user.
-    // For SYSTEM, leave the network columns empty and pull the user from the
-    // free-text description ("User admin logged in via Web from …").
-    destinationIp: safeIp(logType === "SYSTEM" ? undefined : fields[8]),
-    // v13 QA #8: Palo Alto port field can carry the int32-max sentinel
-    // (2147483648) which overflows the PG `integer` column and aborts the
-    // whole batch insert. safePort clamps to valid 0..65535 or returns
-    // undefined for anything outside.
-    port: safePort(logType === "SYSTEM" ? undefined : safePort(fields[25])),
-    protocol: safeProto(logType === "SYSTEM" ? undefined : fields[29]),
-    action: fields[30] || subType,
-    user: safeUser(logType === "SYSTEM" ? (line.match(/\buser\s+([A-Za-z0-9._\\@\-]+)/i)?.[1]) : fields[12]),
     hostname: fields[2],
     rawLine: line,
     parserUsed: "paloalto",
   };
+
+  switch (logType) {
+    case "TRAFFIC":
+    case "THREAT": {
+      const level = logType === "THREAT" ? "error" : "info";
+      const category = logType === "THREAT" ? "threat" : "firewall";
+      // Real PAN-OS TRAFFIC/THREAT records have 50+ fields; the fixed-column
+      // reads below index up to fields[30]. A shorter record (custom HTTP
+      // payload format, truncation) is still certainly PAN-OS — type/subtype
+      // matched in position — so claim it conservatively instead of dropping
+      // to the generic parsers: src/dst from the leading IP columns when they
+      // validate, everything positional past that left empty.
+      if (fields.length < 31) {
+        const ips = extractIPs(line);
+        return {
+          ...base, level, category,
+          sourceIp: safeIp(fields[7]) ?? safeIp(ips[0]),
+          destinationIp: safeIp(fields[8]) ?? safeIp(ips[1]),
+          user: safeUser(fields[12]),
+          action: subType || undefined,
+        };
+      }
+      return {
+        ...base, level, category,
+        sourceIp: safeIp(fields[7]),
+        destinationIp: safeIp(fields[8]),
+        // v13 QA #8: Palo Alto port field can carry the int32-max sentinel
+        // (2147483648) which overflows the PG `integer` column and aborts the
+        // whole batch insert. safePort clamps to valid 0..65535 or returns
+        // undefined for anything outside.
+        port: safePort(fields[25]),
+        protocol: safeProto(fields[29]),
+        action: fields[30] || subType,
+        user: safeUser(fields[12]),
+      };
+    }
+    case "SYSTEM":
+      // SYSTEM logs don't use the TRAFFIC/THREAT column layout — columns 7/8
+      // are timestamps/blanks there, and any relevant IP or user lives in the
+      // free-text event description ("User admin logged in via Web from
+      // 192.168.10.99"), so network columns stay empty and both are scraped
+      // from the text.
+      return {
+        ...base,
+        level: "warn", category: "system",
+        sourceIp: safeIp(extractIPs(line)[0]),
+        action: subType || undefined,
+        user: safeUser(line.match(/\buser\s+([A-Za-z0-9._\\@\-]+)/i)?.[1]),
+      };
+    case "CONFIG":
+      // FUTURE,recv,serial,CONFIG,subtype,FUTURE,gen_time,host(7),vsys(8),
+      // command(9),admin(10),client(11),result(12),config-path(13),…
+      return {
+        ...base,
+        level: /fail/i.test(fields[12] ?? "") ? "warn" : "info",
+        category: "audit",
+        sourceIp: safeIp(fields[7]) ?? safeIp(extractIPs(line)[0]),
+        action: fields[9] || subType || "config-change",
+        user: safeUser(fields[10]),
+      };
+    case "AUTHENTICATION":
+      // FUTURE,recv,serial,AUTHENTICATION,subtype,FUTURE,gen_time,vsys(7),
+      // ip(8),user(9),normalize-user(10),object(11),authpolicy(12),…
+      return {
+        ...base,
+        level: /,(?:fail(?:ed|ure)?|deny|denied|reject(?:ed)?),/i.test(line) ? "warn" : "info",
+        category: "authentication",
+        sourceIp: safeIp(fields[8]) ?? safeIp(extractIPs(line)[0]),
+        action: subType || "auth",
+        user: safeUser(fields[9]),
+      };
+    case "HIPMATCH":
+    case "HIP-MATCH":
+      // FUTURE,recv,serial,HIP-MATCH,subtype,FUTURE,gen_time,user(7),vsys(8),
+      // machine(9),os(10),src-ip(11),…
+      return {
+        ...base,
+        level: "info", category: "endpoint",
+        sourceIp: safeIp(fields[11]) ?? safeIp(extractIPs(line)[0]),
+        action: subType || "hip-match",
+        user: safeUser(fields[7]),
+      };
+    case "CORRELATION":
+      // A correlation record is the firewall's own multi-event threat verdict:
+      // FUTURE,recv,serial,CORRELATION,content-type,FUTURE,gen_time,src-ip(7),
+      // user(8),vsys(9),category(10),severity(11),…
+      return {
+        ...base,
+        level: "error", category: "threat",
+        sourceIp: safeIp(fields[7]) ?? safeIp(extractIPs(line)[0]),
+        action: subType || "correlation",
+        user: safeUser(fields[8]),
+      };
+    case "IPTAG":
+      // FUTURE,recv,serial,IPTAG,subtype,FUTURE,gen_time,vsys(7),src-ip(8),tag…
+      return {
+        ...base,
+        level: "info", category: "identity",
+        sourceIp: safeIp(fields[8]) ?? safeIp(extractIPs(line)[0]),
+        action: subType || "iptag",
+      };
+    default: {
+      // DECRYPTION / TUNNEL / GTP / SCTP share the TRAFFIC-style prefix:
+      // src(7), dst(8), rule(11), user(12); deeper columns diverge by type and
+      // firmware, so only the guarded positional reads are trusted.
+      const ips = extractIPs(line);
+      return {
+        ...base,
+        level: "info",
+        category: logType === "DECRYPTION" ? "encrypted_traffic" : "network",
+        sourceIp: safeIp(fields[7]) ?? safeIp(ips[0]),
+        destinationIp: safeIp(fields[8]) ?? safeIp(ips[1]),
+        port: safePort(fields[25]),
+        protocol: safeProto(fields[29]),
+        action: subType || logType.toLowerCase(),
+        user: safeUser(fields[12]),
+      };
+    }
+  }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

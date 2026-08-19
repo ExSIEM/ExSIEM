@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1031.0] - 2026-08-19
+## [2.1033.0] - 2026-08-19
 
 ### Added — the approval queue becomes actionable
 
@@ -29,6 +29,208 @@ supported, now one click from the incident. The dialog moved to a shared
 component (`AiPlaybookGenerateDialog`) used by both the SOAR page and the
 offense page; same grounding, validation, forced-approval, and
 save-disabled semantics everywhere.
+## [2.1032.0] - 2026-08-19
+
+### Fixed — eleven duplicate clusters, and a fold that had to be undone
+
+The library-wide multiplicity sweep left eight clusters where three or four
+rules all fired on each other's records. This pass judged them one at a time
+instead of folding on the ratio, because two of the eight were not duplication
+at all.
+
+**Verdict vocabulary, again.** Six of the withdrawn rules asked the log to
+announce its own conclusion: `EHR.*snooping.*detect`, `database.*destruction`,
+`browser.*password.*steal.*detect`, `unconstrained.*delegation.*abuse`,
+`malware.*initial.*compromise`. No product describes its own records that way,
+so none of these could fire on a real event however the attack went. Where a
+withdrawn rule carried real evidence the survivor lacked, that evidence moved
+first; where it carried only a verdict, nothing moved.
+
+**Two rules named for checks they never performed.** "Database Schema
+Modification in Production" read no environment. "Windows Event 4625 - Account
+Lockout Spike" matched 4625 (logon failure), not 4740 (lockout) — its own alert
+title said "Mass Account Login Failures (Password Spray)", which is what it
+actually was, and 4740 is covered elsewhere. Both withdrawn into the rules that
+do the work.
+
+**Generic rules narrowed so the specific rule owns its own tool.** SharpHound
+moved to AD enumeration, Invoke-Mimikatz to credential dumping, and bare
+`rubeus` in the kerberoasting rule now needs a Kerberos subcommand — one host
+running one tool was raising two alerts that said different things.
+
+**Branches that described normal operation.** `connection\s+(refused|reset)`
+in the port-scan rule fired on every closed port, health check and mistyped
+hostname. `DROP.{0,10}TABLE` in the SQL-injection rule fired on every scheduled
+migration — a planned schema change is not an injection; the signature is the
+statement terminator that precedes it, `; DROP TABLE`, which was already there.
+`EXEC\s*\(` fired on every T-SQL stored-procedure call and now needs the
+dynamic-SQL argument that makes EXEC an injection primitive.
+
+**The EHR rule was inverted.** It demanded the words `unauthorized` and
+`snooping` from an audit trail that only records that a chart was opened — so
+the threshold, which is the part that actually decides whether access was
+legitimate, never got a candidate to count. It now matches ordinary chart
+access and lets 30 distinct patient records touched by one user in an hour be
+the detection. That number is a starting point, not a truth; sites should tune
+it against their busiest role.
+
+### Fixed — a fold that quietly disarmed a rule, and the guard that caught it
+
+"Network Enumeration - nmap / Masscan" (pattern_match, fires on sight) was
+withdrawn into "Port Scan Detected" (threshold, 10 firewall denies in 2
+minutes) because they matched the same tool names. That converted "alert the
+moment a scanner is named" into "alert after the tenth deny". **A pattern rule
+must never be folded into a threshold rule.** The scanner rule is back, with
+the bare tool names now living only in it.
+
+The detection-efficacy gate stayed green through this, because it counts a
+threshold rule as coverage. The alert-multiplicity bench caught it: its
+detected-event count is measured over single-event rules only. Invariant 836
+pins that guard.
+
+### Fixed — a compile-clean escaping bug that disarmed nine rules
+
+The bulk edit that applied these rewrites built its replacement with Python's
+`re.sub`, whose string replacement processes backslash escapes. Every `\\b`
+became `\b` — and in a TypeScript literal `"\b"` is the BACKSPACE character,
+not a word boundary. The patterns compiled, passed the ReDoS shape gate and
+seeded cleanly; eight scenarios that had been detected stopped being detected.
+Only the efficacy gate caught it. A sweep found no other instance in the
+library, and invariant 835 makes sure there never is one.
+
+### Fixed — the reachability audit reported a working rule as unreachable
+
+Its character-class sampler rewrote every escape to `a`, so `[\s_=:-]` became
+`a_=:-` and it emitted a character the class does not contain. It now picks a
+real member. Two further rules moved from corpus-proven to constructed.
+
+### Changed — cloud object identity in the ECS tree
+
+`resolveFilePath` now also reads `object_key`, `blob_name`, `resource_name` and
+`object_name`, so a bucket record normalizes to a real `file.path` instead of
+no `file.*` at all, and a threshold rule counting distinct objects can resolve
+one whatever the parser called it. Appended, not reordered — existing keys keep
+priority.
+
+An earlier draft of this change was larger and wrong. It added ECS paths for
+`resource`, `repository` and `file_id` on the theory that four aggregation
+rules were dead because nothing resolved their `uniqueField`. A runtime test
+showed all four resolve today, through the generic key=value extractor, and
+that those three paths would have **shadowed** a correct exact match with a
+different identity. They were dropped before shipping.
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 421 / 421 | **432 / 432** |
+| false-positive rate | 0.00% | **0.00%** (283 → 291 templates) |
+| alert multiplicity | 1.49 mean / 380 detected | **1.47 mean / 389 detected** |
+| rule reachability | 1,667 / 1,667 | **1,657 / 1,657** |
+| shipped rules | 1,667 | **1,657** |
+| regression invariants | 3,016 | **3,020** |
+
+Read before quoting: reachability is a floor — it proves a rule *can* fire, not
+that the thing firing it is an attack. 1,258 rules remain UNTESTED: nothing has
+reached them, which is unexamined, not passing.
+
+
+## [2.1031.0] - 2026-08-19
+
+### Added — the HTTP/HEC collector takes whatever a source can send; PAN-OS CSV parses in full
+
+The collector's promise is "change only the URL". It kept that promise for
+senders speaking Splunk HEC JSON — and answered **400** for three bodies real
+senders actually post:
+
+- a **Panorama / PAN-OS firewall HTTP server profile** posting its default
+  **CSV** payload to `/event`: not JSON, so the envelope scanner found nothing
+  and the firewall got `{"text":"No data"}` for a perfectly good TRAFFIC record;
+- an appliance webhook posting **bare JSON without an `event` wrapper** (which
+  is also exactly what a PAN-OS *JSON* payload format looks like):
+  `{"text":"Invalid data format"}`;
+- any line-oriented body (syslog, CEF, LEEF, plain text) on anything but `/raw`.
+
+**Every collector path is now format-agnostic** (`server/hecReceiver.ts`, with
+the pure decision layer split into `server/hecFormats.ts` so it is testable
+without a database). Each request body is classified once and routed:
+
+- **HEC envelopes** — single object, JSON array, or Splunk's real-world
+  *concatenated* objects stream — keep their Splunk semantics unchanged.
+- **Bare JSON / NDJSON** — the object itself is the event: serialized into the
+  message for the gate's JSON parsers, `src_ip`/`severity` lifted, and the
+  event time read from the keys appliances actually use (`time`, `timestamp`,
+  `@timestamp`, `receive_time`, `generated_time`, …) instead of ingest time.
+- **Lines** — one event per non-empty line, exactly like `/raw`, so a Panorama
+  pointed at *any* collector path just works. Each line gets a cheap origin
+  sniff (`paloalto` / `cef` / `leef` / `syslog` / `http-raw`) so `source` — a
+  groupBy dimension and the per-source parser-health key — reflects the wire
+  format instead of one undifferentiated bucket, and an event-time read that
+  now also understands PAN-OS's `YYYY/MM/DD HH:MM:SS` shape (the shared
+  timestamp scanner knew ISO/RFC-3164/Fortinet/epoch but not that one, so a
+  backlog replay would have been stamped with ingest time). A body that merely
+  *contains* braces in prose stays in the line lane — a JSON fragment inside a
+  text line must not become the whole event.
+
+All lanes land in `processIngestedLogs` → gate → parser universe → batch
+writer/Kafka/AI, same as every other ingest surface; caps unchanged (20 MB
+body, 10,000 events/request); the Splunk `{text, code}` response envelope with
+ExSIEM's `accepted`/`dropped` extension is unchanged.
+
+**Auth widened to what shippers can actually present** — `Authorization:
+Splunk <token>` and `Bearer` as before, plus `Basic` (token as the password,
+any username — some appliances can only speak Basic), `X-Api-Key` (ExSIEM's
+native machine-ingest header), and `?token=` for devices that cannot set
+headers at all, documented with the caveat that query strings can land in
+access logs. Same credentials as `/api/logs/ingest` (API key with `write:logs`,
+or an agent token); per-key IP allowlists, scope checks and rate limits apply
+unchanged via `authorizeIngestApiKey`.
+
+**PAN-OS parsing grew from the TRAFFIC/THREAT/SYSTEM trio to every record type
+the firewall or Panorama forwards** (`parsePaloAlto`, pack01): CONFIG (audit
+trail: host/command/admin), AUTHENTICATION (ip/user, failures level warn),
+HIP-MATCH (posture: user/endpoint ip), DECRYPTION (`encrypted_traffic`,
+traffic-shaped columns), TUNNEL/GTP/SCTP (network), CORRELATION (the
+firewall's own correlated-threat verdict → error/threat), IPTAG (identity).
+Three ownership guards keep the extension from stealing anyone's lines, pinned
+against the corpus: **GLOBALPROTECT and USERID/AUTH stay with their dedicated
+parsers** (`parseGlobalProtect`, `parsePaloAltoAuth`), **Panorama-relayed
+short/CONFIG records stay with `parsePanorama`**, and the newer types are
+claimed only when the line also carries PAN-OS's `YYYY/MM/DD HH:MM:SS`
+timestamp column — a 4th CSV column reading "CONFIG" is not, by itself,
+evidence of a PAN-OS record. The type token must sit in its CSV *column*
+(a line merely containing `,TRAFFIC,` in some field no longer parses), and a
+short (<31-field) genuine TRAFFIC/THREAT record — custom HTTP payload format,
+truncation — is now claimed conservatively instead of falling through to the
+generic parsers.
+
+**The CSV split is quote-aware.** PAN-OS wraps a field containing commas in
+double quotes; the naive `split(",")` shifted every later column, so a THREAT
+record carrying `"malicious,file.php"` read its port/protocol/action one
+column off. The new split honours quotes at field start (doubled quotes
+embed) and is byte-identical to `split(",")` on unquoted lines — verified
+column-for-column against the existing corpus. The dispatch prefilter gained
+the new types' 3-gram literals; the necessary-literal discipline holds
+(prefilter is never sufficient — the parser's own gates still decide).
+
+- Verified: new suite `tests/hec-universal-formats.test.ts` — **44/44** — body
+  classification, envelope/bare-JSON/scalar materialization, credential
+  extraction, per-line sniff + event time, all seven new record types through
+  `parseLogLine` with real column assertions, quoted-comma column integrity,
+  and the three ownership guards. Wired into CI.
+- Regression: parser-universe **485/485** (ratchet holds, 0 ingest-stamping
+  parsers), parser-gate-reachability 19/19, category-fidelity 25/25,
+  parser-completeness 197/197, parser-affinity 17/17, severity-fidelity,
+  event-time-fidelity, field-keying, exql parity, corpus-redos,
+  security-regression — all green; `tsc --noEmit` clean.
+- Docs: `docs/SUPPORTED_LOG_SOURCES.md` gained a "Universal HTTP/HEC
+  Collector" section with the exact PAN-OS/Panorama HTTP server profile
+  configuration (URI, header, payload format) and the widened auth matrix.
+- **Scope note — not runtime-proven:** wire formats, lane routing and parser
+  claims are unit-proven end-to-end through `parseLogLine`; a live POST from a
+  physical Panorama or PAN-OS firewall needs a real appliance and is not
+  claimed here. The Go firehose lane still parses TRAFFIC/THREAT only (its
+  documented punt) — the new record types ride the Node lane.
 
 ## [2.1030.0] - 2026-08-18
 

@@ -352,13 +352,22 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Detects SQL injection patterns in web application logs",
     ruleType: "pattern_match",
     conditions: [
+      // `DROP.{0,10}TABLE` removed. It fired on `DROP TABLE legacy_sessions` in
+      // a scheduled migration — a planned schema change is not an injection —
+      // and it made this rule co-fire with every database DDL rule in the
+      // library. The injection signature is the statement terminator that
+      // precedes it, `;\s*DROP\s+TABLE`, which was already present.
+      //
+      // `EXEC\s*\(` likewise fired on every T-SQL stored-procedure call; it now
+      // requires the dynamic-SQL argument (`@var`, `0x`, `char(`, `concat`)
+      // that makes an EXEC an injection primitive.
             // Survivor of a three-way family: one xp_cmdshell line raised THREE separate
       // SQL-injection criticals. Widened to the proven union first —
       // information_schema, WAITFOR DELAY, CAST(... AS VARCHAR), EXEC sp_ and the
       // WAF/IPS labels were each unique to a retired rule, and every retired
       // alternative was re-checked against this pattern before the retirement was
       // written. An ordinary parameterised SELECT stays quiet.
-      { field: "message", operator: "regex", value: "(?i)('\\s*(\\bOR|\\bAND)\\s*'?1'?\\s*=\\s*'?1|\\bor\\s+1\\s*=\\s*1|UNION\\s+SELECT|UNION.{0,10}SELECT|SELECT\\s+.{0,40}FROM\\s+information_schema|;\\s*DROP\\s+TABLE|DROP.{0,10}TABLE|INSERT.{0,20}INTO.{0,20}--|xp_cmdshell|EXEC\\s*\\(|EXEC.{0,10}sp_|WAITFOR\\s+DELAY|CAST\\s*\\(.{0,20}AS\\s+VARCHAR|SQL.?Injection|SQLi.{0,10}payload|sql.{0,10}(\\battack|\\bprevention)|'\\s*or\\s*')" },
+      { field: "message", operator: "regex", value: "(?i)('\\s*(\\bOR|\\bAND)\\s*'?1'?\\s*=\\s*'?1|\\bor\\s+1\\s*=\\s*1|UNION[^\\n]{0,10}SELECT|SELECT\\s+[^\\n]{0,40}FROM\\s+information_schema|;\\s*DROP\\s+TABLE|INSERT[^\\n]{0,20}INTO[^\\n]{0,20}--|xp_cmdshell|EXEC\\s*\\(\\s*(@|0x|char\\s*\\(|concat)|EXEC[^\\n]{0,10}sp_|WAITFOR\\s+DELAY|CAST\\s*\\([^\\n]{0,20}AS\\s+VARCHAR|SQL.?Injection|SQLi[^\\n]{0,10}payload|sql[^\\n]{0,10}(\\battack|\\bprevention)|'\\s*or\\s*')" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -503,11 +512,15 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Mimikatz, hashdump, or other credential dumping tool signatures in logs",
     ruleType: "pattern_match",
     conditions: [
+      // `rubeus` and `kerberoast` removed: Rubeus requests Kerberos tickets, it
+      // does not read LSASS, and "Kerberoasting Attack Detected" matches both
+      // strings already. Keeping them here meant one Rubeus command line paged
+      // twice under two different names.
       // Absorbs "Mimikatz Credential Dumping Activity" — the same tool list under
       // a narrower name. Also fixes a substring hazard that was already here:
       // bare `wce` matched inside ordinary words like "showcase", so it is now
       // word-bounded.
-      { field: "message", operator: "regex", value: "(?i)(\\bmimikatz|\\bsekurlsa|\\blsadump|\\bhashdump|\\bpwdump|\\bgsecdump|\\bfgdump|\\bwce\\b|\\brubeus|\\bkerberoast|privilege::debug|secretsdump|\\blazagne|\\bsafetykatz|\\bpypykatz|\\bdumpert|\\bnanodump)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bmimikatz|\\bsekurlsa|\\blsadump|\\bhashdump|\\bpwdump|\\bgsecdump|\\bfgdump|\\bwce\\b|privilege::debug|secretsdump|\\blazagne|\\bsafetykatz|\\bpypykatz|\\bdumpert|\\bnanodump)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -722,13 +735,19 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Rapid connection attempts to multiple ports from single source",
     ruleType: "threshold",
     conditions: [
+      // `connection\s+(refused|reset)` removed. One refused connection is a
+      // closed port, which every load balancer, health check and mistyped
+      // hostname produces continuously — it was the single broadest branch in
+      // this rule and it described normal TCP, not a scan. Absorbed zmap,
+      // unicornscan and netdiscover from "Network Enumeration - nmap /
+      // Masscan", which is withdrawn into this rule.
       // Materialised: 2 definitions shipped under this one name and
       // the seeder unioned them AT SEED TIME, so the shipped pattern was a
       // machine-made OR that no one had read and the source described a rule
       // that did not run. This IS that union, written out -- same pattern, same
       // highest-of severity, same unioned technique ids -- so behaviour is
       // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(port\\s+scan|SYN\\s+scan|connection\\s+(\\brefused|\\breset)|\\bnmap|\\bmasscan))|(?:(PORTSCAN.*DETECTED|SNORT_PORTSCAN|snort.*portscan|PortScan.*from|nmap.*scan|masscan.*detect|IDS.*port.*scan.*alert))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bport\\s?scan|SYN\\s+scan|SNORT_PORTSCAN|snort[^\\n]{0,20}portscan|PortScan[^\\n]{0,20}from|IDS[^\\n]{0,20}port[^\\n]{0,20}scan[^\\n]{0,20}alert)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "sourceIp" },
     timeWindowMinutes: 2,
@@ -1016,12 +1035,25 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
   },
 
   // ── Reconnaissance ─────────────────────────────────────────────────────
+  // ── Reconnaissance ─────────────────────────────────────────────────────
   {
     name: "Network Enumeration - nmap / Masscan",
     description: "Detects active network scanning tools targeting internal systems",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bnmap|\\bmasscan|\\bzmap|unicornscan|netdiscover).{0,60}(\\bscan|\\bprobe|\\bdiscover)" },
+      // Briefly withdrawn into "Port Scan Detected" as a duplicate, and put
+      // back: that rule is a THRESHOLD rule (10 firewall denies in 2 minutes),
+      // so folding this one into it converted "alert the moment a scanner is
+      // named" into "alert after the tenth deny". A named scanner is conclusive
+      // on a SINGLE event and has to page on sight, which is why the two rules
+      // co-exist — the duplication was the bare tool names appearing in both,
+      // and those now live only here.
+      //
+      // A pattern rule must never be folded into a threshold rule. The
+      // alert-multiplicity bench caught it because its detected-event count is
+      // measured over single-event rules only; the efficacy gate did not,
+      // because it counts a threshold rule as coverage.
+      { field: "message", operator: "regex", value: "(?i)(\\bnmap|\\bmasscan|\\bzmap\\b|unicornscan|netdiscover)[^\\n]{0,60}(\\bscan|\\bprobe|\\bdiscover|\\bsweep|-sS\\b|-sV\\b|-sU\\b|-p\\d)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1852,11 +1884,23 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Mass delete or DROP TABLE operation detected in database activity logs",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DROP\\s+TABLE|TRUNCATE\\s+TABLE|DELETE\\s+FROM.*WHERE\\s+1=1|DELETE\\s+FROM.*WITHOUT\\s+WHERE|TRUNCATE\\s+DATABASE)" },
+      // Survivor of three rules on the same DDL. "Database Schema Modification
+      // in Production" was named for an environment check it never performed —
+      // nothing in it read an environment — and "Database Table Destruction"
+      // asked for `destruction.*DROP` and `destroy.*mass`, words a database
+      // does not use about itself. Their genuine additions (DROP DATABASE, DROP
+      // SCHEMA, ALTER TABLE … DROP COLUMN) moved here; their verdict vocabulary
+      // did not.
+      { field: "message", operator: "regex", value: "(?i)(DROP\\s+TABLE|DROP\\s+DATABASE|DROP\\s+SCHEMA|TRUNCATE\\s+TABLE|TRUNCATE\\s+DATABASE|ALTER\\s+TABLE[^\\n]{0,60}DROP\\s+COLUMN|DELETE\\s+FROM[^\\n]{0,60}WHERE\\s+1\\s*=\\s*1|DELETE\\s+FROM[^\\n]{0,40}WITHOUT\\s+WHERE)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "critical",
+    // Lowered from critical. On a SINGLE statement nothing separates a planned
+    // migration from a destructive wipe — the false-positive bench fires this
+    // rule on every `DROP TABLE legacy_sessions` a migration tool runs. Paging
+    // at the same level as an actual wipe trains people to close it, which
+    // costs more than the alert is worth. High still surfaces it.
+    outputSeverity: "high",
     outputCategory: "Impact",
     alertTitle: "Destructive Database Operation Detected",
     mitreTactics: ["TA0040"],

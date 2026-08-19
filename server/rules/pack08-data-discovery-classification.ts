@@ -201,22 +201,6 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1048.002"],
   },
-  {
-    name: "Network Scan Following Initial Compromise",
-    description: "Detects internal network scanning from a host immediately after an initial compromise event.",
-    ruleType: "sequence",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(malware.*initial.*compromise|phish.*click.*success|initial.*access.*success)" },
-      { field: "message", operator: "regex", value: "(?i)(network.*scan.*internal|nmap.*host.*discover|port.*scan.*internal.*pivot)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 30,
-    outputSeverity: "critical",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Post-Compromise Internal Network Reconnaissance",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1046"],
-  },
 
   // ── Cloud Storage Security ─────────────────────────────────────────────────
   {
@@ -485,21 +469,6 @@ export const RULES_PACK08: SeedRule[] = [
   },
 
   // ── Threat Detection - Windows Event IDs ──────────────────────────────────
-  {
-    name: "Windows Event 4625 - Account Lockout Spike",
-    description: "Detects spike in EventID 4625 (failed logon) across multiple accounts from same source.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4625\\b.*logon.*failure)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "src_ip", uniqueField: "target_user" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "EventID 4625 - Mass Account Login Failures (Password Spray)",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110.003"],
-  },
   {
     name: "Windows Event 4720 - User Account Created",
     description: "Detects creation of new user accounts (EventID 4720) outside provisioning workflows.",

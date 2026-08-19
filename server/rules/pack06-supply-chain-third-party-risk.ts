@@ -1856,21 +1856,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTechniqueIds: ["T1587.001"],
   },
   {
-    name: "BloodHound/SharpHound AD Enumeration",
-    description: "Detects BloodHound/SharpHound Active Directory reconnaissance queries.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SharpHound.*collect.*session|BloodHound.*enumerate.*AD|LDAP.*bloodhound.*query|SharpHound.*All.*collection|bloodhound.*ACL.*collect|SharpHound\\.exe.*exec)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Reconnaissance",
-    alertTitle: "BloodHound/SharpHound AD Reconnaissance",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1087.002"],
-  },
-  {
     name: "Havoc C2 Framework Demon Agent",
     description: "Detects Havoc C2 framework demon agent activity.",
     ruleType: "pattern_match",

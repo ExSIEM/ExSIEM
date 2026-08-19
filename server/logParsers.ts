@@ -4665,8 +4665,9 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     if (parsed) return _memoHit(parseWindowsEventLog, parsed);
   }
 
-  // 7. Palo Alto PAN-OS CSV
-  if ((NG.has(7631457)||NG.has(7628914)||NG.has(7567731)) && /*lit:traffic,threat,system*/ /,TRAFFIC,|,THREAT,|,SYSTEM,/.test(trimmed)) {
+  // 7. Palo Alto PAN-OS CSV — every record type the firewall/Panorama forwards
+  //    (GLOBALPROTECT and USERID/AUTH stay with their dedicated parsers below).
+  if ((NG.has(7631457)||NG.has(7628914)||NG.has(7567731)||NG.has(6516590)||NG.has(6842736)||NG.has(6579555)||NG.has(7632238)||NG.has(6387060)||NG.has(6516594)||NG.has(6910068)||NG.has(6780016)||NG.has(7562100)) && /*lit:traffic,threat,system,config,hip,decryption,tunnel,authentication,correlation,iptag,gtp,sctp*/ /,TRAFFIC,|,THREAT,|,SYSTEM,|,CONFIG,|,HIP-?MATCH,|,DECRYPTION,|,TUNNEL,|,AUTHENTICATION,|,CORRELATION,|,IPTAG,|,GTP,|,SCTP,/.test(trimmed)) {
     const parsed = parsePaloAlto(trimmed);
     if (parsed) return _memoHit(parsePaloAlto, parsed);
   }

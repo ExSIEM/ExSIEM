@@ -1110,21 +1110,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1110.004"],
   },
-  {
-    name: "Browser Saved Password Extraction",
-    description: "Detects attempts to extract saved passwords from browser credential stores.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(browser.*saved.*password.*extract|Chrome.*Login.*Data.*access|Firefox.*logins\\.json.*read|browser.*credential.*store.*dump|edge.*password.*steal.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Browser Saved Password Credential Theft",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1555.003"],
-  },
 
   // ── MITRE ATT&CK - Discovery Extended (TA0007) ────────────────────────────
   {
@@ -1386,21 +1371,6 @@ export const RULES_PACK09: SeedRule[] = [
   },
 
   // ── MITRE ATT&CK - Impact Extended (TA0040) ──────────────────────────────
-  {
-    name: "Database Table Destruction",
-    description: "Detects DROP TABLE commands targeting multiple critical database tables.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DROP.*TABLE.*multiple|database.*table.*destroy.*mass|SQL.*DROP.*tables.*bulk|DROP.*TABLE.*critical.*detect|database.*destruction.*DROP)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "user" },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Database Table Destruction Attack",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1485"],
-  },
   {
     name: "System Shutdown Initiated Remotely",
     description: "Detects remote system shutdown commands used for disruption.",

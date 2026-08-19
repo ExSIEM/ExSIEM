@@ -349,13 +349,19 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects attempts to steal saved passwords from browsers (Chrome, Firefox, Edge) by accessing credential store files.",
     ruleType: "pattern_match",
     conditions: [
+      // Absorbed the browser-history artifacts (places.sqlite,
+      // formhistory.sqlite) from "Browser History and Saved Credentials
+      // Discovery", which is withdrawn along with "Browser Saved Password
+      // Extraction". Both asked for `.*extract`, `.*steal.*detect` and
+      // `.*read.*unauthorized` — a verdict, bridged across the whole record —
+      // while this rule matches the artifact path the theft actually touches.
       // Every alternative was ORDER-DEPENDENT: `Login Data.*Chrome` needs the file
       // before the browser. Real telemetry is a PATH, and the path runs the other
       // way — `…\\Google\\Chrome\\User Data\\Default\\Login Data`. Measured SILENT on
       // a stealer copying exactly that file, which is the single most common
       // credential theft on a small business endpoint. Now matched in both orders,
       // with the other browser credential stores added.
-      { field: "message", operator: "regex", value: "(?i)((Login ?Data|key4\\.db|logins\\.json|cookies\\.sqlite|Web ?Data|Local State)[^\\n]{0,80}(\\bchrom|\\bfirefox|\\bedge|\\bbrave|\\bopera)|(\\bchrom|\\bfirefox|\\bedge|\\bbrave|\\bopera)[^\\n]{0,120}(Login ?Data|key4\\.db|logins\\.json|cookies\\.sqlite)|SharpChromium|HackBrowserData|\\bLaZagne|browser[^\\n]{0,20}cred[^\\n]{0,20}steal)" },
+      { field: "message", operator: "regex", value: "(?i)((Login ?Data|key4\\.db|logins\\.json|cookies\\.sqlite|places\\.sqlite|formhistory\\.sqlite|Web ?Data|Local State)[^\\n]{0,80}(\\bchrom|\\bfirefox|\\bedge|\\bbrave|\\bopera)|(\\bchrom|\\bfirefox|\\bedge|\\bbrave|\\bopera)[^\\n]{0,120}(Login ?Data|key4\\.db|logins\\.json|cookies\\.sqlite|places\\.sqlite|formhistory\\.sqlite)|SharpChromium|HackBrowserData|\\bLaZagne)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -385,13 +391,19 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects Kerberoasting attacks where service ticket requests (TGS-REQ) target service accounts with SPNs for offline password cracking.",
     ruleType: "threshold",
     conditions: [
+      // Bare `rubeus` now requires a Kerberos subcommand. The tool name alone
+      // says a red-team binary ran, which "Red Team Tool Execution Detected"
+      // reports; it takes `kerberoast`, `asreproast`, `tgtdeleg` or an SPN
+      // mention to say THIS attack ran. Absorbed the one branch worth keeping
+      // from "Kerberoasting - SPN Service Ticket Request Anomaly" (bulk service
+      // ticket requests across many SPNs) with bounds instead of its `.*`.
       // This rule now OWNS the RC4 service-ticket evidence that three other rules
       // were also claiming under different attack names. The event-ID branch is
       // bound to the word Kerberos rather than to a line prefix, because a
       // collector renders the same event as "…Security-Auditing: 4769 A Kerberos
       // service ticket was requested" and the old `(?:^|Event\s?ID…)` anchor
       // matched neither the start of that line nor an "Event ID" literal.
-      { field: "message", operator: "regex", value: "(?i)(\\bkerberoast|GetUserSPNs|Invoke-Kerberoast|\\brubeus\\b|TGS[^\\n]{0,24}request[^\\n]{0,24}RC4|\\b4769\\b[^\\n]{0,60}Kerberos[^\\n]{0,240}(\\b0x17|\\b0x1f|\\bRC4\\b)|SPN[^\\n]{0,24}(\\brequest|\\broast)[^\\n]{0,24}(\\bbulk|\\bmass|\\bRC4))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bkerberoast|GetUserSPNs|Invoke-Kerberoast|rubeus[^\\n]{0,40}(\\bkerberoast|\\basreproast|\\btgtdeleg|\\bspn)|TGS[^\\n]{0,24}request[^\\n]{0,24}RC4|\\b4769\\b[^\\n]{0,60}Kerberos[^\\n]{0,240}(\\b0x17|\\b0x1f|\\bRC4\\b)|SPN[^\\n]{0,24}(\\brequest|\\broast)[^\\n]{0,24}(\\bbulk|\\bmass|\\bRC4)|(service|TGS)[^\\n]{0,20}ticket[^\\n]{0,24}request[^\\n]{0,24}(\\bbulk|\\bmass|multiple)[^\\n]{0,24}SPN)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -422,21 +434,6 @@ export const RULES_PACK03: SeedRule[] = [
     alertTitle: "AS-REP Roasting Attack Detected",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1558.004"],
-  },
-  {
-    name: "Password Spraying from Internal Host",
-    description: "Detects password spraying attacks originating from internal hosts against domain accounts, indicating a compromised internal machine.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(authentication.*failure|logon.*failure|invalid.*password)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "source_ip", uniqueField: "username" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Internal Password Spray Attack",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110.003"],
   },
 
   // ── Exfiltration Techniques ────────────────────────────────────────────────

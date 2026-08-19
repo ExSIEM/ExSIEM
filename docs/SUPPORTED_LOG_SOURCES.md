@@ -24,7 +24,36 @@ highlighted subset, **not** the full parser list.
 
 ExSIEM's parser engine tries its parsers in priority order against each log line. The first parser that matches wins. Every parsed log includes a `parserUsed` field showing which parser was applied. Unknown formats get best-effort keyword-based level detection and fall through to the raw fallback.
 
-**Ingestion methods:** Syslog UDP/TCP (port 5514), HTTP API (`POST /api/agents/logs`), file upload (web UI), FluentBit agent, BindPlane agent.
+**Ingestion methods:** Syslog UDP/TCP (port 5514), HTTP API (`POST /api/agents/logs`), universal HTTP/HEC collector (`POST /services/collector[/event|/raw]`, below), file upload (web UI), FluentBit agent, BindPlane agent.
+
+## Universal HTTP/HEC Collector
+
+`POST /services/collector/event`, `/services/collector/raw`, and the bare
+`/services/collector` (also mounted under `/api/hec/…`) accept **any** body and
+run it through the parser universe — the endpoint chosen does not restrict the
+format:
+
+- **Splunk HEC envelopes** — a single `{"event": …}` object, a JSON array, or
+  Splunk's real-world *concatenated* objects stream. Anything already speaking
+  HEC (Fluentd/Fluent Bit `splunk_hec`, Vector, OTel's Splunk HEC exporter,
+  Docker's Splunk logging driver) ships to ExSIEM by changing only the URL.
+- **Bare JSON / NDJSON** that is not a HEC envelope (appliance webhooks, a
+  PAN-OS/Panorama HTTP server profile's JSON payload format) — each object is
+  the event itself; nothing is rejected for lacking an `event` wrapper.
+- **Line-oriented text** — PAN-OS CSV (every record type), CEF, LEEF, syslog,
+  or plain text: one event per line, format auto-detected per line.
+
+**Auth:** `Authorization: Splunk <token>` (Bearer and Basic-password also
+accepted), `X-Api-Key: <token>`, or `?token=<token>` for devices that cannot
+set headers (prefer a header — query strings can land in access logs). The
+token is an ExSIEM API key with the `write:logs` scope, or an agent token.
+
+**Sending PAN-OS logs straight from a firewall or Panorama** (no forwarder):
+create an HTTP(S) server profile (Device → Server Profiles → HTTP) pointed at
+`https://<exsiem>/services/collector/raw`, method POST, with an
+`Authorization: Splunk <api-key>` header, and select the default (CSV) payload
+format for each log type — or keep forwarding CSV syslog to port 5514; both
+paths land in the same parser.
 
 ---
 
@@ -49,7 +78,7 @@ ExSIEM's parser engine tries its parsers in priority order against each log line
 
 | # | Format | Protocol | Versions | Events Parsed | Auto-Detected |
 |---|--------|----------|----------|---------------|---------------|
-| 11 | **Palo Alto PAN-OS** | Syslog | PAN-OS 6.x–11.x | TRAFFIC, THREAT, SYSTEM, CONFIG log types with full field extraction | Yes — `,TRAFFIC,\|,THREAT,\|,SYSTEM,` CSV |
+| 11 | **Palo Alto PAN-OS** | Syslog, HTTP (direct from firewall/Panorama) | PAN-OS 6.x–11.x | TRAFFIC, THREAT, SYSTEM, CONFIG, GLOBALPROTECT, USERID, HIP-MATCH, AUTHENTICATION, DECRYPTION, TUNNEL, CORRELATION, IPTAG, GTP, SCTP CSV records (quote-aware split) with full field extraction | Yes — `,<TYPE>,` CSV column + PAN-OS timestamp |
 | 12 | **Cisco IOS/ASA/Firepower** | Syslog | IOS 12.x+, ASA 7.x+, FTD 5.x+ | All `%PRODUCT-SEV-MSGID:` format events. ACL deny, session build/teardown, VPN, IPS | Yes — `%WORD-N-NNNN:` pattern |
 | 13 | **Fortinet FortiGate** | Syslog | FortiOS 5.x–7.6 | traffic, utm, event, anomaly subtypes. Full KV extraction: srcip, dstip, action, user | Yes — `logid=\|devname=` |
 | 14 | **iptables / nftables / UFW** | Syslog, file | All Linux | BLOCK, DROP, ACCEPT, REJECT with SRC, DST, DPT, PROTO extraction | Yes — `SRC=\|DST=\|DPT=\|IN=\|OUT=` |

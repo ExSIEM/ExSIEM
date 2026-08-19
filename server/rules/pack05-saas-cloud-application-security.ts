@@ -609,7 +609,21 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects abuse of unconstrained or constrained Kerberos delegation to impersonate users and gain unauthorized access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(unconstrained.*delegation.*abuse|s4u2self.*exploit|s4u2proxy.*lateral|Rubeus.*s4u|kerberos.*delegation.*exploit|resource.*based.*constrained.*delegation)" },
+      // Rewritten. Every branch used to be a VERDICT bridged by unbounded `.*`:
+      // `unconstrained.*delegation.*abuse`, `kerberos.*delegation.*exploit`,
+      // `s4u2self.*exploit`. Active Directory logs delegation ATTRIBUTES, never
+      // the word "abuse" — so the rule could not fire on a real domain no matter
+      // what an attacker did, and the two branches that did not need a verdict
+      // (`Rubeus.*s4u`, `resource.*based.*constrained.*delegation`) crossed the
+      // whole record with `.*`, matching a Rubeus mention on one part of a line
+      // and an s4u mention on another.
+      //
+      // What replaces them is the evidence the directory actually writes: the
+      // two delegation attributes (msDS-AllowedToDelegateTo for constrained,
+      // msDS-AllowedToActOnBehalfOfOtherIdentity for RBCD), the two
+      // userAccountControl flags, the S4U ticket extensions by name, and 4738
+      // (account changed) within 160 characters of a delegation mention.
+      { field: "message", operator: "regex", value: "(?i)(msDS-AllowedToDelegateTo|msDS-AllowedToActOnBehalfOfOtherIdentity|TRUSTED_FOR_DELEGATION|TRUSTED_TO_AUTH_FOR_DELEGATION|\\bS4U2Self\\b|\\bS4U2Proxy\\b|\\bRBCD\\b|rubeus[^\\n]{0,40}\\bs4u|\\b4738\\b[^\\n]{0,160}delegat|(unconstrained|constrained|resource[\\s_-]based)[\\s_-]?delegation[^\\n]{0,40}(\\badd|\\bmodif|\\bwrit|\\bset|\\bgrant|\\benabl))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -923,7 +937,13 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects execution of common red team and penetration testing tools on production systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bRubeus|Certify\\.exe|\\bSharpHound|\\bPowerView|PowerSploit|Invoke-Mimikatz|\\bInveigh|\\bSeatbelt|Watson\\.exe|\\bSharpUp|PrivescCheck|\\bBeRoot|\\bwinPEAS|\\blinPEAS)" },
+      // Narrowed so the specific rule owns its own tool. SharpHound went to
+      // "Active Directory Enumeration", Rubeus to "Kerberoasting Attack
+      // Detected", Invoke-Mimikatz to "Credential Dumping Tool Detected" —
+      // each of which already matched the same string, so one host running one
+      // tool raised two alerts that said different things about one event.
+      // What is left is the offensive tooling no other rule claims.
+      { field: "message", operator: "regex", value: "(?i)(\\bRubeus|Certify\\.exe|\\bPowerView|PowerSploit|\\bInveigh|\\bSeatbelt|Watson\\.exe|\\bSharpUp|PrivescCheck|\\bBeRoot|\\bwinPEAS|\\blinPEAS)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
