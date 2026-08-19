@@ -3,6 +3,108 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1035.0] - 2026-08-19
+
+### Fixed — a threshold bench that could not fire, and had been reporting zero
+
+`tools/bench-threshold-false-positives.ts` asks the one question the
+single-event false-positive bench cannot: does a *normal day* fill a threshold
+window? It answered "no threshold rule fires on attack-free traffic" while
+being structurally unable to fire one.
+
+`_fullScanMatchIds` applies a strict tenant filter — a rule whose `tenantId`
+differs from the log's is skipped outright. The bench inserts its traffic under
+its own tenant and probed with a log carrying that tenant, while every rule in
+the compiled set is `default`. Three probe sites, all matching nothing:
+coverage `0/273`, evaluations `0`, and its own positive control unable to fire.
+
+It was not born broken. Its stored baseline records 15 exercised rules, so it
+measured correctly when written on 5 August. The strict tenant filter arrived
+eleven days later in a per-tenant prefilter fix that was right on its own terms,
+and disarmed this bench as a side effect. Nothing noticed, because the bench is
+not in the gate suite and a structural zero looks exactly like a measured one.
+
+**Its own positive control is the only reason this surfaced** — without it the
+zero would have been quoted as a clean result. Repaired, it reports 19/273
+rules exercised, 0 firing on clean traffic, 1 on policy traffic (a nightly
+`pg_dump`, which is a tuning choice), and the control fires. Invariant 837 pins
+all three probes.
+
+### Fixed — "low and slow" spraying that caught nothing the fast rule missed
+
+`Low-and-Slow Password Spraying` counted 10 distinct accounts per source over
+60 minutes. Its sibling counts 10 over 15 minutes. A longer window at the *same*
+bar is a strict superset: every spray that trips the fast rule trips this one,
+and this one caught nothing the fast rule missed — one extra alert per spray, no
+coverage. An earlier fix raised its threshold from 3 to 10 to stop false
+positives and stopped there; the window alone cannot make a rule low-and-slow.
+
+Low-and-slow means pacing *under* the fast rule's rate, so the bar has to be
+lower: **5 distinct accounts from one source in an hour** never reaches ten in
+fifteen minutes. Measured on attack-free traffic at 600 events/hour/template
+before shipping — 0 threshold false positives. Invariant 838 pins it as a
+relation between the two rules rather than a hardcoded number.
+
+### Fixed — two AWS console-login rules that CloudTrail could never satisfy
+
+Both required `contains "FAILED"`. CloudTrail writes
+`{"ConsoleLogin":"Failure"}`; the literal `FAILED` appears only in the optional
+`errorMessage` field. A canonical console-login failure — the shape AWS emits
+for every failed sign-in — fired **neither rule**, verified by replaying one
+through the real matcher. AWS console brute-force detection did not work.
+
+They were also a whole-record conjunction: two `contains` conditions ANDed while
+each searches the entire record, so they could be satisfied by different parts
+of one event. One regex on the shape CloudTrail actually emits replaces both.
+
+### Fixed — a rule that fired on the hardened case
+
+`Kubernetes Privileged Container Deployment` matched
+`securityContext.{0,40}privileged` — the key, without the value — so
+`securityContext.privileged=false`, the line a correctly-hardened pod emits,
+raised a **critical**. Every routine container start was an alert. A sweep of 27
+boolean security settings in four spellings each found no other instance.
+
+### Fixed — six more duplicate clusters
+
+`PrintNightmare Exploitation Attempt`, `SSL/TLS Certificate Pinning Bypass
+Attempt`, `Container Escape Attempt`, `Ransomware Activity - Mass Rename or
+Ransom Note`, `Kubernetes ClusterRole Binding to Admin` and `AWS Console Login
+Failure` withdrawn into their survivors. In each case the withdrawn side was the
+weaker pattern — unbounded `.*` across the whole record, or a branch waiting for
+the log to call itself an *escape*, *bypass* or *attempt*.
+
+The survivors were rewritten on evidence rather than verdicts: the pinning rule
+now keys on the tools that unpin (Frida, objection, SSL Kill Switch) instead of
+the phrase "pinning bypass"; the container rule on CVEs, `release_agent`,
+`nsenter --target 1` and `/proc/self/exe` instead of "container escape". And
+`ClusterRole\b` gained a word boundary so the escalation rule stops matching
+inside `clusterrolebindings`, which the binding rule owns.
+
+`Database Brute Force Attack` had `sa.*login.*fail` — a two-letter token bridged
+across the record — and fired on an AWS console login. It now uses real engine
+vocabulary: MSSQL 18456, `ORA-01017`, Postgres `password authentication failed`,
+MySQL `Access denied ... (using password`. `MFA Bypass or OTP Fatigue Attack`
+had `FAILURE.*MFA`, which matched any CloudTrail failure carrying
+`additionalEventData.MFAUsed` — a failed password is not an MFA bypass.
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 432 / 432 | **443 / 443** |
+| false-positive rate | 0.00% | **0.00%** (291 → 298 templates) |
+| threshold false positives | *unmeasurable* | **0 firing, 19/273 exercised, control fires** |
+| alert multiplicity | 1.47 mean / 389 detected | **1.45 mean / 397 detected** |
+| rule reachability | 1,657 / 1,657 | **1,651 / 1,651** |
+| shipped rules | 1,657 | **1,651** |
+| regression invariants | 3,020 | **3,027** |
+
+Read before quoting: the threshold bench exercises 19 of 273 threshold rules —
+the corpus does not contain traffic for the rest, and its rate is an assumption
+about a small business, printed with the result. 1,254 rules (76.0%) remain
+UNTESTED: nothing has reached them, which is unexamined, not passing.
+
 ## [2.1034.0] - 2026-08-19
 
 ### Parsers
