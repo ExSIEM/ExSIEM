@@ -5,6 +5,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ChevronDown, ChevronUp, Clock, Layers, Loader2, AlertTriangle } from "lucide-react";
+import { apiRequest } from "@/lib/queryClient";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -205,7 +206,7 @@ export function AlertClusterView({ severityFilter, hours = 1, limit = 50 }: Aler
   const { data: clusters = [], isLoading, isError } = useQuery<AlertCluster[]>({
     queryKey: ["/api/siem/alerts/clustered", severityFilter, hours, limit],
     queryFn: () =>
-      fetch(`/api/siem/alerts/clustered?${params}`, { credentials: "include" }).then((r) => {
+      apiRequest(`/api/siem/alerts/clustered?${params}`, "GET").then((r: Response) => {
         if (!r.ok) throw new Error(`Failed to fetch clustered alerts: ${r.status}`);
         return r.json();
       }),

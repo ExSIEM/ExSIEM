@@ -719,10 +719,23 @@ export function parseNetBox(line: string): NormalizedLog | null {
 //   metasploit: module=... target=... result=success|failure port=...
 export function parseMetasploit(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/metasploit|Metasploit|msf/i.test(line)) return null;
+  // The gate was a bare `msf` substring, which claimed any line containing those
+  // three letters — `cp /opt/etl/transforms/msf-mapping.yaml /etc/etl/` became a
+  // Metasploit record. That is worse than a mis-parse: the message below is
+  // FABRICATED from the parser's own template, so two exploitation rules then
+  // fired on `[Metasploit] module target= result=` — a sentence no device wrote.
+  // A rule cannot defend itself against a parser that invents its evidence.
+  //
+  // The product names stand on their own; bare `msf` now has to be accompanied
+  // by this parser's actual field syntax.
+  const named = /\bmetasploit\b|\bmsfconsole\b|\bmsfvenom\b|\bmeterpreter\b/i.test(line);
+  if (!named && !/\bmsf\b[^\n]{0,40}\b(module|target|RHOSTS|payload|result)\s*=/i.test(line)) return null;
   const module = line.match(/\bmodule=([^\s,]+)/i)?.[1] || line.match(/\buse\s+(\S+)/)?.[1];
   const target = line.match(/\btarget=([^\s,]+)/i)?.[1] || line.match(/\bRHOSTS=([^\s,]+)/i)?.[1];
   const result = line.match(/\bresult=(\S+)/i)?.[1];
+  // Extracted nothing AND the product is not named: decline rather than emit a
+  // record whose every field is empty and whose message asserts an intrusion.
+  if (!named && !module && !target && !result) return null;
   const isSuccess = /success|exploit/i.test(result || "");
   return {
     timestamp: new Date(),
@@ -1213,7 +1226,14 @@ export function parseSymantecSEP(line: string): NormalizedLog | null {
 //   Plain syslog with TM_OPP, DS_ event codes
 export function parseTrendMicroSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/trend.?micro|TrendMicro|Deep Security|Apex One|DS_/i.test(line)) return null;
+  // `DS_` is Deep Security's event-code prefix, but the test was
+  // case-INSENSITIVE and unanchored — so the letters "ds_" ANYWHERE claimed the
+  // line. A Cisco Meraki IDS alert (`type=ids_alerted`) for an SMB remote-code
+  // execution attempt was reported as a Trend Micro endpoint event that had
+  // ALLOWED something, at level info. The prefix is uppercase and starts a
+  // token; require both.
+  if (!/trend.?micro|TrendMicro|Deep Security|Apex One/i.test(line)
+      && !/\b(?:DS|TM)_[A-Z]/.test(line)) return null;
   if (/CEF:/i.test(line)) return null;
   const eventCode = line.match(/\bDS_[A-Z_]+\b/)?.[0] || line.match(/\bTM_[A-Z_]+\b/)?.[0];
   const host = line.match(/\bhost(?:name)?=([^\s,]+)/i)?.[1];
@@ -1438,8 +1458,15 @@ export function parseSophosUTM(line: string): NormalizedLog | null {
 //   action="Accept" src: 10.0.0.1 dst: 192.168.1.1 proto: TCP ...
 export function parseCheckPointSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/check.?point|CheckPoint|SmartCenter|fw_mgmt/i.test(line) &&
-      !/\baction="(?:Accept|Drop|Reject|Block)"/i.test(line)) return null;
+  // `action="Drop"` is not a Check Point marker — Radware, Fortinet, PAN-OS and
+  // F5 all quote the same verdict words. On its own it claimed a Radware
+  // DefensePro DDoS mitigation and rendered it as "CheckPoint action=drop src=
+  // dst= rule=" with every field empty, because none of Check Point's field
+  // spellings were present. Pair it with Check Point's own native syntax — the
+  // colon-delimited `src:`/`dst:` form this parser exists to read.
+  if (!/check.?point|CheckPoint|SmartCenter|fw_mgmt/i.test(line)
+      && !(/\baction="(?:Accept|Drop|Reject|Block)"/i.test(line)
+           && /\b(?:src|dst|orig|proto):\s/.test(line))) return null;
   if (/CEF:|LEEF:/i.test(line)) return null;
   // Both kv (action="Drop") and the classic colon-separated SmartLog form
   // ('src: 1.2.3.4; dst: ...; proto: tcp; s_port: 44231; service: 443;
@@ -1955,17 +1982,28 @@ export function parseDarktrace(obj: any): NormalizedLog | null {
     // or suppression rule keys on — so without it Darktrace contributed a score
     // and a device and nothing else.
     message: [`[Score ${score}]`,
-              obj.model?.then?.name || obj.model?.now?.name || obj.threat?.name || obj.model_name || "anomaly",
+              obj.model?.then?.name || obj.model?.now?.name || obj.threat?.name
+                || obj.modelName || obj.model_name || "anomaly",
               `— device ${obj.device?.hostname || obj.device?.ip || ""}`,
-              obj.destinationIp || obj.destination_ip ? `dst=${obj.destinationIp || obj.destination_ip}` : "",
+              obj.destinationIp || obj.destination_ip || obj.destination
+                ? `dst=${obj.destinationIp || obj.destination_ip || obj.destination}` : "",
+              obj.threatLevel ? `threat=${obj.threatLevel}` : "",
+              typeof obj.action === "string" ? `response="${obj.action}"` : "",
               Array.isArray(obj.triggeredComponents) && obj.triggeredComponents[0]?.metric?.name
                 ? `metric=${obj.triggeredComponents[0].metric.name}` : ""].filter(Boolean).join(" ").substring(0, 500),
     sourceIp: safeIp(obj.device?.ip),
     // The breach's destination was never emitted, so no IOC match or
     // destination-pivot hunt could run on a Darktrace model breach.
-    destinationIp: safeIp(obj.destinationIp || obj.destination_ip),
+    destinationIp: safeIp(obj.destinationIp || obj.destination_ip || obj.destination),
     hostname: obj.device?.hostname,
-    action: obj.model?.then?.name || obj.model?.now?.name || obj.model_name,
+    // On an ANTIGENA breach the model name is a description, not a verdict —
+    // the verdict is `action` ("Block matching connections") with
+    // `actionStatus`. Neither was read, so an autonomous response that actively
+    // BLOCKED a connection reported no verdict at all, and a rule keying on
+    // block could not see Darktrace's own enforcement.
+    action: (typeof obj.action === "string" && /block|quarantin|terminat|enforc/i.test(obj.action))
+      ? obj.action
+      : obj.model?.then?.name || obj.model?.now?.name || obj.modelName || obj.model_name,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "darktrace",
   };
@@ -3366,7 +3404,18 @@ export function parseSlackAudit(obj: any): NormalizedLog | null {
     source: "slack-enterprise",
     level: isRisky ? "warn" : "info",
     category: "application",
-    message: `${obj.action}: entity=${obj.entity?.type || ""} user=${obj.actor?.user?.email || obj.actor?.user?.name || ""}`,
+    // "entity=file" says a file was involved; WHICH file is the entire content
+    // of a download record. Q4-financials.xlsx leaving the workspace read the
+    // same as any other download, and the channel or workspace it came from
+    // was absent too.
+    message: [`${obj.action}:`,
+              obj.entity?.file?.name ? `file=${obj.entity.file.name}`
+                : obj.entity?.channel?.name ? `channel=${obj.entity.channel.name}`
+                : obj.entity?.app?.name ? `app=${obj.entity.app.name}`
+                : obj.entity?.user?.email ? `target=${obj.entity.user.email}`
+                : `entity=${obj.entity?.type || ""}`,
+              `user=${obj.actor?.user?.email || obj.actor?.user?.name || ""}`,
+              obj.context?.location?.name ? `workspace=${obj.context.location.name}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.context?.ip_address),
     user: safeUser(obj.actor?.user?.email || obj.actor?.user?.name),
     action: obj.action,

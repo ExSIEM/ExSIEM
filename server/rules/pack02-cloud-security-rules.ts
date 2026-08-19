@@ -179,7 +179,12 @@ export const RULES_PACK02: SeedRule[] = [
       // (not reassignment) is correct.
       { field: "message", operator: "regex", value: "(?i)(url.*clicked|link.*followed|proxy.*allow|web.*filter.*allowed)" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "url" },
+    // `threshold: 3, groupBy: "url"` counted three CLICKS on one URL, so one
+    // person clicking the same link three times satisfied a rule whose name and
+    // alert title both say "Multiple Users". Counting DISTINCT users is what the
+    // name promises and a far stronger signal: one person clicking three times is
+    // one person being careless, three people clicking is a campaign landing.
+    ruleLogic: { threshold: 3, groupBy: "url", uniqueField: "user" },
     timeWindowMinutes: 15,
     outputSeverity: "high",
     outputCategory: "Phishing Campaign",
@@ -505,11 +510,14 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects web shell uploads or access patterns including PHP/ASPX/JSP shells commonly used for persistent access.",
     ruleType: "pattern_match",
     conditions: [
+      // `b374k` (a web-shell name) was unanchored and matched inside an
+      // identifier. Anchored on both sides; the rest of this pattern already
+      // scopes its tokens and sits close to the 500-character shape ceiling.
       // Survivor of the webshell pair. Both were rewritten off unbounded bridges in
       // this same pass, and that is when it became visible that they are ONE
       // detection wearing two names -- the upload and the access are two halves of
       // the same rule, and they fired together on four of five webshell events.
-      { field: "message", operator: "regex", value: "(?i)((shell|cmd|exec|eval|webshell|hack)\\.(php|aspx|asp|jsp|jspx|cfm)\\b|c99\\.php|r57\\.php|b374k|weevely|china\\s?chopper|(GET|POST)\\s[^\\n\\s]{0,120}\\.(php|aspx|asp|jsp)\\?[^\\n\\s]{0,40}\\b(cmd|exec|command|shell|c|whoami)=|[?&](cmd|exec|command|shell)=[^\\n\\s&]{0,60}(whoami|ipconfig|/c\\s|cmd\\.exe|powershell|/bin/(sh|bash)|cat\\s)|\\bPUT\\b[^\\n]{0,80}\\.(aspx|asp|php|jsp|jspx|cfm|war)\\b|(webshell|web[\\s_-]shell)[^\\n]{0,30}(upload|drop|plant|writ)|filename\\s*=\\s*\"?[^\"\\n]{0,60}\\.(aspx|asp|php|jsp|cfm)\\b)" },
+      { field: "message", operator: "regex", value: "(?i)((shell|cmd|exec|eval|webshell|hack)\\.(php|aspx|asp|jsp|jspx|cfm)\\b|c99\\.php|r57\\.php|\\bb374k\\b|weevely|china\\s?chopper|(GET|POST)\\s[^\\n\\s]{0,120}\\.(php|aspx|asp|jsp)\\?[^\\n\\s]{0,40}\\b(cmd|exec|command|shell|c|whoami)=|[?&](cmd|exec|command|shell)=[^\\n\\s&]{0,60}(whoami|ipconfig|/c\\s|cmd\\.exe|powershell|/bin/(sh|bash)|cat\\s)|\\bPUT\\b[^\\n]{0,80}\\.(aspx|asp|php|jsp|jspx|cfm|war)\\b|(webshell|web[\\s_-]shell)[^\\n]{0,30}(upload|drop|plant|writ)|filename\\s*=\\s*\"?[^\"\\n]{0,60}\\.(aspx|asp|php|jsp|cfm)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -526,7 +534,12 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects abuse of legitimate Windows binaries (LOLBins) for malicious purposes including certutil, regsvr32, mshta, and wmic downloads.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certutil.*-urlcache|-decode.*http|regsvr32.*http|mshta.*http|wmic.*process.*call.*create|rundll32.*javascript|InstallUtil.*http)" },
+      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
+      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
+      // matches phish1042. Found by embedding each rule's own shortest satisfying
+      // string mid-word in ordinary log lines — the alphanumeric counterpart to
+      // the integer-collision audit, which asks the same question about numbers.
+      { field: "message", operator: "regex", value: "(?i)(certutil[^\\n]{0,40}-urlcache|-decode[^\\n]{0,40}http|regsvr32[^\\n]{0,40}http|\\bmshta\\b[^\\n]{0,40}http|wmic[^\\n]{0,30}process[^\\n]{0,20}call[^\\n]{0,20}create|rundll32[^\\n]{0,40}javascript|InstallUtil[^\\n]{0,40}http)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1035,7 +1048,12 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects behavioral patterns associated with known Advanced Persistent Threat (APT) groups based on MITRE ATT&CK threat intelligence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(apt.*group.*detected|threat.*actor.*match|nation.*state.*indicator|\\bAPT28|\\bAPT29|\\bLazarus|Cozy.*Bear|Fancy.*Bear|\\bSandworm|\\bTurla|\\bTA505)" },
+      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
+      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
+      // matches phish1042. Found by embedding each rule's own shortest satisfying
+      // string mid-word in ordinary log lines — the alphanumeric counterpart to
+      // the integer-collision audit, which asks the same question about numbers.
+      { field: "message", operator: "regex", value: "(?i)(apt[^\\n]{0,20}group[^\\n]{0,20}detected|threat[^\\n]{0,20}actor[^\\n]{0,20}match|nation[^\\n]{0,12}state[^\\n]{0,20}indicator|\\bAPT28\\b|\\bAPT29\\b|\\bLazarus\\b|Cozy[^\\n]{0,4}Bear|Fancy[^\\n]{0,4}Bear|\\bSandworm\\b|\\bTurla\\b|\\bTA505\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

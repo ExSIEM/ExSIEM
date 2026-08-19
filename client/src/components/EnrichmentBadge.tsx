@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Loader2, Skull, AlertTriangle, ShieldCheck, Shield, Globe, Server } from "lucide-react";
+import { tenantHeaders } from "@/lib/queryClient";
 
 export interface EnrichmentResult {
   indicator: string;
@@ -49,7 +50,10 @@ export function EnrichmentBadge({ ip }: EnrichmentBadgeProps) {
   const { data, isLoading } = useQuery<EnrichmentResult>({
     queryKey: ["/api/ioc/enrich", ip],
     queryFn: () =>
-      fetch(`/api/ioc/enrich/${encodeURIComponent(ip)}`, { credentials: "include" }).then(r =>
+      // Raw on purpose: a failed enrichment is tolerated (`null`) rather than
+      // thrown. It still needs the tenant scope — an enrichment verdict shown
+      // beside a row must be the verdict for the tenant the row belongs to.
+      fetch(`/api/ioc/enrich/${encodeURIComponent(ip)}`, { credentials: "include", headers: tenantHeaders() }).then(r =>
         r.ok ? r.json() : null
       ),
     staleTime: 3_600_000, // 1 hour

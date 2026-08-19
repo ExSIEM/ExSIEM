@@ -2970,12 +2970,20 @@ export function parseOCIAuditJson(obj: any): NormalizedLog | null {
     // The response status separates an attempted privileged action from a
     // successful one — a 403 CreateUser and a 200 CreateUser are the same
     // record without it.
-    message: `[OCI] event=${obj.eventType} resource=${d.resourceName || ""} compartment=${d.compartmentName || ""} principal=${identity.principalId || ""}`
+    message: `[OCI] event=${obj.eventType} resource=${d.resourceName || ""} compartment=${d.compartmentName || ""} principal=${identity.principalName || identity.principalId || ""}`
       + (d.response?.status !== undefined ? ` status=${d.response.status}` : "")
       + (d.response?.message ? ` responseMessage=${d.response.message}` : ""),
     sourceIp: safeIp(srcIp),
     user: safeUser(identity.principalName || identity.principalId),
-    action: isError ? "deny" : "allow",
+    // A refusal is a real verdict and stays. But filing every SUCCESSFUL call
+    // as "allow" says nothing a rule can use and hides the thing that matters:
+    // the OPERATION. A DELETE of an IAM user reported `action: allow`, so a
+    // rule looking for user deletion could not see it. Prefer the operation,
+    // exactly as the CloudTrail parser does.
+    action: isError ? "deny"
+      : (typeof obj.eventType === "string"
+          ? String(obj.eventType).split(".").pop() || undefined
+          : undefined),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "oci-audit-json",
   };

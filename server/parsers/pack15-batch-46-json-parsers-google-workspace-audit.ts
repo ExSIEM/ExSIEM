@@ -1705,18 +1705,26 @@ export function parseAnchoreJson(obj: any): NormalizedLog | null {
 // JFrog Artifactory audit JSON
 //   { "timestamp": "...", "subject": "...", "action": "downloaded", "user": "svc-deploy", "address": "10.0.0.1", "repo": "npm-local" }
 export function parseJFrogArtifactoryJson(obj: any): NormalizedLog | null {
-  const subject = obj?.subject;
-  const action = obj?.action;
-  const user = obj?.user;
-  const address = obj?.address;
-  const repo = obj?.repo ?? obj?.repository;
+  // Artifactory's access log names the artifact `repo_path` and the operation
+  // `event_type`/`event_name`; only the subject/action spellings were read, so
+  // a DENIED anonymous pull against a production Docker repository — a 403 on
+  // docker-prod — failed the gate and was stored unparsed.
+  const subject = obj?.subject ?? obj?.repo_path ?? obj?.repoPath;
+  const action = obj?.action ?? obj?.event_type ?? obj?.event_name;
+  const user = obj?.user ?? obj?.username;
+  const address = obj?.address ?? obj?.ip ?? obj?.client_ip;
+  const repo = obj?.repo ?? obj?.repository
+    ?? (typeof obj?.repo_path === "string" ? String(obj.repo_path).split("/")[0] : undefined);
   if (!subject || !action) return null;
   if (!user && !repo) return null;
   // rspamd verdicts also carry subject/action/user — but with a symbols map
   // and required_score no artifact record has. Declining keeps a PHISHING
   // reject from rendering as "Artifactory: reject".
   if (obj?.symbols !== undefined || obj?.required_score !== undefined) return null;
-  const isRisky = /delete|override|overwrite|deploy.*malicious|blocked/i.test(action);
+  // A DENIED pull and a 403 are refusals — the exact records worth alerting on
+  // in a registry — and neither word was in this list.
+  const isRisky = /delete|override|overwrite|deploy.*malicious|blocked|denied|deny|unauthori[sz]ed/i.test(String(action))
+    || Number(obj?.response_code ?? obj?.status) === 403 || Number(obj?.response_code ?? obj?.status) === 401;
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "jfrog-artifactory",
@@ -2206,7 +2214,7 @@ export function parseNetScoutArborJson(obj: any): NormalizedLog | null {
   // the Arbor 'importance' rating, bandwidth, attacker/target, or an
   // explicit alert wrapper.
   const alert = obj?.alert ?? obj?.Alert ?? obj;
-  const alertId = alert?.id ?? alert?.alertId;
+  const alertId = alert?.id ?? alert?.alertId ?? alert?.alert_id;
   const alertType = alert?.type ?? alert?.alert_type;
   if (!alertId && !alertType) return null;
   if (alert?.importance === undefined && alert?.bandwidth === undefined
@@ -2216,9 +2224,13 @@ export function parseNetScoutArborJson(obj: any): NormalizedLog | null {
     return null;
   }
   if (!alert?.importance && !alert?.severity && !alert?.bandwidth) return null;
+  // The Sightline/Arbor alert API names the victim `host_address` and the
+  // rate `max_impact_bps`; only the source_ip/target_ip/bandwidth spellings
+  // were read, so a host DoS detection rendered as "id=undefined src=? dst=?" —
+  // no alert id, no victim, no volume, which is the whole record.
   const srcIp = alert?.source_ip ?? alert?.sourceIp ?? alert?.attacker;
-  const dstIp = alert?.target_ip ?? alert?.targetIp ?? alert?.target;
-  const bw = alert?.bandwidth ?? alert?.bandwidth_bps;
+  const dstIp = alert?.target_ip ?? alert?.targetIp ?? alert?.target ?? alert?.host_address;
+  const bw = alert?.bandwidth ?? alert?.bandwidth_bps ?? alert?.max_impact_bps;
   const severity = alert?.severity ?? (alert?.importance >= 4 ? "high" : "medium");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
@@ -2228,7 +2240,14 @@ export function parseNetScoutArborJson(obj: any): NormalizedLog | null {
     source: "netscout-arbor",
     level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "network",
-    message: `NetScout: ${alertType ?? "DDoS alert"} id=${alertId} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}${bw ? " bw=" + bw : ""}`,
+    message: [`NetScout: ${alertType ?? "DDoS alert"}`,
+              alertId !== undefined && alertId !== null ? `id=${alertId}` : "",
+              srcIp ? `src=${srcIp}` : "", dstIp ? `dst=${dstIp}` : "",
+              bw ? `bw=${bw}` : "",
+              Array.isArray(alert?.misuse_types) && alert.misuse_types.length
+                ? `misuse=${alert.misuse_types.slice(0, 3).join(",")}` : "",
+              alert?.managed_object ? `object=${alert.managed_object}` : "",
+              alert?.mitigation_status ? `mitigation=${alert.mitigation_status}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     rawLine: JSON.stringify(obj),

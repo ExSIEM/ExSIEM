@@ -558,6 +558,13 @@ const AZURE_RULES: CloudRule[] = [
       // Azure `source` is a resourceId or "azure" — never "AzureActiveDirectory".
       // Match the operationName via `action` (parser sets action=operationName).
       { field: "action", operator: "contains", value: "Add member to role" },
+      // The rule had ONE condition — `action contains "Add member to role"` —
+      // and no test that the role is PRIVILEGED. Adding somebody to Message
+      // Center Reader or Reports Reader paged at CRITICAL. The role list is the
+      // set Entra ID itself treats as privileged; note `Company Administrator`,
+      // which is the directory's internal name for Global Administrator and the
+      // spelling that actually appears in the audit record.
+      { field: "message", operator: "regex", value: "(?i)((Global|Privileged Role|Privileged Authentication|Security|Exchange|SharePoint|User|Application|Cloud Application|Conditional Access|Intune|Hybrid Identity|Domain Name|Authentication|Billing|Helpdesk)\\s+Administrator|Company Administrator|Global Reader|Directory Writers|Application Developer|Partner Tier[12] Support)" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-001", threshold: 1 },
     ruleType: "pattern_match",
@@ -789,6 +796,12 @@ const AZURE_RULES: CloudRule[] = [
     conditions: [
       // StorageBlobLogs data-plane op is SetContainerACL (contains is case-insensitive).
       { field: "action", operator: "contains", value: "SetContainerACL" },
+      // The rule had ONE condition — `action contains "SetContainerACL"` — and no
+      // test that the ACL became public. Setting a container to `off` is the
+      // HARDENING action and it raised a CRITICAL, which is the same inversion
+      // that made `securityContext.privileged=false` alert. The name promises
+      // "Made Public"; this is the check that keeps that promise.
+      { field: "message", operator: "regex", value: "(?i)(publicAccess|x-ms-blob-public-access|publicaccesslevel)[\"'\\s:=]{0,4}\"?(container|blob)\\b|\"?(container|blob)\"?\\s*(public|anonymous)\\s*(read|access)|anonymous[\\s_-]?(read|access)[\\s_-]?(enabled|allowed)" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-012", threshold: 1 },
     ruleType: "pattern_match",

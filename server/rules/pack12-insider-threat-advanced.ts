@@ -1263,10 +1263,17 @@ export const RULES_PACK12: SeedRule[] = [
   },
   {
     name: "Registry Modification to Disable Windows Defender",
-    description: "Detects registry modifications to disable Windows Defender and other security features.",
+    // The Exclusions branch: adding a path/process/extension under
+    // HKLM\...\Windows Defender\Exclusions\* is the quiet form of the same
+    // tampering — Defender stays "on" but no longer looks where the attacker
+    // works. A Sysmon "Registry value set" on that tree carried no
+    // disable/tamper token, so the efficacy scenario for it (T1112, Defender
+    // exclusion added) fired no rule at all. `.{0,4}` bridges the backslash
+    // between "Defender" and "Exclusions" without regex-escaping games.
+    description: "Detects registry modifications to disable Windows Defender or quietly blind it by adding exclusions.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DisableAntiSpyware.*1.*registry|DisableRealtimeMonitoring.*1.*registry|windows.*defender.*registry.*disable|HKLM.*Windows.*Defender.*disable.*registry|DisableRoutinelyTakingAction.*1|defender.*registry.*tamper)" },
+      { field: "message", operator: "regex", value: "(?i)(DisableAntiSpyware.*1.*registry|DisableRealtimeMonitoring.*1.*registry|windows.*defender.*registry.*disable|HKLM.*Windows.*Defender.*disable.*registry|DisableRoutinelyTakingAction.*1|defender.*registry.*tamper|windows.?defender.{0,4}exclusions)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1274,7 +1281,28 @@ export const RULES_PACK12: SeedRule[] = [
     outputCategory: "Defense Evasion",
     alertTitle: "Windows Defender Disabled via Registry",
     mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
+    mitreTechniqueIds: ["T1562.001", "T1112"],
+  },
+  {
+    name: "RDP Enabled via Registry Modification",
+    // fDenyTSConnections → 0 switches Remote Desktop ON. Attackers flip it
+    // (reg.exe / PowerShell / Sysmon EID 13) right before lateral movement;
+    // no shipped rule watched the value, so the efficacy scenario for it
+    // (T1021.001) fired nothing. The value match is a whole zero token —
+    // plain `0` or DWORD `0x00000000` — so setting it to 1 (disabling RDP,
+    // the hardening direction) does not alert.
+    description: "Detects Remote Desktop being enabled by clearing the fDenyTSConnections registry value.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)fDenyTSConnections\\D{0,40}[\\s(:=]0x?0{0,8}\\b" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Remote Desktop Enabled via Registry",
+    mitreTactics: ["TA0008", "TA0005"],
+    mitreTechniqueIds: ["T1021.001", "T1112"],
   },
 
   // ── Network Security Monitoring ───────────────────────────────────────────────

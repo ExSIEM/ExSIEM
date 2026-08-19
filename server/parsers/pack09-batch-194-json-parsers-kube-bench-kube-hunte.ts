@@ -228,13 +228,28 @@ export function parseVeeamExtJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "VeeamExtended",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      // Veeam emits PascalCase — Severity, JobResult, JobName, ErrorMessage —
+      // and only the lowercase spellings were read, so a job that FAILED with
+      // severity Error arrived at `info`. On a backup platform a failed job is
+      // the event: the reason here was "Repository immutability period
+      // modified", which is a ransomware-defence control being weakened.
+      level: mapSeverity(String(obj.severity ?? obj.Severity ?? obj.level ?? "info")),
       category: "security",
-      message: _msgOrSummary(obj),
+      message: obj.JobName || obj.EventType
+        ? [`Veeam ${obj.EventType ?? "event"}`,
+           obj.JobName ? `job=${obj.JobName}` : "",
+           obj.JobResult ? `result=${obj.JobResult}` : "",
+           obj.ObjectName ? `object=${obj.ObjectName}` : "",
+           obj.RepositoryName ? `repo=${obj.RepositoryName}` : "",
+           obj.ErrorMessage ? `error="${String(obj.ErrorMessage).slice(0, 120)}"` : ""].filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
+      // JobResult is the outcome and InitiatedBy is the principal; neither
+      // spelling was read, so a failed backup carried no verdict and no actor.
+      action: typeof obj.JobResult === "string" ? obj.JobResult : undefined,
+      user: safeUser(obj.user || obj.username || obj.InitiatedBy),
+      hostname: obj.hostname || obj.host || obj.ObjectName,
       rawLine: line,
       parserUsed: "parseVeeamExtJson",
     };
@@ -351,9 +366,21 @@ export function parseBlueCatJson(line: string): NormalizedLog | null {
       source: "BlueCat",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      // A DNS security record is about WHICH name was queried and why it was
+      // refused. The generic summariser dumped the record's keys instead, so a
+      // blocked DGA lookup read the same as any other query.
+      message: obj.query_name || obj.threat_category
+        ? [`BlueCat ${obj.action ?? obj.event_type ?? "dns"}`,
+           obj.query_name ? `query=${obj.query_name}` : "",
+           obj.query_type ? `type=${obj.query_type}` : "",
+           obj.threat_category ? `threat=${obj.threat_category}` : "",
+           obj.policy ? `policy="${obj.policy}"` : "",
+           obj.response_code ? `rcode=${obj.response_code}` : ""].filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
+      sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.client_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      // `action` is the DNS firewall's verdict and was never set as a field.
+      action: typeof obj.action === "string" ? obj.action : undefined,
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,

@@ -147,6 +147,72 @@ export function workerId(): number {
   return Number.isNaN(idx) ? cluster.worker.id : idx;
 }
 
+// ── Worker roles: ingest off the HTTP workers ────────────────────────────────
+//
+// Every worker used to do both jobs: bind the syslog listener via SO_REUSEPORT
+// AND serve the API. That is fine until the firehose arrives. Measured on a
+// 4-vCPU node carrying 583k events at 2,000 EPS: one worker sat pegged at 100%
+// CPU (the load generator was 5%, Postgres 5%) and API requests routed to THAT
+// worker took seconds — p50 5.5 s, individual requests to 72 s — while the same
+// query answered in 3 ms straight from Postgres and requests landing on the
+// other worker returned in ~20 ms. Latency was bimodal because it depended on
+// which worker the kernel handed the connection to.
+//
+// Correlation is CPU-bound and single-threaded per worker, so no amount of
+// yielding makes a saturated worker serve HTTP promptly. The fix is to stop
+// asking it to: dedicate workers to ingest, and keep the API on workers that
+// never touch the firehose.
+//
+// The split is by stable WORKER_INDEX slot, highest slots first, so the leader
+// (slot 1) — which owns the schedulers and every leader-gated singleton — stays
+// an API worker. INGEST_WORKERS=0 restores the old shared behaviour.
+export type WorkerRole = "combined" | "api" | "ingest";
+
+/**
+ * Pure role resolution (exported for tests).
+ *
+ * @param slot         1-based WORKER_INDEX; 0 = primary/single-process
+ * @param workerCount  total workers in the cluster
+ * @param configured   INGEST_WORKERS override, if the operator set one
+ */
+export function resolveWorkerRole(slot: number, workerCount: number, configured?: number): WorkerRole {
+  // One process can only do both — there is nothing to separate.
+  if (workerCount <= 1 || slot === 0) return "combined";
+  const ingestCount = resolveIngestWorkerCount(workerCount, configured);
+  if (ingestCount <= 0) return "combined";                 // explicitly opted out
+  return slot > workerCount - ingestCount ? "ingest" : "api";
+}
+
+/** How many of the workers are dedicated to ingest. Never all of them. */
+export function resolveIngestWorkerCount(workerCount: number, configured?: number): number {
+  if (workerCount <= 1) return 0;
+  if (configured !== undefined && Number.isFinite(configured)) {
+    // Clamp: at least one worker must remain able to answer the API.
+    return Math.max(0, Math.min(Math.floor(configured), workerCount - 1));
+  }
+  // Half the fleet, rounded up, capped so the API always keeps one.
+  return Math.min(Math.ceil(workerCount / 2), workerCount - 1);
+}
+
+/** This process's role. */
+export function workerRole(): WorkerRole {
+  const raw = process.env.INGEST_WORKERS;
+  const configured = raw === undefined || raw === "" ? undefined : parseInt(raw, 10);
+  return resolveWorkerRole(workerId(), WORKER_COUNT, configured);
+}
+
+/** True when this process should bind the high-volume network listeners. */
+export function shouldBindIngestListeners(): boolean {
+  const role = workerRole();
+  return role === "ingest" || role === "combined";
+}
+
+/** True when this process should accept API traffic on the public port. */
+export function shouldServeHttp(): boolean {
+  const role = workerRole();
+  return role === "api" || role === "combined";
+}
+
 /**
  * Supervision advisory (pure — exported for tests).
  *
@@ -296,6 +362,11 @@ export function startCluster(startServer: () => Promise<void>): void {
       const aliveMs = spawnedAt ? Date.now() - spawnedAt : 0;
       workerSlots.delete(worker.id);
       workerSpawnedAt.delete(worker.id);
+      // Drop the dead worker's live-log subscriptions. Its SSE connections died
+      // with it, so leaving them in the aggregate would keep every surviving
+      // worker building and relaying entries for a stream nobody is on — and on
+      // a crash-looping worker that leak never clears.
+      liveLogSubsByWorker.delete(worker.id);
       // Also evict the dead worker's stats. worker.id auto-increments on every
       // respawn, so without this the map leaks one entry per crash for the life
       // of the primary, and the dead worker's last EPS reading keeps inflating
@@ -374,6 +445,19 @@ export function startCluster(startServer: () => Promise<void>): void {
 
     cluster.on("online", (worker) => {
       clusterLog.info(`[Cluster] Worker ${worker.id} is online`);
+      // B48-UI-P1-03: a freshly forked worker (crash respawn or heap-guard
+      // rolling recycle) starts with an EMPTY remoteSubscribedTenants set, so
+      // its ingest short-circuits and never publishes to viewers that connected
+      // before it existed — until one of them happens to reconnect. Push the
+      // current cross-worker subscription union to the new worker immediately so
+      // it delivers to existing subscribers from its first flush. (IPC messages
+      // are buffered until the worker attaches its 'message' listener.)
+      const union = new Set<string>();
+      for (const [wid, tenants] of liveLogSubsByWorker) {
+        if (wid === worker.id) continue;
+        for (const t of tenants) union.add(t);
+      }
+      try { worker.send({ type: "LIVE_LOG_SUBSCRIBERS", tenants: Array.from(union) }); } catch { /* worker dying */ }
     });
 
     // Primary process: just monitor workers, don't start the HTTP server
@@ -620,6 +704,11 @@ function broadcastRateSync(): void {
   }
 }
 
+// worker.id → the tenants that worker currently has live-log subscribers for.
+// Cleared when a worker exits so a dead worker cannot keep ingest publishing to
+// a stream nobody is on.
+const liveLogSubsByWorker = new Map<number, string[]>();
+
 function setupPrimaryMetrics(): void {
   cluster.on("message", (worker, msg: any) => {
     // v13 QA #7: license activation only updated the cache of the worker
@@ -667,6 +756,42 @@ function setupPrimaryMetrics(): void {
         if (w && w.process.pid !== worker.process.pid) {
           try { w.send(msg); } catch { /* worker dying */ }
         }
+      }
+      return;
+    }
+    // Fourth instance of the same class, on the live log tail. liveLogBus keeps
+    // a per-PROCESS Map of tenant emitters, so an SSE subscription on worker A
+    // could never receive a publish from ingest on worker B. With six workers
+    // the live tail was empty roughly five times in six while the UI showed a
+    // green LIVE badge — an analyst watching a pane that structurally cannot
+    // show them anything. Relay to every OTHER worker; each delivers locally and
+    // does not re-relay, so a viewer sharing a worker with ingest is not served
+    // twice.
+    if (msg?.type === "LIVE_LOG_PUBLISH") {
+      for (const id in cluster.workers) {
+        const w = cluster.workers[id];
+        if (w && w.process.pid !== worker.process.pid) {
+          try { w.send(msg); } catch { /* worker dying */ }
+        }
+      }
+      return;
+    }
+    // Which tenants each worker currently has live subscribers for. Ingest skips
+    // BUILDING an entry when nobody is watching — the steady state of a SIEM —
+    // and that check has to be cluster-wide now, or it would discard exactly the
+    // publishes the relay above exists to deliver. Each worker is told the union
+    // of the OTHER workers' subscriptions, so it never counts its own twice.
+    if (msg?.type === "LIVE_LOG_SUBSCRIBERS" && Array.isArray(msg.tenants)) {
+      liveLogSubsByWorker.set(worker.id, msg.tenants.map(String));
+      for (const id in cluster.workers) {
+        const w = cluster.workers[id];
+        if (!w) continue;
+        const others = new Set<string>();
+        for (const [wid, tenants] of liveLogSubsByWorker) {
+          if (wid === w.id) continue;
+          for (const t of tenants) others.add(t);
+        }
+        try { w.send({ type: "LIVE_LOG_SUBSCRIBERS", tenants: Array.from(others) }); } catch { /* worker dying */ }
       }
       return;
     }

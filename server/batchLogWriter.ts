@@ -63,6 +63,39 @@ const MAX_WAIT_MS    = parseInt(process.env.BATCH_MAX_WAIT_MS ?? "200",  10);
 // AI enrichment are deferred until the operator re-enables them.
 const FAST_LANE = process.env.SYSLOG_FAST_LANE === "true";
 
+/**
+ * Fan a persisted batch out to the live-log SSE tail.
+ *
+ * Two cheap gates keep this off the hot path when nobody is watching: a single
+ * map-size check per batch, then publishLog's own exact per-tenant predicate.
+ * Neither can drop a publish that would otherwise happen.
+ *
+ * B48-UI-P1-03: this is called from the normal flush AND from spool replay.
+ * Events that spilled to the durable spool during a back-pressure episode were
+ * accepted, persisted, and then replayed with NO publish call — every one of
+ * them was invisible to the live tail. The live tail is lossy by design, so a
+ * best-effort publish on replay (occasionally a few seconds late, never a
+ * duplicate of a publish that already happened — spilled events skip the flush
+ * publish) is the correct treatment.
+ */
+function publishBatchToLiveTail(batch: BatchLogEntry[]): void {
+  if (FAST_LANE || !hasAnyLiveLogSubscribers()) return;
+  for (const log of batch) {
+    const tenantId = (log as any).tenantId;
+    if (tenantId && hasLiveLogSubscribers(tenantId)) {
+      publishLog(tenantId, {
+        timestamp: (log.timestamp ?? new Date()).toISOString(),
+        level: log.level ?? "info",
+        category: log.category ?? "general",
+        source: log.source ?? "unknown",
+        message: log.message ?? "",
+        sourceIp: (log as any).sourceIp ?? undefined,
+        tenantId,
+      });
+    }
+  }
+}
+
 // Source-health write coalescing. sourceHealthMonitor runs every 5 minutes and
 // its thresholds are in minutes, so lastEventAt needs minute granularity at
 // worst; writing it per 50 ms flush was pure row churn on a small hot table.
@@ -171,6 +204,29 @@ interface BatchWriterStats {
  *
  * Anything added here reaches both paths by construction, which is the point.
  */
+// Custom-field map for the ClickHouse row. Sourced from normalizedPayload.labels
+// — where the normalizer lands every parser-extracted custom field under the
+// parser's own name (plus the residual k=v harvest) — because that is the one
+// place both the direct-parse and the punt-lane entries agree on. Bounded like
+// every other custom-field sink (32 keys, 512-char values); non-scalar values
+// are dropped rather than stringified into "[object Object]".
+export function toCustomFieldsMap(log: any): Record<string, string> {
+  const labels = log?.normalizedPayload?.labels;
+  const out: Record<string, string> = {};
+  if (!labels || typeof labels !== "object") return out;
+  let n = 0;
+  for (const k of Object.keys(labels)) {
+    if (n >= 32) break;
+    const v = (labels as Record<string, unknown>)[k];
+    if (typeof v !== "string" && typeof v !== "number") continue;
+    const s = String(v);
+    if (!s) continue;
+    out[k] = s.slice(0, 512);
+    n++;
+  }
+  return out;
+}
+
 export function toClickHouseRow(log: any) {
   return {
             // Carry the entry's id into ClickHouse so post-hoc AI enrichment can
@@ -195,6 +251,7 @@ export function toClickHouseRow(log: any) {
             hostname:    log.source ?? "",
             raw_line:    JSON.stringify((log as any).rawPayload ?? {}),
             parser_used: (log as any).rawPayload?.parserUsed ?? "raw",
+            custom_fields: toCustomFieldsMap(log),
           };
 }
 
@@ -627,22 +684,7 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
       // publishLog's own condition, and the global gate is an over-approximation.
       //
       // Still skipped entirely in FAST_LANE mode.
-      if (!FAST_LANE && hasAnyLiveLogSubscribers()) {
-        for (const log of batch) {
-          const tenantId = (log as any).tenantId;
-          if (tenantId && hasLiveLogSubscribers(tenantId)) {
-            publishLog(tenantId, {
-              timestamp: (log.timestamp ?? new Date()).toISOString(),
-              level: log.level ?? "info",
-              category: log.category ?? "general",
-              source: log.source ?? "unknown",
-              message: log.message ?? "",
-              sourceIp: (log as any).sourceIp ?? undefined,
-              tenantId,
-            });
-          }
-        }
-      }
+      publishBatchToLiveTail(batch);
 
       // Source health tracking: update lastEventAt + eventsReceived for the sources
       // that contributed logs in this batch. Deferred via setImmediate — never blocks flush.
@@ -1068,6 +1110,11 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
       // retried next call. No loss.
       await writeBatch(b.events);
       b.ack();
+      // Replayed events never went through the flush publish (they spilled to
+      // the spool instead), so publish them to the live tail here — otherwise
+      // every event accepted during a back-pressure episode is silently absent
+      // from Live Logs (B48-UI-P1-03).
+      publishBatchToLiveTail(b.events);
       replayed += b.events.length;
       batches++;
     }

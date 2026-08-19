@@ -363,6 +363,15 @@ export const enforceTenantIsolation = async (req: Request, res: Response, next: 
       resolved = null;                       // aggregate across every tenant
       (req as any).viewAllTenants = true;
     } else {
+      // Syntactic validation before the selector becomes req.tenantId
+      // (B48-UI-P1-03 remediation: an authorization SELECTOR, not a free-form
+      // string). Tenant ids here are UUIDs or short slugs ("default"); a value
+      // outside that alphabet can only be garbage or an injection attempt, and
+      // downstream it either 500s a `WHERE tenant_id = $1` on the uuid cast or
+      // silently keys an SSE emitter no publisher will ever use. 400 instead.
+      if (sel && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(sel)) {
+        return res.status(400).json({ error: "Invalid tenant selector" });
+      }
       // Default (no explicit selection) → the shared default tenant, where the
       // demo seed and all ungated data live. So a superadmin sees everything on
       // every page out of the box; picking a specific tenant scopes to it.

@@ -123,7 +123,15 @@ const BADGE_COLS = new Set(["level", "severity", "status", "threatLevel", "criti
 
 function formatCellValue(col: string, val: any): { display: string; isBadge: boolean; badgeClass: string } {
   if (val === null || val === undefined) return { display: "—", isBadge: false, badgeClass: "" };
-  if (typeof val === "object") return { display: JSON.stringify(val).substring(0, 120), isBadge: false, badgeClass: "" };
+  if (typeof val === "object") {
+    // Flat scalar maps — customFields (custom parser extractions), labels —
+    // read better as k=v pairs than raw JSON; nested shapes keep the JSON form.
+    const entries = Array.isArray(val) ? null : Object.entries(val as Record<string, unknown>);
+    if (entries && entries.length > 0 && entries.every(([, v]) => v == null || typeof v !== "object")) {
+      return { display: entries.map(([k, v]) => `${k}=${v ?? ""}`).join(" · ").substring(0, 180), isBadge: false, badgeClass: "" };
+    }
+    return { display: JSON.stringify(val).substring(0, 120), isBadge: false, badgeClass: "" };
+  }
   const display = String(val).substring(0, 180);
   if (BADGE_COLS.has(col)) {
     return { display, isBadge: true, badgeClass: severityClass(display) };

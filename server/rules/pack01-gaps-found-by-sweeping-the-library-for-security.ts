@@ -171,8 +171,15 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "DNS lookups for very long algorithmically-generated labels — the domain-generation-algorithm pattern malware uses to find its C2 when hardcoded domains are sinkholed. Three shipped DGA rules existed but none matched a real DGA lookup; this one is split into a DNS-context test and a label-shape test so each half is simple enough to verify.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bdns\\b|\\bnamed|\\bquery\\b|\\bresolver|\\bnxdomain|\\bin\\s+(a|\\baaaa|\\btxt|\\bcname)\\b)" },
+      { field: "message", operator: "regex", value: "(?i)\\b[a-z0-9]{17,}\\.(\\bcom|\\bnet|\\borg|\\binfo|\\bbiz|\\bru|\\bcn|\\btop|\\bxyz|\\bcc|\\bpw|\\btk|\\bml|\\bga|\\bcf|\\bgq|\\bsu)\\b" },
       { field: "message", operator: "regex", value: "(?i)\\b[a-z0-9]{15,}\\.(\\bcom|\\bnet|\\borg|\\binfo|\\bbiz|\\bru|\\bcn|\\btop|\\bxyz|\\bcc|\\bpw|\\btk|\\bml|\\bga|\\bcf|\\bgq|\\bsu|\\binfo)\\b" },
+      // A negation, because raising the length bar cannot do this alone:
+      // "msftconnecttest" is exactly 15 characters — Windows' own connectivity
+      // probe, resolved constantly by every estate — and the bar was 15, so the
+      // rule alerted on it. "googleusercontent" is 17 and "sharepointonline" 16,
+      // so they survive any bar a real DGA label would also clear. The length is
+      // now 17 and these are named outright.
+      { field: "message", operator: "not_regex", value: "(?i)(msftconnecttest|googleusercontent|sharepointonline|trafficmanager|cloudfront|akamaihd|akamaiedge|akadns|edgesuite|windowsupdate|azureedge|azurewebsites|cloudapp|digicert|globalsign|office365|outlook|onmicrosoft|gstatic|googleapis|googlevideo|doubleclick|amazonaws|cloudflare|fastly|awsglobal)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "sourceIp" },
     timeWindowMinutes: 10,
@@ -954,7 +961,12 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "User followed a phishing link or accessed a flagged malicious URL",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bphish|malicious.*url|blocked.*url.*click|safelinks.*detonation|url.*reputation.*malicious|email.*link.*clicked.*threat)" },
+      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
+      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
+      // matches phish1042. Found by embedding each rule's own shortest satisfying
+      // string mid-word in ordinary log lines — the alphanumeric counterpart to
+      // the integer-collision audit, which asks the same question about numbers.
+      { field: "message", operator: "regex", value: "(?i)(\\bphish(ing|ed|er|es)?\\b|malicious[^\\n]{0,20}url|blocked[^\\n]{0,20}url[^\\n]{0,20}click|safelinks[^\\n]{0,20}detonation|url[^\\n]{0,20}reputation[^\\n]{0,20}malicious|email[^\\n]{0,20}link[^\\n]{0,20}clicked[^\\n]{0,20}threat)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1205,11 +1217,16 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Communication with known cryptocurrency mining pools or mining software detected",
     ruleType: "pattern_match",
     conditions: [
+      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
+      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
+      // matches phish1042. Found by embedding each rule's own shortest satisfying
+      // string mid-word in ordinary log lines — the alphanumeric counterpart to
+      // the integer-collision audit, which asks the same question about numbers.
       // Survivor of FOUR cryptomining rules, all high, all reading the same miner
       // names and pool hosts. Unlike the LSASS pair there is no behaviour /
       // signature split worth preserving here — "XMRig Monero Miner Detected" was
       // simply a narrower copy of this list. One finding, one alert.
-      { field: "message", operator: "regex", value: "(?i)(\\bxmrig|\\bcgminer|\\bnbminer|\\bethminer|phoenixminer|\\bgminer|\\bminerd|\\bcpuminer|\\bnicehash|\\bcoinhive|cryptonight|t-rex[^\\n]{0,10}miner|stratum\\+(tcp|ssl)|(pool\\.(\\bsupportxmr|\\bminexmr)|xmrpool\\.eu|nanopool\\.org|2miners\\.com|ethermine\\.org|f2pool\\.com|miningpoolhub|donate\\.v2\\.xmrig)\\b|mining[^\\n]{0,10}pool[^\\n]{0,20}(\\bconnect|\\bhashrate|\\bshare)|monero[^\\n]{0,20}(\\bmine|\\bminer|\\bhashrate))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bxmrig\\b|\\bcgminer\\b|\\bnbminer\\b|\\bethminer\\b|phoenixminer|\\bgminer\\b|\\bminerd\\b|\\bcpuminer\\b|\\bnicehash\\b|\\bcoinhive\\b|cryptonight|t-rex[^\\n]{0,10}miner|stratum\\+(tcp|ssl)|(pool\\.(\\bsupportxmr|\\bminexmr)|xmrpool\\.eu|nanopool\\.org|2miners\\.com|ethermine\\.org|f2pool\\.com|miningpoolhub|donate\\.v2\\.xmrig)\\b|mining[^\\n]{0,10}pool[^\\n]{0,20}(\\bconnect|\\bhashrate|\\bshare)|monero[^\\n]{0,20}(\\bmine|\\bminer|\\bhashrate))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1353,6 +1370,14 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     ruleType: "pattern_match",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(new.user|\\buseradd|net user.*\\/add|(?:^|Event\\s?ID\\D{0,4})4720\\b).{0,100}(\\badmin|\\broot|\\bprivileged|domain.admin)" },
+      // Named for a clock it never read: nothing in this rule tested when the
+      // account was created, so it fired on every privileged account creation
+      // at any hour. The hour range is the one its sibling "Sensitive File
+      // Access After Business Hours" already uses — 19:00-06:59 read out of the
+      // message timestamp. Approximate by nature (it needs the line to carry a
+      // time), and far better than a name that promises a check and performs
+      // none.
+      { field: "message", operator: "regex", value: "(?i)\\b(19|2[0-3]|0[0-6]):[0-5]\\d:[0-5]\\d\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1453,13 +1478,17 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Potential SSRF attack attempting to access internal services via the application",
     ruleType: "pattern_match",
     conditions: [
+      // A bare `\bSSRF\b` matched "/docs/ssrf-training-slides.pdf" — and a
+      // Confluence page titled SSRF, and every security-awareness deck. A WAF
+      // naming SSRF in its VERDICT is real evidence; the acronym on its own is
+      // a word. It now needs the verdict context on one side or the other.
       // `(localhost|127.0.0.1|file://).{0,200}(http|request|fetch|url|uri)` -- in
       // practice, the letters "uri" within 200 characters of "localhost". An MCP
       // agent reading `uri=file:///srv/docs/handbook.md` matched it. The
       // observable is a request PARAMETER whose VALUE points at the cloud
       // metadata service, at loopback, or at a non-HTTP scheme -- and a health
       // check FROM 127.0.0.1 is not a request TO it.
-      { field: "message", operator: "regex", value: "(?i)([?&][a-z_]{0,20}(url|uri|target|dest|redirect|path|file|src|feed|proxy|callback|next|host)\\s{0,2}=\\s{0,2}[^\\n\"&\\s]{0,20}(169\\.254\\.169\\.254|metadata\\.google\\.internal|127\\.0\\.0\\.1|\\blocalhost|\\[::1\\]|0\\.0\\.0\\.0|file:|dict:|gopher:|ldap:)|(169\\.254\\.169\\.254|metadata\\.google\\.internal)[^\\n]{0,60}(latest/meta-data|computeMetadata|instance/service-accounts)|\\bSSRF\\b|server[\\s_-]side[\\s_-]request[\\s_-]forger)" },
+      { field: "message", operator: "regex", value: "(?i)([?&][a-z_]{0,16}(url|uri|target|dest|redirect|src|feed|proxy|callback|host)\\s{0,2}=\\s{0,2}[^\\n\"&\\s]{0,20}(169\\.254\\.169\\.254|metadata\\.google\\.internal|127\\.0\\.0\\.1|\\blocalhost|\\[::1\\]|0\\.0\\.0\\.0|file:|dict:|gopher:|ldap:)|(169\\.254\\.169\\.254|metadata\\.google\\.internal)[^\\n]{0,60}(latest/meta-data|computeMetadata|instance/service-acc)|\\bSSRF\\b[^\\n]{0,24}(attempt|block|detect|payload|attack)|(block|deny|alert|waf)[^\\n]{0,24}\\bSSRF\\b|server[\\s_-]side[\\s_-]request[\\s_-]forger)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -3,6 +3,593 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1047.0] - 2026-08-19
+
+### Fixed — four rules that never performed the check their own name advertises
+
+This defect class had turned up in every sweep so far and always **by
+accident**: "Windows Event 4625 - Account Lockout Spike" matched 4625, a logon
+failure, not the 4740 lockout its name claims. "Database Schema Modification in
+Production" read no environment. Finding them one at a time was luck, so this
+release checked every rule name against what the rule actually does.
+
+**`Azure Storage Container Made Public`** had one condition — `action contains
+"SetContainerACL"` — and no test that the ACL became public. Setting a container
+to `off` is the **hardening** action, and it raised a CRITICAL. Same inversion
+that made `securityContext.privileged=false` alert last release.
+
+**`Azure AD Privileged Role Assigned`** had one condition — `action contains
+"Add member to role"` — and no test that the role is privileged. Adding somebody
+to Message Center Reader or Reports Reader paged at CRITICAL. It now names the
+roles Entra itself treats as privileged, including `Company Administrator`,
+which is the directory's internal spelling for Global Administrator and the one
+that actually appears in the audit record.
+
+**`Admin Account Created Outside Business Hours`** read no clock. It fired on
+every privileged account creation at any hour. It now uses the same hour range
+its sibling `Sensitive File Access After Business Hours` already proves —
+19:00–06:59 out of the message timestamp. Approximate by nature, and far better
+than a name that promises a check and performs none.
+
+**`Phishing Link Clicked - Multiple Users`** counted three *clicks* on one URL,
+so one person clicking the same link three times satisfied a rule whose name and
+alert title both say "Multiple Users". It counts distinct users now — one person
+clicking three times is one person being careless; three people clicking is a
+campaign landing.
+
+### Added — `npm run rules:promises`, deliberately not a gate
+
+`tools/rule-promise-audit.mjs` checks seven promises a rule name can make — a
+clock, an environment, a count above one, an external scope, the event id in its
+own name, a privileged principal, a distinct-entity count — against the rule's
+conditions, threshold and fields.
+
+**It reports; it does not gate, and that is the honest call.** Name-matching is
+a heuristic and its false positives are structural. The first run flagged 33
+rules. `Sensitive File Access After Business Hours` was one of them — until the
+check learned that an off-hours test is an hour-*range* regex, not the word
+"hour". `GCP Cloud Storage Bucket Made Public` was another — until it learned
+that a cloud rule expresses "public" as `allUsers`, not as the word. A third
+batch disappeared once escaped `\b` was stripped before probing for `admin`,
+because `\badmin` in the JSON puts a literal `b` in front of the word. Teaching
+the check the real forms took the list from 33 to 14, and the remainder still
+contains some. Gating on something that soft would mean contorting good rules or
+switching the check off, so it prints leads and a human decides.
+
+### Also — two audits that came back clean
+
+A **negation efficacy** sweep asked whether each rule's scoping guard actually
+suppresses anything, given that positives search message + raw line while
+negations read the parsed message alone. Ten negations exist across 1,651 rules;
+seven suppress something and **none** is inert. Worth recording that the library
+barely uses scoping guards at all.
+
+An **unbounded-bridge** sweep over 1,332 permuted benign records found **zero**
+rules that fire on a reordered record they do not fire on as written. That class
+is closed.
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 443 / 443 | **443 / 443** |
+| false-positive rate | 0.00% | **0.00%** (311 → 314 templates) |
+| rules missing their own check | *unmeasured* | **14**, reported not gated |
+| inert negations | *unmeasured* | **0 of 10** |
+| unbounded bridges | 0 | **0** |
+| alert multiplicity | 1.45 mean / 397 detected | **1.45 mean / 397 detected** |
+| rule reachability | 1,651 / 1,651 | **1,652 / 1,652** |
+| regression invariants | 3,047 | **3,053** |
+
+Read before quoting: the promise audit is name-matching and the 14 remaining
+leads include false positives of exactly the kinds named above. 1,254 rules
+(75.9%) remain UNTESTED — nothing has reached them, which is unexamined, not
+passing.
+
+## [2.1046.0] - 2026-08-19
+
+### Performance — a middleware fast lane for machine ingest (sessions, passport and compression skipped where they are provably inert)
+
+A CPU profile of a health-only load — the middleware stack in isolation, no
+auth, no pipeline — showed where the ~0.9 ms-per-request floor lived:
+`passport.initialize` (top user-code entry), `express-session`, and
+compression's per-request response wrapping, plus the GC churn of their
+allocations. None of the three has any effect on a machine-ingest request:
+those paths authenticate by TOKEN on every request (HEC token resolver /
+`resolveIngestAuth`), never carry a cookie, and answer ~60 bytes of JSON —
+far under compression's own 1 KB threshold, so it wrapped every response to
+compress none of them.
+
+`server/index.ts` now defines a **fast lane** (`FAST_LANE_PREFIXES`) routed
+around exactly those three middlewares:
+
+- **On the lane:** `/services/collector`, `/api/hec`, `/api/agents/logs`,
+  `/api/logs/ingest`, `/api/otlp` and the OTLP aliases
+  (`/v1/{logs,metrics,traces}`, `/api/v1/{logs,metrics,traces}`), and the
+  health probes (`/health`, `/ready`, `/alive` and their `/api` twins) — the
+  other high-rate cookie-less callers.
+- **Deliberately OFF the lane:** `/api/siem/logs/ingest` — the one ingest
+  route that authenticates by browser session (`isAuthenticated`) — and
+  everything else under `/api`. Each lane member was verified per route to
+  read neither `req.session` nor `req.user` nor `req.isAuthenticated()`.
+- **Not skipped anywhere:** securityHeaders, requestId, the NUL-strip,
+  sanitizeBody, path-traversal and SQL-injection checks, and the license
+  gate all still run on the lane. This is a performance carve-out, not a
+  security one.
+
+Measured live (same 4 vCPU dev VM, single ingest worker):
+
+| scenario | before | after |
+|---|---|---|
+| health round-trip floor | 1,062 req/s | **1,774 req/s (+67%)** |
+| PAN-OS single-event ingest (Panorama's real pattern) | 404 req/s | **~583 req/s (+45%)** |
+| PAN-OS CSV 100-line batches | — | 1,446 events/s (within recent-run band) |
+
+Cumulative across this session's four ingest passes (universal collector →
+ingest auth cache → audit/SQLi Buffer guards → this): single-event ingest
+**254 → 583 req/s (+130%)** on one worker.
+
+Live behavior checks on the booted server: HEC ingest answers 200 with
+parsed columns; `POST /api/siem/logs/ingest` without a session still 401s
+cleanly (passport ran — the route is off the lane); the login endpoint still
+serves the full session stack.
+
+- Verified: `tests/ingest-fast-lane.test.ts` — **20/20**, wired into CI —
+  pins the lane's exact membership (an unreviewed prefix added to the list
+  FAILS the build, with the instruction that widening the lane means first
+  proving the new path never reads the session), that only
+  session/passport/compression are skipped, that every security middleware
+  still runs globally, and that `/api/siem/logs/ingest` keeps
+  `isAuthenticated`.
+- Regression: security-regression, session-policy (24/24), smoke,
+  repo-integrity, hec-universal-formats (44/44) — all green; `tsc --noEmit`
+  clean.
+
+## [2.1045.0] - 2026-08-19
+
+### Parsers
+- **QRadar offenses no longer carry a derived verdict.** A QRadar offense is a correlation result; the product enforces nothing at the point the record describes. The parser computed allow/deny from the offense **magnitude** and filed every CLOSED offense as `allow` — which reads as "this was permitted". This **reverses a deliberate earlier decision** in this repo, whose stated justification was that shipped rules key on `action`; the library's one QRadar rule keys on `message`, so nothing shipped depended on it. Block 3u now asserts the corrected semantics, and the distinction that actually matters — a settled case must not read like a live one — is carried by the disposition field. (A first attempt to put `status` in `action` was worse: "OPEN" normalises to `allow` at the choke point.)
+- **Oracle OCI** filed every successful call as `allow`, which said nothing a rule could use and hid the thing that mattered: a `DELETE` of an IAM user reported `action: allow`, so a rule looking for user deletion could not see it. The operation is now the action, as in the CloudTrail parser; a genuine 401/403 keeps its deny. Its message also printed `principal=` empty, reading `principalId` where OCI sends `principalName`.
+- **Symantec DLP filed as Symantec Endpoint Protection.** They are different products and the bare word "Symantec" claimed it, so a DLP incident blocking 4,210 credit-card numbers on their way to a personal mailbox became an EDR record with the raw line as its message and no verdict — although the record says `Blocked=Yes`. Once routed correctly, the DLP parser had to be taught that `Blocked=Yes` *is* its enforcement, and to name the policy, rule, match count and file.
+- **Proofpoint** keeps its whole record under `filter` and `msg.header`; the generic summariser printed the envelope instead, so a REJECTED impostor mail read as an unremarkable entry at `info` with no verdict and no connecting address.
+
+### Known gap, recorded rather than half-built
+- Zscaler ZPA, Cloudflare Access, HashiCorp Consul intentions and Microsoft Defender for Cloud each **have** a parser, and every one is syslog-only, so their JSON reaches the generic handler unparsed — a ZPA policy denial to a production database, a refused Access login to an admin host from a contractor abroad, a denied service-mesh intention, and an RDP brute-force alert. Four new parsers plus their dispatch sites is its own change. `OPEN_CEILING` rises 0 → 1, which is exactly what that ratchet exists to force: new debt should be a decision.
+
+### A negative result worth recording
+- A scan for dispatch pre-filters stricter than the parser they guard flagged 31 sites. Every one turned out to be an artifact of probing with a single literal in isolation — real records carry the *other* alternatives in each guard, so all 18 attempted fixes were inert and were reverted rather than shipped. The hazard is real (it is how Meraki and Radware hid last release) but it does not currently recur, and gate 3bl already covers it.
+
+### Tests
+- Gates **3bn** and **3bo** pin the five behaviours; **3u** records the reversal and why.
+- Defect ledger: 123 fixed, 1 open, 3 dismissed of 127 confirmed.
+
+## [2.1044.0] - 2026-08-19
+
+**28 pages asked the server about the wrong tenant, and every request succeeded.** A superadmin picks which tenant they are looking at; that choice travels as the `X-Selected-Tenant` header, which `apiRequest`/`apiJson`/`getQueryFn` all attach and a bare `fetch()` does not. With no header, `enforceTenantIsolation` falls back to whatever tenant the **session** belongs to — so the shell named the selected customer while the panel underneath rendered the operator's own records. Nothing failed. Nothing warned. An analyst reads "no offenses here" off a page that never asked about *here*. This sweep closes every remaining raw call: **28 sites converted to `apiRequest`** — offense timelines, entity dossiers, artifacts, notes, attachments, AI summaries, kill chains, attack paths, MISP browse/import, UEBA peer-comparison and entity-timeline, clustered alerts, dashboard widgets, SAML status, executive reports, the forensic export — and **9 that are correctly raw** (a tolerated miss must not become a thrown error; `apiRequest` JSON-stringifies its body, which would destroy a multipart upload) now carry a new exported `tenantHeaders()` that routes through the same `withTenantHeader`, so there is one source of truth. Eight calls stay unscoped **on purpose**, each for a stated reason re-checked by the gate: the three pre-session login endpoints, two logouts, two static world-atlas assets, and the federated-search health probe — which reaches a **remote node the operator typed in**, where sending our tenant id would leak it to a third-party host. The conversions are behaviour-preserving by construction: `apiRequest` returns the `Response` untouched, so `.text()`, `.blob()` and `X-Total-Count` reads still work, and it already throws on non-2xx with the server's own message — which is what nine hand-rolled `if (!res.ok)` blocks were doing by hand. They also inherit the request timeout the raw sites never had, so a backend that accepts a connection and never answers can no longer spin one of these panels forever. `tests/b47-tenant-scoped-fetch.test.ts` (23 assertions) walks the whole of `client/src`, resolves each `fetch(` call by paren balance, and fails on any `/api` call without `tenantHeaders()` — verified by mutation: removing the header from one UEBA read fails the gate at `ueba.tsx:579`. The eight exceptions are re-probed too, so the allowlist cannot rot into a rubber stamp. Invariant 207 now asserts the forensic export's *property* — POST, body read as a blob — rather than one spelling of the call. Gate 3,039 → **3,047**; tsc clean; client build green.
+
+## [2.1043.0] - 2026-08-19
+
+### Fixed — 216 parsers that claim lines they cannot read
+
+A parser decides a line is "its" line with an early test, and a surprising
+number of those tests are a bare product token. Last release found the
+Metasploit parser gating on `/metasploit|Metasploit|msf/i` **by accident**. This
+release went looking for the rest of the class, by harvesting every parser's
+claim-gate tokens and injecting each one into a neutral line as an ordinary
+filename or ticket id.
+
+216 specialist parsers claim a line that is not theirs. `cisco-sdwan` claims on
+`vmanage` and emits `event user= status= ip=`. `openldap` claims on `slapd` and
+emits `LDAP bind dn= ip= err=0`. `ftp` claims on `vsftpd` and emits `FTP login
+user= ip=`. Every field empty, the original line gone.
+
+**Rather than re-gate 216 parsers, the guard went in at the one place the damage
+happens.** A specialist may only *override* a good generic syslog parse if its
+output retains something the line actually said — two shared tokens, because the
+trigger token is in the line by construction and one means the parser recognised
+its own name and nothing else. Mis-claims fell to 192 and the parser ledger is
+byte-identical: RICH 2,085 / THIN 520 before and after.
+
+**The number that matters is the second one, and it is the one gated.** A
+mis-claim is untidy; a mis-claim that makes a *rule fire* is an alert about an
+event that did not happen. Two did — `nikto-mapping.yaml`, an ETL config file
+named after the scanner whose logs it parses, raised a HIGH and a MEDIUM. Both
+now zero, and `npm run parsers:claims` fails the build on any recurrence. The
+mis-claim count itself is printed for context and deliberately **not** gated:
+most of those produce a mangled message no rule reads, and failing on all of
+them would mean re-gating hundreds of parsers to buy nothing.
+
+### Fixed — two scanner rules that matched a filename
+
+`\bnikto\b` matched `nikto-mapping.yaml` and `\bsqlmap\b` matched
+`sqlmap-report-2026.csv`. Anchoring cannot help: a leading boundary holds after
+`/` and a trailing one before `-`, so a tool name that is also a legal word in a
+path defeats both. Both are now scoped to the `name/version` form a user-agent
+actually carries, with `-` excluded from the separator set for exactly that
+reason.
+
+**They were briefly moved out of the exploitation rule entirely**, as duplicates
+of "Web Application Vulnerability Scanner". That rule is a *threshold* rule —
+3 requests in 10 minutes — so the move converted "alert on sight of a named
+scanner" into "alert after the third request", and two scenarios lost
+single-event coverage. Same trap invariant 836 exists for, caught the same way:
+the alert-multiplicity bench measures its detected count over single-event rules
+only, and it fell 397 → 395. Both are back, scoped. Burp, ZAP and wpscan did
+move out — they duplicated the scanner rule with nothing this rule adds.
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 443 / 443 | **443 / 443** |
+| false-positive rate | 0.00% | **0.00%** (307 → 311 templates) |
+| parser mis-claims | *unmeasured* | **192**, context only |
+| …that make a rule fire | *unmeasured* | **0**, gated |
+| parser ledger | RICH 2,085 / THIN 520 | **unchanged** |
+| alert multiplicity | 1.45 mean / 397 detected | **1.45 mean / 397 detected** |
+| rule reachability | 1,651 / 1,651 | **1,651 / 1,651** |
+| regression invariants | 3,039 | **3,046** |
+
+Read before quoting: the carriers are plausible, not captured. A filename like
+`nikto-mapping.yaml` is a real thing to find in a log-processing estate and an
+odd thing to find elsewhere, so a hit is a lead about scoping — a parser's or a
+rule's — not proof that any customer sees it. 192 mis-claims remain by design.
+
+## [2.1042.0] - 2026-08-19
+
+### Parsers
+- **A parser's guard and its dispatch pre-filter can disagree.** The chain carries its own copy of each parser's guard as a cheap pre-filter, so widening the parser alone changes nothing — it is never called. Meraki and Radware were each fixed twice before this was noticed. A direct call to either parser passed throughout; only a full-chain probe shows it, which is why gate **3bl** exercises `parseLogLine`.
+- **`DS_` matched case-insensitively and unanchored.** Deep Security's event-code prefix, tested as a bare substring, meant the letters "ds_" anywhere claimed the line — a Cisco Meraki IDS alert (`type=ids_alerted`) for an SMB remote-code-execution attempt was reported as a Trend Micro endpoint event that had **allowed** something, at level `info`.
+- **`action="Drop"` is not a Check Point marker.** Radware, Fortinet, PAN-OS and F5 all quote the same verdict words. On its own it claimed a Radware DefensePro DDoS mitigation and rendered it as `CheckPoint action=drop src= dst= rule=` — every field empty, because none of Check Point's field spellings were present.
+- Both products then needed their own gates widened: `ids-alerts` is the Dashboard *category* name while the syslog line carries the *event type* `ids_alerted`, and DefensePro appeared in neither Radware list (`/ddos/` does not match `threat-category="DoS"`). Meraki IDS alerts also carry a Snort priority — `priority=1` is the most severe band the signature set defines — and were filed as routine firewall traffic with the raw line as the message.
+- **Darktrace Antigena**: on an Antigena breach the model name is a description and the verdict is `action` ("Block matching connections"). Neither it nor the flat `modelName`/`destination` spellings were read, so an autonomous response that actively **blocked** a connection reported no verdict at all.
+- **Aruba ClearPass** namespaces every field (`Common.Username`, `Auth.Status`, `Common.Client-Mac-Address`) and the key/value scanner's `\w+` matched neither the dot nor the hyphen. A DENIED 802.1X authentication had no user, no verdict and the raw line as its message. The generic RADIUS reader claimed it first — ClearPass *is* a RADIUS server — and had no word for `Auth.Status=Deny`. The failure reason is a sentence and stopped at the first space, so "Client did not respond to challenge" became "Client".
+- **A10 Thunder**, **NetScout Arbor**, **BlueCat** and **Gigamon** each used field spellings their parsers did not read: a 4.2 Mpps SYN flood entering mitigation stored unparsed; a host DoS detection rendered as `id=undefined src=? dst=?`; a blocked DGA lookup indistinguishable from any other query; and a TLS 1.0 / RC4 session to `*.evil.example` reading like an ordinary flow.
+
+### Tests
+- Gate **3bl** routes through the full chain and keeps both over-broad alternatives shut; **3bm** pins the nine product behaviours.
+- Two more security-regression invariants pinned the Darktrace parser's *source text* and broke when its destination read was widened — a change that strengthened the rule they protect. Converted to run `parseLogLine`. That is five separate occasions this session, and the pattern is consistent: a test that pins formatting fails on improvements and passes on regressions it cannot see.
+- Defect ledger: 119 fixed, 0 open, 3 dismissed of 122 confirmed.
+
+## [2.1041.0] - 2026-08-19
+
+### Performance — the correlation prefilter got 3.5× faster with bit-identical results
+
+`lib/regexPrefilter.ts` — the required-literal prefilter that stands between
+every ingested line and ~1,600 rule regexes (and is the engine's systemic
+ReDoS mitigation) — was the top per-event CPU consumer in a live ingest
+profile. Two changes, neither of which alters a single verdict:
+
+- **WeakMap identity fast-path in front of the pattern-keyed memo.** The memo
+  key was `source + "\0" + flags`, so every call concatenated and full-hashed
+  an up-to-500-character pattern string — ~1,600 times per event. Compiled
+  rules reuse one RegExp instance between refreshes, so a pointer-keyed
+  WeakMap answers almost every call in O(1); on a rule refresh the brand-new
+  RegExp instances fall through to the surviving pattern memo (no
+  re-analysis — the stall that memo exists to prevent stays prevented) and
+  repopulate the identity map. Dead instances GC away with their entries.
+- **One-slot trigram index of the haystack, gating the literal scans.** The
+  prefilter's whole job is proving required literals ABSENT, and each absence
+  proof cost a native `includes()` scan of the message — per literal (≤8),
+  per clause (≤6), per rule. The haystack's trigram set is now built once per
+  event (identity-keyed one-slot cache, the same shape as the existing
+  lowercase slot — and the lowered string is itself a stable cached
+  reference, so both case-spaces hit), and a literal ≥3 chars whose first
+  trigram is missing from the set is skipped without any scan. Same
+  necessary-condition discipline as the parser dispatch's `_ng3` index; the
+  `&255` masking applies to both sides, so equal strings always hash equal —
+  a collision can only cause a redundant `includes()`, never a wrong skip.
+  Literals shorter than 3 chars keep the direct scan. Trigrams are
+  precomputed at extraction time, so the per-call gate is a Set lookup.
+
+Measured: micro-bench at rule-library scale (1,600 mixed ci patterns × 200
+events) **633µs → 178µs per event (3.5×; 2.5M → 9.0M checks/sec)**; live
+batch ingest on the same single worker **~810–1,155 → 1,614 events/sec**
+(`tools/bench-hec-ingest.mjs pan-raw`). The prefilter soundness harness —
+exhaustive over every string ≤6 chars per construct family plus randomized
+fuzz (`tests/regex-prefilter-redos.test.ts`, 32/32) — passes unchanged, as
+do the correlation execution-budget gates.
+
+### Fixed — two registry attacks fired no rule at all (efficacy was red on main and CI could not see it)
+
+Running the detection gates for the change above found **detection efficacy
+at 441/443 on main** — the efficacy floor needs a live database, so CI never
+runs it, and a red floor can land silently. A/B with the prefilter change
+stashed confirmed the misses predate it. The two scenarios that fired
+nothing, both Sysmon "Registry value set" events:
+
+- **Defender exclusion added** (`HKLM\SOFTWARE\Microsoft\Windows
+  Defender\Exclusions\Paths\…`) — the quiet form of Defender tampering:
+  the engine stays "on", it just stops looking where the attacker works. The
+  existing "Registry Modification to Disable Windows Defender" rule demanded
+  a disable/tamper token, so an exclusion ADD sailed past. The rule grew an
+  Exclusions branch (`windows.?defender.{0,4}exclusions` — the `.{0,4}`
+  bridges the backslash without escaping games) and now also carries T1112.
+- **RDP enabled by clearing `fDenyTSConnections`** — the classic
+  pre-lateral-movement flip; no shipped rule watched the value. New rule
+  "RDP Enabled via Registry Modification" (pack12, high,
+  TA0008/TA0005, T1021.001/T1112) matches the value as a WHOLE zero token —
+  plain `0` or DWORD `0x00000000` — so setting it to **1** (disabling RDP,
+  the hardening direction) never alerts. First shape used `\D{0,40}\b0…`,
+  which the reachability generator cannot construct across (word→digit needs
+  a boundary the shortest string lacks); reshaped to an explicit separator
+  class, which real logs always carry.
+
+- Verified: **efficacy 443/443 (floor 443)**; `npm run rules:reachable` —
+  every shipped rule constructibly fires; **FP 0.00%** over the 283-template
+  benign corpus; **multiplicity 1.45 / detected 397, unchanged**;
+  rule-compilation + shipped-rules-compile ReDoS/shape gates green;
+  rule-verification ledger: no dead, no noisy, proof did not fall.
+- Regression: security-regression, smoke, repo-integrity,
+  hec-universal-formats, ingest-auth-cache, audit-firehose-exemption — all
+  green; `tsc --noEmit` clean.
+- Worth stating plainly: the efficacy floor, reachability audit, FP bench
+  and multiplicity bench all need a live Postgres and therefore do NOT run
+  in CI — this red floor was found by hand, and the next one will need the
+  same. Wiring a DB-backed CI job remains open.
+
+## [2.1040.0] - 2026-08-19
+
+### Security / Performance — a Buffer walked per byte before auth, and the audit trail taxed the firehose
+
+CPU-profiling the live single-event ingest path (`--cpu-prof` under
+`tools/bench-hec-ingest.mjs pan-single`) showed the per-request middleware —
+not the parse/gate pipeline — holding the ceiling. Following the profile down
+found one genuine vulnerability and one flooding defect.
+
+**HIGH — `detectSQLInjection` walked raw Buffer bodies one byte at a time,
+before any credential check** (`server/securityHardening.ts`). The body scan
+did `Object.entries(req.body)` under `typeof req.body === "object"` — true
+for a Buffer — which materializes one `[index, byte]` pair **per byte**. A
+5 MB raw body is ~5.2 million entries: measured **11 seconds of event-loop
+stall per request**, on a middleware that runs before authentication, so an
+**unauthenticated** sender could hold a worker's event loop with a handful of
+large POSTs (the HEC path accepts bodies up to 20 MB). And every materialized
+entry is a *number*, which `checkValue` ignores — the walk performed no
+detection whatsoever. The neighbouring `sanitizeBody` has carried exactly
+this Buffer guard, with the comment explaining the per-byte trap, since the
+HEC receiver shipped; the SQLi walker was the one body-walker left without
+it. Fixed with the same guard; the raw bytes are still scanned where they
+always effectively were — after the handler parses them into structured
+form. Live before/after on the same worker: a 5 MB bad-token POST answered
+in **10.9s → 1.4s** (remaining time is transfer + normal middleware).
+
+**MEDIUM — every ingest POST bought a full audit entry**
+(`server/middleware/audit.ts`). `shouldAuditRequest` audits all POSTs, and a
+PAN-OS/Panorama HTTP server profile posts **one event per request** — so the
+firehose generated hundreds of audit entries per second (sanitized headers +
+sanitized body, serialized to the 365-day audit log), each duplicating an
+event already durably stored in `security_logs`. `sanitizeObject` was a
+top-5 per-request CPU cost in the profile. Additionally
+`sanitizeRequestBody` had its own missing Buffer guard (`{...buffer}` — one
+key per byte) on the ≥400 path, which is *always* audited, so the
+unauthenticated-large-body amplification existed here too. Now:
+
+- **Successful (<400) machine-ingest firehose POSTs are not individually
+  audited** (`/services/collector`, `/api/hec`, `/api/logs/ingest`,
+  `/api/agents/logs`, `/api/otlp`, `/api/siem/logs`, `/api/v1/logs`). The
+  events themselves remain fully recorded in `security_logs` — nothing about
+  the DATA is less durable; what's gone is the per-POST duplicate in the
+  audit log.
+- **Failed (≥400) firehose requests still audit** — bad credentials,
+  oversize batches, malformed bodies all stay visible to the trail, now with
+  the body summarized (`[N-byte raw body omitted]`) instead of spread.
+- **Both sanitizers carry the Buffer guard** (top-level body and the nested
+  object walk), and oversize string bodies truncate at 2 KB with the true
+  byte count recorded.
+- **Secret redaction is unchanged** — password/token/key/credential/
+  connectionString/serviceAccount/webhookUrl still redact at every depth
+  (`tests/audit-secret-redaction.test.ts` 20/20; its source pin's window was
+  widened 700→1600 chars to admit the guards, with the delegation it
+  protects still asserted).
+
+Measured live (same 4 vCPU dev VM, single ingest worker,
+`tools/bench-hec-ingest.mjs`): single-event PAN-OS ingest **386 → 404
+req/sec** with this change — and **254 → 404 (+59%)** cumulatively across
+this session's three ingest-path passes (universal collector → auth cache →
+this). The 10,000-events-per-request cap still rejects a 25k-line batch, now
+in ~1.1s.
+
+- Verified: `tests/audit-firehose-exemption.test.ts` — **13/13**, wired into
+  CI — O(1) Buffer summarization (0.07ms for 5 MB), nested-Buffer handling,
+  string truncation, redaction-at-depth unchanged, the status-gated firehose
+  exemption ordered before the audit-all-POSTs rule, the ≥400 error path
+  intact, and both `securityHardening.ts` guards pinned.
+- Regression: audit-secret-redaction 20/20, security-regression, smoke,
+  repo-integrity, hec-universal-formats 44/44, ingest-auth-cache 20/20 —
+  all green; `tsc --noEmit` clean.
+
+## [2.1039.0] - 2026-08-19
+
+### Fixed — a parser that invented the evidence rules matched on
+
+`cp /opt/etl/transforms/msf-mapping.yaml /etc/etl/` — an ETL config file being
+copied — arrived at the rule engine as **`[Metasploit] module target= result=`**.
+The Metasploit parser gated on a bare `msf` substring, claimed the line, and
+then rewrote the message from its own template. Two exploitation rules fired on
+a sentence no device ever wrote, one of them at CRITICAL.
+
+**No rule can defend itself against that.** The rule regexes were correct; they
+matched the word "Metasploit" because a parser had put it there. The gate now
+requires the product to be named outright, or bare `msf` to be accompanied by
+this parser's actual field syntax — and it declines rather than emitting a
+record whose every field is empty and whose message asserts an intrusion.
+
+Found by sweeping the corpus for records whose parser kept less than a quarter
+of the original line's tokens. The first version of that sweep flagged 47
+records and was wrong about almost all of them: it looked for a product tag the
+line does not mention, which flags `[PostgreSQL]` on a `postgres[1234]:
+checkpoint complete` line — correct labelling, vendor name naturally absent.
+Token *retention* is the signal that separates labelling from substitution.
+
+### Fixed — Windows events that threw away their own evidence
+
+The same sweep found the generic Windows path discarding the payload of every
+event ID without a dedicated field handler. `EventID=4104 Creating Scriptblock
+text: $a='Inv'+'oke-Mimi'+'katz'; IEX ($a)` became `[EventID 4104] PowerShell
+script block logging` — the deobfuscated script gone. Same for the USB device
+string on 2003 and the firewall profile on 2004.
+
+Detection survived, because `compileRule` widens message positives to search the
+raw line as well. **Two things did not.** An analyst reads `message` in the UI
+and in search, and sees a label instead of the script. And rule NEGATIONS read
+the parsed message alone — a `not_contains` guard written against script content
+was inert against a message that never contained any. The message now carries
+the line's own tail when the field whitelist yields nothing, bounded and cut at
+a safe boundary by the same helper the service-image sweep uses.
+
+### Fixed — ten rules that detected a substring, not a technique
+
+`\bESC8` has a leading word boundary and no trailing one, so it matched the
+ticket id **ESC81042**. `\bzmap` matched `zmap1042`. `\bphish` matched
+`phish1042`. `\bavml` matched `avmlist-2026.csv`. `\bBRC4` matched inside an MD5
+hash. `\bmsf\d?\b` matched `msf-mapping.yaml` — both boundaries hold against `/`
+and `-`, which is exactly how a three-letter token collides. A bare `\bSSRF\b`
+matched `/docs/ssrf-training-slides.pdf`, and `securityContext.privileged`
+without the value matched `privileged=false`, the line a hardened pod emits.
+
+Four of the ten alerted at CRITICAL or HIGH. This is the alphanumeric twin of
+the integer collisions `tools/rule-integer-collision-audit.mjs` already catches,
+and nothing checked it.
+
+`tools/rule-substring-collision-audit.mjs` now does, wired as `npm run
+rules:collide`. It takes each rule's own shortest satisfying string, embeds it
+inside a longer word in ordinary log lines, and re-runs the real matcher.
+
+**Three things kept it honest.** A length cap of five: an earlier revision
+allowed eight and reported twenty "collisions" on tokens like `dlpSSN` buried in
+an MD5 field, which proves only that a regex lacks word boundaries — an MD5 is
+hex, and nothing real collides there. A token-removed control and a
+literal-presence control: the DGA rule keys on seven consecutive consonants, so
+splicing any four-consonant token into `srv…node7` manufactures eight. It
+"collided" with SSLv3, then with RBCD, and would have with the next one. **The
+rule's consonant bar was briefly raised to eight to make that go away, then put
+back** — it was chasing the audit's artifact, it costs real coverage
+(Conficker-style labels sit at exactly seven), and there is no token to anchor
+because the rule never mentions one. Asking whether the rule's own pattern
+*contains* the token settles it exactly. And a positive control, because either
+suppression widened slightly turns this gate into an unconditional pass.
+
+### Also
+
+`msftconnecttest.com` — Windows' own connectivity probe, resolved constantly by
+every estate — is exactly 15 characters, and the long-label DGA rule's bar was
+15. Raised to 17, with the long benign labels a real DGA label would also clear
+(`googleusercontent` is 17, `sharepointonline` 16) named outright. The
+consonant-run rule gained an internal-zone negation: a DGA callback resolves a
+public domain by definition, and `wkstnprdsql01` has eleven consecutive
+consonants.
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 443 / 443 | **443 / 443** |
+| false-positive rate | 0.00% | **0.00%** (298 → 307 templates) |
+| substring collisions | *unmeasured* | **0, control flags a planted one** |
+| parser substitution | *unmeasured* | **15 records, none Windows or Metasploit** |
+| alert multiplicity | 1.45 mean / 397 detected | **1.45 mean / 397 detected** |
+| rule reachability | 1,651 / 1,651 | **1,651 / 1,651** |
+| regression invariants | 3,027 | **3,039** |
+
+Read before quoting: a collision hit is a lead. The carriers are plausible, not
+captured — a rule may collide here and never collide in a given estate, and one
+may pass and collide on a shape the five carriers do not cover. The 15 remaining
+parser-substitution records are proxy and AI parsers producing structured
+summaries that keep the fields that matter; they are listed, not fixed.
+
+## [2.1038.0] - 2026-08-19
+
+### Parsers
+- **Rubrik** states its own severity and the parser ignored it — level came only from whether the operation *failed*. A CRITICAL security event, the retention lock disabled on an SLA domain, arrived at `info` precisely because it **succeeded**. On an immutability platform a successful retention-lock removal is the alarming case, not the quiet one. The event's own message and the operator who ran it were dropped too.
+- **Veeam** emits PascalCase (`Severity`, `JobResult`, `JobName`, `ErrorMessage`, `InitiatedBy`) and only the lowercase spellings were read, so a job that failed with severity Error arrived at `info` under a raw key dump. The reason was "Repository immutability period modified" — a ransomware-defence control being weakened — and neither it nor the initiator reached any field.
+- Worth noting: both are exactly what gate **3be** scans for, and neither could have been found by it. That scan reads the corpus, and neither product has a corpus record. Scans and probes cover different ground; neither replaces the other.
+- **NetApp ONTAP**'s gate required the audit path to match `^/vol/`, one literal spelling of a junction path. Real records name the volume directly (`/vol_payroll/2026/Q3`), so a DENIED delete on a payroll volume was stored unparsed. An ONTAP-specific companion identifies the record far better than the shape of its path.
+- **JFrog Artifactory** names the artifact `repo_path` and the operation `event_type`; only the `subject`/`action` spellings were read, so a denied anonymous pull against a production Docker repository — a 403 on `docker-prod` — reached no parser. Its risk list also had no word for a refusal.
+- **ForgeRock** nests the request under `http.request` and the outcome under `response`; an UNAUTHORIZED self-service attempt carried no principal, no client address and no verdict, under a message that was the bare event name. (`principal` is an array and was being passed through whole.)
+- **Terraform Cloud** hides the operation in `resource.action` and the human in `auth.description`; a workspace **destroy** on `prod-network` rendered as a dump of envelope keys with no actor, at `info`. Destroying a workspace tears down the infrastructure it manages.
+- **Slack** said `entity=file`. *Which* file is the entire content of a download record — `Q4-financials.xlsx` leaving the workspace read the same as any other download. **Atlassian** dropped both the recipient and the privilege, so granting `jira-admin` to an external contractor read as `user_granted_product_access by admin@acme.com`, and no verb in its risk list matched a grant. **Istio** reads the caller from `downstream_remote_address` ("ip:port") and `x-forwarded-for` (hyphens, not underscores) — neither was read, so an RBAC-denied call to Vault's secrets API had no source address, and in a mesh that address is what identifies the workload that tried.
+
+### Tests
+- Gate **3bk** pins all nine.
+- Defect ledger: 108 fixed, 0 open, 3 dismissed of 111 confirmed.
+
+## [2.1037.0] - 2026-08-19
+
+### Performance — machine-ingest auth stopped paying a database round-trip per request
+
+A PAN-OS/Panorama HTTP server profile sends **one event per request** — the
+appliance cannot batch — so the per-request cost IS the ingest ceiling for
+logs arriving straight from a firewall. Measured live, each request paid:
+
+- a fresh `SELECT` to resolve the API key (or agent token) by hash, and
+- a fire-and-forget `UPDATE api_keys SET usage_count = usage_count + 1 …` —
+  at ingest rates, hundreds of row-lock acquisitions per second on the same
+  row, all to say "used again".
+
+Both are off the hot path now.
+
+**Ingest auth cache** (`server/ingestAuthCache.ts`), used by all three
+machine-ingest surfaces — the HEC/HTTP collector, `/api/logs/ingest`
+(`resolveIngestAuth`), and the Beats/Lumberjack receiver:
+
+- Caches only the credential **row**, keyed by the credential's SHA-256 hash;
+  the raw token is never stored. TTL `INGEST_AUTH_CACHE_TTL_MS` (default 15s,
+  `0` disables and restores per-request lookups); 5,000-entry cap.
+- **Negative caching** (min(TTL, 3s)): an invalid-token flood is answered
+  from memory instead of becoming a per-request `SELECT` — a DB-DoS lever an
+  unauthenticated sender used to hold.
+- **Every policy check still runs per request** on the cached row:
+  active/revoked/expired, the IP allowlist, the `write:logs` scope, and the
+  per-key in-memory rate limit, all via the unchanged
+  `authorizeIngestApiKey`; `getAgentByTokenHash`'s lifecycle WHERE clause is
+  re-applied on each refetch.
+- A fetch that **throws is never cached** — DB-down still surfaces as the
+  503 / fall-through each caller already implements, and the next request
+  retries, so an outage cannot be laundered into "invalid token".
+- **Revocation stays a kill switch.** Storage's API-key and log-agent
+  mutators (create/revoke key; create/update/delete agent config — both
+  storage implementations, 8 sites) call `invalidateIngestAuthCache()`, so
+  the node that served the revoke drops the credential immediately; other
+  nodes converge within one TTL. Proven live: a direct-SQL
+  `is_active=false` (simulating another node's revoke) kept serving inside
+  the window and returned **401 immediately after it**. The
+  interactive/admin API-key middleware (`server/auth.ts`) deliberately does
+  **not** use the cache — admin-facing revocation stays instantaneous on
+  every node, and `tests/ingest-auth-cache.test.ts` pins that it stays out.
+
+**Usage telemetry coalesced** (`recordApiKeyUsage`,
+`API_KEY_USAGE_FLUSH_MS`, default 5s, `0` restores per-use writes): uses are
+aggregated per key and flushed as **one UPDATE per key per window**, carrying
+the summed `usage_count` and the latest use's timestamp/IP/user-agent — the
+same telemetry minus sub-window latency. The flush timer is unref'd so
+pending telemetry never holds the process open. The per-key **rate limit is
+unaffected** — it was always enforced in-memory, not from these columns.
+
+Measured (live server, 4 vCPU dev VM, tsx runtime, single ingest worker,
+`tools/bench-hec-ingest.mjs`):
+
+| scenario | before | after |
+|---|---|---|
+| PAN-OS single-event requests (Panorama's real pattern) | 254 req/s | **344 req/s (+35%)** |
+| PAN-OS CSV, 100-line batches | ~1,080 events/s | unchanged within noise |
+
+- Honest bounds: batches were never lookup-bound (one `SELECT` per 100
+  events), so they don't move. A bare `/services/collector/health` round
+  trip on the same box does ~1,250 req/s — the remaining single-event gap is
+  the **global middleware stack**, a platform-wide cost recorded here for a
+  future pass and deliberately not touched by this change.
+- Verified: `tests/ingest-auth-cache.test.ts` — **20/20**, wired into CI —
+  cache hit/expiry, negative caching, invalidation clearing positives AND
+  negatives, error passthrough, kind-namespace isolation, the entry cap, the
+  three-surface wiring, the 8 storage invalidation sites, auth.ts staying
+  uncached, and the coalescing contract (summed count, real last-use time,
+  unref'd timer, `0`-disables).
+- Regression: security-regression, fleet-apikey-hardening (27/27),
+  ingest-rejection-classification (17/17), api-key-security-logs-read-floor
+  (19/19), smoke, repo-integrity, and main's new ingest/search hot-path
+  suite (111 assertions) — all green; `tsc --noEmit` clean.
+
 ## [2.1036.0] - 2026-08-19
 
 ### Added — the AI Analyst can author response playbooks, under the capability model

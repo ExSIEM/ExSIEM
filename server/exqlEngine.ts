@@ -4204,6 +4204,19 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             const destIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=")?.value;
             const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
               ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
+            // Custom-field equality predicates (np.labels.<name> = value) push
+            // down to the custom_fields Map column. Without this, a long-range
+            // `where np.labels.sessionId = "x"` fetched an UNFILTERED newest-N
+            // CH page and the residual pass decided in memory — any match older
+            // than that page silently did not exist. Equality only: other
+            // operators stay residual (filterTierRows applies them against the
+            // returned custom_fields map).
+            const customFieldPush: Record<string, string> = {};
+            for (const f of tierResidualFilters) {
+              if (f.operator === "=" && typeof f.field === "string" && f.field.startsWith("np.labels.") && f.field.length > 10) {
+                customFieldPush[f.field.slice(10)] = String(f.value);
+              }
+            }
             const queryLimit = requestedLimit;
 
             const pgRowCount = rows.length;
@@ -4226,6 +4239,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 sourceIp: sourceIpFilter,
                 destIp: destIpFilter as string | undefined,
                 search: searchFilter,
+                customFields: Object.keys(customFieldPush).length > 0 ? customFieldPush : undefined,
                 // Full page window under global offset paging (F-004); the CH
                 // fetch cap still applies — a deeper page than the cap can serve
                 // is reported in the plan below rather than silently wrong.
@@ -4300,6 +4314,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // indistinguishable from a PG hot/warm row in the UI, hiding
                 // which storage tier actually answered the query).
                 storageTier: r.storage_tier ?? r.storageTier ?? "clickhouse",
+                // Present only when the query filtered on custom fields (the
+                // column is selected on demand). Carried so filterTierRows can
+                // apply residual np.labels.* operators and the UI can render
+                // the fields the query asked about.
+                ...(r.custom_fields ? { customFields: r.custom_fields } : {}),
               }));
             // Re-apply the query's non-pushed-down filters (action/port/user/protocol/…)
             // in memory — CH only received level/source/sourceIp/search, so without this
@@ -5152,6 +5171,21 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
     }
 
     const formatPipe = parsed.pipes.find(p => p.type === "format");
+    // When the query touched custom fields (np.labels.*), surface a uniform
+    // `customFields` column: ClickHouse-tier rows already carry the map (the
+    // fan-out selects it on demand), but hot-tier PG rows hold the same data
+    // nested in normalizedPayload.labels — so the column existed for some rows
+    // of one result set and not others, and the fields the analyst filtered on
+    // were invisible on the very rows the hot tier served. Projection only, no
+    // filtering: the tiers have already applied the predicates.
+    if (rows.length > 0 && [
+      ...parsed.filters,
+      ...parsed.pipes.filter(p => p.type === "where" || p.type === "where_or").map(p => p.args as any),
+    ].some(f => typeof f?.field === "string" && f.field.startsWith("np.labels."))) {
+      rows = rows.map((r: any) => (r && r.customFields == null && r.normalizedPayload?.labels && typeof r.normalizedPayload.labels === "object")
+        ? { ...r, customFields: r.normalizedPayload.labels }
+        : r);
+    }
     // Union keys from first 50 rows to capture fields added by extract/rex/eval on non-matching rows
     const columns = rows.length > 0
       ? Array.from(new Set(rows.slice(0, 50).flatMap(r => Object.keys(r))))
@@ -7351,13 +7385,22 @@ function ipInCidr(ip: string, cidr: string): boolean {
 // to the historical tier, so without this a long-range query like
 // `logs last 90d action:denied` (or port:/user:/protocol:) returned EVERY historical
 // row regardless of the filter — over-inclusive, wrong results, inflated totals.
-function filterTierRows(rows: any[], filters: Filter[]): any[] {
+// Exported for tests (tests/exql-custom-field-fanout.test.ts).
+export function filterTierRows(rows: any[], filters: Filter[]): any[] {
   // `_cidr` (net:/cidr:/ip:X/N) isn't a verbatim row field — applied below as an
   // in-memory subnet containment over either IP. Without this a long-range
   // `net:10.0.0.0/24` returned every historical row regardless of subnet.
   const cidrFilters = filters.filter(f => f.field === "_cidr");
   const safe = filters.filter(f => SAFE_TIER_FILTER_FIELDS.has(f.field));
-  if (safe.length === 0 && cidrFilters.length === 0) return rows;
+  // Custom-field predicates (np.labels.<name>). Applied against the row's
+  // customFields map — present on CH rows when the query filtered on custom
+  // fields (the column is selected on demand). Rows WITHOUT the map pass
+  // through unfiltered: cold-tier rows and pre-column CH rows don't carry it,
+  // and this pass follows the file's standing rule of over-including rather
+  // than wrongly excluding when a tier can't answer a predicate.
+  const labelFilters = filters.filter(f =>
+    typeof f.field === "string" && f.field.startsWith("np.labels.") && f.field.length > 10);
+  if (safe.length === 0 && cidrFilters.length === 0 && labelFilters.length === 0) return rows;
 
   // The `ip:X` shortcut pushes an equal-valued sourceIp/destinationIp PAIR meaning
   // "X as source OR destination" — the hot/warm SQL path OR-joins it. Applied as a
@@ -7384,6 +7427,15 @@ function filterTierRows(rows: any[], filters: Filter[]): any[] {
       const s = r.sourceIp != null && ipInCidr(String(r.sourceIp), cidr);
       const d = r.destinationIp != null && ipInCidr(String(r.destinationIp), cidr);
       if (!s && !d) return false;
+    }
+    // Custom-field predicates: resolve the value from the row's customFields
+    // map under the label filter's key and reuse the standard operator
+    // semantics via applyInMemoryFilter on a synthetic one-field row.
+    if (labelFilters.length > 0 && r.customFields && typeof r.customFields === "object") {
+      for (const lf of labelFilters) {
+        const key = lf.field.slice(10);
+        if (!applyInMemoryFilter({ [lf.field]: (r.customFields as Record<string, unknown>)[key] }, lf)) return false;
+      }
     }
     return true;
   });
@@ -7981,7 +8033,7 @@ export function buildColdWarnings(cold: {
 }
 
 /** Extract CH-pushable equality filters; ok:false if ANY filter can't be represented. Exported for tests. */
-export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean; level?: string; source?: string; sourceIp?: string; destIp?: string; category?: string; search?: string } {
+export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean; level?: string; source?: string; sourceIp?: string; destIp?: string; category?: string; search?: string; customFields?: Record<string, string> } {
   const out: any = { ok: true };
   if (parsed.pipes.some(p => p.type === "where_or")) return { ok: false }; // OR can't be flattened
   const flat: Array<{ field: string; operator: string; value: any }> = [
@@ -8008,6 +8060,14 @@ export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean;
   for (const f of flat) {
     if (f.field === "message" && f.operator === "contains") { out.search = String(f.value); continue; }
     if (f.operator !== "=") return { ok: false };
+    // Custom-field equality (np.labels.<name>) maps to the custom_fields Map
+    // column: custom_fields['name'] = value. Only `=` reaches here (the guard
+    // above already refused every other operator), so the pushed predicate is
+    // exact and the count stays honest.
+    if (f.field.startsWith("np.labels.") && f.field.length > 10) {
+      (out.customFields ??= {})[f.field.slice(10)] = String(f.value);
+      continue;
+    }
     switch (f.field) {
       case "level":     out.level = String(f.value); break;
       case "source":    out.source = String(f.value); break;
@@ -8160,7 +8220,7 @@ async function fanoutCountAggregation(
     // Whole range is within PG's physical retention → PG count already complete.
     if (chUntil.getTime() <= since.getTime()) return stripIfComplete(result);
 
-    const chOpts = { tenantId: ctx.tenantId, since, until: chUntil, level: push.level, source: push.source, sourceIp: push.sourceIp, destIp: push.destIp, category: push.category, search: push.search };
+    const chOpts = { tenantId: ctx.tenantId, since, until: chUntil, level: push.level, source: push.source, sourceIp: push.sourceIp, destIp: push.destIp, category: push.category, search: push.search, customFields: push.customFields };
 
     if (totalOnly) {
       const chTotal = await clickhouse.countTotal(chOpts);

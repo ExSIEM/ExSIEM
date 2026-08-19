@@ -44,7 +44,7 @@ import {
   Loader2,
   RefreshCw,
 } from "lucide-react";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -364,8 +364,7 @@ function BoardReportModal({
     queryKey: ["/api/executive/report"],
     enabled: open,
     queryFn: async () => {
-      const res = await fetch("/api/executive/report", { credentials: "include" });
-      if (!res.ok) throw new Error("Failed to generate report");
+      const res = await apiRequest("/api/executive/report", "GET");
       return res.text();
     },
     staleTime: 5 * 60 * 1000,

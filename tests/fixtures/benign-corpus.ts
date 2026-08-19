@@ -802,4 +802,47 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug 19 10:0{i}:00 okta01 okta: MFA factor enrolled for user{i} via Okta Verify, policy Default` },
   { id: "git-readme-created", bucket: "clean", why: "A repository checkout writing README.md. The ransom-note rule used unescaped dots as wildcards; it now needs a decrypt/recover instruction filename.",
     line: `<13>Aug 19 10:0{i}:00 WS0{i} Sysmon: File created: TargetFilename: C:\\repo\\README.md Image: C:\\Program Files\\Git\\git.exe` },
+
+  // ── Decoys for the substring-collision pass (2.1036.0) ─────────────────────
+  // Every one buries a rule's own token inside an identifier — the shape that
+  // made ten rules fire on ordinary traffic.
+  { id: "ticket-id-esc-prefix", bucket: "clean", why: "A help-desk ticket whose id starts ESC. `\\bESC8` had no trailing boundary and matched ESC81042 at CRITICAL.",
+    line: `<14>Aug 19 11:0{i}:00 app01 svc: ticket ESC8{i}042 escalated to tier 2 by agent jdoe` },
+  { id: "ticket-id-apt-prefix", bucket: "clean", why: "A ticket id beginning APT28. The threat-actor rule matched it at CRITICAL.",
+    line: `<14>Aug 19 11:0{i}:00 app01 svc: ticket APT28{i}042 assigned to queue Facilities` },
+  { id: "export-avmlist-csv", bucket: "clean", why: "An asset-inventory export. `\\bavml` matched inside avmlist-2026.csv.",
+    line: `<85>Aug 19 11:0{i}:00 lnx01 bash: mv /data/exports/avmlist-202{i}.csv /archive/` },
+  { id: "etl-msf-mapping-file", bucket: "clean", why: "An ETL mapping file. `\\bmsf\\d?\\b` matched msf-mapping.yaml — both boundaries hold against / and -.",
+    line: `<85>Aug 19 11:0{i}:00 build01 bash: cp /opt/etl/transforms/msf-mapping-{i}.yaml /etc/etl/` },
+  { id: "ssrf-training-deck", bucket: "clean", why: "A security-awareness deck. A bare `\\bSSRF\\b` matched the filename at CRITICAL; the rule now needs a verdict context.",
+    line: `<14>Aug 19 11:0{i}:00 fs01 smbd: user jdoe opened /docs/training/ssrf-and-xxe-slides-{i}.pdf` },
+  { id: "msft-connect-test", bucket: "clean", why: "Windows' own connectivity probe, resolved constantly by every estate. The long-label DGA rule's bar was 15 and msftconnecttest is exactly 15.",
+    line: `<14>Aug 19 11:0{i}:00 dns01 named: client 10.0.0.{i} query: www.msftconnecttest.com IN A` },
+  { id: "google-user-content", bucket: "clean", why: "A CDN hostname 17 characters long — no length bar a real DGA label also clears can exclude it, which is why the rule names it outright.",
+    line: `<14>Aug 19 11:0{i}:00 dns01 named: client 10.0.0.{i} query: lh3.googleusercontent.com IN A` },
+  { id: "webpack-bundle-asset", bucket: "clean", why: "A bundled front-end asset. `mshta.*http` matched wmshtabundle.min.js followed by any URL on the line.",
+    line: `<14>Aug 19 11:0{i}:00 web01 nginx: 10.0.0.{i} GET /assets/v2/wmshtabundle.min.js HTTP/1.1 200 41200` },
+  { id: "batch-id-zap-prefix", bucket: "clean", why: "A batch job id beginning ZAP. The scanner rule matched it.",
+    line: `<14>Aug 19 11:0{i}:00 app01 svc: batch ZAP{i}042 completed, 812 records processed` },
+
+  // ── Decoys for the parser claim-gate pass (2.1040.0) ───────────────────────
+  // A log-processing estate really does contain files named after the products
+  // it parses. These are the lines that exposed parsers claiming on a bare token
+  // and rules keying on a bare tool name.
+  { id: "etl-nikto-mapping-file", bucket: "clean", why: "An ETL mapping file named after the scanner whose logs it parses. `\\bnikto\\b` matched it — the leading boundary holds after / and the trailing one before -, so anchoring cannot help; the rule now needs a user-agent, version or scan verdict.",
+    line: `<85>Aug 19 12:0{i}:00 build01 bash: cp /opt/etl/transforms/nikto-mapping-{i}.yaml /etc/etl/` },
+  { id: "etl-vmanage-mapping-file", bucket: "clean", why: "Same shape for a Cisco SD-WAN mapping file. The cisco-sdwan parser claimed it on the bare token `vmanage` and emitted `event user= status= ip=` — every field empty, the line gone.",
+    line: `<85>Aug 19 12:0{i}:00 build01 bash: cp /opt/etl/transforms/vmanage-mapping-{i}.yaml /etc/etl/` },
+  { id: "export-slapd-report", bucket: "clean", why: "A directory-services report export. The openldap parser claimed it on `slapd` and substituted `LDAP bind dn= ip= err=0`.",
+    line: `<85>Aug 19 12:0{i}:00 lnx01 bash: mv /data/exports/slapd-report-202{i}.csv /archive/` },
+  { id: "ps-scriptblock-benign-module", bucket: "clean", why: "An ordinary PowerShell module load logged as 4104. The generic Windows path used to discard the script body entirely; it now carries the line's tail, so this content has to be measured against the rules.",
+    line: `<13>Aug 19 12:0{i}:00 WS0{i} Microsoft-Windows-PowerShell: EventID=4104 Creating Scriptblock text: Import-Module ActiveDirectory; Get-ADUser -Identity user{i}` },
+
+  // ── Decoys for the rule-promise pass (2.1044.0) ────────────────────────────
+  { id: "azure-container-acl-hardened", bucket: "clean", why: "Setting a storage container to private — the HARDENING action. `Azure Storage Container Made Public` had one condition, `action contains SetContainerACL`, and no test that the ACL became public, so locking a container down raised a CRITICAL.",
+    line: `{"operationName":"SetContainerACL","properties":{"publicAccess":"off","container":"corp-backups-{i}"},"identity":{"user":"svc_ops"},"resourceId":"/storage/corp"}` },
+  { id: "aad-reader-role-assigned", bucket: "clean", why: "Adding an analyst to Reports Reader. `Azure AD Privileged Role Assigned` had one condition, `action contains Add member to role`, and fired at CRITICAL on every directory role including the read-only ones.",
+    line: `{"activityDisplayName":"Add member to role","targetResources":[{"displayName":"Reports Reader","userPrincipalName":"analyst{i}@corp.com"}],"initiatedBy":"admin@corp.com"}` },
+  { id: "admin-account-created-workday", bucket: "policy", why: "A privileged account created at 10:15 on a Tuesday. POLICY, not clean: `Windows Event 4720 - User Account Created` fires here and is right to — an account creation is exactly what it detects, and whether that should page is a tuning choice. It is a decoy for the OUT-OF-HOURS rule specifically: `Admin Account Created Outside Business Hours` read no clock at all, so it fired on every privileged account creation at any hour, and this line proves the clock it now reads works.",
+    line: `<13>Aug 19 10:1{i}:42 DC01 Microsoft-Windows-Security-Auditing: 4720 A user account was created. New Account Name: svc_admin{i} Creator: helpdesk` },
 ];

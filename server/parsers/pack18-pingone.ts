@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, _msgOrSummary, _parseJsonMemo, _str, extractHashIocs, extractHostname, extractTimestamp, mapSeverity, normalizeLevel, safeIp, safePort, safeProto, safeUser } from "./common";
+import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, _msgOrSummary, _parseJsonMemo, _str, extractHashIocs, extractHostname, extractTimestamp, mapSeverity, normalizeLevel, safeIp, safePort, safeProto, safeUser, worstLevel } from "./common";
 
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -37,13 +37,25 @@ export function parsePingOneJson(obj: any): NormalizedLog | null {
 export function parseRubrik(obj: any): NormalizedLog | null {
   if (!obj?.objectType || !obj?.eventType || !obj?.status) return null;
   if (!obj?.eventId && !obj?.jobId && !obj?.objectName) return null;
-  const isFailure = /failure|failed|error/i.test(obj.status);
+  const isFailure = /failure|failed|error/i.test(String(obj.status ?? ""));
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
     source: "rubrik",
-    level: isFailure ? "error" : "info",
+    // Rubrik states its own severity and it was ignored: level came only from
+    // whether the operation FAILED. So a CRITICAL security event — the
+    // retention lock being disabled on an SLA domain, which is the control
+    // that makes backups ransomware-proof — arrived at `info` precisely
+    // BECAUSE it succeeded. On an immutability platform, a successful
+    // retention-lock removal is the alarming case, not the quiet one.
+    level: worstLevel(isFailure ? "error" : "info",
+      mapSeverity(String(obj.severity ?? "info"))),
     category: "backup",
-    message: `${obj.eventType} ${obj.objectType}=${obj.objectName || ""} status=${obj.status}`,
+    // The event's own message says what changed; the operator who changed it
+    // is the only actor the record carries. Both were dropped.
+    message: [`${obj.eventType} ${obj.objectType}=${obj.objectName || ""}`,
+              obj.message ? `— ${obj.message}` : "",
+              `status=${obj.status}`].filter(Boolean).join(" "),
+    user: safeUser(obj.userName ?? obj.user ?? obj.username),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "rubrik",
   };
@@ -244,13 +256,29 @@ export function parseAtlassian(obj: any): NormalizedLog | null {
   //     context: [...], container: [...] }, message: { content } }
   if (obj?.type && obj?.attributes?.action && obj?.attributes?.actor) {
     const attrs = obj.attributes;
-    const isRisky = /delete|admin|permission|role|password|token|api_key|added_to_group|removed/i.test(attrs.action);
+    // Granting or revoking product access IS a privilege change, and no verb in
+    // this list matched `user_granted_product_access` — so handing jira-admin
+    // to an external contractor was filed at `info`.
+    const isRisky = /delete|admin|permission|role|password|token|api_key|added_to_group|removed|grant|revok|deactivat|suspend/i.test(String(attrs.action));
     return {
       timestamp: attrs.time ? new Date(attrs.time) : new Date(),
       source: "atlassian",
       level: isRisky ? "warn" : "info",
       category: "application",
-      message: obj.message?.content || `${attrs.action} by ${attrs.actor?.email || attrs.actor?.name || ""}`,
+      // An access grant is ABOUT the person who received it and the product
+      // they got. `context[]` names the target and `changedValues[]` names what
+      // changed; both were dropped, so granting jira-admin to an external
+      // contractor read as "user_granted_product_access by admin@acme.com" —
+      // the same line as granting it to anyone else, or to no one.
+      message: obj.message?.content
+        || [`${attrs.action} by ${attrs.actor?.email || attrs.actor?.name || ""}`,
+            Array.isArray(attrs.context) && attrs.context.length
+              ? `target=${attrs.context.map((c: any) => c?.attributes?.email ?? c?.attributes?.name ?? c?.id)
+                  .filter(Boolean).slice(0, 3).join(",")}` : "",
+            Array.isArray(attrs.changedValues) && attrs.changedValues.length
+              ? attrs.changedValues.slice(0, 3)
+                  .map((v: any) => `${v?.key}: ${v?.from ?? "?"}->${v?.to ?? "?"}`).join(" ") : ""]
+           .filter(Boolean).join(" "),
       user: safeUser(attrs.actor?.email || attrs.actor?.name),
       sourceIp: safeIp(attrs.location?.ip),
       action: attrs.action,
@@ -1499,11 +1527,23 @@ export function parseForgeRockB201Json(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "ForgeRock",
-      level: mapSeverity(obj.level || obj.severity || "info"),
+      // ForgeRock nests the request under `http.request` and the outcome under
+      // `response`; only the flat spellings were read, so an UNAUTHORIZED
+      // self-service attempt carried no principal, no client address and no
+      // verdict, under a message that was the bare event name — identical for
+      // every one of them.
+      level: mapSeverity(String(obj.level ?? obj.severity ?? "info")),
       category: "security",
-      message: obj.message || obj.payload?.message || obj.eventName || "",
-      sourceIp: safeIp(obj.client?.ip || obj.src_ip),
-      user: safeUser(obj.userId || obj.principal),
+      message: [obj.message || obj.payload?.message || obj.eventName || "",
+                obj.realm ? `realm=${obj.realm}` : "",
+                obj.http?.request?.path ? `path=${obj.http.request.path}` : "",
+                (obj.result ?? obj.response?.status) ? `result=${obj.result ?? obj.response?.status}` : "",
+                obj.response?.statusCode ? `code=${obj.response.statusCode}` : ""].filter(Boolean).join(" "),
+      sourceIp: safeIp(obj.client?.ip || obj.src_ip || obj.http?.request?.remoteAddress),
+      action: /^(?:FAIL|FAILED|DENIED)$/i.test(String(obj.result ?? obj.response?.status ?? ""))
+        ? "fail" : undefined,
+      user: safeUser(obj.userId
+        ?? (Array.isArray(obj.principal) ? obj.principal[0] : obj.principal)),
       hostname: obj.server?.ip || obj.hostname,
       rawLine: line,
       parserUsed: "parseForgeRockB201Json",
@@ -2363,18 +2403,31 @@ export function parseA10NetworksB205Syslog(line: string): NormalizedLog | null {
 export function parseA10NetworksB205Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.ddos_event && !obj.slb_event) return null;
-    if (!obj.a10_device && !obj.acos_version) return null;
+    // Thunder emits `a10` as its marker, `log_type`/`event` for the event, and
+    // `device` for the appliance — none of the four spellings this gate
+    // required. A DDoS zone entering mitigation against a 4.2 Mpps SYN flood
+    // was therefore stored entirely unparsed.
+    const a10Event = obj.ddos_event ?? obj.slb_event ?? obj.event;
+    if (!a10Event && !obj.log_type) return null;
+    if (!obj.a10_device && !obj.acos_version && !obj.a10 && !obj.device) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
       source: "A10 Networks",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level: mapSeverity(String(obj.severity ?? obj.level ?? "info")),
       category: "security",
-      message: obj.ddos_event || obj.slb_event || obj.message || "",
+      // A mitigation record is about WHICH zone, WHAT attack and at what rate.
+      message: [`A10 ${a10Event ?? obj.log_type}`,
+                obj.zone ? `zone=${obj.zone}` : "",
+                obj.attack_type ? `attack=${obj.attack_type}` : "",
+                obj.pps ? `pps=${obj.pps}` : "",
+                obj.bps ? `bps=${obj.bps}` : "",
+                obj.action ? `action=${obj.action}` : ""].filter(Boolean).join(" ")
+        || String(obj.message ?? ""),
       sourceIp: safeIp(obj.src_ip || obj.source),
       destinationIp: safeIp(obj.dst_ip || obj.dest),
+      action: typeof obj.action === "string" ? obj.action : undefined,
       protocol: safeProto(obj.protocol),
-      hostname: obj.a10_device || obj.hostname,
+      hostname: obj.a10_device || obj.hostname || obj.device,
       rawLine: line,
       parserUsed: "parseA10NetworksB205Json",
     };

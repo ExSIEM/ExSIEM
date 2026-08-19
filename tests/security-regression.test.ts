@@ -2960,11 +2960,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 {
   const od = read("client/src/pages/offense-detail.tsx");
   // The server streams text/html; apiJson short-circuits non-JSON to null, so the report
-  // was discarded and nothing was delivered. Must fetch a blob and open it.
-  ok(/export-forensic\?format=html`, \{\s*method: "POST"/.test(od) &&
+  // was discarded and nothing was delivered. What matters is that the request goes out as
+  // a POST and the BODY is read as a blob off a real Response — apiRequest hands the
+  // Response back untouched and adds the tenant scope, so it satisfies this just as a bare
+  // fetch did. Assert the property, not one spelling of the call.
+  ok(/export-forensic\?format=html`,\s*"POST"\)|export-forensic\?format=html`, \{\s*method: "POST"/.test(od) &&
      /const blob = await res\.blob\(\)/.test(od) &&
      /URL\.createObjectURL\(blob\)/.test(od),
-    "offense-detail.tsx: forensic export must fetch the HTML report as a blob (not apiJson JSON, which discards it)");
+    "offense-detail.tsx: forensic export must POST and read the HTML report as a blob (not apiJson JSON, which discards it)");
 }
 
 // ── 208. Go parser must not misroute nftables / non-numeric-severity CEF, and must set port ─
@@ -11800,10 +11803,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/obj\.src_ip \|\| obj\.src;/.test(lp) && /obj\.dst_ip \|\| obj\.dst;/.test(lp),
     "…and notice.log's flattened src/dst endpoints are read, not just the conn tuple");
   // Darktrace's /modelbreaches API puts the model under model.then / model.now.
-  ok(/obj\.model\?\.then\?\.name \|\| obj\.model\?\.now\?\.name \|\| obj\.threat\?\.name/.test(lp),
-    "logParsers darktrace: the model name is read from model.then/model.now, not the absent threat.name");
-  ok(/destinationIp: safeIp\(obj\.destinationIp \|\| obj\.destination_ip\)/.test(lp),
-    "…and the breach destination is emitted so a destination pivot can run");
+  // Asserted behaviourally: the source-text form of this check broke the first
+  // time the destination read was WIDENED (Antigena spells it `destination`),
+  // even though the rule it protects was strengthened, not weakened.
+  {
+    const brk: any = parseLogLine(JSON.stringify({ darktrace: true, pbid: 88213, score: 0.92,
+      model: { then: { name: "Compromise / Beaconing to Rare Endpoint" } },
+      device: { hostname: "FIN-WKS-0442", ip: "10.4.2.19" },
+      destinationIp: "198.51.100.7" }));
+    ok(/Beaconing to Rare Endpoint/.test(String(brk?.message ?? "")),
+      `logParsers darktrace: the model name is read from model.then/model.now, not the absent threat.name (got ${brk?.message})`);
+    ok(brk?.destinationIp === "198.51.100.7",
+      `…and the breach destination is emitted so a destination pivot can run (got ${brk?.destinationIp})`);
+    // The Antigena spelling must work too.
+    const ant: any = parseLogLine(JSON.stringify({ darktrace: true, pbid: 88214, score: 0.9,
+      modelName: "Antigena / Network / External Threat / Antigena Suspicious File Block",
+      device: { hostname: "FIN-WKS-0442", ip: "10.4.2.19" },
+      destination: "198.51.100.7", action: "Block matching connections" }));
+    ok(ant?.destinationIp === "198.51.100.7" && /^(?:block|quarantine)/i.test(String(ant?.action ?? "")),
+      `…and an Antigena response carries its destination and its verdict (dst=${ant?.destinationIp} action=${ant?.action})`);
+  }
   ok(/nfdump\(both orders\) \/ nested netflow json \/ zeek notice \/ darktrace all resolve/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block that also proves the alternate nfdump order and a Zeek conn_state still work");
 }
@@ -15568,10 +15587,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // could not learn more existed. `total` now comes from countRuns (no slice).
 {
   const pe = stripComments(read("server/purpleTeamEngine.ts"));
-  ok(/export function countRuns\(tenantId: string\): number/.test(pe),
+  // B48-UI-P1-04 moved the counter to the durable store, so it is async now —
+  // the invariant that matters is that it counts WITHOUT the page slice.
+  ok(/export async function countRuns\(tenantId: string\): Promise<number>/.test(pe),
     "purpleTeamEngine: a slice-free run counter exists");
   const pr = stripComments(read("server/purpleTeamRoutes.ts"));
-  ok(/res\.json\(\{ runs: summaries, total: countRuns\(tenantId\) \}\)/.test(pr),
+  ok(/res\.json\(\{ runs: summaries, total: await countRuns\(tenantId\) \}\)/.test(pr),
     "purpleTeamRoutes: the runs list reports the true total, not the page length");
   ok(!/total: summaries\.length/.test(pr),
     "purpleTeamRoutes: the capped page length is no longer used as `total`");
@@ -16749,6 +16770,108 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(slowW > fastW, `838: the low-and-slow window (${slowW}m) is longer than the fast one (${fastW}m)`);
   ok(slowT < fastT,
     `838: …and its threshold (${slowT}) is LOWER, so it detects a spray paced under the fast rule rather than duplicating it`);
+}
+
+// ── 839. Short rule tokens must be anchored on BOTH sides ───────────────────
+{
+  // `\bESC8` has a leading word boundary and no trailing one, so it matches the
+  // ticket id ESC81042. `\bzmap` matches zmap1042. `\bphish` matches phish1042.
+  // `\bavml` matches avmlist-2026.csv. `\bBRC4` matched inside an MD5. Ten
+  // shipped rules had this, four at CRITICAL or HIGH — the alphanumeric twin of
+  // the integer collisions tools/rule-integer-collision-audit.mjs already
+  // catches, and nothing checked it.
+  const pkg = read("package.json");
+  const tool = "tools/rule-substring-collision-audit.mjs";
+  ok(/"rules:collide"\s*:/.test(pkg),
+    "839: package.json exposes `rules:collide`, so the substring-collision audit is part of the release procedure");
+  const src = read(tool);
+  ok(/process\.exit\(1\)/.test(src),
+    "839: the audit fails the build rather than printing a count");
+  // Both suppression controls must stay. Either one widened turns the gate into
+  // an unconditional pass, which is exactly how the threshold bench spent
+  // eleven days reporting a clean zero it could not have earned.
+  ok(/withoutToken\.has\(id\)/.test(src),
+    "839: …and keeps the token-removed control, so a carrier that manufactures a match is not reported as a collision");
+  ok(/literal/.test(src) && /includes\(token\.toLowerCase\(\)\)/.test(src),
+    "839: …and the literal-presence control, so a rule matching a SHAPE rather than the token is not reported either");
+  ok(/positive control/.test(src) && /proves nothing/.test(src),
+    "839: …and refuses to report a clean result when its own control cannot flag a deliberately unanchored token");
+  // The tokens that were actually found unanchored stay anchored.
+  const rules = readRuleSource();
+  for (const t of ["ESC8", "APT28", "BYOVD", "zmap", "xmrig", "SSLv3", "b374k"])
+    ok(new RegExp("\\\\\\\\b" + t + "\\\\\\\\b", "i").test(rules),
+      `839: \`${t}\` is anchored on both sides, not just the left`);
+}
+
+// ── 840. A parser may not claim a line it cannot read ────────────────────────
+{
+  // A parser decides a line is "its" line with an early test, and a surprising
+  // number of those are a bare product token. The Metasploit parser's was
+  // `/metasploit|Metasploit|msf/i`, so an ETL config file being copied became a
+  // Metasploit record with a FABRICATED message — `[Metasploit] module target=
+  // result=` — and two exploitation rules fired on a sentence no device wrote.
+  //
+  // A rule cannot defend itself against that: the regexes were correct, and they
+  // matched because a parser had put the word there.
+  const pkg = read("package.json");
+  ok(/"parsers:claims"\s*:/.test(pkg),
+    "840: package.json exposes `parsers:claims`, so the claim-gate audit is part of the release procedure");
+  const tool = read("tools/parser-claim-gate-audit.mjs");
+  ok(/process\.exit\(1\)/.test(tool) && /make a rule fire/.test(tool),
+    "840: the audit fails the build on a mis-claim that makes a RULE fire — an alert about an event that did not happen");
+  ok(/NOT gated/.test(tool),
+    "840: …and does NOT gate on the mis-claim count itself, which would mean re-gating hundreds of parsers to buy nothing");
+
+  // The dispatch-level guard that stopped the whole class at one point rather
+  // than in 276 separate gates.
+  const lp = read("server/logParsers.ts");
+  ok(/_retainsLineContent/.test(lp),
+    "840: a specialist may only OVERRIDE a good generic syslog parse if its output retains something the line said");
+  ok(/kept >= 2/.test(lp),
+    "840: …and TWO shared tokens, because the trigger token is in the line by construction — one means the parser recognised its own name and nothing else");
+  ok(/\[a-z0-9\]\{3,\}/.test(lp),
+    "840: …tokenised on separators, or a whole path collapses to one token and the guard never engages");
+
+  // The Metasploit gate itself.
+  const mp = readParserSource();
+  ok(!/if \(!\/metasploit\|Metasploit\|msf\/i\.test\(line\)\) return null/.test(mp),
+    "840: the Metasploit parser no longer claims any line containing the three letters `msf`");
+}
+
+// ── 841. A rule must perform the check its own name advertises ───────────────
+{
+  // A rule name is a promise to the analyst, and this class kept turning up by
+  // accident: "Windows Event 4625 - Account Lockout Spike" matched 4625 rather
+  // than the 4740 lockout it names; "Database Schema Modification in
+  // Production" read no environment; "Azure Storage Container Made Public"
+  // fired on setting a container to `off`, the HARDENING action, at CRITICAL;
+  // "Azure AD Privileged Role Assigned" fired on Message Center Reader; and
+  // "Phishing Link Clicked - Multiple Users" counted three CLICKS, so one
+  // person clicking the same link three times satisfied it.
+  const pkg = read("package.json");
+  ok(/"rules:promises"\s*:/.test(pkg),
+    "841: package.json exposes `rules:promises`, so the class stops being found by luck");
+  const tool = read("tools/rule-promise-audit.mjs");
+  ok(/REPORT, NOT A GATE/.test(tool) && /a human decides/.test(tool),
+    "841: …and says plainly that it is a report — name-matching is a heuristic whose false positives are structural, and gating on it would mean contorting good rules");
+
+  // The cloud rules live in their own file, outside readRuleSource()'s barrel +
+  // packs — the first draft of this invariant read only the latter and reported
+  // two rules it had itself just fixed as unfixed.
+  const src = readRuleSource() + "\n" + read("server/cloudDetectionRules.ts");
+  const bodyOf = (name: string) => {
+    const i = src.indexOf(`name: "${name}"`);
+    return i < 0 ? "" : src.slice(i, src.indexOf("\n  },", i));
+  };
+  // The four whose promises were actually restored.
+  ok(/publicAccess|x-ms-blob-public-access/.test(bodyOf("Azure Storage Container Made Public")),
+    "841: the Azure container rule tests that the ACL became PUBLIC, not merely that it changed");
+  ok(/Company Administrator/.test(bodyOf("Azure AD Privileged Role Assigned")),
+    "841: the Entra role rule names the privileged roles — including `Company Administrator`, the directory's internal spelling for Global Administrator");
+  ok(/19\|2\[0-3\]/.test(bodyOf("Admin Account Created Outside Business Hours")),
+    "841: the out-of-hours rule actually reads a clock");
+  ok(/uniqueField: "user"/.test(bodyOf("Phishing Link Clicked - Multiple Users")),
+    "841: the multiple-users rule counts DISTINCT users, not repeated clicks by one");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

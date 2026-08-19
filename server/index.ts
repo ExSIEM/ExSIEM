@@ -14,7 +14,7 @@ if (TZ_WAS_OVERRIDDEN) {
     `compared in UTC so range queries stay correct; the UI renders in the viewer's zone.`,
   );
 }
-import { startCluster, workerId, reportWorkerStats, startRateSync } from "./cluster";
+import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, shouldServeHttp } from "./cluster";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { requestContext, auditMiddleware, performanceMiddleware } from "./middleware/audit";
@@ -482,14 +482,42 @@ async function startServer(): Promise<void> {
   // X-Frame-Options, nosniff, Referrer-Policy, HSTS, etc. truly global.
   app.disable("x-powered-by");
   app.use(securityHeaders);
-  app.use(compression({
+
+  // ── Machine-ingest fast lane ────────────────────────────────────────────────
+  // Token-authenticated ingest paths that never carry a browser session. A CPU
+  // profile of a health-only load (middleware cost in isolation) put
+  // passport.initialize, express-session and compression's per-request response
+  // wrapping among the top user-code entries — pure overhead for a Panorama
+  // posting one event per request with a Splunk token. These paths resolve
+  // credentials via resolveIngestAuth / the HEC token resolver exclusively
+  // (verified per route), so session/passport are semantically inert there, and
+  // ingest responses are ~60-byte JSON far below compression's 1 KB threshold.
+  // Deliberately NOT listed: /api/siem/logs (session-authenticated isAuthenticated
+  // route) and everything else under /api — only provably token-only paths.
+  // The health endpoints ride the lane too: probes and LB checks are the other
+  // high-rate cookie-less callers.
+  const FAST_LANE_PREFIXES = [
+    "/services/collector", "/api/hec", "/api/agents/logs", "/api/logs/ingest",
+    "/api/otlp", "/api/v1/logs", "/api/v1/metrics", "/api/v1/traces",
+    "/v1/logs", "/v1/metrics", "/v1/traces",
+    "/health", "/api/health", "/ready", "/api/readiness", "/alive", "/api/liveness",
+  ];
+  const onFastLane = (p: string) => {
+    for (const x of FAST_LANE_PREFIXES) if (p.startsWith(x)) return true;
+    return false;
+  };
+  const skipOnFastLane = (mw: (req: Request, res: Response, next: NextFunction) => void) =>
+    (req: Request, res: Response, next: NextFunction) =>
+      onFastLane(req.path) ? next() : mw(req, res, next);
+
+  app.use(skipOnFastLane(compression({
     threshold: 1024,
     level: 6,
     filter: (req, res) => {
       if (req.headers['accept'] === 'text/event-stream') return false;
       return compression.filter(req, res);
     },
-  }));
+  })));
   // Splunk HEC raw-body capture — MUST precede the global parsers below. A body
   // stream is consumable once: express.json() would eat a HEC `application/json`
   // event (leaving the handler a parsed object, not the raw text it must scan for
@@ -584,10 +612,13 @@ async function startServer(): Promise<void> {
   app.use(PerformanceMonitor.apiPerformanceMiddleware());
 
   // Initialize session + passport BEFORE any route that requires authentication
-  // (license, push, update routes all call isAuthenticated, so session must be ready first)
-  app.use(getSession());
-  app.use(passport.initialize());
-  app.use(passport.session());
+  // (license, push, update routes all call isAuthenticated, so session must be ready first).
+  // The machine-ingest fast lane (see FAST_LANE_PREFIXES above) skips all three:
+  // those paths authenticate by token on every request and never read
+  // req.session / req.user / req.isAuthenticated().
+  app.use(skipOnFastLane(getSession()));
+  app.use(skipOnFastLane(passport.initialize()));
+  app.use(skipOnFastLane(passport.session()));
 
   // Register update routes early (before catch-all /api handlers in registerRoutes)
   registerUpdateRoutes(app);
@@ -693,7 +724,16 @@ async function startServer(): Promise<void> {
     if (err?.code === "EADDRINUSE" && _bindRetries < 5) {
       _bindRetries++;
       startLog.warn(`[startup] port ${port} busy (EADDRINUSE) — retry ${_bindRetries}/5 in 1s`);
-      setTimeout(() => { try { server.close(); } catch {} server.listen({ port, host: "0.0.0.0", reusePort: true }); }, 1000);
+      // Retry on the SAME address this worker was meant to hold — an ingest
+      // worker must not fall back onto the public port and start taking API
+      // traffic it cannot answer promptly.
+      setTimeout(() => {
+        try { server.close(); } catch {}
+        const r = workerRole();
+        server.listen(r === "ingest"
+          ? { port: 0, host: "127.0.0.1" }
+          : { port, host: "0.0.0.0", reusePort: true });
+      }, 1000);
       return;
     }
     startLog.error(`[startup] HTTP server error: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -716,10 +756,20 @@ async function startServer(): Promise<void> {
   const _reqTimeout = process.env.REQUEST_TIMEOUT_MS !== undefined ? Number(process.env.REQUEST_TIMEOUT_MS) : 300_000;
   if (Number.isFinite(_reqTimeout) && _reqTimeout >= 0) server.requestTimeout = _reqTimeout; // 0 disables
 
-  server.listen({ port, host: "0.0.0.0", reusePort: true }, async () => {
+  // An INGEST worker still listens — every piece of boot initialisation below
+  // hangs off this callback — but on an ephemeral loopback port, so the kernel
+  // never hands it a public connection. It exists to drain the firehose; API
+  // latency on this node no longer depends on which worker answers.
+  const _role = workerRole();
+  const _listenPort = _role === "ingest" ? 0 : port;
+  const _listenHost = _role === "ingest" ? "127.0.0.1" : "0.0.0.0";
+
+  server.listen({ port: _listenPort, host: _listenHost, reusePort: _role !== "ingest" }, async () => {
     const wid = workerId();
     const label = wid ? `Worker ${wid}` : "Server";
-    log(`${label} serving on port ${port}`);
+    log(_role === "ingest"
+      ? `${label} [ingest] — syslog/NetFlow/Beats only, no API traffic`
+      : `${label}${_role === "api" ? " [api]" : ""} serving on port ${port}`);
     // House tag on the boot line, once per node. Log text only — never a wire field.
     if (wid <= 1) log(`${BRAND_PRODUCT} — ${BRAND_VENDOR} ${BRAND_HASHTAG}`);
 
@@ -1164,17 +1214,25 @@ async function startServer(): Promise<void> {
         startAgentIdentitySweeps();
       });
 
-    // Start NetFlow/IPFIX collector (UDP ports 2055 + 4739, all workers bind via SO_REUSEPORT)
-    startNetflowCollector();
+    // The high-volume network listeners bind ONLY on workers that are not
+    // serving the API. Correlation is CPU-bound and single-threaded per worker,
+    // so a worker draining the firehose cannot answer HTTP promptly — measured
+    // at 2,000 EPS, requests landing on the ingesting worker took seconds while
+    // the identical query took 3 ms in Postgres. With CLUSTER_WORKERS=1 (or
+    // INGEST_WORKERS=0) the role is "combined" and behaviour is unchanged.
+    if (shouldBindIngestListeners()) {
+      // NetFlow/IPFIX collector (UDP 2055 + 4739, SO_REUSEPORT across ingest workers)
+      startNetflowCollector();
 
-    // Start syslog receiver (UDP + TCP, SO_REUSEPORT allows all workers to bind)
-    startSyslogServer();
+      // Syslog receiver (UDP + TCP, SO_REUSEPORT allows every ingest worker to bind)
+      startSyslogServer();
+    }
 
     // Elastic Beats / Lumberjack listener (Filebeat, Winlogbeat, …). A network
     // LISTENER, so every worker binds via SO_REUSEPORT exactly like syslog above
     // — the kernel load-balances connections and more workers means more
     // capacity. Off unless BEATS_ENABLED / a port is configured.
-    startBeatsReceiver();
+    if (shouldBindIngestListeners()) startBeatsReceiver();
 
     // Server-side file tailer. Gated to ONE worker per NODE — not leader-gated:
     // the files are host-local, so every node must tail its own, but two workers

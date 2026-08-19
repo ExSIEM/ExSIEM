@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, tenantHeaders } from "@/lib/queryClient";
 import { isUnauthorizedError } from "@/lib/authUtils";
 import {
   Network,
@@ -233,10 +233,14 @@ export default function NetworkHierarchy() {
       const formData = new FormData();
       formData.append('file', file);
       const endpoint = type === "assets" ? '/api/network-assets/import-csv' : '/api/network-segments/import-csv';
+      // Raw on purpose: multipart CSV import — apiRequest would JSON-stringify
+      // the FormData. The tenant scope still travels, so a superadmin importing
+      // into the selected tenant does not populate their own inventory instead.
       const response = await fetch(endpoint, {
         method: 'POST',
         body: formData,
-        credentials: 'include'
+        credentials: 'include',
+        headers: tenantHeaders(),
       });
       if (!response.ok) {
         const error = await response.json();

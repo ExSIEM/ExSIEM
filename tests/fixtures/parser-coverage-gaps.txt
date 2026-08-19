@@ -896,6 +896,7 @@ parseRACFSyslog
 parseRSAArcherB204Json
 parseRSAArcherB204Syslog
 parseRadwareDefenseProB205Json
+parseRadwareDefenseProB205Syslog
 parseRancherAuditJson
 parseRapid7InsightIDRJson
 parseRapid7InsightOpsJson
@@ -1033,7 +1034,6 @@ parseSymantecCloudSOCB206Json
 parseSymantecCloudSOCB206Syslog
 parseSymantecDLPCloudJson
 parseSymantecDLPCloudSyslog
-parseSymantecDlpExtSyslog
 parseSymantecRbiSyslog
 parseSymantecWebJson
 parseSynackBBJson

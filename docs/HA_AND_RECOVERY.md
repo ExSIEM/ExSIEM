@@ -27,7 +27,20 @@
 - **Crash-loop guard** — a worker slot that dies ≥ `MAX_RESTARTS=5` times in `RESTART_WINDOW_MS=60s` stops being respawned, with exponential backoff 1→16s (`cluster.ts:123-165`). **Clean exits (SIGTERM / code 0) are never respawned** — this is what makes rolling restarts safe.
 - **Primary role** — the primary forks workers and aggregates metrics only; it runs no HTTP server (`cluster.ts:172,231-298`).
 
-**Env:** `CLUSTER_WORKERS` (unset → auto), `CLUSTER_WORKERS_MAX` (8).
+- **Worker roles — ingest is kept off the API workers** (`cluster.ts`, `resolveWorkerRole`). Every worker used to bind the syslog/NetFlow/Beats listeners via `SO_REUSEPORT` *and* serve the API. Correlation is CPU-bound and single-threaded per worker, so a worker draining the firehose cannot answer HTTP promptly: measured on a 4-vCPU node holding 583k events at 2,000 EPS, one worker sat pegged at 100% CPU and requests routed to **that** worker took seconds (p50 5.5 s, one request 72 s) while the identical query took 3 ms in PostgreSQL and requests landing on the other worker returned in ~20 ms — latency was bimodal purely by which worker the kernel picked.
+
+  The highest worker slots are now **ingest** workers: they bind the high-volume listeners and listen for HTTP only on an ephemeral loopback port, so the kernel never hands them a public connection. The remaining (low) slots are **api** workers and never bind the firehose. Slot 1 stays an API worker so leader-gated singletons are unaffected. After the split, the same sustained test measured **p50 6.0 ms / p95 15.5 ms / max 290 ms, with 0 of 221 requests over 1 s.**
+
+  | Workers | API | Ingest |
+  |---------|-----|--------|
+  | 1 | \- | \- | (single process does both — unchanged) |
+  | 2 | 1 | 1 |
+  | 4 | 2 | 2 |
+  | 8 | 4 | 4 |
+
+  Ingest capacity scales with the number of ingest workers, so size `CLUSTER_WORKERS` to the host: a 2-worker node dedicates only one worker to the firehose. `INGEST_WORKERS=<n>` overrides the split (`0` restores the old shared behaviour); it is clamped so at least one worker always serves the API and at least one always ingests.
+
+**Env:** `CLUSTER_WORKERS` (unset → auto), `CLUSTER_WORKERS_MAX` (8), `INGEST_WORKERS` (unset → half the fleet, rounded up).
 
 ---
 
