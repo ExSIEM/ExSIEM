@@ -123,6 +123,8 @@ jobs:
         run: npx tsx tests/ingest-auth-cache.test.ts
       - name: Audit firehose exemption (2xx ingest POSTs skip per-request audit; Buffer bodies never spread)
         run: npx tsx tests/audit-firehose-exemption.test.ts
+      - name: Ingest fast lane (session/passport/compression skipped ONLY on provably token-only paths)
+        run: npx tsx tests/ingest-fast-lane.test.ts
       - name: Redis probe protocol (errorstat_NOAUTH in INFO must not read as a NOAUTH reply; AUTH is sent and RESP-encoded)
         run: npx tsx tests/redis-probe-protocol.test.ts
       - name: Service health recorder (transitions not samples; edge-triggered; counter resets survive a restart)

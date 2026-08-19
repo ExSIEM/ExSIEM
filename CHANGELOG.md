@@ -3,6 +3,65 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1045.0] - 2026-08-19
+
+### Performance — a middleware fast lane for machine ingest (sessions, passport and compression skipped where they are provably inert)
+
+A CPU profile of a health-only load — the middleware stack in isolation, no
+auth, no pipeline — showed where the ~0.9 ms-per-request floor lived:
+`passport.initialize` (top user-code entry), `express-session`, and
+compression's per-request response wrapping, plus the GC churn of their
+allocations. None of the three has any effect on a machine-ingest request:
+those paths authenticate by TOKEN on every request (HEC token resolver /
+`resolveIngestAuth`), never carry a cookie, and answer ~60 bytes of JSON —
+far under compression's own 1 KB threshold, so it wrapped every response to
+compress none of them.
+
+`server/index.ts` now defines a **fast lane** (`FAST_LANE_PREFIXES`) routed
+around exactly those three middlewares:
+
+- **On the lane:** `/services/collector`, `/api/hec`, `/api/agents/logs`,
+  `/api/logs/ingest`, `/api/otlp` and the OTLP aliases
+  (`/v1/{logs,metrics,traces}`, `/api/v1/{logs,metrics,traces}`), and the
+  health probes (`/health`, `/ready`, `/alive` and their `/api` twins) — the
+  other high-rate cookie-less callers.
+- **Deliberately OFF the lane:** `/api/siem/logs/ingest` — the one ingest
+  route that authenticates by browser session (`isAuthenticated`) — and
+  everything else under `/api`. Each lane member was verified per route to
+  read neither `req.session` nor `req.user` nor `req.isAuthenticated()`.
+- **Not skipped anywhere:** securityHeaders, requestId, the NUL-strip,
+  sanitizeBody, path-traversal and SQL-injection checks, and the license
+  gate all still run on the lane. This is a performance carve-out, not a
+  security one.
+
+Measured live (same 4 vCPU dev VM, single ingest worker):
+
+| scenario | before | after |
+|---|---|---|
+| health round-trip floor | 1,062 req/s | **1,774 req/s (+67%)** |
+| PAN-OS single-event ingest (Panorama's real pattern) | 404 req/s | **~583 req/s (+45%)** |
+| PAN-OS CSV 100-line batches | — | 1,446 events/s (within recent-run band) |
+
+Cumulative across this session's four ingest passes (universal collector →
+ingest auth cache → audit/SQLi Buffer guards → this): single-event ingest
+**254 → 583 req/s (+130%)** on one worker.
+
+Live behavior checks on the booted server: HEC ingest answers 200 with
+parsed columns; `POST /api/siem/logs/ingest` without a session still 401s
+cleanly (passport ran — the route is off the lane); the login endpoint still
+serves the full session stack.
+
+- Verified: `tests/ingest-fast-lane.test.ts` — **20/20**, wired into CI —
+  pins the lane's exact membership (an unreviewed prefix added to the list
+  FAILS the build, with the instruction that widening the lane means first
+  proving the new path never reads the session), that only
+  session/passport/compression are skipped, that every security middleware
+  still runs globally, and that `/api/siem/logs/ingest` keeps
+  `isAuthenticated`.
+- Regression: security-regression, session-policy (24/24), smoke,
+  repo-integrity, hec-universal-formats (44/44) — all green; `tsc --noEmit`
+  clean.
+
 ## [2.1044.0] - 2026-08-19
 
 **28 pages asked the server about the wrong tenant, and every request succeeded.** A superadmin picks which tenant they are looking at; that choice travels as the `X-Selected-Tenant` header, which `apiRequest`/`apiJson`/`getQueryFn` all attach and a bare `fetch()` does not. With no header, `enforceTenantIsolation` falls back to whatever tenant the **session** belongs to — so the shell named the selected customer while the panel underneath rendered the operator's own records. Nothing failed. Nothing warned. An analyst reads "no offenses here" off a page that never asked about *here*. This sweep closes every remaining raw call: **28 sites converted to `apiRequest`** — offense timelines, entity dossiers, artifacts, notes, attachments, AI summaries, kill chains, attack paths, MISP browse/import, UEBA peer-comparison and entity-timeline, clustered alerts, dashboard widgets, SAML status, executive reports, the forensic export — and **9 that are correctly raw** (a tolerated miss must not become a thrown error; `apiRequest` JSON-stringifies its body, which would destroy a multipart upload) now carry a new exported `tenantHeaders()` that routes through the same `withTenantHeader`, so there is one source of truth. Eight calls stay unscoped **on purpose**, each for a stated reason re-checked by the gate: the three pre-session login endpoints, two logouts, two static world-atlas assets, and the federated-search health probe — which reaches a **remote node the operator typed in**, where sending our tenant id would leak it to a third-party host. The conversions are behaviour-preserving by construction: `apiRequest` returns the `Response` untouched, so `.text()`, `.blob()` and `X-Total-Count` reads still work, and it already throws on non-2xx with the server's own message — which is what nine hand-rolled `if (!res.ok)` blocks were doing by hand. They also inherit the request timeout the raw sites never had, so a backend that accepts a connection and never answers can no longer spin one of these panels forever. `tests/b47-tenant-scoped-fetch.test.ts` (23 assertions) walks the whole of `client/src`, resolves each `fetch(` call by paren balance, and fails on any `/api` call without `tenantHeaders()` — verified by mutation: removing the header from one UEBA read fails the gate at `ueba.tsx:579`. The eight exceptions are re-probed too, so the allowlist cannot rot into a rubber stamp. Invariant 207 now asserts the forensic export's *property* — POST, body read as a blob — rather than one spelling of the call. Gate 3,039 → **3,047**; tsc clean; client build green.

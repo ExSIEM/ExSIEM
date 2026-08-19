@@ -469,14 +469,42 @@ async function startServer(): Promise<void> {
   // X-Frame-Options, nosniff, Referrer-Policy, HSTS, etc. truly global.
   app.disable("x-powered-by");
   app.use(securityHeaders);
-  app.use(compression({
+
+  // ── Machine-ingest fast lane ────────────────────────────────────────────────
+  // Token-authenticated ingest paths that never carry a browser session. A CPU
+  // profile of a health-only load (middleware cost in isolation) put
+  // passport.initialize, express-session and compression's per-request response
+  // wrapping among the top user-code entries — pure overhead for a Panorama
+  // posting one event per request with a Splunk token. These paths resolve
+  // credentials via resolveIngestAuth / the HEC token resolver exclusively
+  // (verified per route), so session/passport are semantically inert there, and
+  // ingest responses are ~60-byte JSON far below compression's 1 KB threshold.
+  // Deliberately NOT listed: /api/siem/logs (session-authenticated isAuthenticated
+  // route) and everything else under /api — only provably token-only paths.
+  // The health endpoints ride the lane too: probes and LB checks are the other
+  // high-rate cookie-less callers.
+  const FAST_LANE_PREFIXES = [
+    "/services/collector", "/api/hec", "/api/agents/logs", "/api/logs/ingest",
+    "/api/otlp", "/api/v1/logs", "/api/v1/metrics", "/api/v1/traces",
+    "/v1/logs", "/v1/metrics", "/v1/traces",
+    "/health", "/api/health", "/ready", "/api/readiness", "/alive", "/api/liveness",
+  ];
+  const onFastLane = (p: string) => {
+    for (const x of FAST_LANE_PREFIXES) if (p.startsWith(x)) return true;
+    return false;
+  };
+  const skipOnFastLane = (mw: (req: Request, res: Response, next: NextFunction) => void) =>
+    (req: Request, res: Response, next: NextFunction) =>
+      onFastLane(req.path) ? next() : mw(req, res, next);
+
+  app.use(skipOnFastLane(compression({
     threshold: 1024,
     level: 6,
     filter: (req, res) => {
       if (req.headers['accept'] === 'text/event-stream') return false;
       return compression.filter(req, res);
     },
-  }));
+  })));
   // Splunk HEC raw-body capture — MUST precede the global parsers below. A body
   // stream is consumable once: express.json() would eat a HEC `application/json`
   // event (leaving the handler a parsed object, not the raw text it must scan for
@@ -571,10 +599,13 @@ async function startServer(): Promise<void> {
   app.use(PerformanceMonitor.apiPerformanceMiddleware());
 
   // Initialize session + passport BEFORE any route that requires authentication
-  // (license, push, update routes all call isAuthenticated, so session must be ready first)
-  app.use(getSession());
-  app.use(passport.initialize());
-  app.use(passport.session());
+  // (license, push, update routes all call isAuthenticated, so session must be ready first).
+  // The machine-ingest fast lane (see FAST_LANE_PREFIXES above) skips all three:
+  // those paths authenticate by token on every request and never read
+  // req.session / req.user / req.isAuthenticated().
+  app.use(skipOnFastLane(getSession()));
+  app.use(skipOnFastLane(passport.initialize()));
+  app.use(skipOnFastLane(passport.session()));
 
   // Register update routes early (before catch-all /api handlers in registerRoutes)
   registerUpdateRoutes(app);
