@@ -3,6 +3,82 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1037.0] - 2026-08-19
+
+### Performance — machine-ingest auth stopped paying a database round-trip per request
+
+A PAN-OS/Panorama HTTP server profile sends **one event per request** — the
+appliance cannot batch — so the per-request cost IS the ingest ceiling for
+logs arriving straight from a firewall. Measured live, each request paid:
+
+- a fresh `SELECT` to resolve the API key (or agent token) by hash, and
+- a fire-and-forget `UPDATE api_keys SET usage_count = usage_count + 1 …` —
+  at ingest rates, hundreds of row-lock acquisitions per second on the same
+  row, all to say "used again".
+
+Both are off the hot path now.
+
+**Ingest auth cache** (`server/ingestAuthCache.ts`), used by all three
+machine-ingest surfaces — the HEC/HTTP collector, `/api/logs/ingest`
+(`resolveIngestAuth`), and the Beats/Lumberjack receiver:
+
+- Caches only the credential **row**, keyed by the credential's SHA-256 hash;
+  the raw token is never stored. TTL `INGEST_AUTH_CACHE_TTL_MS` (default 15s,
+  `0` disables and restores per-request lookups); 5,000-entry cap.
+- **Negative caching** (min(TTL, 3s)): an invalid-token flood is answered
+  from memory instead of becoming a per-request `SELECT` — a DB-DoS lever an
+  unauthenticated sender used to hold.
+- **Every policy check still runs per request** on the cached row:
+  active/revoked/expired, the IP allowlist, the `write:logs` scope, and the
+  per-key in-memory rate limit, all via the unchanged
+  `authorizeIngestApiKey`; `getAgentByTokenHash`'s lifecycle WHERE clause is
+  re-applied on each refetch.
+- A fetch that **throws is never cached** — DB-down still surfaces as the
+  503 / fall-through each caller already implements, and the next request
+  retries, so an outage cannot be laundered into "invalid token".
+- **Revocation stays a kill switch.** Storage's API-key and log-agent
+  mutators (create/revoke key; create/update/delete agent config — both
+  storage implementations, 8 sites) call `invalidateIngestAuthCache()`, so
+  the node that served the revoke drops the credential immediately; other
+  nodes converge within one TTL. Proven live: a direct-SQL
+  `is_active=false` (simulating another node's revoke) kept serving inside
+  the window and returned **401 immediately after it**. The
+  interactive/admin API-key middleware (`server/auth.ts`) deliberately does
+  **not** use the cache — admin-facing revocation stays instantaneous on
+  every node, and `tests/ingest-auth-cache.test.ts` pins that it stays out.
+
+**Usage telemetry coalesced** (`recordApiKeyUsage`,
+`API_KEY_USAGE_FLUSH_MS`, default 5s, `0` restores per-use writes): uses are
+aggregated per key and flushed as **one UPDATE per key per window**, carrying
+the summed `usage_count` and the latest use's timestamp/IP/user-agent — the
+same telemetry minus sub-window latency. The flush timer is unref'd so
+pending telemetry never holds the process open. The per-key **rate limit is
+unaffected** — it was always enforced in-memory, not from these columns.
+
+Measured (live server, 4 vCPU dev VM, tsx runtime, single ingest worker,
+`tools/bench-hec-ingest.mjs`):
+
+| scenario | before | after |
+|---|---|---|
+| PAN-OS single-event requests (Panorama's real pattern) | 254 req/s | **344 req/s (+35%)** |
+| PAN-OS CSV, 100-line batches | ~1,080 events/s | unchanged within noise |
+
+- Honest bounds: batches were never lookup-bound (one `SELECT` per 100
+  events), so they don't move. A bare `/services/collector/health` round
+  trip on the same box does ~1,250 req/s — the remaining single-event gap is
+  the **global middleware stack**, a platform-wide cost recorded here for a
+  future pass and deliberately not touched by this change.
+- Verified: `tests/ingest-auth-cache.test.ts` — **20/20**, wired into CI —
+  cache hit/expiry, negative caching, invalidation clearing positives AND
+  negatives, error passthrough, kind-namespace isolation, the entry cap, the
+  three-surface wiring, the 8 storage invalidation sites, auth.ts staying
+  uncached, and the coalescing contract (summed count, real last-use time,
+  unref'd timer, `0`-disables).
+- Regression: security-regression, fleet-apikey-hardening (27/27),
+  ingest-rejection-classification (17/17), api-key-security-logs-read-floor
+  (19/19), smoke, repo-integrity, and main's new ingest/search hot-path
+  suite (111 assertions) — all green; `tsc --noEmit` clean.
+
 ## [2.1036.0] - 2026-08-19
 
 ### Added — the AI Analyst can author response playbooks, under the capability model
