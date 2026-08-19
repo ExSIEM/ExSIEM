@@ -3,6 +3,83 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1041.0] - 2026-08-19
+
+### Performance — the correlation prefilter got 3.5× faster with bit-identical results
+
+`lib/regexPrefilter.ts` — the required-literal prefilter that stands between
+every ingested line and ~1,600 rule regexes (and is the engine's systemic
+ReDoS mitigation) — was the top per-event CPU consumer in a live ingest
+profile. Two changes, neither of which alters a single verdict:
+
+- **WeakMap identity fast-path in front of the pattern-keyed memo.** The memo
+  key was `source + "\0" + flags`, so every call concatenated and full-hashed
+  an up-to-500-character pattern string — ~1,600 times per event. Compiled
+  rules reuse one RegExp instance between refreshes, so a pointer-keyed
+  WeakMap answers almost every call in O(1); on a rule refresh the brand-new
+  RegExp instances fall through to the surviving pattern memo (no
+  re-analysis — the stall that memo exists to prevent stays prevented) and
+  repopulate the identity map. Dead instances GC away with their entries.
+- **One-slot trigram index of the haystack, gating the literal scans.** The
+  prefilter's whole job is proving required literals ABSENT, and each absence
+  proof cost a native `includes()` scan of the message — per literal (≤8),
+  per clause (≤6), per rule. The haystack's trigram set is now built once per
+  event (identity-keyed one-slot cache, the same shape as the existing
+  lowercase slot — and the lowered string is itself a stable cached
+  reference, so both case-spaces hit), and a literal ≥3 chars whose first
+  trigram is missing from the set is skipped without any scan. Same
+  necessary-condition discipline as the parser dispatch's `_ng3` index; the
+  `&255` masking applies to both sides, so equal strings always hash equal —
+  a collision can only cause a redundant `includes()`, never a wrong skip.
+  Literals shorter than 3 chars keep the direct scan. Trigrams are
+  precomputed at extraction time, so the per-call gate is a Set lookup.
+
+Measured: micro-bench at rule-library scale (1,600 mixed ci patterns × 200
+events) **633µs → 178µs per event (3.5×; 2.5M → 9.0M checks/sec)**; live
+batch ingest on the same single worker **~810–1,155 → 1,614 events/sec**
+(`tools/bench-hec-ingest.mjs pan-raw`). The prefilter soundness harness —
+exhaustive over every string ≤6 chars per construct family plus randomized
+fuzz (`tests/regex-prefilter-redos.test.ts`, 32/32) — passes unchanged, as
+do the correlation execution-budget gates.
+
+### Fixed — two registry attacks fired no rule at all (efficacy was red on main and CI could not see it)
+
+Running the detection gates for the change above found **detection efficacy
+at 441/443 on main** — the efficacy floor needs a live database, so CI never
+runs it, and a red floor can land silently. A/B with the prefilter change
+stashed confirmed the misses predate it. The two scenarios that fired
+nothing, both Sysmon "Registry value set" events:
+
+- **Defender exclusion added** (`HKLM\SOFTWARE\Microsoft\Windows
+  Defender\Exclusions\Paths\…`) — the quiet form of Defender tampering:
+  the engine stays "on", it just stops looking where the attacker works. The
+  existing "Registry Modification to Disable Windows Defender" rule demanded
+  a disable/tamper token, so an exclusion ADD sailed past. The rule grew an
+  Exclusions branch (`windows.?defender.{0,4}exclusions` — the `.{0,4}`
+  bridges the backslash without escaping games) and now also carries T1112.
+- **RDP enabled by clearing `fDenyTSConnections`** — the classic
+  pre-lateral-movement flip; no shipped rule watched the value. New rule
+  "RDP Enabled via Registry Modification" (pack12, high,
+  TA0008/TA0005, T1021.001/T1112) matches the value as a WHOLE zero token —
+  plain `0` or DWORD `0x00000000` — so setting it to **1** (disabling RDP,
+  the hardening direction) never alerts. First shape used `\D{0,40}\b0…`,
+  which the reachability generator cannot construct across (word→digit needs
+  a boundary the shortest string lacks); reshaped to an explicit separator
+  class, which real logs always carry.
+
+- Verified: **efficacy 443/443 (floor 443)**; `npm run rules:reachable` —
+  every shipped rule constructibly fires; **FP 0.00%** over the 283-template
+  benign corpus; **multiplicity 1.45 / detected 397, unchanged**;
+  rule-compilation + shipped-rules-compile ReDoS/shape gates green;
+  rule-verification ledger: no dead, no noisy, proof did not fall.
+- Regression: security-regression, smoke, repo-integrity,
+  hec-universal-formats, ingest-auth-cache, audit-firehose-exemption — all
+  green; `tsc --noEmit` clean.
+- Worth stating plainly: the efficacy floor, reachability audit, FP bench
+  and multiplicity bench all need a live Postgres and therefore do NOT run
+  in CI — this red floor was found by hand, and the next one will need the
+  same. Wiring a DB-backed CI job remains open.
+
 ## [2.1040.0] - 2026-08-19
 
 ### Security / Performance — a Buffer walked per byte before auth, and the audit trail taxed the firehose
