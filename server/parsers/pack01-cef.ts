@@ -4030,9 +4030,14 @@ export function parseEDRJson(obj: any): NormalizedLog | null {
   // insider-threat model firing on a service account touching 4,210 payroll
   // files — and reported it as a Microsoft Defender alert with the message left
   // as a raw JSON dump. Pair it, exactly as DeviceId and IncidentId already are.
+  // MachineName/MachineIp belong in the pairing list: they are WDATP SIEM-API
+  // alert fields (the shape smoke test #21 encodes), and MachineName is already
+  // accepted as a Defender signal by the IncidentId clause below. Without them
+  // the pairing rejected genuine Defender ATP alerts, not just impostors.
   if (!isDlpRecord && ((obj.AlertId && (obj.AzureTenantId || obj.MachineId || obj.ComputerDnsName
         || obj.DetectionSource || obj.ThreatFamilyName || obj.alertProductName
-        || obj.AlertTime || obj.MachineGroup || obj.RbacGroupName))
+        || obj.AlertTime || obj.MachineGroup || obj.RbacGroupName
+        || obj.MachineName || obj.MachineIp))
       || obj.AzureTenantId || obj.MachineId
       || (obj.DeviceId && (obj.AzureTenantId || obj.ActionType || obj.alertProductName
                            || obj.ThreatFamilyName || obj.DetectionSource || obj.MachineGroup))
