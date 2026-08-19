@@ -3,6 +3,65 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1046.0] - 2026-08-19
+
+### Performance — a middleware fast lane for machine ingest (sessions, passport and compression skipped where they are provably inert)
+
+A CPU profile of a health-only load — the middleware stack in isolation, no
+auth, no pipeline — showed where the ~0.9 ms-per-request floor lived:
+`passport.initialize` (top user-code entry), `express-session`, and
+compression's per-request response wrapping, plus the GC churn of their
+allocations. None of the three has any effect on a machine-ingest request:
+those paths authenticate by TOKEN on every request (HEC token resolver /
+`resolveIngestAuth`), never carry a cookie, and answer ~60 bytes of JSON —
+far under compression's own 1 KB threshold, so it wrapped every response to
+compress none of them.
+
+`server/index.ts` now defines a **fast lane** (`FAST_LANE_PREFIXES`) routed
+around exactly those three middlewares:
+
+- **On the lane:** `/services/collector`, `/api/hec`, `/api/agents/logs`,
+  `/api/logs/ingest`, `/api/otlp` and the OTLP aliases
+  (`/v1/{logs,metrics,traces}`, `/api/v1/{logs,metrics,traces}`), and the
+  health probes (`/health`, `/ready`, `/alive` and their `/api` twins) — the
+  other high-rate cookie-less callers.
+- **Deliberately OFF the lane:** `/api/siem/logs/ingest` — the one ingest
+  route that authenticates by browser session (`isAuthenticated`) — and
+  everything else under `/api`. Each lane member was verified per route to
+  read neither `req.session` nor `req.user` nor `req.isAuthenticated()`.
+- **Not skipped anywhere:** securityHeaders, requestId, the NUL-strip,
+  sanitizeBody, path-traversal and SQL-injection checks, and the license
+  gate all still run on the lane. This is a performance carve-out, not a
+  security one.
+
+Measured live (same 4 vCPU dev VM, single ingest worker):
+
+| scenario | before | after |
+|---|---|---|
+| health round-trip floor | 1,062 req/s | **1,774 req/s (+67%)** |
+| PAN-OS single-event ingest (Panorama's real pattern) | 404 req/s | **~583 req/s (+45%)** |
+| PAN-OS CSV 100-line batches | — | 1,446 events/s (within recent-run band) |
+
+Cumulative across this session's four ingest passes (universal collector →
+ingest auth cache → audit/SQLi Buffer guards → this): single-event ingest
+**254 → 583 req/s (+130%)** on one worker.
+
+Live behavior checks on the booted server: HEC ingest answers 200 with
+parsed columns; `POST /api/siem/logs/ingest` without a session still 401s
+cleanly (passport ran — the route is off the lane); the login endpoint still
+serves the full session stack.
+
+- Verified: `tests/ingest-fast-lane.test.ts` — **20/20**, wired into CI —
+  pins the lane's exact membership (an unreviewed prefix added to the list
+  FAILS the build, with the instruction that widening the lane means first
+  proving the new path never reads the session), that only
+  session/passport/compression are skipped, that every security middleware
+  still runs globally, and that `/api/siem/logs/ingest` keeps
+  `isAuthenticated`.
+- Regression: security-regression, session-policy (24/24), smoke,
+  repo-integrity, hec-universal-formats (44/44) — all green; `tsc --noEmit`
+  clean.
+
 ## [2.1045.0] - 2026-08-19
 
 ### Parsers
