@@ -3,6 +3,95 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1056.0] - 2026-08-19
+
+### Fixed — a rule that fires on the state it exists to protect
+
+This defect class surfaced **five separate times** in one release cycle, every
+time by accident, and every time a CRITICAL or HIGH rule was alerting on the line
+a **working** system emits:
+
+| the alert fired on | what that line actually means |
+|---|---|
+| `securityContext.privileged=false` | a correctly hardened pod |
+| `"riskState":"none"` | a clean Entra sign-in |
+| `no jailbreak indicators` | a compliant device |
+| `chassis intrusion sensor armed` | the sensor doing its job |
+| `no privileged containers` / `no collector offline` | a passing compliance check |
+
+The shape is always the same: the rule matches a **key**, a control name or a
+noun, and ignores the value or the polarity around it. The hardened case becomes
+the alert — the inversion of what the rule is for, and the kind of alert that
+teaches an analyst to close the queue without reading it.
+
+Finding these one at a time was luck. `npm run rules:healthy` asks directly, over
+twenty lines a healthy system emits, and fails the build on any firing. It found
+three more on its first run: **Kubernetes Privileged Container Deployment**
+(CRITICAL, on a namespace report saying there are none), **SIEM Agent Stopped or
+Uninstalled** (CRITICAL, on `no collector offline`), and **LLM Prompt Injection
+Attempt** (on an MDM report saying `no jailbreak indicators`).
+
+### Fixed — a rule named for mass storage that fired on every USB device
+
+`USB Mass Storage Device Connected` carried `new (high-speed )?USB device number`
+— every USB enumeration, so a keyboard, a webcam or a wireless receiver set it
+off, all day, on any laptop fleet. `Kernel-PnP … USB\VID_` was the same defect in
+Windows form. Both were redundant: the storage-specific branches — `usbstor`,
+`usb-storage`, `SCSI\Disk&Ven_`, `Attached SCSI removable disk` — identify the
+device class the name promises.
+
+### Fixed — seven rules whose real coverage was a sliver
+
+The per-branch sweep from the previous release keeps paying. These had 6–9 of
+their branches dead, so they nominally covered a technique and actually fired
+through one narrow branch:
+
+- **Linux Kernel Exploit** → CVE names (PwnKit, Dirty Pipe, Looney Tunables,
+  nf_tables), kernel `BUG:`/`Oops:` traces, `commit_creds`
+- **Software Build Pipeline Tampering** → `.gitlab-ci.yml`/`Jenkinsfile`/
+  `.github/workflows` edits, `curl … | sh` in a build step, failed cosign/SLSA
+  provenance, an unregistered self-hosted runner
+- **Safety Instrumented System (SIS) Attack** → TRITON/TRISIS/HATMAN, Triconex,
+  TriStation, the key switch in PROGRAM
+- **BGP Route Hijacking** → MOAS conflicts, RPKI/ROA invalid, a more-specific
+  announcement, origin-AS mismatch
+- **iOS Jailbreak Detected** → Cydia, Sileo, checkra1n, palera1n, unc0ver,
+  `/private/var/lib/apt`, frida-server, MobileSubstrate
+- **Spyware/Stalkerware** → Pegasus/NSO, Predator/Cytrox/Intellexa, FinFisher,
+  Hermit, mSpy, FlexiSpy, BLASTPASS, FORCEDENTRY
+- **Hardware Implant / Evil Maid** → chassis intrusion, Thunderbolt DMA with
+  IOMMU off, a HID descriptor from a mass-storage VID, unauthorised SPI writes
+
+Two of those first drafts fired on the *healthy* line — `no jailbreak indicators`
+and `chassis intrusion sensor armed` — which is how the class was noticed a fifth
+time and why the audit now exists.
+
+### Fixed — three duplicate pairs that had never co-fired
+
+`Medical Device Network Anomaly`, `BGP Hijacking Detected`, `Safety System
+Compromise Attempt` and `iOS Jailbreak Detection Bypass` are withdrawn into the
+rewritten survivors. **Both sides of each pair were mostly verdict vocabulary,
+which is exactly why the duplication had never shown up: two rules that cannot
+fire never co-fire.**
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 466 / 466 | **483 / 483** (floor 466 → 483) |
+| PROVEN rules | 414 | **423** |
+| UNTESTED rules | 1,235 | **1,222** |
+| rules firing on a healthy line | *unmeasured* | **0**, gated |
+| dead branches | 2,325 / 6,077 (38%) | 2,264 / 6,056 (37%), reported |
+| false-positive rate | 0.00% | **0.00%** (326 → 334 templates) |
+| alert multiplicity | 1.43 mean / 418 detected | **1.44 mean / 431 detected** |
+| regression invariants | 3,068 | **3,077** |
+
+Read before quoting: the healthy-state corpus is **written, not captured**. A
+rule that passes it can still fire on a healthy line those twenty do not cover —
+the claim is that it does not fire on the shapes this class has actually taken.
+1,222 rules (74.2%) remain UNTESTED.
+
 ## [2.1055.0] - 2026-08-19
 
 ### Parsers
