@@ -3577,6 +3577,22 @@ export const soarPlaybookSteps = pgTable("soar_playbook_steps", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
+// Version history for playbooks: a full snapshot (playbook fields + steps,
+// step actionConfigs stored AS PERSISTED, i.e. secrets stay encrypted) taken
+// after every meaningful mutation, so manual edits and AI refinements are
+// diffable and revertible. Capped per playbook at write time (last 50).
+export const soarPlaybookVersions = pgTable("soar_playbook_versions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  playbookId: varchar("playbook_id").references(() => soarPlaybooks.id, { onDelete: "cascade" }).notNull(),
+  version: integer("version").notNull(), // monotonic per playbook, 1-based
+  changeSource: text("change_source").notNull(), // create, edit, steps_edit, ai_generate, ai_refine, revert
+  snapshot: jsonb("snapshot").notNull(), // { playbook: {...}, steps: [...] }
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_soar_pb_versions").on(table.playbookId, table.version),
+]);
+
 export const soarPlaybookExecutions = pgTable("soar_playbook_executions", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   playbookId: varchar("playbook_id").references(() => soarPlaybooks.id).notNull(),
