@@ -396,7 +396,16 @@ function clampThreatScore(v: unknown): number | undefined {
 }
 
 function resolveFilePath(raw: Record<string, unknown>): { path?: string; name?: string; directory?: string; extension?: string } {
-  const fp = str(pick(raw, ["file", "filename", "TargetFilename", "file_path", "ObjectName", "file.path"]));
+  // The trailing spellings are the CLOUD-STORAGE object identifier: S3 emits
+  // `object_key`, Azure Blob `blob_name`, GCS audit `resource_name`, Netwrix and
+  // pgAudit `object_name`. Without them a bucket record normalized to no
+  // `file.*` at all, so a rule counting DISTINCT objects downloaded (the mass-
+  // exfil signal) resolved every candidate to "" — a distinct count of zero, and
+  // a rule that cannot fire however many objects are pulled. Appended, not
+  // reordered: the existing keys keep priority, so no record changes meaning.
+  const fp = str(pick(raw, ["file", "filename", "TargetFilename", "file_path", "ObjectName", "file.path",
+    "object_key", "objectKey", "object_name", "objectName",
+    "blob_name", "blobName", "resource_name", "resourceName"]));
   if (!fp) return {};
   const lastSlash = Math.max(fp.lastIndexOf("/"), fp.lastIndexOf("\\"));
   const name = lastSlash >= 0 ? fp.slice(lastSlash + 1) : fp;

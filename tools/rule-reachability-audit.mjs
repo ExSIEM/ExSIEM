@@ -118,7 +118,23 @@ function sample(src, gap = false) {
       if (s[i] !== "]") return null;
       const body = s.slice(start + 1, i);
       i++;
-      const ch = body.startsWith("^") ? "x" : (body.replace(/\\./g, "a").replace(/[[\]]/g, "")[0] ?? "a");
+      // Pick a character the class actually CONTAINS. Rewriting every escape to
+      // "a" was wrong whenever the class LED with one: `[\s_=:-]` became
+      // `a_=:-`, the sampler emitted "a", and the class does not contain "a" —
+      // so a rule that fires perfectly well was reported unreachable. The
+      // escapes are mapped to a real member instead, and a leading literal is
+      // still preferred over an escape when the class offers both.
+      const CLASS_MEMBER = { s: " ", d: "1", w: "a", n: "\n", t: "\t", r: "\r", ".": ".", "-": "-", "\\": "\\", "/": "/" };
+      const pickMember = (b) => {
+        for (let k = 0; k < b.length; k++) {
+          if (b[k] === "\\") { const m = CLASS_MEMBER[b[k + 1]]; if (m !== undefined) return m; k++; continue; }
+          if (b[k] === "[" || b[k] === "]") continue;
+          // a range like a-z: the low end is a member
+          return b[k];
+        }
+        return "a";
+      };
+      const ch = body.startsWith("^") ? "x" : pickMember(body);
       wild = body.startsWith("^");
       const q = quant(ch);
       wild = false;

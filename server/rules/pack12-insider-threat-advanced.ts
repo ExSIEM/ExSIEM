@@ -473,21 +473,6 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTechniqueIds: ["T1083"],
   },
   {
-    name: "Browser History and Saved Credentials Discovery",
-    description: "Detects access to browser history, cookies, and saved credential stores for reconnaissance.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(chrome.*Login.*Data.*access|firefox.*logins\\.json.*read|browser.*history.*read.*unauthorized|chromium.*cookies.*read|browser.*saved.*password.*access|edge.*browser.*credential.*read)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Discovery",
-    alertTitle: "Browser History and Credentials Discovery",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1217"],
-  },
-  {
     name: "Network Configuration Discovery Commands",
     description: "Detects enumeration of network configuration using multiple system commands for attack planning.",
     ruleType: "threshold",

@@ -3,6 +3,111 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1028.0] - 2026-08-19
+
+### Fixed — eleven duplicate clusters, and a fold that had to be undone
+
+The library-wide multiplicity sweep left eight clusters where three or four
+rules all fired on each other's records. This pass judged them one at a time
+instead of folding on the ratio, because two of the eight were not duplication
+at all.
+
+**Verdict vocabulary, again.** Six of the withdrawn rules asked the log to
+announce its own conclusion: `EHR.*snooping.*detect`, `database.*destruction`,
+`browser.*password.*steal.*detect`, `unconstrained.*delegation.*abuse`,
+`malware.*initial.*compromise`. No product describes its own records that way,
+so none of these could fire on a real event however the attack went. Where a
+withdrawn rule carried real evidence the survivor lacked, that evidence moved
+first; where it carried only a verdict, nothing moved.
+
+**Two rules named for checks they never performed.** "Database Schema
+Modification in Production" read no environment. "Windows Event 4625 - Account
+Lockout Spike" matched 4625 (logon failure), not 4740 (lockout) — its own alert
+title said "Mass Account Login Failures (Password Spray)", which is what it
+actually was, and 4740 is covered elsewhere. Both withdrawn into the rules that
+do the work.
+
+**Generic rules narrowed so the specific rule owns its own tool.** SharpHound
+moved to AD enumeration, Invoke-Mimikatz to credential dumping, and bare
+`rubeus` in the kerberoasting rule now needs a Kerberos subcommand — one host
+running one tool was raising two alerts that said different things.
+
+**Branches that described normal operation.** `connection\s+(refused|reset)`
+in the port-scan rule fired on every closed port, health check and mistyped
+hostname. `DROP.{0,10}TABLE` in the SQL-injection rule fired on every scheduled
+migration — a planned schema change is not an injection; the signature is the
+statement terminator that precedes it, `; DROP TABLE`, which was already there.
+`EXEC\s*\(` fired on every T-SQL stored-procedure call and now needs the
+dynamic-SQL argument that makes EXEC an injection primitive.
+
+**The EHR rule was inverted.** It demanded the words `unauthorized` and
+`snooping` from an audit trail that only records that a chart was opened — so
+the threshold, which is the part that actually decides whether access was
+legitimate, never got a candidate to count. It now matches ordinary chart
+access and lets 30 distinct patient records touched by one user in an hour be
+the detection. That number is a starting point, not a truth; sites should tune
+it against their busiest role.
+
+### Fixed — a fold that quietly disarmed a rule, and the guard that caught it
+
+"Network Enumeration - nmap / Masscan" (pattern_match, fires on sight) was
+withdrawn into "Port Scan Detected" (threshold, 10 firewall denies in 2
+minutes) because they matched the same tool names. That converted "alert the
+moment a scanner is named" into "alert after the tenth deny". **A pattern rule
+must never be folded into a threshold rule.** The scanner rule is back, with
+the bare tool names now living only in it.
+
+The detection-efficacy gate stayed green through this, because it counts a
+threshold rule as coverage. The alert-multiplicity bench caught it: its
+detected-event count is measured over single-event rules only. Invariant 836
+pins that guard.
+
+### Fixed — a compile-clean escaping bug that disarmed nine rules
+
+The bulk edit that applied these rewrites built its replacement with Python's
+`re.sub`, whose string replacement processes backslash escapes. Every `\\b`
+became `\b` — and in a TypeScript literal `"\b"` is the BACKSPACE character,
+not a word boundary. The patterns compiled, passed the ReDoS shape gate and
+seeded cleanly; eight scenarios that had been detected stopped being detected.
+Only the efficacy gate caught it. A sweep found no other instance in the
+library, and invariant 835 makes sure there never is one.
+
+### Fixed — the reachability audit reported a working rule as unreachable
+
+Its character-class sampler rewrote every escape to `a`, so `[\s_=:-]` became
+`a_=:-` and it emitted a character the class does not contain. It now picks a
+real member. Two further rules moved from corpus-proven to constructed.
+
+### Changed — cloud object identity in the ECS tree
+
+`resolveFilePath` now also reads `object_key`, `blob_name`, `resource_name` and
+`object_name`, so a bucket record normalizes to a real `file.path` instead of
+no `file.*` at all, and a threshold rule counting distinct objects can resolve
+one whatever the parser called it. Appended, not reordered — existing keys keep
+priority.
+
+An earlier draft of this change was larger and wrong. It added ECS paths for
+`resource`, `repository` and `file_id` on the theory that four aggregation
+rules were dead because nothing resolved their `uniqueField`. A runtime test
+showed all four resolve today, through the generic key=value extractor, and
+that those three paths would have **shadowed** a correct exact match with a
+different identity. They were dropped before shipping.
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 421 / 421 | **432 / 432** |
+| false-positive rate | 0.00% | **0.00%** (283 → 291 templates) |
+| alert multiplicity | 1.49 mean / 380 detected | **1.47 mean / 389 detected** |
+| rule reachability | 1,667 / 1,667 | **1,657 / 1,657** |
+| shipped rules | 1,667 | **1,657** |
+| regression invariants | 3,016 | **3,020** |
+
+Read before quoting: reachability is a floor — it proves a rule *can* fire, not
+that the thing firing it is an attack. 1,258 rules remain UNTESTED: nothing has
+reached them, which is unexamined, not passing.
+
 ## [2.1027.0] - 2026-08-12
 
 ### Fixed — sixteen duplicate families the scenario bench could not see

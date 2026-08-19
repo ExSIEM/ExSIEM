@@ -1495,6 +1495,29 @@ const PAYLOAD_FIELD_PATHS: Record<string, string[]> = {
   // The hot-path normalizer maps parseLogLine's `port` → dst_port → destination.port.
   cve: ["vulnerability.id"],
   vulnerability_id: ["vulnerability.id"],
+  // ── Object-identity spellings for COUNT(DISTINCT …) rules ──
+  //
+  // A uniqueField counts `new Set(candidates.map(resolveEntryField))`, so a
+  // spelling that resolves to "" on every candidate counts ZERO forever. That is
+  // survivable here only because the tier BELOW this table reads rawPayload
+  // own-properties and the generic key=value extractor produces arbitrary keys:
+  // a line that literally says `object_key=…` already resolved. These entries
+  // cover the case it cannot — where the parser emitted the identity under a
+  // DIFFERENT name than the rule asked for. A Windows 4663 record carries
+  // `ObjectName`, which normalizes to `file.path`; a rule counting distinct
+  // `object_name` missed it on capitalization alone.
+  //
+  // Deliberately NOT listed: `resource`, `repository`, `file_id`. This tier runs
+  // BEFORE the rawPayload tier, so a path here SHADOWS an exact raw-key match —
+  // and for those three the nearest ECS field (`url.original`, `url.path`,
+  // `file.name`) is a DIFFERENT identity than the rule means, which would have
+  // silently regrouped rules that work correctly today. The four object-identity
+  // spellings below are safe because resolveFilePath now fills `file.path` from
+  // exactly those raw keys, so both tiers yield the same value.
+  object_key: ["file.path", "file.name"],
+  object_name: ["file.path", "file.name"],
+  blob_name: ["file.path", "file.name"],
+  resource_name: ["file.path", "file.name"],
   port: ["destination.port", "source.port"],
   dst_port: ["destination.port"],
   destination_port: ["destination.port"],

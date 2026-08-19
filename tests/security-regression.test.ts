@@ -16603,6 +16603,59 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "…and separately reports rules whose source/category/level demands a value no parser emits — the defect that switched seven cloud rules off silently");
 }
 
+// ── 835. A rule's regex may never carry a single-backslash escape ────────────
+{
+  // In a TypeScript double-quoted literal `"\b"` is the BACKSPACE character,
+  // `"\d"` is just `d`, `"\s"` is just `s`. A regex written with single
+  // backslashes therefore compiles, passes the shape gate, seeds cleanly and
+  // means something entirely different from what it looks like.
+  //
+  // This is not hypothetical. A bulk edit in 2.1028.0 built the replacement
+  // with Python's re.sub, whose STRING replacement processes backslash escapes,
+  // and every `\\b` in nine rewritten rules silently became `\b`. Nothing
+  // failed — not tsc, not the seeder, not the shape gate — and eight scenarios
+  // that had been detected stopped being detected. Only the efficacy gate
+  // caught it, and only because those eight happened to be covered.
+  const files = ["server/outOfBoxRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const offenders: string[] = [];
+  for (const f of files) {
+    read(f).split("\n").forEach((line, n) => {
+      for (const m of line.matchAll(/value: "((?:[^"\\]|\\.)*)"/g))
+        if (/(?<!\\)\\[bdswSWDnBAZz]/.test(m[1])) offenders.push(`${f}:${n + 1}`);
+    });
+  }
+  ok(offenders.length === 0,
+    `835: no rule regex carries a single-backslash escape (a TS literal turns those into control characters, not regex classes)${offenders.length ? " — " + offenders.slice(0, 5).join(", ") : ""}`);
+}
+
+// ── 836. A pattern rule may not be folded into a threshold rule ──────────────
+{
+  // Consolidating duplicates is right, but the two rule kinds are not
+  // interchangeable. "Network Enumeration - nmap / Masscan" (pattern_match,
+  // fires on sight) was withdrawn into "Port Scan Detected" (threshold, 10
+  // firewall denies in 2 minutes) because they matched the same tool names —
+  // which quietly converted "alert the moment a scanner is named" into "alert
+  // after the tenth deny". The efficacy gate stayed green because it counts a
+  // threshold rule as coverage.
+  //
+  // The alert-multiplicity bench is what caught it: its detected-event count is
+  // measured over SINGLE-EVENT rules only, so the fold showed up as coverage
+  // loss. That guard has to stay, and it has to fail the build rather than
+  // print a smaller number.
+  const bench = read("tools/bench-alert-multiplicity.ts");
+  ok(/fewerDetected/.test(bench) && /baseline\.detected/.test(bench),
+    "836: the multiplicity bench compares detected-event count against the baseline, so a consolidation cannot buy a lower mean with lost coverage");
+  ok(/process\.exit\(1\)/.test(bench),
+    "836: …and fails the build when it drops, rather than reporting it");
+  // The rule that was wrongly folded is back, and back as a pattern rule.
+  const pack01 = read("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts");
+  const idx = pack01.indexOf('name: "Network Enumeration - nmap / Masscan"');
+  ok(idx > 0 && /ruleType: "pattern_match"/.test(pack01.slice(idx, idx + 400)),
+    "836: the scanner rule fires on a single event, not on a threshold");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

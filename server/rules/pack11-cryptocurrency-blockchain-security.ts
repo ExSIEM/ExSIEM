@@ -1891,19 +1891,4 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1528"],
   },
-  {
-    name: "Kerberoasting - SPN Service Ticket Request Anomaly",
-    description: "Detects Kerberoasting via anomalous service principal name ticket requests for offline password cracking.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kerberoast.*SPN.*request|service.*ticket.*request.*bulk.*SPN|TGS.*request.*multiple.*SPN|kerberoast.*crack.*attempt|GetUserSPNs.*impacket|rubeus.*kerberoast|RC4.*TGS.*downgrade.*kerberoast)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "user" },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Kerberoasting Service Ticket Request Anomaly",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1558.003"],
-  },
 ];

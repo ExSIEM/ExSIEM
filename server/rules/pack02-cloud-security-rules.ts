@@ -366,21 +366,6 @@ export const RULES_PACK02: SeedRule[] = [
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1505.001"],
   },
-  {
-    name: "Database Schema Modification in Production",
-    description: "Detects DDL operations (DROP, TRUNCATE, ALTER) on production databases outside maintenance windows.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DROP\\s+TABLE|DROP\\s+DATABASE|TRUNCATE\\s+TABLE|ALTER\\s+TABLE.*DROP|DROP\\s+COLUMN)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "Destructive DDL Operation on Production Database",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1485"],
-  },
 
   // ── Insider Threat / Data Loss Prevention ─────────────────────────────────
   {
@@ -586,21 +571,6 @@ export const RULES_PACK02: SeedRule[] = [
   },
 
   // ── Active Directory Advanced Threats ────────────────────────────────────
-  {
-    name: "LDAP Reconnaissance Against Active Directory",
-    description: "Detects bulk LDAP queries commonly used for Active Directory reconnaissance to enumerate users, groups, and policies.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LDAP.*query|\\bldapsearch|Get-ADUser|Get-ADGroup|Get-ADComputer|\\bBloodHound|\\bSharpHound|ldap.*objectClass)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "source_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Reconnaissance",
-    alertTitle: "LDAP AD Reconnaissance Detected",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1018"],
-  },
   {
     name: "AdminSDHolder Modification",
     description: "Detects modifications to the AdminSDHolder object which can be used to establish persistent privileged access in Active Directory.",
