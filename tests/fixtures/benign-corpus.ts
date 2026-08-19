@@ -802,4 +802,26 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug 19 10:0{i}:00 okta01 okta: MFA factor enrolled for user{i} via Okta Verify, policy Default` },
   { id: "git-readme-created", bucket: "clean", why: "A repository checkout writing README.md. The ransom-note rule used unescaped dots as wildcards; it now needs a decrypt/recover instruction filename.",
     line: `<13>Aug 19 10:0{i}:00 WS0{i} Sysmon: File created: TargetFilename: C:\\repo\\README.md Image: C:\\Program Files\\Git\\git.exe` },
+
+  // ── Decoys for the substring-collision pass (2.1036.0) ─────────────────────
+  // Every one buries a rule's own token inside an identifier — the shape that
+  // made ten rules fire on ordinary traffic.
+  { id: "ticket-id-esc-prefix", bucket: "clean", why: "A help-desk ticket whose id starts ESC. `\\bESC8` had no trailing boundary and matched ESC81042 at CRITICAL.",
+    line: `<14>Aug 19 11:0{i}:00 app01 svc: ticket ESC8{i}042 escalated to tier 2 by agent jdoe` },
+  { id: "ticket-id-apt-prefix", bucket: "clean", why: "A ticket id beginning APT28. The threat-actor rule matched it at CRITICAL.",
+    line: `<14>Aug 19 11:0{i}:00 app01 svc: ticket APT28{i}042 assigned to queue Facilities` },
+  { id: "export-avmlist-csv", bucket: "clean", why: "An asset-inventory export. `\\bavml` matched inside avmlist-2026.csv.",
+    line: `<85>Aug 19 11:0{i}:00 lnx01 bash: mv /data/exports/avmlist-202{i}.csv /archive/` },
+  { id: "etl-msf-mapping-file", bucket: "clean", why: "An ETL mapping file. `\\bmsf\\d?\\b` matched msf-mapping.yaml — both boundaries hold against / and -.",
+    line: `<85>Aug 19 11:0{i}:00 build01 bash: cp /opt/etl/transforms/msf-mapping-{i}.yaml /etc/etl/` },
+  { id: "ssrf-training-deck", bucket: "clean", why: "A security-awareness deck. A bare `\\bSSRF\\b` matched the filename at CRITICAL; the rule now needs a verdict context.",
+    line: `<14>Aug 19 11:0{i}:00 fs01 smbd: user jdoe opened /docs/training/ssrf-and-xxe-slides-{i}.pdf` },
+  { id: "msft-connect-test", bucket: "clean", why: "Windows' own connectivity probe, resolved constantly by every estate. The long-label DGA rule's bar was 15 and msftconnecttest is exactly 15.",
+    line: `<14>Aug 19 11:0{i}:00 dns01 named: client 10.0.0.{i} query: www.msftconnecttest.com IN A` },
+  { id: "google-user-content", bucket: "clean", why: "A CDN hostname 17 characters long — no length bar a real DGA label also clears can exclude it, which is why the rule names it outright.",
+    line: `<14>Aug 19 11:0{i}:00 dns01 named: client 10.0.0.{i} query: lh3.googleusercontent.com IN A` },
+  { id: "webpack-bundle-asset", bucket: "clean", why: "A bundled front-end asset. `mshta.*http` matched wmshtabundle.min.js followed by any URL on the line.",
+    line: `<14>Aug 19 11:0{i}:00 web01 nginx: 10.0.0.{i} GET /assets/v2/wmshtabundle.min.js HTTP/1.1 200 41200` },
+  { id: "batch-id-zap-prefix", bucket: "clean", why: "A batch job id beginning ZAP. The scanner rule matched it.",
+    line: `<14>Aug 19 11:0{i}:00 app01 svc: batch ZAP{i}042 completed, 812 records processed` },
 ];

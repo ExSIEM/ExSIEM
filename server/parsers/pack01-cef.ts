@@ -1776,7 +1776,26 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
     push("status", dataOrKv("Status") ?? dataOrKv("ErrorCode") ?? dataOrKv("Error Code"));
     push("logonAccount", dataOrKv("TargetUserName") ?? dataOrKv("Logon Account"));
   }
-  const detail = bits.length ? ` | ${bits.join(" ")}` : "";
+  // `bits` is a per-EventID whitelist, so an event with no handler above — or one
+  // whose specialist declined — produced `[EventID 4104] PowerShell script block
+  // logging` and nothing else: the deobfuscated script body, the USB device
+  // string, the firewall profile name, all discarded. Detection survived only
+  // because compileRule widens message positives to search the raw line too. Two
+  // things do not survive it: the analyst reads `message` in the UI and in
+  // search, and rule NEGATIONS read the parsed message alone — a not_contains
+  // guard written against script content was inert against a message that never
+  // contained any.
+  //
+  // So when the whitelist yielded nothing, carry the line's own tail instead of
+  // an empty string. Bounded and cut at a safe boundary by the same helper the
+  // service-image sweep uses, because this text is attacker-authored.
+  let detail = bits.length ? ` | ${bits.join(" ")}` : "";
+  if (!bits.length) {
+    const after = line.replace(/^.*?\bEventID\s*[=:]?\s*\d{1,5}\s*/i, "").trim();
+    const tail = after && after.length !== line.length ? after : "";
+    const cut = tail ? _winSafeCut(tail, 300) : "";
+    if (cut) detail = ` | ${cut}`;
+  }
   const winTs = time && !isNaN(new Date(time).getTime()) ? new Date(time) : new Date();
 
   // ── Queryable Windows field surface ─────────────────────────────────────────
