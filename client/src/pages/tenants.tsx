@@ -16,7 +16,6 @@ import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, For
 import { insertTenantSchema, type Tenant, type InsertTenant } from "@shared/schema";
 import { apiJson } from "@/lib/queryClient";
 import { Building2, Mail, Shield, AlertTriangle, Users, Settings, ArrowLeft, Target, Calendar, Clock, Database, FileText, Brain, Bell, Archive, Plus, ChevronDown, ChevronUp } from "lucide-react";
-import BindPlaneStatus from "@/components/BindPlaneStatus";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import type { RetentionPolicy } from "@shared/schema";
@@ -228,8 +227,6 @@ export default function TenantsPage() {
     resolver: zodResolver(insertTenantSchema),
     defaultValues: {
       name: "",
-      bindplaneAgentId: "",
-      fluentbitAgentId: "",
       contactEmail: "",
       alertThreshold: "high",
       emailEnabled: true,
@@ -391,40 +388,10 @@ export default function TenantsPage() {
                   )}
                 />
                 
-                <FormField
-                  control={form.control}
-                  name="bindplaneAgentId"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>BindPlane Agent ID</FormLabel>
-                      <FormControl>
-                        <Input placeholder="agent-12345" {...field} value={field.value || ""} />
-                      </FormControl>
-                      <FormDescription>
-                        Unique identifier for the BindPlane agent uploading logs
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                
-                <FormField
-                  control={form.control}
-                  name="fluentbitAgentId"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Fluent Bit Agent ID</FormLabel>
-                      <FormControl>
-                        <Input placeholder="fluentbit-agent-456" {...field} value={field.value || ""} />
-                      </FormControl>
-                      <FormDescription>
-                        Unique identifier for the Fluent Bit agent sending logs
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                
+                {/* Forwarder agent IDs are no longer entered here: the server
+                    generates UUID upload credentials at creation, and they are
+                    managed under Log Sources → Forwarders with the rest of the
+                    ingest configuration. */}
                 <FormField
                   control={form.control}
                   name="contactEmail"
@@ -621,9 +588,6 @@ export default function TenantsPage() {
                       {health.status}
                     </Badge>
                   )}
-                  <Badge variant="outline" className="text-xs">
-                    {tenant.bindplaneAgentId}
-                  </Badge>
                 </div>
               </CardTitle>
               <CardDescription className="flex items-center gap-2">
@@ -649,9 +613,18 @@ export default function TenantsPage() {
             </CardHeader>
             
             <CardContent className="space-y-4">
-              {/* BindPlane Connection Status */}
-              <BindPlaneStatus tenant={tenant} />
-              
+              {/* Ingest/forwarder configuration (BindPlane, Fluent Bit, OTLP)
+                  lives on Log Sources → Forwarders now. */}
+              <div className="flex items-center justify-between text-sm pb-1">
+                <span className="text-gray-600 dark:text-gray-400 flex items-center gap-2">
+                  <Database className="h-4 w-4" />
+                  Ingest &amp; forwarders
+                </span>
+                <Button asChild size="sm" variant="ghost" className="text-xs h-7 text-cyan-400">
+                  <Link href="/log-sources">Manage on Log Sources</Link>
+                </Button>
+              </div>
+
               <div className="flex items-center justify-between">
                 <Label className="text-sm font-medium flex items-center gap-2">
                   <AlertTriangle className="h-4 w-4" />

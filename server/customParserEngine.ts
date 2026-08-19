@@ -1088,6 +1088,29 @@ export function getCustomParserStats(): {
   };
 }
 
+// Tenant-facing statistics (B47-P2-01): a tenant-local parser page must report
+// only that tenant's own rule count plus the count of intentionally-global
+// (NULL-tenant) rules that apply to every tenant. It must NOT disclose other
+// tenants' parser names, override names, or process-wide compilation state —
+// that remains in getCustomParserStats(), which is superadmin diagnostics.
+export function getTenantParserStats(tenantId: string): {
+  tenantId: string;
+  tenantParserCount: number;
+  effectiveGlobalParserCount: number;
+  effectiveParserCount: number;
+  lastRefresh: number;
+} {
+  const tenantParserCount = parsersByTenant.get(tenantId)?.length ?? 0;
+  const effectiveGlobalParserCount = parsersGlobal.length;
+  return {
+    tenantId,
+    tenantParserCount,
+    effectiveGlobalParserCount,
+    effectiveParserCount: tenantParserCount + effectiveGlobalParserCount,
+    lastRefresh,
+  };
+}
+
 // ── Periodic Refresh ─────────────────────────────────────────────────────────
 
 let refreshTimer: NodeJS.Timeout | null = null;

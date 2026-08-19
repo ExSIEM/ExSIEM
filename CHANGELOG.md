@@ -3,103 +3,101 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1029.0] - 2026-08-19
+## [2.1030.0] - 2026-08-18
 
-### Added — the HTTP/HEC collector takes whatever a source can send; PAN-OS CSV parses in full
+### Added — AI-authored SOAR playbooks from the model you assign
 
-The collector's promise is "change only the URL". It kept that promise for
-senders speaking Splunk HEC JSON — and answered **400** for three bodies real
-senders actually post:
+The SOAR Playbooks page gains **Generate with AI**: describe the response in
+natural language (optionally seeded from a live offense) and the model
+assigned to the *Rule Generation* task on the AI Task Assignments page
+authors a complete draft — trigger, conditions, and executable steps — via
+the same harness routing, per-tenant ACLs, budgets, and inference accounting
+as every other AI task. What makes it trustworthy is the validation layer
+(`server/soarPlaybookGenerator.ts`), not the model:
 
-- a **Panorama / PAN-OS firewall HTTP server profile** posting its default
-  **CSV** payload to `/event`: not JSON, so the envelope scanner found nothing
-  and the firewall got `{"text":"No data"}` for a perfectly good TRAFFIC record;
-- an appliance webhook posting **bare JSON without an `event` wrapper** (which
-  is also exactly what a PAN-OS *JSON* payload format looks like):
-  `{"text":"Invalid data format"}`;
-- any line-oriented body (syslog, CEF, LEEF, plain text) on anything but `/raw`.
+- The prompt is **grounded in the engine's real action catalog** (the 15
+  executable action types in `soarEngine.ts`), and output is validated
+  against it — unknown or vendor-invented actions are dropped with a
+  warning, intuitive aliases (notify, block, threat_intel_lookup, …) map to
+  real actions.
+- **run_script is never AI-authored.** Shell execution stays human-written
+  and admin-gated.
+- Any draft containing containment or identity actions (block_ip,
+  isolate_host, disable_user, rate_limit) is **forced to require approval**
+  — the human-in-the-loop default.
+- Invented or placeholder endpoints are cleared for the operator to fill in;
+  drafts always save **disabled** and carry an `ai-generated` tag.
 
-**Every collector path is now format-agnostic** (`server/hecReceiver.ts`, with
-the pure decision layer split into `server/hecFormats.ts` so it is testable
-without a database). Each request body is classified once and routed:
+**Refine with AI** applies the same machinery to existing playbooks: the
+model receives the current definition with **secrets redacted** (never
+plaintext), the analyst previews the updated steps, and applying persists
+exactly the previewed draft — re-validated server-side with no second
+inference — then disables the playbook for re-review, merging the masked
+secrets back from the stored config. A 33-check validation suite
+(`tests/soar-ai-playbook-generation.test.ts`) includes a catalog↔engine
+drift guard so the prompt can never teach actions the engine dropped.
 
-- **HEC envelopes** — single object, JSON array, or Splunk's real-world
-  *concatenated* objects stream — keep their Splunk semantics unchanged.
-- **Bare JSON / NDJSON** — the object itself is the event: serialized into the
-  message for the gate's JSON parsers, `src_ip`/`severity` lifted, and the
-  event time read from the keys appliances actually use (`time`, `timestamp`,
-  `@timestamp`, `receive_time`, `generated_time`, …) instead of ingest time.
-- **Lines** — one event per non-empty line, exactly like `/raw`, so a Panorama
-  pointed at *any* collector path just works. Each line gets a cheap origin
-  sniff (`paloalto` / `cef` / `leef` / `syslog` / `http-raw`) so `source` — a
-  groupBy dimension and the per-source parser-health key — reflects the wire
-  format instead of one undifferentiated bucket, and an event-time read that
-  now also understands PAN-OS's `YYYY/MM/DD HH:MM:SS` shape (the shared
-  timestamp scanner knew ISO/RFC-3164/Fortinet/epoch but not that one, so a
-  backlog replay would have been stamped with ingest time). A body that merely
-  *contains* braces in prose stays in the line lane — a JSON fragment inside a
-  text line must not become the whole event.
+### Added — custom playbook icons
 
-All lanes land in `processIngestedLogs` → gate → parser universe → batch
-writer/Kafka/AI, same as every other ingest surface; caps unchanged (20 MB
-body, 10,000 events/request); the Splunk `{text, code}` response envelope with
-ExSIEM's `accepted`/`dropped` extension is unchanged.
+Playbooks accept an uploaded icon (PNG/JPEG/GIF/WebP/SVG, ≤100KB, stored as
+a validated base64 data-URL; SVG renders via `<img>` where script cannot
+execute). Upload/replace/remove in the create and edit dialogs; shown on the
+playbook cards.
 
-**Auth widened to what shippers can actually present** — `Authorization:
-Splunk <token>` and `Bearer` as before, plus `Basic` (token as the password,
-any username — some appliances can only speak Basic), `X-Api-Key` (ExSIEM's
-native machine-ingest header), and `?token=` for devices that cannot set
-headers at all, documented with the caveat that query strings can land in
-access logs. Same credentials as `/api/logs/ingest` (API key with `write:logs`,
-or an agent token); per-key IP allowlists, scope checks and rate limits apply
-unchanged via `authorizeIngestApiKey`.
+## [2.1029.0] - 2026-08-18
 
-**PAN-OS parsing grew from the TRAFFIC/THREAT/SYSTEM trio to every record type
-the firewall or Panorama forwards** (`parsePaloAlto`, pack01): CONFIG (audit
-trail: host/command/admin), AUTHENTICATION (ip/user, failures level warn),
-HIP-MATCH (posture: user/endpoint ip), DECRYPTION (`encrypted_traffic`,
-traffic-shaped columns), TUNNEL/GTP/SCTP (network), CORRELATION (the
-firewall's own correlated-threat verdict → error/threat), IPTAG (identity).
-Three ownership guards keep the extension from stealing anyone's lines, pinned
-against the corpus: **GLOBALPROTECT and USERID/AUTH stay with their dedicated
-parsers** (`parseGlobalProtect`, `parsePaloAltoAuth`), **Panorama-relayed
-short/CONFIG records stay with `parsePanorama`**, and the newer types are
-claimed only when the line also carries PAN-OS's `YYYY/MM/DD HH:MM:SS`
-timestamp column — a 4th CSV column reading "CONFIG" is not, by itself,
-evidence of a PAN-OS record. The type token must sit in its CSV *column*
-(a line merely containing `,TRAFFIC,` in some field no longer parses), and a
-short (<31-field) genuine TRAFFIC/THREAT record — custom HTTP payload format,
-truncation — is now claimed conservatively instead of falling through to the
-generic parsers.
+### Fixed — tenant custom parsers were bypassed on live ingest (B47-P1-01, P1)
 
-**The CSV split is quote-aware.** PAN-OS wraps a field containing commas in
-double quotes; the naive `split(",")` shifted every later column, so a THREAT
-record carrying `"malicious,file.php"` read its port/protocol/action one
-column off. The new split honours quotes at field start (doubled quotes
-embed) and is byte-identical to `split(",")` on unquoted lines — verified
-column-for-column against the existing corpus. The dispatch prefilter gained
-the new types' 3-gram literals; the necessary-literal discipline holds
-(prefilter is never sufficient — the parser's own gates still decide).
+The Build 47 tenant-isolation audit proved a deployed, UI-tested Tenant A
+custom parser never ran on Tenant A's **fresh** ingested events: the live gate
+had the tenant identifier in scope and passed `undefined` into `parseLogLine`,
+so the custom-parser hook could not select the tenant's concrete parser bucket
+and every line fell through to the built-in parser. The UI live test, the
+direct engine, and reparse all worked — only the path that matters most,
+normal ingest, ignored the tune. One argument fixed
+(`server/logGate.ts`), and the fix is now pinned three ways: a live-gate
+end-to-end regression test (`tests/live-gate-tenant-custom-parser.test.ts` —
+tenant A gets `custom:` attribution, tenant B and tenantless lines do not), a
+source-level invariant in the security-regression gate, and the CI
+db-simulation job.
 
-- Verified: new suite `tests/hec-universal-formats.test.ts` — **44/44** — body
-  classification, envelope/bare-JSON/scalar materialization, credential
-  extraction, per-line sniff + event time, all seven new record types through
-  `parseLogLine` with real column assertions, quoted-comma column integrity,
-  and the three ownership guards. Wired into CI.
-- Regression: parser-universe **485/485** (ratchet holds, 0 ingest-stamping
-  parsers), parser-gate-reachability 19/19, category-fidelity 25/25,
-  parser-completeness 197/197, parser-affinity 17/17, severity-fidelity,
-  event-time-fidelity, field-keying, exql parity, corpus-redos,
-  security-regression — all green; `tsc --noEmit` clean.
-- Docs: `docs/SUPPORTED_LOG_SOURCES.md` gained a "Universal HTTP/HEC
-  Collector" section with the exact PAN-OS/Panorama HTTP server profile
-  configuration (URI, header, payload format) and the widened auth matrix.
-- **Scope note — not runtime-proven:** wire formats, lane routing and parser
-  claims are unit-proven end-to-end through `parseLogLine`; a live POST from a
-  physical Panorama or PAN-OS firewall needs a real appliance and is not
-  claimed here. The Go firehose lane still parses TRAFFIC/THREAT only (its
-  documented punt) — the new record types ride the Node lane.
+### Fixed — tenant parser stats disclosed process-wide state (B47-P2-01)
 
+`GET /api/custom-parsers/stats` returned the process-wide compiled count and
+built-in override names to any authenticated tenant, so Tenant B's parser page
+read "1 custom parsers loaded" after Tenant A deployed a rule. The route is
+now tenant-scoped: tenant callers get `tenantParserCount`,
+`effectiveGlobalParserCount`, and `effectiveParserCount` for their own tenant
+only; the platform-wide diagnostics (loaded/overrides/refresh health) require
+superadmin with no tenant selected. The Custom Parsers page renders the counts
+with explicit scope wording ("N custom parsers active for this tenant, M
+platform-global parsers also apply").
+
+### Changed — forwarder agent IDs are server-issued credentials, managed on Log Sources (B47-P2-03)
+
+Tenant Management accepted free-text BindPlane/Fluent Bit agent IDs and then
+advertised upload endpoints the server rejected with 400 before tenant lookup
+(the routes require full UUID syntax). Agent IDs are transport credentials,
+not labels: `POST /api/tenants` now generates opaque UUIDs when none is
+supplied, rejects non-UUID or duplicate values with field-specific errors, and
+a new `POST /api/tenants/:id/rotate-agent-id` rotates a credential —
+invalidating the old endpoint immediately, with an audit event that never logs
+the secret. The configuration moved off the Tenant Management page entirely to
+**Log Sources → Forwarders**, alongside the rest of the ingest surface, which
+leads with the recommended OpenTelemetry (OTLP) endpoints and collector
+snippet; BindPlane/Fluent Bit remain as labelled legacy forwarders with copy
+and rotate controls.
+
+### Fixed — the advertised legacy upload endpoints actually work
+
+Exercising the endpoints end-to-end surfaced two breakages in the routes the
+UI advertises: the Fluent Bit route crashed with a 500 on every valid JSON
+payload (the app-level JSON parser consumed the body before the route's raw
+reader, and `Buffer.byteLength(array)` threw), and the BindPlane route ran
+multer before validating the agent ID, so malformed IDs and rejected files
+surfaced as 500s instead of 400s. Both fixed; `.log` joined the upload
+extension allowlist — a log forwarder's default filename being rejected by a
+log-upload endpoint was an operational trap.
 ## [2.1028.0] - 2026-08-19
 
 ### Parsers
