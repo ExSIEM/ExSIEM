@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.1040.0",
+  "version": "2.1048.0",
   
   "description": "ExSIEM — a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
   "author": "Stump Industries, LLC",
@@ -21,6 +21,8 @@
     "test:gate": "tsx tests/security-regression.test.ts",
     "rules:reachable": "tsx --env-file-if-exists=.env tools/rule-reachability-audit.mjs",
     "rules:collide": "tsx --env-file-if-exists=.env tools/rule-substring-collision-audit.mjs",
+    "parsers:claims": "tsx --env-file-if-exists=.env tools/parser-claim-gate-audit.mjs",
+    "rules:promises": "tsx --env-file-if-exists=.env tools/rule-promise-audit.mjs",
     "rules:ledger": "tsx --env-file-if-exists=.env tools/rule-verification-ledger.mjs",
     "rules:ledger:write": "tsx --env-file-if-exists=.env tools/rule-verification-ledger.mjs --write",
     "rules:verify": "tsx --env-file-if-exists=.env tests/rule-verification.test.ts",

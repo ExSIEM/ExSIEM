@@ -307,12 +307,19 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects automated web application scanning tools (Nikto, Burp, OWASP ZAP, SQLMap) probing for vulnerabilities.",
     ruleType: "threshold",
     conditions: [
+      // `\bnikto\b` matched the filename nikto-mapping.yaml — the leading
+      // boundary holds after `/` and the trailing one before `-`, so anchoring
+      // cannot help a bare tool name that is also a legal word in a path. A
+      // scanner announces itself in a user-agent, a version string or a scan
+      // verdict, so nikto now needs one of those. Found by injecting each
+      // parser's claim-gate token into a neutral line and asking whether a RULE
+      // fired: two did, both on this token.
       // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
       // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
       // matches phish1042. Found by embedding each rule's own shortest satisfying
       // string mid-word in ordinary log lines — the alphanumeric counterpart to
       // the integer-collision audit, which asks the same question about numbers.
-      { field: "message", operator: "regex", value: "(?i)(\\bnikto\\b|\\bw3af\\b|\\bburpsuite\\b|\\bZAP\\b|\\bsqlmap\\b|\\bgobuster\\b|\\bdirb\\b|\\bdirbuster\\b|nuclei[^\\n]{0,20}scan|\\bwfuzz\\b|ffuf[^\\n]{0,20}FUZZ)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bnikto[\\s/_-]{0,2}(\\d|\\bscan|\\bdetect|\\bprobe|\\bversion)|(user[\\s_-]?agent|\\bUA\\b|\\bcurl\\b|\\bsqlmap\\b|\\bwpscan\\b|scanner)[^\\n]{0,60}\\bnikto\\b|\\bnikto\\b[^\\n]{0,40}(GET|POST|HTTP/)|\\bw3af\\b|\\bburpsuite\\b|\\bZAP\\b|\\bsqlmap\\b|\\bgobuster\\b|\\bdirb\\b|\\bdirbuster\\b|nuclei[^\\n]{0,20}scan|\\bwfuzz\\b|ffuf[^\\n]{0,20}FUZZ)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "source_ip" },
     timeWindowMinutes: 10,

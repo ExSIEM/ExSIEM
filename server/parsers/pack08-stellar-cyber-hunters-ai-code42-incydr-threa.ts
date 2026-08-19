@@ -2479,9 +2479,20 @@ export function parseGigamonJson(line: string): NormalizedLog | null {
       source: "Gigamon",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "network",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      // Gigamon's value is the metadata it extracts: an obsolete TLS version,
+      // an RC4 cipher and the certificate subject the client actually reached.
+      // The generic summariser dumped the record's keys, so a TLS 1.0 / RC4
+      // session to *.evil.example read like any other flow.
+      message: obj.appName || obj.tlsVersion
+        ? [`Gigamon ${obj.appName ?? obj.eventType ?? "flow"}`,
+           obj.tlsVersion ? `tls=${obj.tlsVersion}` : "",
+           obj.tlsCipher ? `cipher=${obj.tlsCipher}` : "",
+           obj.certSubject ? `cert_subject=${obj.certSubject}` : "",
+           obj.certIssuer ? `cert_issuer=${obj.certIssuer}` : "",
+           obj.ja3 ? `ja3=${obj.ja3}` : ""].filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
+      sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.srcIp),
+      destinationIp: safeIp(obj.dst_ip || obj.dest_ip || obj.dstIp),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,
@@ -3574,12 +3585,30 @@ export function parseProofpointTapExtJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "ProofpointTAP",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      // A rejected or quarantined message is not informational.
+      level: /reject|quarantin|discard|block/i.test(String(obj.filter?.disposition ?? ""))
+        ? "warn" : mapSeverity(String(obj.severity ?? obj.level ?? "info")),
       category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      // The whole record is under `filter` and `msg.header`: the disposition
+      // (reject), who sent it, who it was for, the subject and the quarantine
+      // rule that caught it. The generic summariser printed the envelope
+      // instead — "eventType=maillog proofpoint=true guid=…" — so a REJECTED
+      // impostor mail read as an unremarkable log entry at level info.
+      message: obj.filter || obj.msg?.header
+        ? [`Proofpoint ${obj.filter?.disposition ?? obj.eventType ?? "mail"}`,
+           obj.filter?.routeDirection ? `${obj.filter.routeDirection}` : "",
+           obj.msg?.header?.from?.[0] ? `from=${obj.msg.header.from[0]}` : "",
+           obj.msg?.header?.to?.[0] ? `to=${obj.msg.header.to[0]}` : "",
+           obj.msg?.header?.subject?.[0] ? `subject="${obj.msg.header.subject[0]}"` : "",
+           obj.filter?.quarantine?.rule ? `rule=${obj.filter.quarantine.rule}` : "",
+           obj.filter?.modules?.dmarc?.authResults?.dmarc ? `dmarc=${obj.filter.modules.dmarc.authResults.dmarc}` : ""]
+          .filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
+      sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.connection?.ip),
+      // Proofpoint states its enforcement in filter.disposition.
+      action: typeof obj.filter?.disposition === "string" ? obj.filter.disposition : undefined,
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
+      user: safeUser(obj.user || obj.username || obj.msg?.header?.to?.[0]),
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseProofpointTapExtJson",

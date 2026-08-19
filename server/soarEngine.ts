@@ -405,6 +405,25 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
       }
 
       case "send_notification": {
+        // Named channel targeting: `channelName`/`channelId` references a row in
+        // the tenant's notification_channels store, so steps (and AI-generated
+        // drafts) can say "notify soc-slack" instead of embedding a webhook URL.
+        // An EXPLICITLY named channel that can't be resolved is an error — the
+        // author targeted a destination; silently broadcasting instead would be
+        // the silent-non-delivery class this executor already guards against.
+        if ((config.channelName || config.channelId) && context.tenantId) {
+          const wanted = String(config.channelName ?? "").trim().toLowerCase();
+          const channels = await storage.getNotificationChannels(context.tenantId).catch(() => []);
+          const match = channels.find((c: any) =>
+            c.isEnabled !== false &&
+            (config.channelId ? c.id === config.channelId : String(c.name ?? "").trim().toLowerCase() === wanted));
+          if (!match) {
+            throw new Error(`Configured notification channel "${config.channelName ?? config.channelId}" not found (or disabled) for this tenant`);
+          }
+          const chCfg = (match as any).config || {};
+          if (!config.channelType && !config.channel) config.channelType = (match as any).type;
+          if (!config.webhookUrl && (chCfg.webhookUrl || chCfg.url)) config.webhookUrl = chCfg.webhookUrl || chCfg.url;
+        }
         // The builder / out-of-box pack author the transport as `channel` (e.g.
         // channel: "slack"); accept it as an alias for `channelType` so the intended
         // Slack/Discord/Teams routing below can select the right helper once a URL is

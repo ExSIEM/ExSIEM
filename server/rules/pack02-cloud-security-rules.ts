@@ -179,7 +179,12 @@ export const RULES_PACK02: SeedRule[] = [
       // (not reassignment) is correct.
       { field: "message", operator: "regex", value: "(?i)(url.*clicked|link.*followed|proxy.*allow|web.*filter.*allowed)" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "url" },
+    // `threshold: 3, groupBy: "url"` counted three CLICKS on one URL, so one
+    // person clicking the same link three times satisfied a rule whose name and
+    // alert title both say "Multiple Users". Counting DISTINCT users is what the
+    // name promises and a far stronger signal: one person clicking three times is
+    // one person being careless, three people clicking is a campaign landing.
+    ruleLogic: { threshold: 3, groupBy: "url", uniqueField: "user" },
     timeWindowMinutes: 15,
     outputSeverity: "high",
     outputCategory: "Phishing Campaign",

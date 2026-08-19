@@ -123,6 +123,8 @@ jobs:
         run: npx tsx tests/ingest-auth-cache.test.ts
       - name: Audit firehose exemption (2xx ingest POSTs skip per-request audit; Buffer bodies never spread)
         run: npx tsx tests/audit-firehose-exemption.test.ts
+      - name: Ingest fast lane (session/passport/compression skipped ONLY on provably token-only paths)
+        run: npx tsx tests/ingest-fast-lane.test.ts
       - name: Redis probe protocol (errorstat_NOAUTH in INFO must not read as a NOAUTH reply; AUTH is sent and RESP-encoded)
         run: npx tsx tests/redis-probe-protocol.test.ts
       - name: Service health recorder (transitions not samples; edge-triggered; counter resets survive a restart)
@@ -897,6 +899,71 @@ jobs:
         run: npx tsx tests/ueba-remote-overlap-dedup.test.ts
       - name: UEBA login-hours stddev floor 1.0h (tight baselines tolerate ±2h jitter; 3h+ still fires at sane severity)
         run: npx tsx tests/ueba-login-hours-floor.test.ts
+
+  # ── Detection quality gates (DB-backed) ─────────────────────────────────────
+  # The efficacy floor, reachability audit, false-positive bench and
+  # multiplicity bench all need a live Postgres with the rule pack seeded, so
+  # for a long time they ran only by hand — and a red floor could land on main
+  # with nothing saying so. Found live at 2.1041.0: main sat at 441/443 for
+  # some number of merges (two registry attacks fired no rule) and was only
+  # noticed because an unrelated change ran the gates locally. This job makes
+  # that class of regression block the merge instead.
+  detection-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DATABASE_URL: postgresql://exsiem_ci:exsiem_ci_pw@localhost:5432/exsiem_detect
+      SESSION_SECRET: ci-detection-gates-secret-0123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Start the runner's preinstalled PostgreSQL and create the CI database
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y postgresql -qq
+          fi
+          sudo systemctl start postgresql || sudo pg_ctlcluster "$(ls /etc/postgresql | head -1)" main start
+          for i in $(seq 1 15); do sudo -u postgres pg_isready -q && break; sleep 2; done
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE exsiem_ci LOGIN PASSWORD 'exsiem_ci_pw';" \
+            -c "CREATE DATABASE exsiem_detect OWNER exsiem_ci;"
+      - run: npm ci
+      - name: Enable pg_trgm before the schema push (same ordering as install.sh)
+        run: psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+      - name: Apply schema (same path the installer uses)
+        run: npx drizzle-kit push --force
+      # The seeder is tenant-scoped and the efficacy harness evaluates as
+      # tenantId "default", so a first-boot-shaped tenant must exist first —
+      # rehearsed on a fresh database: no tenant → "rules failed to load";
+      # wrong tenant id → 0/443; core pack only → 426/443 (the cloud + AI
+      # packs are seeded by the server at boot, so the gates must seed them
+      # the same way).
+      - name: Bootstrap the default tenant (what a first install creates)
+        run: psql "$DATABASE_URL" -c "INSERT INTO tenants (id, name, contact_email) VALUES ('default', 'Default', 'ci@example.com') ON CONFLICT DO NOTHING"
+      - name: Seed the shipped rule packs (core + cloud + AI — the gates measure the library as shipped, not a stale DB copy)
+        run: |
+          npx tsx -e '
+          (async () => {
+            const { seedOutOfBoxRules } = await import("./server/outOfBoxRules.ts");
+            const { seedCloudDetectionRules } = await import("./server/cloudDetectionRules.ts");
+            const { seedAiSecurityRules } = await import("./server/aiSecurityRules.ts");
+            await seedOutOfBoxRules();
+            await seedCloudDetectionRules("default");
+            await seedAiSecurityRules("default");
+            process.exit(0);
+          })().catch((e) => { console.error(e); process.exit(1); });
+          '
+      - name: 'Detection efficacy: every scenario fires a rule (floor 443 — a miss here is an attack nothing detects)'
+        run: npx tsx tests/detection-efficacy.test.ts
+      - name: 'Rule reachability: every shipped rule can be shown to fire (a rule that cannot fire protects nobody)'
+        run: npm run rules:reachable
+      - name: 'False-positive bench: benign-traffic corpus must not alert (noise cannot increase)'
+        run: npx tsx tools/bench-false-positives.ts
+      - name: 'Alert multiplicity: one signal must not fan out into duplicate alerts (mean cannot rise, coverage cannot drop)'
+        run: npx tsx tools/bench-alert-multiplicity.ts
 
   # ── Booted-server HTTP integration test ────────────────────────────────────
   # Builds the REAL production artifact and drives it over HTTP: first-admin

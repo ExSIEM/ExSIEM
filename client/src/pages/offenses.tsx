@@ -12,7 +12,7 @@ import { Slider } from "@/components/ui/slider";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
-import { apiJson, apiRequest } from "@/lib/queryClient";
+import { apiJson, apiRequest, tenantHeaders } from "@/lib/queryClient";
 import { coalesce } from "@/lib/coalesce";
 import { 
   AlertTriangle, 
@@ -148,8 +148,7 @@ function UnifiedTimeline({ offenseId }: { offenseId: string }) {
   const { data, isLoading, isError } = useQuery<any>({
     queryKey: ["/api/offenses", offenseId, "timeline"],
     queryFn: async () => {
-      const res = await fetch(`/api/offenses/${offenseId}/timeline`, { credentials: "include" });
-      if (!res.ok) throw new Error("Timeline fetch failed");
+      const res = await apiRequest(`/api/offenses/${offenseId}/timeline`, "GET");
       return res.json();
     },
     enabled: !!offenseId,
@@ -287,8 +286,7 @@ function EntityDossierDialog({ entity, onClose }: { entity: { type: string; valu
   const { data: dossier, isLoading, isError } = useQuery<any>({
     queryKey: [`/api/entities/${entity.type}/${entity.value}/dossier`],
     queryFn: async () => {
-      const res = await fetch(`/api/entities/${entity.type}/${entity.value}/dossier`, { credentials: "include" });
-      if (!res.ok) throw new Error("Dossier fetch failed");
+      const res = await apiRequest(`/api/entities/${entity.type}/${entity.value}/dossier`, "GET");
       return res.json();
     },
     retry: 1,
@@ -565,10 +563,7 @@ export default function OffensesPage() {
     queryKey: ["/api/offense-artifacts", selectedOffense?.id],
     queryFn: async () => {
       if (!selectedOffense?.id) return [];
-      const response = await fetch(`/api/offense-artifacts?offenseId=${selectedOffense.id}`, {
-        credentials: 'include'
-      });
-      if (!response.ok) throw new Error('Failed to fetch artifacts');
+      const response = await apiRequest(`/api/offense-artifacts?offenseId=${selectedOffense.id}`, "GET");
       return response.json();
     },
     enabled: !!selectedOffense?.id,
@@ -607,10 +602,7 @@ export default function OffensesPage() {
     queryKey: ["/api/offenses", selectedOffense?.id, "notes"],
     queryFn: async () => {
       if (!selectedOffense?.id) return [];
-      const response = await fetch(`/api/offenses/${selectedOffense.id}/notes`, {
-        credentials: 'include'
-      });
-      if (!response.ok) throw new Error('Failed to fetch notes');
+      const response = await apiRequest(`/api/offenses/${selectedOffense.id}/notes`, "GET");
       return response.json();
     },
     enabled: !!selectedOffense?.id,
@@ -621,10 +613,7 @@ export default function OffensesPage() {
     queryKey: ["/api/offenses", selectedOffense?.id, "attachments"],
     queryFn: async () => {
       if (!selectedOffense?.id) return [];
-      const response = await fetch(`/api/offenses/${selectedOffense.id}/attachments`, {
-        credentials: 'include'
-      });
-      if (!response.ok) throw new Error('Failed to fetch attachments');
+      const response = await apiRequest(`/api/offenses/${selectedOffense.id}/attachments`, "GET");
       return response.json();
     },
     enabled: !!selectedOffense?.id,
@@ -692,16 +681,7 @@ export default function OffensesPage() {
 
   const createNoteMutation = useMutation({
     mutationFn: async (noteData: any) => {
-      const response = await fetch(`/api/offenses/${selectedOffense?.id}/notes`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(noteData),
-        credentials: 'include'
-      });
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({ message: response.statusText }));
-        throw new Error(errorData.message || 'Failed to create note');
-      }
+      const response = await apiRequest(`/api/offenses/${selectedOffense?.id}/notes`, 'POST', noteData);
       return response.json();
     },
     onSuccess: () => {
@@ -803,19 +783,10 @@ export default function OffensesPage() {
   // Create artifact mutation
   const createArtifactMutation = useMutation({
     mutationFn: async (artifactData: typeof newArtifact) => {
-      const response = await fetch(`/api/offense-artifacts`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...artifactData,
-          offenseId: selectedOffense?.id,
-        }),
-        credentials: 'include'
+      const response = await apiRequest(`/api/offense-artifacts`, 'POST', {
+        ...artifactData,
+        offenseId: selectedOffense?.id,
       });
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({ message: response.statusText }));
-        throw new Error(errorData.message || 'Failed to create artifact');
-      }
       return response.json();
     },
     onSuccess: () => {
@@ -854,10 +825,13 @@ export default function OffensesPage() {
         formData.append('file', file);
         formData.append('description', '');
         
+        // Raw on purpose: multipart attachment upload. Tenant-scoped so the
+        // evidence lands on the note in the tenant the analyst is looking at.
         const response = await fetch(`/api/offense-notes/${noteId}/attachments`, {
           method: 'POST',
           body: formData,
           credentials: 'include',
+          headers: tenantHeaders(),
         });
         
         if (!response.ok) {
@@ -911,19 +885,10 @@ export default function OffensesPage() {
   // AI Summary generation mutation
   const generateAiSummaryMutation = useMutation({
     mutationFn: async (data: { offenseId: string; summaryType: string; aiModel?: string }) => {
-      const response = await fetch(`/api/offenses/${data.offenseId}/ai-summary`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          summaryType: data.summaryType,
-          aiModel: data.aiModel || "gpt-5"
-        }),
-        credentials: 'include'
+      const response = await apiRequest(`/api/offenses/${data.offenseId}/ai-summary`, "POST", {
+        summaryType: data.summaryType,
+        aiModel: data.aiModel || "gpt-5",
       });
-      if (!response.ok) {
-        const error = await response.json().catch(() => ({}));
-        throw new Error((error as any).message || 'Failed to generate AI summary');
-      }
       return response.json();
     },
     onSuccess: (data: any) => {

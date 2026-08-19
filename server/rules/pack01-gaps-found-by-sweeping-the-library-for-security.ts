@@ -1374,6 +1374,14 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     ruleType: "pattern_match",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(new.user|\\buseradd|net user.*\\/add|(?:^|Event\\s?ID\\D{0,4})4720\\b).{0,100}(\\badmin|\\broot|\\bprivileged|domain.admin)" },
+      // Named for a clock it never read: nothing in this rule tested when the
+      // account was created, so it fired on every privileged account creation
+      // at any hour. The hour range is the one its sibling "Sensitive File
+      // Access After Business Hours" already uses — 19:00-06:59 read out of the
+      // message timestamp. Approximate by nature (it needs the line to carry a
+      // time), and far better than a name that promises a check and performs
+      // none.
+      { field: "message", operator: "regex", value: "(?i)\\b(19|2[0-3]|0[0-6]):[0-5]\\d:[0-5]\\d\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

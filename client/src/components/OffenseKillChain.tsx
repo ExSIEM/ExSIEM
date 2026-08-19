@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Loader2, AlertTriangle, Crosshair, Monitor, FileText } from "lucide-react";
+import { apiRequest } from "@/lib/queryClient";
 
 interface KcEvent {
   id: string;
@@ -71,8 +72,7 @@ export function OffenseKillChain({ offenseId }: { offenseId: string }) {
   const { data, isLoading, isError } = useQuery<KillChainData>({
     queryKey: ["/api/offenses", offenseId, "kill-chain"],
     queryFn: async () => {
-      const res = await fetch(`/api/offenses/${offenseId}/kill-chain`, { credentials: "include" });
-      if (!res.ok) throw new Error("Kill chain fetch failed");
+      const res = await apiRequest(`/api/offenses/${offenseId}/kill-chain`, "GET");
       return res.json();
     },
     enabled: !!offenseId,

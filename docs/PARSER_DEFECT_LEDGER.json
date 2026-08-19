@@ -737,6 +737,118 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "Istio's access log names the caller downstream_remote_address as 'ip:port' and forwards the original client in x-forwarded-for (hyphens, not underscores). Neither spelling was read, so an RBAC-denied call to Vault's secrets API arrived with no source address \u2014 and in a service mesh the calling address is what identifies the workload that tried."
+    },
+    {
+      "id": "parser-guard-and-dispatch-prefilter-can-disagree",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The dispatch chain carries its OWN copy of each parser's guard as a cheap pre-filter, so widening a parser's guard alone changes nothing \u2014 the parser is never called. Both Meraki and Radware were fixed twice before this was noticed: once in the parser, uselessly, and once in the chain. A direct call to either parser passed throughout; only a full-chain probe shows the disagreement, which is why gate 3bl exercises parseLogLine rather than the parser."
+    },
+    {
+      "id": "trendmicro-claimed-any-line-containing-ds-underscore",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`DS_` is Deep Security's event-code prefix, but the test was case-INSENSITIVE and unanchored, so the letters 'ds_' anywhere claimed the line. A Cisco Meraki IDS alert (type=ids_alerted) for an SMB remote-code-execution attempt was reported as a Trend Micro endpoint event that had ALLOWED something, at level info. Now requires an uppercase, token-initial DS_/TM_."
+    },
+    {
+      "id": "checkpoint-claimed-any-quoted-firewall-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "action=\"Drop\" is not a Check Point marker \u2014 Radware, Fortinet, PAN-OS and F5 all quote the same verdict words. On its own it claimed a Radware DefensePro DDoS mitigation and rendered it as 'CheckPoint action=drop src= dst= rule=' with every field empty, because none of Check Point's field spellings were present. Now paired with Check Point's own colon-delimited src:/dst: syntax."
+    },
+    {
+      "id": "meraki-ids-alert-filed-as-routine-firewall",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`ids-alerts` is the Dashboard CATEGORY name; the syslog line carries the EVENT TYPE, `ids_alerted`. Neither that nor a hostname like 'mx-branch-01' matched, so an IDS alert for SMB remote code execution was filed as a routine firewall event at info \u2014 with a Snort priority of 1, the most severe band the signature set defines. The message was the entire raw line, so the signature and alert text were buried in transport framing."
+    },
+    {
+      "id": "radware-defensepro-not-in-its-own-gate",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "DefensePro is Radware's DDoS appliance and its name appeared in neither the parser's product list nor the dispatch pre-filter; /ddos/ also does not match the way the product spells threat-category=\"DoS\". A mitigated HTTP flood reached no Radware parser and was claimed by Check Point instead."
+    },
+    {
+      "id": "darktrace-antigena-response-had-no-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "On an ANTIGENA breach the model name is a description; the verdict is `action` ('Block matching connections') with `actionStatus`. Neither was read, so an autonomous response that actively BLOCKED a connection reported no verdict at all and a rule keying on block could not see Darktrace's own enforcement. The flat `modelName`/`destination` spellings Antigena uses were also unread."
+    },
+    {
+      "id": "clearpass-namespaced-keys-unparsed",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "ClearPass namespaces every field (Common.Username, Auth.Status, Common.Client-Mac-Address) and the key/value scanner's \\w+ matched neither the dot nor the hyphen, so it captured a trailing fragment or nothing. A DENIED 802.1X authentication had no user, no verdict and the raw line as its message. The generic RADIUS reader also claimed the line first \u2014 ClearPass IS a RADIUS server \u2014 and its rejection vocabulary had no word for Auth.Status=Deny. The failure REASON is a sentence and stopped at the first space, so 'Client did not respond to challenge' became 'Client'."
+    },
+    {
+      "id": "a10-thunder-field-spellings-unread",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Thunder emits `a10` as its marker, `log_type`/`event` for the event and `device` for the appliance \u2014 none of the four spellings the gate required \u2014 so a DDoS zone entering mitigation against a 4.2 Mpps SYN flood was stored entirely unparsed."
+    },
+    {
+      "id": "netscout-arbor-alert-fields-unread",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The Sightline/Arbor alert API names the victim `host_address`, the id `alert_id` and the rate `max_impact_bps`; only the source_ip/target_ip/bandwidth/id spellings were read, so a host DoS detection rendered as 'id=undefined src=? dst=?' \u2014 no alert id, no victim, no volume, which is the whole record."
+    },
+    {
+      "id": "bluecat-and-gigamon-dumped-keys-instead-of-findings",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Both fell back to the generic key summariser. A BlueCat DNS-firewall record is about WHICH name was queried and why it was refused; a blocked DGA lookup read the same as any other query and the verdict never reached the action field. Gigamon's entire value is the metadata it extracts \u2014 an obsolete TLS version, an RC4 cipher, the certificate subject actually reached \u2014 and a TLS 1.0/RC4 session to *.evil.example read like any other flow, with its camelCase endpoint spellings unread."
+    },
+    {
+      "id": "darktrace-invariants-pinned-source-text",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false,
+      "note": "Two more security-regression invariants asserted the exact characters of the Darktrace parser rather than its behaviour, and broke when the destination read was WIDENED to cover Antigena's spelling \u2014 a change that strengthened the rule they protect. Converted to run parseLogLine, like the Duo, endpoint-rule, Tracee and nine-gate invariants before them. That is now five separate occasions this session; the pattern is that a test which pins formatting fails on improvements and passes on regressions it cannot see."
+    },
+    {
+      "id": "symantec-dlp-claimed-by-endpoint-protection",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Symantec DLP is a different product from Symantec Endpoint Protection, and the bare word 'Symantec' claimed it \u2014 so a DLP incident BLOCKING 4,210 credit-card numbers on their way to a personal mailbox was filed as an EDR record with the raw line as its message and no verdict, although the record says Blocked=Yes. Once routed correctly the DLP parser also had to be taught that Blocked=Yes / BlockedStatus=Blocked IS its enforcement (neither is an explicit-verdict key, so the shared reader found nothing), and to name the policy, the rule, the match count and the file."
+    },
+    {
+      "id": "proofpoint-podr-record-flattened-to-its-envelope",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The whole record lives under `filter` and `msg.header` \u2014 the disposition, sender, recipient, subject and the quarantine rule that caught it. The generic summariser printed the envelope instead ('eventType=maillog proofpoint=true guid=\u2026'), so a REJECTED impostor mail read as an unremarkable log entry at info with no verdict and no connecting address."
+    },
+    {
+      "id": "qradar-offense-verdict-derived-from-magnitude",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A QRadar OFFENSE is a correlation result; QRadar enforces nothing at the point the record describes. The parser computed allow/deny from the offense MAGNITUDE and filed every CLOSED offense as 'allow', which reads as 'this was permitted'. A first attempt to carry `status` in `action` instead was worse \u2014 'OPEN' normalises to 'allow' at the choke point \u2014 so the status now goes to a field of its own and the verdict column is left empty."
+    },
+    {
+      "id": "oci-audit-allow-hid-the-operation",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Filing every successful OCI API call as `action: allow` says nothing a rule can use and hides the thing that matters: a DELETE of an IAM user reported 'allow', so a rule looking for user deletion could not see it. The operation is now the action, as in the CloudTrail parser, while a genuine refusal (401/403) keeps its deny. The message also printed `principal=` empty because it read principalId where OCI sends principalName."
+    },
+    {
+      "id": "four-products-have-no-json-parser",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": true,
+      "note": "Zscaler ZPA, Cloudflare Access, HashiCorp Consul intentions and Microsoft Defender for Cloud alerts all reach the generic JSON handler unparsed: each product HAS a parser, but every one is syslog-only (guarded by _isJsonDoc). Recorded rather than half-built \u2014 four new JSON parsers plus their dispatch sites is its own change, and the records concerned are a ZPA policy denial to a production database, a refused Cloudflare Access login to an admin host from a contractor abroad, a denied service-mesh intention, and an RDP brute-force alert."
     }
   ]
 }

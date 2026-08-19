@@ -214,7 +214,28 @@ export function requiredLiteralAlternatives(source: string, flags = ""): string[
 // result. Bounded so a caller that mints unique patterns can't grow it without
 // limit; the cap is far above any real rule set (~1,600 rules ship enabled).
 const MAX_MEMO_ENTRIES = 50_000;
-const _memo = new Map<string, { clauses: string[][] | null; ci: boolean }>();
+
+// Literals are stored with their first-trigram hash precomputed (t = -1 for
+// literals shorter than 3 chars), so the per-call gate below is a Set lookup
+// with no per-call charCode work.
+interface PreLit { s: string; t: number }
+interface PrefilterEntry { clauses: PreLit[][] | null; ci: boolean }
+
+function _tri(s: string): number {
+  return ((s.charCodeAt(0) & 255) << 16) | ((s.charCodeAt(1) & 255) << 8) | (s.charCodeAt(2) & 255);
+}
+
+const _memo = new Map<string, PrefilterEntry>();
+
+// Identity fast-path IN FRONT of the pattern-keyed memo. The pattern memo is
+// what survives refreshCorrelationRules (see above) — but its key is
+// `source + flags`, and rule patterns run to hundreds of characters (the shape
+// ceiling is 500), so every call paid a long string concat + full-string hash,
+// ~1,600 times per event. Compiled rules DO reuse one RegExp instance between
+// refreshes, so a WeakMap pointer lookup answers almost every call; on a
+// refresh the new instances fall through to the pattern memo (no re-analysis)
+// and repopulate. Dead instances are GC'd with their entries.
+const _idMemo = new WeakMap<RegExp, PrefilterEntry>();
 
 // One-entry lowercase memo, keyed by string IDENTITY.
 //
@@ -239,25 +260,75 @@ function lowerCached(input: string): string {
   return _lcValue;
 }
 
+// One-slot trigram index of the current haystack, keyed by string IDENTITY —
+// the same rule-inner/log-outer shape as lowerCached (and the lowered string
+// IS a stable reference via lowerCached, so both case-spaces hit the slot).
+//
+// Why: with the clauses satisfied-check below, the common case is a required
+// literal that is ABSENT (that is the prefilter's whole job), and proving
+// absence cost one native `includes()` scan of the message per literal, per
+// rule — ~1,600 rules × up to 6 clauses per event. The trigram set is built
+// ONCE per event (O(len) integer inserts) and then each literal ≥3 chars is
+// gated by an O(1) Set lookup: if the literal's first trigram is not in the
+// haystack's trigram set, the literal cannot be a substring — same
+// necessary-condition discipline as the parser dispatch's _ng3 index.
+// `includes()` still confirms every PRESENT trigram hit, so the result is
+// bit-identical; the &255 masking is applied to both sides, so equal strings
+// always produce equal hashes (a collision can only cause a redundant
+// includes(), never a wrong skip).
+let _triSource: string | undefined;
+let _triSet = new Set<number>();
+function triSetFor(hay: string): Set<number> {
+  if (hay === _triSource) return _triSet;
+  _triSource = hay;
+  const set = new Set<number>();
+  const n = hay.length;
+  if (n >= 3) {
+    let a = hay.charCodeAt(0) & 255, b = hay.charCodeAt(1) & 255;
+    for (let i = 2; i < n; i++) {
+      const c = hay.charCodeAt(i) & 255;
+      set.add((a << 16) | (b << 8) | c);
+      a = b; b = c;
+    }
+  }
+  _triSet = set;
+  return set;
+}
+
 /**
  * Cheap, SOUND pre-check: returns false only when the pattern provably cannot match the
  * input (a required literal is absent), so the caller may skip `.test()` entirely.
  * Returns true whenever a match is possible OR no requirement could be derived.
  */
 export function regexMayMatch(rx: RegExp, input: string): boolean {
-  const key = rx.source + "\u0000" + rx.flags;
-  let entry = _memo.get(key);
+  let entry = _idMemo.get(rx);
   if (entry === undefined) {
-    entry = { clauses: requiredLiteralAlternatives(rx.source, rx.flags), ci: rx.flags.includes("i") };
-    if (_memo.size >= MAX_MEMO_ENTRIES) _memo.clear();   // bounded, never unbounded growth
-    _memo.set(key, entry);
+    const key = rx.source + "\u0000" + rx.flags;
+    entry = _memo.get(key);
+    if (entry === undefined) {
+      const raw = requiredLiteralAlternatives(rx.source, rx.flags);
+      entry = {
+        clauses: raw === null ? null : raw.map((clause) => clause.map((s) => ({ s, t: s.length >= 3 ? _tri(s) : -1 }))),
+        ci: rx.flags.includes("i"),
+      };
+      if (_memo.size >= MAX_MEMO_ENTRIES) _memo.clear();   // bounded, never unbounded growth
+      _memo.set(key, entry);
+    }
+    _idMemo.set(rx, entry);
   }
   const clauses = entry.clauses;
   if (clauses === null) return true;          // cannot prefilter — run the regex
   const hay = entry.ci ? lowerCached(input) : input;
+  let tris: Set<number> | null = null;        // built lazily, once per haystack
   for (const clause of clauses) {
     let satisfied = false;
-    for (const lit of clause) if (hay.includes(lit)) { satisfied = true; break; }
+    for (const lit of clause) {
+      if (lit.t >= 0) {
+        tris ??= triSetFor(hay);
+        if (!tris.has(lit.t)) continue;       // first trigram absent -> literal cannot be a substring
+      }
+      if (hay.includes(lit.s)) { satisfied = true; break; }
+    }
     if (!satisfied) return false;             // a required clause is unsatisfiable → no match
   }
   return true;

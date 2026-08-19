@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Shield, MapPin, AlertTriangle } from "lucide-react";
+import { tenantHeaders } from "@/lib/queryClient";
 
 const CLASS_COLORS: Record<string, string> = {
   malicious: "bg-red-600 text-white border-red-700",
@@ -54,7 +55,10 @@ interface IpReputationData {
 export function IpReputationBadge({ ip }: { ip: string }) {
   const { data, isLoading } = useQuery<IpReputationData>({
     queryKey: ["/api/reputation/ip", ip],
-    queryFn: () => fetch(`/api/reputation/ip/${encodeURIComponent(ip)}`, { credentials: "include" }).then(r => r.ok ? r.json() : null),
+    // Stays a raw fetch because a miss is tolerated (`null`, badge hides) rather
+    // than thrown — but it must still carry the selected-tenant scope, or the
+    // badge reports the DEFAULT tenant's view of an IP next to another tenant's row.
+    queryFn: () => fetch(`/api/reputation/ip/${encodeURIComponent(ip)}`, { credentials: "include", headers: tenantHeaders() }).then(r => r.ok ? r.json() : null),
     staleTime: 5 * 60 * 1000,
     enabled: !!ip,
   });

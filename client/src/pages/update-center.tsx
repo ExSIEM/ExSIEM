@@ -23,7 +23,7 @@ import {
   Loader2,
   XCircle,
 } from "lucide-react";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, tenantHeaders } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -389,7 +389,8 @@ export default function UpdateCenter() {
   const { data: historyData } = useQuery<string>({
     queryKey: ["/api/system/update/history"],
     queryFn: async () => {
-      const res = await fetch("/api/system/update/history", { credentials: "include" });
+      // Raw on purpose: a missing history file is an empty panel, not an error.
+      const res = await fetch("/api/system/update/history", { credentials: "include", headers: tenantHeaders() });
       if (!res.ok) return "";
       // The endpoint returns JSON `{ log: "line1\nline2\n..." }`, not text/plain.
       // Reading it with res.text() yielded the JSON-escaped blob (newlines as the

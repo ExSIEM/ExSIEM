@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
-import { apiJson, apiRequest } from "@/lib/queryClient";
+import { apiJson, apiRequest, tenantHeaders } from "@/lib/queryClient";
 import {
   Key, CheckCircle, XCircle, Loader2, RefreshCw, ExternalLink, Server, Users,
 } from "lucide-react";
@@ -57,8 +57,7 @@ export default function SsoConfig() {
   const { data: status, isLoading: metaLoading, refetch } = useQuery<{ enabled: boolean }>({
     queryKey: ["/api/auth/saml/status"],
     queryFn: async () => {
-      const res = await fetch("/api/auth/saml/status", { credentials: "include" });
-      if (!res.ok) throw new Error(`${res.status}`);
+      const res = await apiRequest("/api/auth/saml/status", "GET");
       return res.json();
     },
     retry: false,
@@ -73,7 +72,9 @@ export default function SsoConfig() {
     queryKey: ["/api/auth/saml/metadata"],
     enabled: samlEnabled,
     queryFn: async () => {
-      const res = await fetch("/api/auth/saml/metadata", { credentials: "include" });
+      // Raw on purpose: an unconfigured SP has no metadata, and that is not an
+      // error state. Tenant-scoped because SAML config is per tenant.
+      const res = await fetch("/api/auth/saml/metadata", { credentials: "include", headers: tenantHeaders() });
       if (!res.ok) return "";
       return res.text();
     },
