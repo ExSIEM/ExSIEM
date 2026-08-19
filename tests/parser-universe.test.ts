@@ -4624,7 +4624,7 @@ const covered = new Set<string>();
   // was paid in the next one, which is the outcome this ratchet is for — the
   // ceiling made the deferral a visible decision rather than a silent one.
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 125;    // may only grow
+  const FIXED_FLOOR = 129;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5510,6 +5510,110 @@ const covered = new Set<string>();
     vault: true, mount_type: "kv" }));
   ok(String(vault?.source ?? "") === "vault",
     `3bp: hclog — Vault is not reported as Consul (got ${vault?.source})`);
+}
+
+
+// ── 3bq. A disposition is not a verdict, and open/closed invert ────────────
+// `normalizeAction` maps "open" to allow and "closed" to block, because for a
+// CONNECTION those are real actions. For a FINDING or a CASE they are
+// dispositions, and the mapping runs backwards: a live, unremediated Tenable
+// finding was filed as ALLOWED and a settled one as BLOCKED. The normaliser
+// cannot tell the two apart from the value alone, so the fix belongs in the
+// parsers — four of which were putting a disposition in the verdict column.
+{
+  const disp: Array<[string, string]> = [
+    ["Tenable", JSON.stringify({ tenable: true, plugin: { id: 42873, name: "SSL Medium Strength Cipher Suites" },
+      asset: { hostname: "prod-web-01", ipv4: "10.9.0.20" }, severity: "high",
+      state: "OPEN", port: { port: 443, protocol: "TCP" } })],
+  ];
+  for (const [what, line] of disp) {
+    const r: any = parseLogLine(line);
+    ok(r?.action === undefined || r?.action === null || r?.action === "",
+      `3bq: ${what} — a scanner's state is a disposition, not a verdict (got ${r?.action})`);
+  }
+  // The inversion is the point: assert it cannot come back in either direction.
+  const t: any = parseLogLine(disp[0][1]);
+  ok(!/^allow$/i.test(String(t?.action ?? "")),
+    `3bq: an OPEN finding is never "allow" — it is the one that is NOT resolved (got ${t?.action})`);
+  ok(t?.level === "error",
+    `3bq: …and the severity still reaches the level (got ${t?.level})`);
+
+  // Source-level: these four products report and enforce nothing, so none may
+  // reacquire a verdict derived from a status.
+  const REPORT_ONLY = new Set(["tenable-cloud", "thehive-json", "expel-json", "nagios-json"]);
+  const packDir = path.join(process.cwd(), "server/parsers");
+  const back: string[] = [];
+  for (const f of fs.readdirSync(packDir).filter((x: string) => x.endsWith(".ts"))) {
+    const lines = fs.readFileSync(path.join(packDir, f), "utf8").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      if (!/^\s*action:.*\b(?:obj\.state|obj\.status|obj\.Status|obj\.State)\b/.test(lines[i])) continue;
+      for (let j = i; j < Math.min(i + 30, lines.length); j++) {
+        const m = /parserUsed: "([^"]+)"/.exec(lines[j]);
+        if (!m) continue;
+        if (REPORT_ONLY.has(m[1])) back.push(`${m[1]} (${f}:${i + 1})`);
+        break;
+      }
+    }
+  }
+  ok(back.length === 0,
+    `3bq: no report-only product derives a verdict from a status again (${back.join(", ")})`);
+}
+
+
+// ── 3br. The user column must hold a person ────────────────────────────────
+// A wrong user is worse than no user: an empty field cannot be counted, while a
+// fabricated one is treated as a real principal by UEBA and by every
+// groupBy-user rule. Two parsers were filling it from a field that names a
+// MECHANISM or a CATEGORY.
+{
+  const s1: any = parseLogLine(JSON.stringify({ sentinelone: true, id: "9f2b",
+    threatInfo: { threatName: "mimikatz.exe", classification: "Malware",
+      confidenceLevel: "malicious", mitigationStatus: "not_mitigated",
+      initiatedBy: "agent_policy", filePath: "C:\\Temp\\mimikatz.exe" },
+    agentRealtimeInfo: { agentComputerName: "WIN-FIN-0221", agentIpV4: "10.9.4.12" } }));
+  ok(s1?.user !== "agent_policy",
+    `3br: SentinelOne — initiatedBy names WHAT started the detection, not WHO (got ${s1?.user})`);
+  ok(s1?.hostname === "WIN-FIN-0221",
+    `3br: SentinelOne — the endpoint still survives (got ${s1?.hostname})`);
+
+  const sx: any = parseLogLine(JSON.stringify({ securonix: true,
+    policyname: "Data Exfiltration - Large Upload", riskscore: 92, violator: "Users",
+    accountname: "jrivera", resourcename: "Box", filename: "customer_master.csv",
+    sourceipaddress: "10.4.2.19" }));
+  ok(sx?.user === "jrivera",
+    `3br: Securonix — "violator" is a category ("Users"/"Resources"), not a principal (got ${sx?.user})`);
+}
+
+
+// ── 3bs. Two records claimed by an unrelated product ───────────────────────
+{
+  const exa: any = parseLogLine(JSON.stringify({ exabeam: true,
+    session_id: "jrivera-2026-08-22", user: "jrivera", risk_score: 142,
+    num_of_reasons: 7, label: "high-risk", asset: "WIN-FIN-0221",
+    top_reasons: ["Abnormal VPN country", "First access to prod-db"] }));
+  ok(!/knowbe4/i.test(String(exa?.source ?? "")),
+    `3bs: a UEBA session is not a phishing-training record — risk_score is universal (got ${exa?.source})`);
+  ok(!/ssm/i.test(String(exa?.source ?? "")),
+    `3bs: …nor an AWS SSM session — a bare session_id is not an SSM marker (got ${exa?.source})`);
+  // A genuine SSM session must still route to SSM.
+  const ssm: any = parseLogLine(JSON.stringify({ eventType: "StartSession",
+    sessionId: "s-0abc123def456", target: "i-0abc123def456789",
+    initiatorId: "jrivera", status: "Connected", documentName: "SSM-SessionManagerRunShell" }));
+  ok(/ssm/i.test(String(ssm?.source ?? "") + String(ssm?.parserUsed ?? "")),
+    `3bs: a genuine SSM session still routes to SSM (got ${ssm?.parserUsed})`);
+  // …and a genuine KnowBe4 record still routes to KnowBe4.
+  const kb: any = parseLogLine(JSON.stringify({ knowbe4: true, event_type: "phish_click",
+    recipient_email: "jrivera@acme.com", campaign_name: "Q3 Invoice Lure",
+    phish_link_clicked: true, risk_score: 44 }));
+  ok(/knowbe4/i.test(String(kb?.source ?? "") + String(kb?.parserUsed ?? "")),
+    `3bs: a genuine KnowBe4 record is unaffected (got ${kb?.parserUsed})`);
+
+  const casb: any = parseLogLine(JSON.stringify({ symantec_casb: true, incident_id: "9f2b",
+    policy_name: "Sensitive Data in Cloud", severity: "High", action_taken: "Quarantine",
+    user_email: "jrivera@acme.com", cloud_app: "Google Drive", file_name: "SSN_list.xlsx",
+    source_ip: "10.4.2.19" }));
+  ok(!/trellix|mvision|mcafee/i.test(String(casb?.source ?? "")),
+    `3bs: a Symantec CASB incident is not reported as a competitor's product (got ${casb?.source})`);
 }
 
 

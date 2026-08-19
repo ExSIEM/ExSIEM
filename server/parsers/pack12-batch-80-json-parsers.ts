@@ -512,7 +512,10 @@ export function parseTheHiveJson(obj: any): NormalizedLog | null {
     category: "soar",
     message: `[TheHive] ${obj.title || "case"} id=${obj.id || ""} severity=${obj.severity || ""} status=${obj.status || ""}`,
     user: safeUser(obj.assignee || obj.owner),
-    action: /closed|resolved/i.test(obj.status || "") ? "allow" : "alert",
+    // NO verdict. TheHive is a case-management platform: it records what
+    // analysts do, it does not permit or refuse anything. "allow" on a closed
+    // case reads as "this activity was permitted".
+    fields: { outcome: String(obj.status ?? "").toLowerCase() },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "thehive-json",
   };
@@ -744,7 +747,10 @@ export function parseExpelJson(obj: any): NormalizedLog | null {
     category: "mdr",
     message: `[Expel] ${obj.type || "investigation"} id=${obj.id || ""} status=${obj.status || ""} risk=${obj.risk_level || ""}`,
     hostname: obj.assets?.[0]?.hostname || obj.hostname,
-    action: /remediated|resolved/i.test(obj.status || "") ? "allow" : "alert",
+    // NO verdict. Expel is an MDR service reporting on an investigation;
+    // "remediated" is a case outcome, not an enforcement decision, and mapping
+    // it to "allow" asserts the activity was permitted.
+    fields: { outcome: String(obj.status ?? "").toLowerCase() },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "expel-json",
   };

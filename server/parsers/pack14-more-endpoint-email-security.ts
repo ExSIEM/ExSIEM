@@ -2175,7 +2175,13 @@ export function parseKnowBe4Json(obj: any): NormalizedLog | null {
   const eventType = obj.event_type ?? obj.eventType ?? obj.event ?? "";
   const user = obj.recipient_email ?? obj.email ?? obj.user ?? "";
   if (!eventType && !user) return null;
-  if (!obj.campaign_name && !obj.phish_link_clicked && !obj.risk_score) return null;
+  // `risk_score` is universal — every UEBA, SIEM and scoring product emits one
+  // — so paired with a bare user this gate claimed anything. An Exabeam UEBA
+  // session (risk 142, seven reasons, prod-db first access) was rendered as a
+  // KnowBe4 phishing-training record: `campaign=""`, `clicked=`, `training=false`.
+  // Require something only a phishing-simulation product emits.
+  if (!obj.campaign_name && !obj.campaign && !obj.phish_link_clicked
+      && !obj.training_assigned && !obj.knowbe4 && obj.vendor !== "knowbe4") return null;
   const campaign = obj.campaign_name ?? obj.campaign ?? "";
   const result = obj.clicked_link ?? obj.phish_link_clicked ?? obj.result ?? "";
   const riskScore = obj.risk_score ?? obj.riskScore ?? 0;

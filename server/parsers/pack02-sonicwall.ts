@@ -311,8 +311,15 @@ export function parseSentinelOne(obj: any): NormalizedLog | null {
     // agentDetectionInfo (agentIpV4 / agentComputerName / …LoggedInUserName).
     sourceIp: safeIp(obj.agentIpAddress || obj.agentIpV4 || obj.agentDetectionInfo?.agentIpV4)
       || obj.networkInterfaces?.[0]?.inet?.[0] || obj.sourceIp || obj.externalIp,
-    user: safeUser(obj.agentLastLoggedInUserName || obj.agentDetectionInfo?.agentLastLoggedInUserName)
-      || obj.threatInfo?.initiatedBy,
+    // `threatInfo.initiatedBy` names WHAT started the detection — "agent_policy",
+    // "cloud_detection", "console_user" — not WHO. Falling back to it put the
+    // string "agent_policy" in the user column, which UEBA and every
+    // groupBy-user rule then treat as a real principal: a fabricated identity
+    // is worse than an empty field, because an empty field cannot be counted.
+    // Only `console_user` names a person, and only then via the console user.
+    user: safeUser(obj.agentLastLoggedInUserName
+      || obj.agentDetectionInfo?.agentLastLoggedInUserName
+      || obj.threatInfo?.processUser),
     // The v2.1 /threats API nests the endpoint under agentRealtimeInfo;
     // agentDetectionInfo holds detection-time state. Reading only the latter left
     // every threat record with NO hostname — nothing to pivot on, and nothing for

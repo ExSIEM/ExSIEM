@@ -3099,7 +3099,10 @@ export function parseNagiosJson(obj: any): NormalizedLog | null {
     category: "monitoring",
     message: `[Nagios] ${obj.state} ${obj.type}=${obj.name || ""} host=${obj.host}: ${obj.message.substring(0, 200)}`,
     hostname: obj.host,
-    action: /CRITICAL|DOWN/i.test(obj.state) ? "deny" : "allow",
+    // NO verdict. Nagios MONITORS; a host being DOWN is not a denial and a
+    // host being UP is not a permission. The state is the whole content of the
+    // record and belongs in a field.
+    fields: { outcome: String(obj.state ?? "").toLowerCase() },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "nagios-json",
   };

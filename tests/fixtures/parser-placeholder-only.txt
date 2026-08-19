@@ -746,7 +746,6 @@ parseKerberosSyslog
 parseKeysightIxiaVisionSyslog
 parseKicsSyslog
 parseKmsPqcSyslog
-parseKnowBe4Json
 parseKnowBe4PhishERSyslog
 parseKnowBe4SyslogB155
 parseKongB221Syslog
@@ -871,6 +870,7 @@ parseOauthTokenSyslog
 parseObserviumJson
 parseObsidianSecurityExtSyslog
 parseOidcTokenSyslog
+parseOktaB201Json
 parseOktaB201Syslog
 parseOktaWorkflowsSyslog
 parseOktaWorkforceB331Syslog
