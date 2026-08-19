@@ -121,6 +121,8 @@ jobs:
         run: npx tsx tests/hec-universal-formats.test.ts
       - name: Ingest auth cache (credential lookups cached without weakening policy; usage writes coalesced)
         run: npx tsx tests/ingest-auth-cache.test.ts
+      - name: Audit firehose exemption (2xx ingest POSTs skip per-request audit; Buffer bodies never spread)
+        run: npx tsx tests/audit-firehose-exemption.test.ts
       - name: Redis probe protocol (errorstat_NOAUTH in INFO must not read as a NOAUTH reply; AUTH is sent and RESP-encoded)
         run: npx tsx tests/redis-probe-protocol.test.ts
       - name: Service health recorder (transitions not samples; edge-triggered; counter resets survive a restart)

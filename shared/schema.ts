@@ -3331,6 +3331,32 @@ export const detectionCoverageSnapshots = pgTable("detection_coverage_snapshots"
   index("idx_detection_coverage_tenant_time").on(table.tenantId, table.createdAt),
 ]);
 
+// Purple-team simulation runs (B48-UI-P1-04).
+// Production runs multiple Node workers behind one port; a run accepted by
+// worker A must be pollable from worker B, so the run row — not a per-process
+// Map — is the authoritative record. The id is allocated by the route before
+// the 202 is sent and inserted as `running` before injection begins.
+export const purpleTeamRuns = pgTable("purple_team_runs", {
+  id: varchar("id").primaryKey(), // route-allocated UUID, carried in the 202 body
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  status: text("status", { enum: ["running", "complete", "failed"] }).notNull().default("running"),
+  scenarioIds: jsonb("scenario_ids").notNull().default([]),
+  // ScenarioResult[] — { scenarioId, scenarioName, mitreId, detected, partial,
+  //   alertsFired, logsInjected, matchedRuleIds, missedPatterns, coverageScore, recommendation }
+  results: jsonb("results").notNull().default([]),
+  overallCoverageScore: integer("overall_coverage_score").notNull().default(0),
+  totalScenariosRun: integer("total_scenarios_run").notNull().default(0),
+  logsInjected: integer("logs_injected").notNull().default(0),
+  detectedCount: integer("detected_count").notNull().default(0),
+  missedCount: integer("missed_count").notNull().default(0),
+  partialCount: integer("partial_count").notNull().default(0),
+  error: text("error"),
+  startedAt: timestamp("started_at").defaultNow().notNull(),
+  completedAt: timestamp("completed_at"),
+}, (table) => [
+  index("idx_purple_team_runs_tenant_started").on(table.tenantId, table.startedAt),
+]);
+
 // SLA Configurations
 export const slaConfigurations = pgTable("sla_configurations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

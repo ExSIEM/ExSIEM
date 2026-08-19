@@ -4205,15 +4205,34 @@ router.get("/system-health", isAuthenticated, requireAdmin, async (req: Request,
     const memoryUsagePercent = Math.round((mem.heapUsed / mem.heapTotal) * 100);
     const dropped = batchStats?.totalDropped || 0;
 
+    // Live back-pressure: events currently spilled to the durable spool mean
+    // the writer could not keep up with ingest; disk-full spool evictions are
+    // the one sanctioned loss and always an operator-visible condition.
+    const spoolBacklogBytes = batchStats?.spoolBytes || 0;
+    const spoolEvicted = batchStats?.spoolDroppedDiskFull || 0;
+
     const components = {
       api_server: { status: 'healthy', uptimeSeconds: Math.round(process.uptime()) },
       database: { status: dbHealthy ? 'healthy' : 'degraded', connections: poolStats?.totalCount || 0 },
+      // B48 EXSIEM-B48-UI-006: memory was measured, displayed at 96% on the same
+      // page — and excluded from the aggregate, so the banner stayed "All
+      // Systems Operational" through memory pressure. Same 90% threshold the
+      // production health monitor uses for its degraded condition.
+      memory: {
+        status: memoryUsagePercent >= 90 ? 'degraded' : 'healthy',
+        usagePercent: memoryUsagePercent,
+      },
       // The writer shedding events is the one ingestion condition an operator
-      // must see; this branch was previously a constant 'healthy'.
+      // must see; this branch was previously a constant 'healthy'. Queue
+      // back-pressure (spool backlog / disk-full evictions) also degrades it —
+      // reported but un-aggregated back-pressure was the other half of the B48
+      // health-misrepresentation finding.
       log_ingestion: {
-        status: dropped > 0 ? 'degraded' : 'healthy',
+        status: (dropped > 0 || spoolEvicted > 0 || spoolBacklogBytes > 0) ? 'degraded' : 'healthy',
         eventsPerSecond: batchStats?.eventsPerSecond || 0,
         droppedEvents: dropped,
+        spoolBacklogBytes,
+        spoolEvictedEvents: spoolEvicted,
       },
       correlation_engine: {
         status: correlationRuleCount > 0 ? 'healthy' : 'inactive',
@@ -5393,7 +5412,12 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
       // sibling /api/health endpoint was already hardened to fail CLOSED
       // (invariant #675); this one had the exact defect that fix existed to
       // remove. It now derives from the same kind of live probe.
-      health: { status: dbHealthy ? "healthy" : "degraded", dbReachable: dbHealthy, uptime: uptimeSec },
+      //
+      // B48 EXSIEM-B48-UI-006: this status is a DATABASE probe, nothing more —
+      // `scope` says so explicitly, so no consumer may render it as an
+      // "all systems" claim. The aggregate that has actually verified every
+      // component is /api/siem/system-health's `status`.
+      health: { status: dbHealthy ? "healthy" : "degraded", scope: "database", dbReachable: dbHealthy, uptime: uptimeSec },
     });
   } catch (err: any) {
     siemLog.error(`dashboard/summary error: ${err?.message ?? String(err)}`, { stack: err?.stack });

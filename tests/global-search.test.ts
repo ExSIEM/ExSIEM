@@ -109,10 +109,30 @@ console.log("\n2. Queries land on the page they mean");
     ["vuln", "/vulnerabilities"],
     ["dashb", "/dashboard"],
     ["ip access", "/ip-access-rules"],
+    // B48 EXSIEM-B48-UI-004: the "Autonomous Investigator" sidebar entry used to
+    // route to /offenses — a label advertising a capability that had no
+    // destination. It was removed and its discovery terms folded into AI Analyst
+    // (a page that exists), so searching for it must land on /ai-analyst, never
+    // drop the operator on manual offense management.
+    ["autonomous investigator", "/ai-analyst"],
+    ["ai investigation", "/ai-analyst"],
   ];
   for (const [query, expected] of EXPECT) {
     const got = top(query);
     ok(got === expected, `"${query}" → ${expected}${got === expected ? "" : ` (got ${got ?? "nothing"})`}`);
+  }
+
+  // B48 EXSIEM-B48-UI-004: no nav label may point at /offenses except the real
+  // Security Offenses page — a divergent label sharing that route is exactly the
+  // misdirection the audit flagged. (Duplicate-hrefs are already asserted in §1;
+  // this pins that the surviving /offenses entry is the honest one.)
+  {
+    const offensesEntries = NAV_SECTIONS.flatMap((s) => s.items).filter((i) => i.href === "/offenses");
+    ok(offensesEntries.length === 1, `exactly one nav entry targets /offenses (found ${offensesEntries.length})`);
+    ok(offensesEntries[0]?.label === "Security Offenses",
+      `the /offenses entry is labelled "Security Offenses", not a misdirecting alias (got "${offensesEntries[0]?.label}")`);
+    ok(!NAV_SECTIONS.flatMap((s) => s.items).some((i) => /autonomous investigator/i.test(i.label)),
+      "no sidebar item is labelled 'Autonomous Investigator' (the phantom feature entry is gone)");
   }
 
   ok(all("agent").length > 3, '"agent" returns the whole agent family, not one page');

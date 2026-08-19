@@ -3,6 +3,176 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1040.0] - 2026-08-19
+
+### Security / Performance — a Buffer walked per byte before auth, and the audit trail taxed the firehose
+
+CPU-profiling the live single-event ingest path (`--cpu-prof` under
+`tools/bench-hec-ingest.mjs pan-single`) showed the per-request middleware —
+not the parse/gate pipeline — holding the ceiling. Following the profile down
+found one genuine vulnerability and one flooding defect.
+
+**HIGH — `detectSQLInjection` walked raw Buffer bodies one byte at a time,
+before any credential check** (`server/securityHardening.ts`). The body scan
+did `Object.entries(req.body)` under `typeof req.body === "object"` — true
+for a Buffer — which materializes one `[index, byte]` pair **per byte**. A
+5 MB raw body is ~5.2 million entries: measured **11 seconds of event-loop
+stall per request**, on a middleware that runs before authentication, so an
+**unauthenticated** sender could hold a worker's event loop with a handful of
+large POSTs (the HEC path accepts bodies up to 20 MB). And every materialized
+entry is a *number*, which `checkValue` ignores — the walk performed no
+detection whatsoever. The neighbouring `sanitizeBody` has carried exactly
+this Buffer guard, with the comment explaining the per-byte trap, since the
+HEC receiver shipped; the SQLi walker was the one body-walker left without
+it. Fixed with the same guard; the raw bytes are still scanned where they
+always effectively were — after the handler parses them into structured
+form. Live before/after on the same worker: a 5 MB bad-token POST answered
+in **10.9s → 1.4s** (remaining time is transfer + normal middleware).
+
+**MEDIUM — every ingest POST bought a full audit entry**
+(`server/middleware/audit.ts`). `shouldAuditRequest` audits all POSTs, and a
+PAN-OS/Panorama HTTP server profile posts **one event per request** — so the
+firehose generated hundreds of audit entries per second (sanitized headers +
+sanitized body, serialized to the 365-day audit log), each duplicating an
+event already durably stored in `security_logs`. `sanitizeObject` was a
+top-5 per-request CPU cost in the profile. Additionally
+`sanitizeRequestBody` had its own missing Buffer guard (`{...buffer}` — one
+key per byte) on the ≥400 path, which is *always* audited, so the
+unauthenticated-large-body amplification existed here too. Now:
+
+- **Successful (<400) machine-ingest firehose POSTs are not individually
+  audited** (`/services/collector`, `/api/hec`, `/api/logs/ingest`,
+  `/api/agents/logs`, `/api/otlp`, `/api/siem/logs`, `/api/v1/logs`). The
+  events themselves remain fully recorded in `security_logs` — nothing about
+  the DATA is less durable; what's gone is the per-POST duplicate in the
+  audit log.
+- **Failed (≥400) firehose requests still audit** — bad credentials,
+  oversize batches, malformed bodies all stay visible to the trail, now with
+  the body summarized (`[N-byte raw body omitted]`) instead of spread.
+- **Both sanitizers carry the Buffer guard** (top-level body and the nested
+  object walk), and oversize string bodies truncate at 2 KB with the true
+  byte count recorded.
+- **Secret redaction is unchanged** — password/token/key/credential/
+  connectionString/serviceAccount/webhookUrl still redact at every depth
+  (`tests/audit-secret-redaction.test.ts` 20/20; its source pin's window was
+  widened 700→1600 chars to admit the guards, with the delegation it
+  protects still asserted).
+
+Measured live (same 4 vCPU dev VM, single ingest worker,
+`tools/bench-hec-ingest.mjs`): single-event PAN-OS ingest **386 → 404
+req/sec** with this change — and **254 → 404 (+59%)** cumulatively across
+this session's three ingest-path passes (universal collector → auth cache →
+this). The 10,000-events-per-request cap still rejects a 25k-line batch, now
+in ~1.1s.
+
+- Verified: `tests/audit-firehose-exemption.test.ts` — **13/13**, wired into
+  CI — O(1) Buffer summarization (0.07ms for 5 MB), nested-Buffer handling,
+  string truncation, redaction-at-depth unchanged, the status-gated firehose
+  exemption ordered before the audit-all-POSTs rule, the ≥400 error path
+  intact, and both `securityHardening.ts` guards pinned.
+- Regression: audit-secret-redaction 20/20, security-regression, smoke,
+  repo-integrity, hec-universal-formats 44/44, ingest-auth-cache 20/20 —
+  all green; `tsc --noEmit` clean.
+
+## [2.1039.0] - 2026-08-19
+
+### Fixed — a parser that invented the evidence rules matched on
+
+`cp /opt/etl/transforms/msf-mapping.yaml /etc/etl/` — an ETL config file being
+copied — arrived at the rule engine as **`[Metasploit] module target= result=`**.
+The Metasploit parser gated on a bare `msf` substring, claimed the line, and
+then rewrote the message from its own template. Two exploitation rules fired on
+a sentence no device ever wrote, one of them at CRITICAL.
+
+**No rule can defend itself against that.** The rule regexes were correct; they
+matched the word "Metasploit" because a parser had put it there. The gate now
+requires the product to be named outright, or bare `msf` to be accompanied by
+this parser's actual field syntax — and it declines rather than emitting a
+record whose every field is empty and whose message asserts an intrusion.
+
+Found by sweeping the corpus for records whose parser kept less than a quarter
+of the original line's tokens. The first version of that sweep flagged 47
+records and was wrong about almost all of them: it looked for a product tag the
+line does not mention, which flags `[PostgreSQL]` on a `postgres[1234]:
+checkpoint complete` line — correct labelling, vendor name naturally absent.
+Token *retention* is the signal that separates labelling from substitution.
+
+### Fixed — Windows events that threw away their own evidence
+
+The same sweep found the generic Windows path discarding the payload of every
+event ID without a dedicated field handler. `EventID=4104 Creating Scriptblock
+text: $a='Inv'+'oke-Mimi'+'katz'; IEX ($a)` became `[EventID 4104] PowerShell
+script block logging` — the deobfuscated script gone. Same for the USB device
+string on 2003 and the firewall profile on 2004.
+
+Detection survived, because `compileRule` widens message positives to search the
+raw line as well. **Two things did not.** An analyst reads `message` in the UI
+and in search, and sees a label instead of the script. And rule NEGATIONS read
+the parsed message alone — a `not_contains` guard written against script content
+was inert against a message that never contained any. The message now carries
+the line's own tail when the field whitelist yields nothing, bounded and cut at
+a safe boundary by the same helper the service-image sweep uses.
+
+### Fixed — ten rules that detected a substring, not a technique
+
+`\bESC8` has a leading word boundary and no trailing one, so it matched the
+ticket id **ESC81042**. `\bzmap` matched `zmap1042`. `\bphish` matched
+`phish1042`. `\bavml` matched `avmlist-2026.csv`. `\bBRC4` matched inside an MD5
+hash. `\bmsf\d?\b` matched `msf-mapping.yaml` — both boundaries hold against `/`
+and `-`, which is exactly how a three-letter token collides. A bare `\bSSRF\b`
+matched `/docs/ssrf-training-slides.pdf`, and `securityContext.privileged`
+without the value matched `privileged=false`, the line a hardened pod emits.
+
+Four of the ten alerted at CRITICAL or HIGH. This is the alphanumeric twin of
+the integer collisions `tools/rule-integer-collision-audit.mjs` already catches,
+and nothing checked it.
+
+`tools/rule-substring-collision-audit.mjs` now does, wired as `npm run
+rules:collide`. It takes each rule's own shortest satisfying string, embeds it
+inside a longer word in ordinary log lines, and re-runs the real matcher.
+
+**Three things kept it honest.** A length cap of five: an earlier revision
+allowed eight and reported twenty "collisions" on tokens like `dlpSSN` buried in
+an MD5 field, which proves only that a regex lacks word boundaries — an MD5 is
+hex, and nothing real collides there. A token-removed control and a
+literal-presence control: the DGA rule keys on seven consecutive consonants, so
+splicing any four-consonant token into `srv…node7` manufactures eight. It
+"collided" with SSLv3, then with RBCD, and would have with the next one. **The
+rule's consonant bar was briefly raised to eight to make that go away, then put
+back** — it was chasing the audit's artifact, it costs real coverage
+(Conficker-style labels sit at exactly seven), and there is no token to anchor
+because the rule never mentions one. Asking whether the rule's own pattern
+*contains* the token settles it exactly. And a positive control, because either
+suppression widened slightly turns this gate into an unconditional pass.
+
+### Also
+
+`msftconnecttest.com` — Windows' own connectivity probe, resolved constantly by
+every estate — is exactly 15 characters, and the long-label DGA rule's bar was
+15. Raised to 17, with the long benign labels a real DGA label would also clear
+(`googleusercontent` is 17, `sharepointonline` 16) named outright. The
+consonant-run rule gained an internal-zone negation: a DGA callback resolves a
+public domain by definition, and `wkstnprdsql01` has eleven consecutive
+consonants.
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 443 / 443 | **443 / 443** |
+| false-positive rate | 0.00% | **0.00%** (298 → 307 templates) |
+| substring collisions | *unmeasured* | **0, control flags a planted one** |
+| parser substitution | *unmeasured* | **15 records, none Windows or Metasploit** |
+| alert multiplicity | 1.45 mean / 397 detected | **1.45 mean / 397 detected** |
+| rule reachability | 1,651 / 1,651 | **1,651 / 1,651** |
+| regression invariants | 3,027 | **3,039** |
+
+Read before quoting: a collision hit is a lead. The carriers are plausible, not
+captured — a rule may collide here and never collide in a given estate, and one
+may pass and collide on a shape the five carriers do not cover. The 15 remaining
+parser-substitution records are proxy and AI parsers producing structured
+summaries that keep the fields that matter; they are listed, not fixed.
+
 ## [2.1038.0] - 2026-08-19
 
 ### Parsers

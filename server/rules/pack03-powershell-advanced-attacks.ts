@@ -244,7 +244,12 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects use of high-speed network scanners (Masscan, Zmap) which can scan the entire internet in minutes.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bmasscan|\\bzmap|shodan.*scan|--rate.*[0-9]{5,}|scanner.*[0-9]{6,}.*packets)" },
+      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
+      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
+      // matches phish1042. Found by embedding each rule's own shortest satisfying
+      // string mid-word in ordinary log lines — the alphanumeric counterpart to
+      // the integer-collision audit, which asks the same question about numbers.
+      { field: "message", operator: "regex", value: "(?i)(\\bmasscan\\b|\\bzmap\\b|shodan[^\\n]{0,20}scan|--rate[^\\n]{0,10}[0-9]{5,}|scanner[^\\n]{0,20}[0-9]{6,}[^\\n]{0,20}packets)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -302,7 +307,12 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects automated web application scanning tools (Nikto, Burp, OWASP ZAP, SQLMap) probing for vulnerabilities.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bnikto|\\bw3af|\\bburpsuite|\\bZAP|\\bsqlmap|\\bgobuster|\\bdirb|\\bdirbuster|nuclei.*scan|\\bwfuzz|ffuf.*FUZZ)" },
+      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
+      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
+      // matches phish1042. Found by embedding each rule's own shortest satisfying
+      // string mid-word in ordinary log lines — the alphanumeric counterpart to
+      // the integer-collision audit, which asks the same question about numbers.
+      { field: "message", operator: "regex", value: "(?i)(\\bnikto\\b|\\bw3af\\b|\\bburpsuite\\b|\\bZAP\\b|\\bsqlmap\\b|\\bgobuster\\b|\\bdirb\\b|\\bdirbuster\\b|nuclei[^\\n]{0,20}scan|\\bwfuzz\\b|ffuf[^\\n]{0,20}FUZZ)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "source_ip" },
     timeWindowMinutes: 10,
@@ -1642,7 +1652,12 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects use of deprecated TLS versions (1.0/1.1) or weak cipher suites in corporate communications.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TLSv1\\.0|TLSv1\\.1|\\bSSLv3|RC4.*cipher|DES.*cipher|NULL.*cipher|EXPORT.*cipher|ANON.*cipher|weak.*tls.*negotiated)" },
+      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
+      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
+      // matches phish1042. Found by embedding each rule's own shortest satisfying
+      // string mid-word in ordinary log lines — the alphanumeric counterpart to
+      // the integer-collision audit, which asks the same question about numbers.
+      { field: "message", operator: "regex", value: "(?i)(TLSv1\\.0|TLSv1\\.1|\\bSSLv3\\b|RC4[^\\n]{0,20}cipher|\\bDES[^\\n]{0,20}cipher|NULL[^\\n]{0,20}cipher|EXPORT[^\\n]{0,20}cipher|ANON[^\\n]{0,20}cipher|weak[^\\n]{0,20}tls[^\\n]{0,20}negotiated)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1714,12 +1729,16 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects Brute Ratel C4 (BRC4) framework activity which is sold to legitimate red teams but has been widely adopted by threat actors.",
     ruleType: "pattern_match",
     conditions: [
+      // `\bBRC4` had a LEADING boundary and no trailing one, so it matched
+      // inside an MD5 hash — `Hashes=MD5=brc4a1b2…` raised a CRITICAL. The rest
+      // of this pattern was a machine union of four near-identical rule bodies
+      // joined by unbounded `.*`; rewritten on the tool's actual names.
       // Survivor of 3 rules that all fired on each other's records.
       // A library-wide multiplicity sweep found them: the alert-multiplicity
       // bench only sees rules a SCENARIO reaches, and none of these had one, so
       // 3 rules for one signal cost nothing until the signal arrived. This is
       // the union of the family, at the highest severity any member carried.
-      { field: "message", operator: "regex", value: "(?i)(?:(?:(brute.*ratel|brc4.*badger|BruteRatel.*stager|badger.*implant.*brc4|brute.*ratel.*c4))|(?:(brute.*ratel|\\bBRC4|badger.*implant|brute.*ratel.*c4|brc4.*payload|badger.*c2|bruteratel.*beacon|brc4.*stager|brute.ratel.*artifact)))|(?:(BruteRatel.*C4.*detect|brute.*ratel.*badger|Brute.*Ratel.*implant|BRC4.*C2.*communication|brute-ratel.*payload))|(?:(brute.*ratel.*C4|BRC4.*beacon|brute.*ratel.*badger|BRC4.*C2.*detect|brute.*ratel.*post.*exploit|brute.*ratel.*keylog|badger.*BRC4.*session))" },
+      { field: "message", operator: "regex", value: "(?i)(brute[\\s_-]?ratel|\\bBRC4\\b|\\bbadger\\.exe\\b|badger[^\\n]{0,20}(implant|beacon|stager|c2)|(\\bBRC4\\b|bruteratel)[^\\n]{0,24}(beacon|badger|stager|payload|c2|implant|keylog|artifact))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

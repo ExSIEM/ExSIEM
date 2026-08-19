@@ -347,12 +347,16 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects exploitation framework activity (Metasploit, SQLmap, etc.) on systems without authorized pentest change window.",
     ruleType: "pattern_match",
     conditions: [
+      // `\bmsf\d?\b` matched "msf" inside the path
+      // /opt/etl/transforms/msf-mapping.yaml — both boundaries hold against `/`
+      // and `-`, which is exactly how a three-letter token collides. Metasploit
+      // is invoked by a named binary, so the branch now lists them.
       // Every branch required the word "unauthorized", which no tool writes about
       // itself. The observable is the TOOL: meterpreter, sqlmap, crackmapexec,
       // impacket, the C2 framework artefacts. Whether it was authorised is a
       // question for the change record, not for a regex -- and a rule that waits
       // for the answer detects nothing in the meantime.
-      { field: "message", operator: "regex", value: "(?i)((meterpreter|\\bmetasploit|\\bmsfconsole|\\bmsfvenom|\\bmsf\\d?\\b)|\\bsqlmap|\\bnikto\\b|\\bwpscan\\b|(\\bburp|\\bzap)[\\s_-]?(suite|proxy)?[^\\n]{0,20}(active[\\s_-]?scan|\\bintruder)|(cobaltstrike|beacon\\.dll|artifact\\.exe|\\bteamserver)|\\bempire\\b[^\\n]{0,20}(\\bagent|\\bstager)|\\bsliver\\b[^\\n]{0,20}(\\bimplant|\\bbeacon)|\\bhavoc\\b[^\\n]{0,20}(\\bdemon|\\bteamserver)|(brute\\s?ratel|badger\\.exe)|\\bmimikatz\\b|\\bimpacket\\b|\\bcrackmapexec\\b|\\bnetexec\\b|\\bresponder\\.py\\b)" },
+      { field: "message", operator: "regex", value: "(?i)((meterpreter|\\bmetasploit|\\bmsfconsole|\\bmsfvenom|\\bmsfdb\\b|\\bmsfcli\\b)|\\bsqlmap|\\bnikto\\b|\\bwpscan\\b|(\\bburp|\\bzap)[\\s_-]?(suite|proxy)?[^\\n]{0,20}(active[\\s_-]?scan|\\bintruder)|(cobaltstrike|beacon\\.dll|artifact\\.exe|\\bteamserver)|\\bempire\\b[^\\n]{0,20}(\\bagent|\\bstager)|\\bsliver\\b[^\\n]{0,20}(\\bimplant|\\bbeacon)|\\bhavoc\\b[^\\n]{0,20}(\\bdemon|\\bteamserver)|(brute\\s?ratel|badger\\.exe)|\\bmimikatz\\b|\\bimpacket\\b|\\bcrackmapexec\\b|\\bnetexec\\b|\\bresponder\\.py\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
