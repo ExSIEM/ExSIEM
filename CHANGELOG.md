@@ -3,102 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1028.0] - 2026-08-18
+## [2.1028.0] - 2026-08-19
 
-### Added — the HTTP/HEC collector takes whatever a source can send; PAN-OS CSV parses in full
+### Parsers
+- **A numeric severity threw, and a throw discards the record.** Dragos grades severity 1-5 and the parser called `.toLowerCase()` on it. Because the whole JSON chain sits inside one try/catch, the TypeError discarded the record *and* skipped every parser after it — a Modbus write to a safety controller was thrown away rather than mis-levelled. Gate **3bg** now forbids the shape in source, and once it existed it enumerated the rest of the class in batches as each was cleared: **36 sites across seven files** calling a string method on a vendor-supplied scalar with no `String()` coercion.
+- Worth stating plainly: the type-fuzz gate could not have found any of them. It mutates fields the **corpus** contains, and no corpus record reaches those parsers. A fuzz is bounded by the coverage it runs over — which is the argument for a source-level scan alongside it.
+- **Nozomi Guardian** and **Claroty CTD** grade severity 0-10 and tested a *regex* against the number. That never throws and never matches, so the worst alerts either appliance can raise landed silently on `info`. Both also dropped the alert name, the zone and the destination: an unauthorized PLC program download rendered as `alert=? protocol=s7comm node=?`.
+- **Two records claimed by parsers with nothing to do with them.** Wiz gated on `id` + `severity` + `type` — the three most universal keys in security JSON — and `type: "alert"` satisfied the third, so a Nozomi OT alert became a "Wiz issue" at `info` (Wiz severities are words; `9` matched neither CRITICAL nor HIGH). AWS SSM gated on `target` + `eventType`, so a SailPoint access request **approving membership of AD Domain Admins** was filed as an SSM session with the approver, requester and decision all dropped.
+- **Imperva Cloud WAF** names its verdict `action: REQ_BLOCKED` and its severity `threatSeverity`; neither spelling was read, so a blocked SQL injection from a `sqlmap` client arrived at `info` with no verdict and no attacker address.
+- **Carbon Black Response** spells the endpoint `hostname`, the command line `cmdline` and the grade `sensor_criticality`. The `docs[]` branch of the same function already knew those spellings; the flat branch did not — so a Credential Theft watchlist hit running procdump against `lsass.exe` arrived at `info`, with no host and without `-ma lsass.exe`, which is the entire evidence.
+- **Forcepoint DLP** states enforcement in `action` and names the offender `source_user`; neither was read, so a blocked exfiltration of 4,210 credit-card numbers to a personal mailbox carried no verdict and no subject.
 
-The collector's promise is "change only the URL". It kept that promise for
-senders speaking Splunk HEC JSON — and answered **400** for three bodies real
-senders actually post:
-
-- a **Panorama / PAN-OS firewall HTTP server profile** posting its default
-  **CSV** payload to `/event`: not JSON, so the envelope scanner found nothing
-  and the firewall got `{"text":"No data"}` for a perfectly good TRAFFIC record;
-- an appliance webhook posting **bare JSON without an `event` wrapper** (which
-  is also exactly what a PAN-OS *JSON* payload format looks like):
-  `{"text":"Invalid data format"}`;
-- any line-oriented body (syslog, CEF, LEEF, plain text) on anything but `/raw`.
-
-**Every collector path is now format-agnostic** (`server/hecReceiver.ts`, with
-the pure decision layer split into `server/hecFormats.ts` so it is testable
-without a database). Each request body is classified once and routed:
-
-- **HEC envelopes** — single object, JSON array, or Splunk's real-world
-  *concatenated* objects stream — keep their Splunk semantics unchanged.
-- **Bare JSON / NDJSON** — the object itself is the event: serialized into the
-  message for the gate's JSON parsers, `src_ip`/`severity` lifted, and the
-  event time read from the keys appliances actually use (`time`, `timestamp`,
-  `@timestamp`, `receive_time`, `generated_time`, …) instead of ingest time.
-- **Lines** — one event per non-empty line, exactly like `/raw`, so a Panorama
-  pointed at *any* collector path just works. Each line gets a cheap origin
-  sniff (`paloalto` / `cef` / `leef` / `syslog` / `http-raw`) so `source` — a
-  groupBy dimension and the per-source parser-health key — reflects the wire
-  format instead of one undifferentiated bucket, and an event-time read that
-  now also understands PAN-OS's `YYYY/MM/DD HH:MM:SS` shape (the shared
-  timestamp scanner knew ISO/RFC-3164/Fortinet/epoch but not that one, so a
-  backlog replay would have been stamped with ingest time). A body that merely
-  *contains* braces in prose stays in the line lane — a JSON fragment inside a
-  text line must not become the whole event.
-
-All lanes land in `processIngestedLogs` → gate → parser universe → batch
-writer/Kafka/AI, same as every other ingest surface; caps unchanged (20 MB
-body, 10,000 events/request); the Splunk `{text, code}` response envelope with
-ExSIEM's `accepted`/`dropped` extension is unchanged.
-
-**Auth widened to what shippers can actually present** — `Authorization:
-Splunk <token>` and `Bearer` as before, plus `Basic` (token as the password,
-any username — some appliances can only speak Basic), `X-Api-Key` (ExSIEM's
-native machine-ingest header), and `?token=` for devices that cannot set
-headers at all, documented with the caveat that query strings can land in
-access logs. Same credentials as `/api/logs/ingest` (API key with `write:logs`,
-or an agent token); per-key IP allowlists, scope checks and rate limits apply
-unchanged via `authorizeIngestApiKey`.
-
-**PAN-OS parsing grew from the TRAFFIC/THREAT/SYSTEM trio to every record type
-the firewall or Panorama forwards** (`parsePaloAlto`, pack01): CONFIG (audit
-trail: host/command/admin), AUTHENTICATION (ip/user, failures level warn),
-HIP-MATCH (posture: user/endpoint ip), DECRYPTION (`encrypted_traffic`,
-traffic-shaped columns), TUNNEL/GTP/SCTP (network), CORRELATION (the
-firewall's own correlated-threat verdict → error/threat), IPTAG (identity).
-Three ownership guards keep the extension from stealing anyone's lines, pinned
-against the corpus: **GLOBALPROTECT and USERID/AUTH stay with their dedicated
-parsers** (`parseGlobalProtect`, `parsePaloAltoAuth`), **Panorama-relayed
-short/CONFIG records stay with `parsePanorama`**, and the newer types are
-claimed only when the line also carries PAN-OS's `YYYY/MM/DD HH:MM:SS`
-timestamp column — a 4th CSV column reading "CONFIG" is not, by itself,
-evidence of a PAN-OS record. The type token must sit in its CSV *column*
-(a line merely containing `,TRAFFIC,` in some field no longer parses), and a
-short (<31-field) genuine TRAFFIC/THREAT record — custom HTTP payload format,
-truncation — is now claimed conservatively instead of falling through to the
-generic parsers.
-
-**The CSV split is quote-aware.** PAN-OS wraps a field containing commas in
-double quotes; the naive `split(",")` shifted every later column, so a THREAT
-record carrying `"malicious,file.php"` read its port/protocol/action one
-column off. The new split honours quotes at field start (doubled quotes
-embed) and is byte-identical to `split(",")` on unquoted lines — verified
-column-for-column against the existing corpus. The dispatch prefilter gained
-the new types' 3-gram literals; the necessary-literal discipline holds
-(prefilter is never sufficient — the parser's own gates still decide).
-
-- Verified: new suite `tests/hec-universal-formats.test.ts` — **44/44** — body
-  classification, envelope/bare-JSON/scalar materialization, credential
-  extraction, per-line sniff + event time, all seven new record types through
-  `parseLogLine` with real column assertions, quoted-comma column integrity,
-  and the three ownership guards. Wired into CI.
-- Regression: parser-universe **485/485** (ratchet holds, 0 ingest-stamping
-  parsers), parser-gate-reachability 19/19, category-fidelity 25/25,
-  parser-completeness 197/197, parser-affinity 17/17, severity-fidelity,
-  event-time-fidelity, field-keying, exql parity, corpus-redos,
-  security-regression — all green; `tsc --noEmit` clean.
-- Docs: `docs/SUPPORTED_LOG_SOURCES.md` gained a "Universal HTTP/HEC
-  Collector" section with the exact PAN-OS/Panorama HTTP server profile
-  configuration (URI, header, payload format) and the widened auth matrix.
-- **Scope note — not runtime-proven:** wire formats, lane routing and parser
-  claims are unit-proven end-to-end through `parseLogLine`; a live POST from a
-  physical Panorama or PAN-OS firewall needs a real appliance and is not
-  claimed here. The Go firehose lane still parses TRAFFIC/THREAT only (its
-  documented punt) — the new record types ride the Node lane.
+### Tests
+- Eleven security-regression invariants asserted the exact **characters** of a parser guard rather than the rule it enforces, and two failed this round on changes that *preserved or strengthened* that rule. They now build a record carrying only the widely-read key and assert it is not claimed. Converting them immediately exposed a defect no source pattern could see: **two parsers for Tracee disagreed about what a Tracee record looks like**, and the looser one ran first.
+- Fixing the shadowing made four previously-unreachable parsers run, whose own canonical-slot gaps then became visible. Three are filled and the ratchet drops **16 → 15**; the fourth turned out to be a deliberate filter (`username` is the literal "N/A" on SRX flow events), not a gap.
+- Defect ledger: 93 fixed, 0 open, 3 dismissed of 96 confirmed.
 
 ## [2.1027.0] - 2026-08-12
 
