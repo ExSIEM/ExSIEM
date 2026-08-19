@@ -69,6 +69,7 @@ export const SIDE_EFFECT_CAPABILITIES = [
   "isolate_host",
   "create_ticket",
   "run_playbook",
+  "draft_response_playbook",
 ] as const;
 export type SideEffectCapability = (typeof SIDE_EFFECT_CAPABILITIES)[number];
 
@@ -83,6 +84,10 @@ const CAPABILITY_MIN_ROLE: Record<SideEffectCapability, "analyst" | "admin"> = {
   block_ip: "admin",
   isolate_host: "admin",
   run_playbook: "admin",
+  // Drafting writes a playbook row, but the artifact is inert by construction:
+  // saved disabled, ai-generated tagged, containment steps forced to require
+  // approval, and a human must enable it. Same blast radius as create_ticket.
+  draft_response_playbook: "analyst",
 };
 
 const ROLE_RANK: Record<string, number> = {

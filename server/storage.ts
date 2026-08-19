@@ -1,4 +1,5 @@
 import { createChildLogger } from "./logger";
+import { invalidateIngestAuthCache } from "./ingestAuthCache";
 const dbLog = createChildLogger("db");
 
 import { 
@@ -4278,6 +4279,8 @@ export class DatabaseStorage implements IStorage {
   // API Key Management
   async createApiKey(key: InsertApiKey): Promise<ApiKey> {
     const [result] = await db.insert(apiKeys).values(key).returning();
+    // A fresh key may sit behind a cached negative lookup on the ingest paths.
+    invalidateIngestAuthCache();
     return result;
   }
 
@@ -4292,6 +4295,8 @@ export class DatabaseStorage implements IStorage {
 
   async revokeApiKey(id: string, revokedBy: string): Promise<void> {
     await db.update(apiKeys).set({ isActive: false, revokedAt: new Date(), revokedBy }).where(eq(apiKeys.id, id));
+    // Kill switch must bite the ingest hot paths immediately on this node.
+    invalidateIngestAuthCache();
   }
 
   async updateApiKeyLastUsed(id: string): Promise<void> {
@@ -4692,6 +4697,7 @@ export class DatabaseStorage implements IStorage {
 
   async createLogAgentConfig(config: InsertLogAgentConfig): Promise<LogAgentConfig> {
     const [result] = await db.insert(logAgentConfigs).values(config).returning();
+    invalidateIngestAuthCache();
     return result;
   }
 
@@ -4738,12 +4744,15 @@ export class DatabaseStorage implements IStorage {
       .set({ ...config, updatedAt: new Date() })
       .where(eq(logAgentConfigs.id, id))
       .returning();
+    // Token rotation / disable must not keep serving from the ingest cache.
+    invalidateIngestAuthCache();
     return result;
   }
 
 
   async deleteLogAgentConfig(id: string): Promise<void> {
     await db.delete(logAgentConfigs).where(eq(logAgentConfigs.id, id));
+    invalidateIngestAuthCache();
   }
 
   // Log Object Reference operations
@@ -7147,6 +7156,7 @@ export class MemStorage implements IStorage {
   // Log Agent Config operations
   async createLogAgentConfig(config: InsertLogAgentConfig): Promise<LogAgentConfig> {
     const [result] = await db.insert(logAgentConfigs).values(config).returning();
+    invalidateIngestAuthCache();
     return result;
   }
 
@@ -7189,11 +7199,14 @@ export class MemStorage implements IStorage {
       .set({ ...config, updatedAt: new Date() })
       .where(eq(logAgentConfigs.id, id))
       .returning();
+    // Token rotation / disable must not keep serving from the ingest cache.
+    invalidateIngestAuthCache();
     return result;
   }
 
   async deleteLogAgentConfig(id: string): Promise<void> {
     await db.delete(logAgentConfigs).where(eq(logAgentConfigs.id, id));
+    invalidateIngestAuthCache();
   }
 
   // Log Object Reference operations

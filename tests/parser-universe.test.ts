@@ -4601,7 +4601,7 @@ const covered = new Set<string>();
     "3t: every defect carries exactly one of the three statuses");
 
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 99;    // may only grow
+  const FIXED_FLOOR = 108;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5171,6 +5171,97 @@ const covered = new Set<string>();
     `3bj: Boundary — a session-broker record reaches its own parser (got ${bnd?.parserUsed})`);
   ok(bnd?.user === "jrivera@acme.com" && /ttcp_prod_db/.test(String(bnd?.message ?? "")),
     `3bj: Boundary — who was granted access to which target (user=${bnd?.user})`);
+}
+
+
+// ── 3bk. Nine products from the backup/storage/SaaS batch ──────────────────
+// Two of these are the stated-severity defect again — Rubrik and Veeam both
+// write their severity down and both parsers ignored it — which gate 3be could
+// not have caught, because it scans the CORPUS and neither product has a
+// corpus record. The scan and the probes cover different ground; neither
+// replaces the other.
+{
+  // An immutability platform: a SUCCESSFUL retention-lock removal is the
+  // alarming case, and level came only from whether the operation failed.
+  const rbk: any = parseLogLine(JSON.stringify({ rubrik: true, id: "9f2b",
+    eventType: "Security", eventName: "RetentionLockModified", severity: "Critical",
+    objectName: "prod-fileset", objectType: "Fileset", userName: "svc_rubrik",
+    message: "Retention lock disabled on SLA Domain Gold", status: "Success" }));
+  ok(rbk?.level === "error",
+    `3bk: Rubrik — a CRITICAL retention-lock removal is not info because it SUCCEEDED (got ${rbk?.level})`);
+  ok(/Retention lock disabled/.test(String(rbk?.message ?? "")) && rbk?.user === "svc_rubrik",
+    `3bk: Rubrik — what changed and who changed it both survive (got ${rbk?.message})`);
+
+  const vee: any = parseLogLine(JSON.stringify({ veeam: true, EventId: 41000,
+    EventType: "BackupJobFinished", JobName: "Prod-SQL-Daily", JobResult: "Failed",
+    Severity: "Error", RepositoryName: "Immutable-Repo-01", ObjectName: "SQL-PROD-01",
+    ErrorMessage: "Repository immutability period modified", InitiatedBy: "ACME\\svc_backup" }));
+  ok(vee?.level === "error",
+    `3bk: Veeam — PascalCase Severity is read, so a failed job is not info (got ${vee?.level})`);
+  ok(/immutability period modified/.test(String(vee?.message ?? "")) && vee?.user === "ACME\\svc_backup",
+    `3bk: Veeam — the failure reason and the initiator survive (got ${vee?.message})`);
+
+  // Two records that reached no parser at all.
+  const na: any = parseLogLine(JSON.stringify({ netapp: true, ontap_version: "9.14",
+    event: "wafl.vol.autoSize.fail", severity: "ERROR", node: "ontap-node-01",
+    vserver: "svm_finance", volume: "vol_payroll", user: "ACME\\jrivera",
+    client_ip: "10.4.2.19", operation: "delete", path: "/vol_payroll/2026/Q3",
+    result: "denied" }));
+  ok(/netapp/i.test(String(na?.source ?? "")),
+    `3bk: NetApp — a path naming the volume directly still parses (got ${na?.parserUsed})`);
+  ok(/^(?:block|deny)/i.test(String(na?.action ?? "")) && /vserver=svm_finance/.test(String(na?.message ?? "")),
+    `3bk: NetApp — a DENIED delete carries a verdict and names the storage VM (action=${na?.action})`);
+
+  const jf: any = parseLogLine(JSON.stringify({ jfrog: true, artifactory: true,
+    event_type: "denied_login", repo_path: "docker-prod/payments/latest",
+    user: "anonymous", ip: "203.0.113.44", method: "GET", response_code: 403 }));
+  ok(/artifactory/i.test(String(jf?.source ?? "")),
+    `3bk: Artifactory — the access-log spelling reaches a parser (got ${jf?.parserUsed})`);
+  ok(jf?.level !== "info" && /docker-prod/.test(String(jf?.message ?? "")),
+    `3bk: Artifactory — a 403 on a production registry is not routine (level=${jf?.level})`);
+
+  const fr: any = parseLogLine(JSON.stringify({ forgerock: true,
+    eventName: "AM-SELF-SERVICE-UNAUTHORIZED", transactionId: "9f2b",
+    component: "Authentication", realm: "/alpha", principal: ["jrivera"], result: "FAILED",
+    http: { request: { remoteAddress: "203.0.113.44", method: "POST", path: "/am/json/authenticate" } },
+    response: { status: "FAILED", statusCode: "401" }, level: "ERROR" }));
+  ok(fr?.user === "jrivera" && fr?.sourceIp === "203.0.113.44",
+    `3bk: ForgeRock — the principal and the client address are nested, not flat (user=${fr?.user} ip=${fr?.sourceIp})`);
+
+  const tf: any = parseLogLine(JSON.stringify({ terraform_cloud: true, id: "9f2b",
+    type: "Change", auth: { accessor_id: "user-9f2b", description: "jrivera", type: "Client" },
+    resource: { id: "ws-9f2b", type: "workspace", action: "destroy",
+      meta: { workspace_name: "prod-network", organization_name: "acme" } } }));
+  ok(tf?.user === "jrivera" && /prod-network/.test(String(tf?.message ?? "")),
+    `3bk: Terraform Cloud — a workspace DESTROY names the workspace and who ran it (got ${tf?.message})`);
+  ok(tf?.level !== "info",
+    `3bk: Terraform Cloud — destroying a workspace tears down what it manages (got ${tf?.level})`);
+
+  const sl: any = parseLogLine(JSON.stringify({ slack: true, id: "9f2b", date_create: 1786518300,
+    action: "file_downloaded",
+    actor: { type: "user", user: { id: "U9F2B", name: "J Rivera", email: "jrivera@acme.com" } },
+    entity: { type: "file", file: { id: "F9F2B", name: "Q4-financials.xlsx" } },
+    context: { location: { type: "workspace", id: "T9F2B", name: "Acme" }, ip_address: "203.0.113.44" } }));
+  ok(/Q4-financials\.xlsx/.test(String(sl?.message ?? "")),
+    `3bk: Slack — WHICH file was downloaded is the content of the record (got ${sl?.message})`);
+
+  const atl: any = parseLogLine(JSON.stringify({ atlassian: true, id: "9f2b", type: "audit-record",
+    attributes: { action: "user_granted_product_access",
+      actor: { id: "a9f2b", email: "admin@acme.com" },
+      context: [{ id: "c9f2b", type: "user", attributes: { email: "contractor@vendor.example" } }],
+      location: { ip: "203.0.113.44" },
+      changedValues: [{ key: "product", from: "none", to: "jira-admin" }] } }));
+  ok(/contractor@vendor\.example/.test(String(atl?.message ?? "")) && /jira-admin/.test(String(atl?.message ?? "")),
+    `3bk: Atlassian — who received the grant and what they got (got ${atl?.message})`);
+  ok(atl?.level !== "info",
+    `3bk: Atlassian — granting product access is a privilege change (got ${atl?.level})`);
+
+  const ist: any = parseLogLine(JSON.stringify({ istio: true, method: "POST",
+    path: "/api/v1/secrets", protocol: "HTTP/2", response_code: 403, response_flags: "RBAC",
+    downstream_remote_address: "10.244.1.9:41234", "x-forwarded-for": "10.244.1.9",
+    source_workload: "payments-api", destination_workload: "vault" }));
+  ok(ist?.sourceIp === "10.244.1.9",
+    `3bk: Istio — the caller's address is in downstream_remote_address as ip:port (got ${ist?.sourceIp})`);
 }
 
 

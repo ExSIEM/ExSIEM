@@ -15,7 +15,26 @@ import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
+import { z } from "zod";
 import { insertAgentSchema, type InsertAgent, type Agent } from "@shared/schema";
+
+// The REGISTRATION FORM's schema — the operator-provided fields only.
+//
+// This form used to resolve against `insertAgentSchema` directly. That is the
+// database insert schema, and `agents.tenantId` is `.notNull()`, so the resolver
+// required a field the dialog deliberately never renders: tenant comes from the
+// authenticated selected-tenant context on the server, which is the correct
+// design — a client asserting its own tenantId would be the bug. The result was
+// that a fully and correctly filled form could not submit. No network request,
+// no field error, no toast, dialog open, button apparently inert, because
+// react-hook-form had nowhere to attach an error for a control that does not
+// exist. Manual endpoint enrollment through the UI was simply unavailable; the
+// one-click deploy path only kept working because it bypasses this resolver.
+//
+// Omitting the server-owned field here does not weaken anything: POST /api/agents
+// has its own strict schema and derives tenantId from the session.
+const agentRegistrationSchema = insertAgentSchema.omit({ tenantId: true });
+type AgentRegistrationForm = z.infer<typeof agentRegistrationSchema>;
 import { agentConnectionState, isAgentConnUp, type AgentConnLevel } from "@shared/agentConnection";
 import { AGENT_INSTALLER_OPTIONS, defaultEndpointAgentName, detectAgentOs, type AgentInstallerOs } from "@shared/agentInstallers";
 import { isAgentOutdated } from "@shared/agentVersion";
@@ -352,8 +371,8 @@ export default function AgentsPage() {
     onError: (e: any) => toast({ title: "Assignment failed", description: e?.message || "Could not update group", variant: "destructive" }),
   });
 
-  const form = useForm<InsertAgent>({
-    resolver: zodResolver(insertAgentSchema),
+  const form = useForm<AgentRegistrationForm>({
+    resolver: zodResolver(agentRegistrationSchema),
     defaultValues: {
       name: "",
       type: "endpoint",
@@ -639,8 +658,25 @@ export default function AgentsPage() {
     });
   };
 
-  const onSubmit = (data: InsertAgent) => {
-    createAgentMutation.mutate(data);
+  // react-hook-form swallows a validation failure it cannot attach to a rendered
+  // control: no request, no message, dialog stays open, button looks inert. That
+  // is exactly how this form died silently for an invisible `tenantId`. Surface
+  // anything unmappable so the next schema drift is a message an operator can
+  // report, not a dead button.
+  const onInvalid = (errors: Record<string, any>) => {
+    const shown = new Set(["name", "type", "description", "hostname", "ipAddress", "operatingSystem", "agentVersion", "logSources", "tags"]);
+    const hidden = Object.keys(errors).filter((k) => !shown.has(k));
+    if (hidden.length) {
+      toast({
+        title: "Cannot submit",
+        description: `The form failed validation on ${hidden.join(", ")}, which ${hidden.length === 1 ? "is" : "are"} not an editable field. This is a bug — please report it.`,
+        variant: "destructive",
+      });
+    }
+  };
+
+  const onSubmit = (data: AgentRegistrationForm) => {
+    createAgentMutation.mutate(data as InsertAgent);
   };
 
   const copyToClipboard = useCallback(async (text: string, label: string) => {
@@ -797,7 +833,7 @@ export default function AgentsPage() {
               </DialogHeader>
             
               <Form {...form}>
-                <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
+                <form onSubmit={form.handleSubmit(onSubmit, onInvalid)} className="space-y-6">
                   <div className="grid grid-cols-2 gap-4">
                     <FormField
                       control={form.control}
