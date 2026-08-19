@@ -913,8 +913,12 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // single member was. Invariant 786 caught the first attempt dropping two
       // indicators the retired twins carried (`msf…beacon`, `malleable…c2`): a
       // fold that quietly loses an IOC is strictly worse than the duplication
-      // it was meant to fix, so both are restored here.
-      { field: "message", operator: "regex", value: "(?i)(cobalt\\s?strike|\\bbeacon\\.(dll|exe|x64|smb)\\b|\\bteamserver\\b|msf[^\\n]{0,20}beacon|malleable[^\\n]{0,20}c2|c2profile|c2\\.profile|\\\\\\\\\\.\\\\pipe\\\\(msagent|postex|status|mojo)_[0-9a-f]{2,}|jquery-3\\.3\\.[12]\\.min\\.js[^\\n]{0,40}(POST|/submit\\.php|/pixel)|(/pixel\\.gif|/submit\\.php|/updates\\.rss|/__utm\\.gif)[^\\n]{0,60}(MSIE|Mozilla/4)|\\bartifact(32|64)?\\.exe\\b|rundll32[^\\n]{0,40}\\.dll,?\\s?(StartW|ReflectiveLoader))" },
+      // it was meant to fix, so both are restored here. The same audit later
+      // found two MORE dropped indicators (`beacon … watermark`, `beacon …
+      // sleep/jitter` — the rule-fixtures corpus and the alias-consolidation
+      // gate both encode them): restored as one beacon-anchored branch, so a
+      // bare "watermark"/"jitter" in an unrelated record stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(cobalt\\s?strike|\\bbeacon\\.(dll|exe|x64|smb)\\b|\\bbeacon\\b[^\\n]{0,30}(watermark|sleep|jitter)|\\bteamserver\\b|msf[^\\n]{0,20}beacon|malleable[^\\n]{0,20}c2|c2profile|c2\\.profile|\\\\\\\\\\.\\\\pipe\\\\(msagent|postex|status|mojo)_[0-9a-f]{2,}|jquery-3\\.3\\.[12]\\.min\\.js[^\\n]{0,40}(POST|/submit\\.php|/pixel)|(/pixel\\.gif|/submit\\.php|/updates\\.rss|/__utm\\.gif)[^\\n]{0,60}(MSIE|Mozilla/4)|\\bartifact(32|64)?\\.exe\\b|rundll32[^\\n]{0,40}\\.dll,?\\s?(StartW|ReflectiveLoader))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1949,6 +1953,48 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.004"],
   },
+  // The verification ledger and the efficacy corpus both name these next two
+  // rules — the ledger even recorded them PROVEN — but they were never in the
+  // source library: the ledger run that recorded them read a development
+  // database holding rows no pack defines, so every clean install shipped
+  // without them and the efficacy scenarios for both techniques went undetected.
+  {
+    name: "Windows Defender Exclusion Added",
+    description: "A path, process, or extension exclusion was added to Microsoft Defender — a standard precursor to dropping tooling the attacker does not want scanned",
+    ruleType: "pattern_match",
+    conditions: [
+      // Two vectors: the registry write Sysmon records (Exclusions\Paths\…) and
+      // the PowerShell cmdlets (Add/Set-MpPreference -ExclusionPath …). The
+      // registry branch keys on the full `Windows Defender\Exclusions\<class>`
+      // path, which nothing benign writes outside managed policy rollouts.
+      { field: "message", operator: "regex", value: "(?i)(Windows Defender\\\\Exclusions\\\\(Paths|Processes|Extensions|IpAddresses|TemporaryPaths)|(Add|Set)-MpPreference[^\\n]{0,80}-?Exclusion(Path|Process|Extension|IpAddress))" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Microsoft Defender Exclusion Added",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1562.001", "T1112"],
+  },
+  {
+    name: "Remote Desktop Enabled on a Host",
+    description: "Remote Desktop was switched on by clearing fDenyTSConnections — attackers enable RDP for lateral movement and persistence; admins do it through Group Policy, not a registry write on one host",
+    ruleType: "pattern_match",
+    conditions: [
+      // Fires only on ENABLING (value 0 / false / `/d 0`); setting the flag to 1
+      // is hardening and must stay quiet. Covers the Sysmon registry-set event,
+      // `reg add`, and `Set-ItemProperty` command lines.
+      { field: "message", operator: "regex", value: "(?i)fDenyTSConnections[^\\n]{0,60}(\\(0x0+\\)|\\b0x0+\\b|value[^\\n]{0,12}\\b0\\b|/d\\s*0\\b|\\bfalse\\b|-Value\\s*0\\b)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Lateral Movement",
+    alertTitle: "Remote Desktop Enabled via Registry",
+    mitreTactics: ["TA0008", "TA0005"],
+    mitreTechniqueIds: ["T1021.001", "T1112"],
+  },
   // ── Purple-team inert-scenario sweep (backlog #171 continuation) ────────────
   // Three shipped purple-team scenarios could never score `detected`: every
   // library rule that even MATCHED their telemetry was a threshold rule grouped
@@ -1986,5 +2032,20 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     alertTitle: "Cloud Storage Exfiltration - Bulk Upload Tooling Executed",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1567.002"],
+  },
+  {
+    name: "Ransomware Mass File Rename",
+    description: "A file-integrity or EDR product reported a mass rename to an encryption extension (.locked/.encrypted/.crypt…). This coverage lived in the retired 'Ransomware Activity - Mass Rename or Ransom Note' at threshold 1; folding it into 'Ransomware Ransom Note Created' kept the PATTERN but not the SEMANTICS — that survivor needs three note-events per host, so a single mass-rename verdict (the strongest line a monitoring product emits, already summarizing thousands of renames) no longer alerted. A verdict that itself aggregates the burst is an incident on first sight, which is what justifies threshold 1 here.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(mass\\s+file\\s+rename[^\\n]{0,80}\\.(\\blocked|\\bencrypted|crypt\\w{0,8})|\\bfiles\\s+renamed\\b[^\\n]{0,60}\\.(\\blocked|\\bencrypted|crypt\\w{0,8}))" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "critical",
+    outputCategory: "Impact",
+    alertTitle: "Ransomware Mass File Rename Detected",
+    mitreTactics: ["TA0040"],
+    mitreTechniqueIds: ["T1486"],
   },
 ];

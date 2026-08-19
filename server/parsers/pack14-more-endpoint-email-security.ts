@@ -3454,6 +3454,7 @@ export function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
   if (obj.manufacturer) extras.manufacturer = String(obj.manufacturer);
   if (ports) extras.openPorts = String(ports);
   if (riskLevel) extras.riskLevel = String(riskLevel);
+  if (obj.accountName ?? obj.account_name) extras.accountName = String(obj.accountName ?? obj.account_name);
   return {
     timestamp: obj.firstSeen ? new Date(obj.firstSeen) : new Date(),
     source: "sentinelone-ranger",
@@ -3468,9 +3469,11 @@ export function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
     // fields, and an unmanaged device is the only thing resembling a verdict.
     action: /unmanaged|rogue|unauthorized/i.test(managed) ? "deny" : undefined,
     fields: Object.keys(extras).length ? extras : undefined,
-    // Ranger names the account the asset belongs to; it is the only principal
-    // the record carries, and a grouping rule has nothing without it.
-    user: safeUser(obj.accountName ?? obj.account_name),
+    // NO `user`: Ranger's accountName is the SentinelOne management account —
+    // the customer/site ("Contoso Ltd"), i.e. the TENANT — not a person. A
+    // company name in the identity column poisons every user-keyed rule that
+    // groups by it (one synthetic "user" absorbs the whole fleet's events).
+    // The value stays available in fields.accountName for display and search.
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSentinelOneRangerJson",
   };

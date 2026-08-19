@@ -56,7 +56,7 @@ import { healthCheck, readinessCheck, livenessCheck, detailedHealthCheck } from 
 import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
 import agentIdentityRoutes from "./routes/agentIdentity";
-import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId } from "./security";
+import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, exqlSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId, requestTenantId } from "./security";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs, systemSettings, RULE_CONDITION_OPERATORS, unknownRuleOperators } from "@shared/schema";
 import { z } from "zod";
 import { db, readQuery } from "./db";
@@ -17549,7 +17549,11 @@ Be specific, actionable, and concise. Use security terminology.`;
   // auto-arms. aiSearchLimiter: this invokes model inference per request.
   app.post("/api/soar/playbooks/ai-generate", aiSearchLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId = (req as any).tenantId;
+      // requestTenantId, not a raw req.tenantId read: the superadmin aggregate
+      // view deliberately carries a null tenant, and refusing it took this
+      // route down for exactly the operator most likely to use it. The
+      // own-tenant fallback keeps the write scoped; null past that is refused.
+      const tenantId = requestTenantId(req);
       if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
       const userId = req.user?.claims?.sub;
 
@@ -17622,7 +17626,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   // AI edits never leave a playbook armed unreviewed.
   app.post("/api/soar/playbooks/:id/ai-refine", aiSearchLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId = (req as any).tenantId;
+      // Same own-tenant fallback as ai-generate above: the superadmin aggregate
+      // view carries a null req.tenantId by design and must not be refused.
+      const tenantId = requestTenantId(req);
       if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
       const userId = req.user?.claims?.sub;
 

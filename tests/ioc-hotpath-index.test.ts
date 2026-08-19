@@ -43,9 +43,14 @@ ok(/WHERE is_active/.test(idx),
 ok(/CONCURRENTLY/.test(idx),
    "created CONCURRENTLY so an upgrade does not lock ingest out of the table");
 
-// The index only helps while the query keeps this exact shape.
+// The index only helps while the query keeps this exact shape. The tenant
+// predicate now scopes by the MATCHED row (B41 P2-01: `tenant_id = matched`
+// for tenant IOCs, `tenant_id IS NULL` for global ones — the old event-tenant
+// predicate could never satisfy a NULL-tenant row). Both branches are still
+// served by the btree on (tenant_id, lower(value)): NULL keys are indexed.
 const bump = PIPE.slice(PIPE.indexOf("UPDATE ioc_entries"), PIPE.indexOf("UPDATE ioc_entries") + 400);
-ok(/tenant_id = \$\{tenantId\}/.test(bump) && /lower\(value\) = /.test(bump) && /is_active = true/.test(bump),
+ok(/tenant_id = \$\{matchedIoc\.tenantId\}/.test(bump) && /tenant_id IS NULL/.test(bump)
+   && /lower\(value\) = /.test(bump) && /is_active = true/.test(bump),
    "the hot-path UPDATE still filters on (tenant_id, lower(value), is_active) — the shape the index serves");
 
 console.log(`\n  ${passed} passed, ${failed} failed\n`);

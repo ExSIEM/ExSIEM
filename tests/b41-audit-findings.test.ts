@@ -67,7 +67,11 @@ console.log("\n=== P2-01: global IOC telemetry updates by matched scope ===");
 console.log("\n=== P3-01: the purple-team 202 carries the poll identity ===");
 {
   const routes = read("server/purpleTeamRoutes.ts");
-  ok(/const runId = randomUUID\(\);\s*\n\s*const simulationPromise = runSimulation\(tenantId, resolvedIds, \{ dryRun, delayMs, runId \}\)/.test(routes),
+  // Bounded gap, not adjacency: B48-UI-P1-04 inserted the durable
+  // createRunRecord await between allocation and hand-off, which is exactly
+  // the kind of correct change this invariant must survive. The facts pinned
+  // are unchanged — runId is allocated synchronously and handed to the engine.
+  ok(/const runId = randomUUID\(\);[\s\S]{0,600}?const simulationPromise = runSimulation\(tenantId, resolvedIds, \{ dryRun, delayMs, runId \}\)/.test(routes),
     "the route allocates runId synchronously and hands it to the engine");
   ok(/res\.status\(202\)\.json\(\{\s*\n\s*runId,\s*\n\s*status: "running",\s*\n\s*pollUrl: `\/api\/purple-team\/runs\/\$\{runId\}`/.test(routes),
     "the 202 body returns runId, status and the exact pollUrl");
