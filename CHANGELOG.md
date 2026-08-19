@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1055.0] - 2026-08-19
+
+### Parsers
+- **The attacker in the user column.** Area 1 set `user` from the SENDER. On a business email compromise the sender is an attacker address, so every groupBy-user rule counted attackers as principals of the tenant; the recipient is the party inside the organisation. Its message was also the same sentence for every detection — `disposition=MALICIOUS score=? campaign=?` — with sender, recipient, subject and policy action dropped, and question marks printed for fields the payload does not carry.
+- **Salesforce Shield: a row count never read.** The bulk-export threshold read only the Bulk API's `ROWS_PROCESSED` spelling, but a ReportExport carries `NUMBER_OF_ROWS` — so 42,100 contacts leaving in one export never reached the threshold and was filed at `info` with the number absent from the message. That is the single event the test exists to catch.
+- **…and a verdict fix that had to be narrowed.** Its `action` was `allow` on every successful event, hiding the operation a rule would key on. Removing that broke an earlier invariant asserting a successful **login** reads `allow` — and that invariant is right: for an authentication event allow/deny genuinely *is* the outcome. The verdict is now event-type aware, and gate 3bu pins both senses so they cannot drift apart.
+- **Axonius filed as Qualys Policy Compliance.** `compliance_status` is emitted by every posture, CSPM and asset-inventory product, so on its own it claimed a production host flagged for a MISSING EDR AGENT.
+- **Arista EOS reported as Cisco.** Both emit the same `%FACILITY-severity-MNEMONIC` syslog shape and the Cisco parser runs first. MLAG is Arista's own terminology — Cisco's equivalent is vPC — as are the VXLAN-CONTROLLER and ZTP mnemonics, so they identify the vendor even on a line that never says "Arista". Genuine Cisco syslog is unaffected.
+
+### A scan recorded as dismissed, not acted on
+- A scan for vendor markers whose JSON reaches no parser flagged **516**. Inspection showed the markers themselves are fixture-invented: `nxos_version`, `junos_version`, `eos_version`, `devo_version` and hundreds like them are not fields those products emit — they exist only to satisfy coverage fixtures. The scan was measuring synthetic gate keys rather than real coverage, so **nothing was changed on its evidence**, and it is recorded in the ledger so the same scan is not rebuilt and believed later.
+
+### Tests
+- Gate **3bu** pins all five, including that genuine Cisco syslog still routes to Cisco and that a successful Salesforce login is still an allow.
+- Defect ledger: 136 fixed, 0 open, 4 dismissed of 140 confirmed.
+
 ## [2.1054.0] - 2026-08-19
 
 ### Parsers
