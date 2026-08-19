@@ -3,6 +3,23 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1051.0] - 2026-08-19
+
+### Parsers — the recorded debt, paid
+- **Microsoft Defender for Cloud** reads camelCase where the Azure Security alert schema is PascalCase (`AlertType`, `Severity`, `CompromisedEntity`), so every alert in the shape the product actually emits failed the gate. `ExtendedProperties` — where Defender puts the attacker address and the attempt count — was never read either, so an RDP brute force named a victim and nothing about the attack.
+- **Cloudflare Access** is a different dataset from HTTP Logpush and is snake_case (`ray_id`, `ip_address`, `app_domain`, `allowed`). A REFUSED login to an admin host, from a contractor, from another country, carried no verdict and no subject. Its dispatch pre-filter was widened in the same commit as the parser — the discipline Meraki and Radware needed two releases ago.
+- **Zscaler ZPA** is a different product from the ZIA web proxy: it brokers zero-trust access and names its fields accordingly (`ClientPublicIP`, `ApplicationSegmentName`, `ConnectionReason`). A policy DENIAL of access to a production database was stored unparsed.
+- **HashiCorp hclog JSON** (`@level`/`@message`/`@timestamp`) is the one that genuinely needed new code. Consul, Nomad, Vault and Boundary all emit it and every one of those parsers reads the TEXT form only, so a single handler covered the family. The record that prompted it was a Consul service-mesh **intention denied** — one service refused permission to reach another.
+
+### A verdict removed, and a reversal
+- Found while fixing the casing: **Defender for Cloud** mapped an Active alert to `deny` and a Dismissed one to `allow`. It detects and enforces nothing, so both assert an outcome the product never issued, and `allow` on a dismissed alert reads as "this activity was permitted" — the more dangerous direction. Same class as the Inspector, Macie, SCC, Sumo, Panther, Qualys, QRadar and OCI verdicts removed before it. This **reverses block 3ai** exactly as 3u was reversed last release: the original defect there (the alert *number* leaking into the verdict field) stays fixed and is still asserted; the status-derived verdict that replaced it does not.
+
+### Tests
+- Gate **3bp** pins all four, including that an *allowed* Access login is not a denial and that the shared hclog envelope still tells Vault apart from Consul.
+- The **sixth** security-regression invariant to pin source text broke on this widening and is now behavioural.
+- Two canonical slots filled — Censys carried no address, AppDynamics no principal — dropping that ratchet **15 → 14**. `OPEN_CEILING` returns to **0**.
+- Defect ledger: 125 fixed, 0 open, 3 dismissed of 128 confirmed.
+
 ## [2.1050.0] - 2026-08-19
 
 ### Added — deliberate global custom parser authoring (B47-P2-02, the audit's last open finding)
