@@ -255,7 +255,13 @@ ExSIEM includes a **Custom Parser Engine** — the equivalent of QRadar's DSM Ed
 
 ### Supported Fields
 
-`timestamp`, `source`, `level`, `category`, `message`, `sourceIp`, `destinationIp`, `port`, `protocol`, `action`, `user`, `hostname`, `application`
+Core fields (first-class SIEM columns): `timestamp`, `source`, `level`, `category`, `message`, `sourceIp`, `destinationIp`, `port`, `protocol`, `action`, `user`, `hostname`, `application`
+
+**Custom fields**: any OTHER field name (e.g. `sessionId`, `deviceSerial`, `detectName`) is extracted as a custom field. Custom fields flow into `normalizedPayload.labels` on the hot tier and the `custom_fields` Map column on the ClickHouse tier, where:
+
+- **Detection rules** can match on them (condition `field: "sessionId"`) and group/threshold on them (`groupBy`/`uniqueField`) — offenses form on custom fields exactly like core fields
+- **ExQL** queries them as `np.labels.<name>` on every storage tier — the ClickHouse fan-out pushes equality down as `custom_fields['name']`, and `stats count` over them is complete across the full retention window
+- Names are validated (letters/digits/`_`/`.`/`-`, must start with a letter, max 64 chars, no reserved names) and bounded (32 fields per event, 512-char values)
 
 ### API
 
@@ -267,4 +273,15 @@ ExSIEM includes a **Custom Parser Engine** — the equivalent of QRadar's DSM Ed
 | PATCH | `/api/custom-parsers/:id` | Update (hot-reloads) |
 | DELETE | `/api/custom-parsers/:id` | Delete (hot-reloads) |
 | POST | `/api/custom-parsers/test` | Live test against sample lines (doesn't save) |
+| POST | `/api/custom-parsers/ai-generate` | AI-draft (or refine) a parser from sample lines (doesn't save) |
 | GET | `/api/custom-parsers/stats` | Engine stats |
+
+### AI-Generated Parsers (Charlotte-AI-style)
+
+Paste sample log lines from an unsupported product — a CrowdStrike JSON event, a proprietary firewall format, anything — into **Log Sources → Custom Parsers → Generate with AI**, and the model assigned to the `parser_generation` AI task drafts the whole parser: detection regex, field extraction (core AND custom fields), severity mapping, and timestamp format. The draft is never trusted: every regex passes the same ReDoS gate as hand-written parsers, and the draft is executed against your own samples with measured match/field coverage before it is shown. If it missed something, type a change request into the **Refine** box ("also extract SensorId and ComputerName", "map action deny to blocked") and the AI revises the draft, keeping the rules that already work. Nothing is saved until you review, test, and click Save & Deploy.
+
+The **AI log gate** does the same automatically: when logs in an unknown format arrive, the gate names the format, stores a skeleton parser, and a background stage runs the full generator over the batch's sample lines to upgrade it to rich field extraction (accepted only if it re-validates against the live samples; `LOG_GATE_RICH_PARSERS=off` disables).
+
+**Backfill**: after saving a parser for a source you were already collecting, admins can re-run the parser chain over stored logs from the same tab (dry-run preview first) — historical events gain the new fields.
+
+**Both ingest lanes**: custom parsers execute on the Node ingest path AND the high-throughput Go/ClickHouse lane (the active set is distributed over the compacted `exsiem.custom-parsers` Redpanda topic; Go's RE2 engine is immune to ReDoS by construction, and the rare JS-only regex it can't compile still runs on the Node lane via the punt path).
