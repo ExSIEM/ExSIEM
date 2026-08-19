@@ -3,6 +3,75 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1049.0] - 2026-08-19
+
+### Fixed — 21 rules ship switched off and nothing said so
+
+The compiled snapshot only carries *enabled* rules, so every count this project
+reports — the verification ledger, the reachability audit, the "detection rules"
+figure on the README — silently excluded 21 rules that are seeded and never run.
+**Six of them are CRITICAL.**
+
+Each is disabled for a reason recorded beside it in source, and every one of
+those reasons checks out: Azure Activity Logs are immutable, so there is no
+clear-log operation to detect; `riskState` and `unfamiliarFeatures` live in
+nested sign-in properties the compact message drops; no single
+`transferSubscription` operation is emitted for ownership transfer. Nothing here
+should be switched back on.
+
+That is exactly why they now appear in `npm run rules:ledger`. **A reason that
+stops being true is only revisited if somebody can see the rule is off**, and a
+shipped-rule count that includes them overstates what is running.
+
+Checked whether any could come back, since positive message conditions search
+the raw line as well as the parsed message — which is newer than some of those
+reasons. A real Entra risky sign-in, a clean sign-in and a Global Admin
+assignment were replayed through the parser and the matcher. All three are
+already covered by rules that work (`Azure AD Risky Sign-In`, `Azure Global
+Administrator Role Assigned`), the clean sign-in fires nothing, and the disabled
+six remain correctly disabled.
+
+### Fixed — one Entra role assignment raised two alerts
+
+That replay surfaced a duplicate. `Azure Global Administrator Role Assigned` and
+`Azure AD Privileged Role Assigned` are both pattern rules and both fired on one
+Global Admin grant, saying different things about one event. Global, Company and
+Privileged Role Administrator now belong to the specific rule, which carries the
+better alert title for the worst case; the broad rule keeps the rest of the
+privileged set. One grant, one alert.
+
+### Fixed — an unbounded bridge inside a single JSON object
+
+`Azure AD Risky Sign-In` matched `riskState.*atRisk`. In a sign-in record that
+crosses the whole object, so `"riskState":"none"` fired on the word `atRisk`
+appearing in any later property — the same unbounded-bridge shape the corpus
+sweep closed for log lines, hiding one level down inside a JSON document. Each
+key is now bound to its own value position, and a clean sign-in fires nothing.
+
+### Also — three sweeps that came back clean, and one heuristic that was wrong
+
+Byte-identical condition sets: **4 clusters**, all of them deliberate
+single-event/threshold pairs. Duplicate alert titles: **0**. Rules with no MITRE
+technique: the first run said **1,652 — all of them**, which was the audit
+reading the compiled snapshot, and the matcher has no reason to carry a MITRE
+field. The database has mappings on 1,668 of 1,673; the five without are the AI
+guardrail rules, for which ATT&CK has no technique.
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 443 / 443 | **443 / 443** |
+| false-positive rate | 0.00% | **0.00%** |
+| rules seeded but switched off | *unreported* | **21, listed — 6 CRITICAL** |
+| alert multiplicity | 1.45 mean / 397 detected | **1.45 mean / 397 detected** |
+| rule reachability | 1,652 / 1,652 | **1,652 / 1,652** |
+| regression invariants | 3,053 | **3,055** |
+
+Read before quoting: 1,652 is the count of rules that RUN. The library seeds
+1,673. 1,254 of the running ones (75.9%) remain UNTESTED — nothing has reached
+them, which is unexamined, not passing.
+
 ## [2.1048.0] - 2026-08-19
 
 ### Added — playbook version history with verbatim revert
