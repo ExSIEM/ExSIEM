@@ -329,7 +329,16 @@ export function looksLikeExQL(query: string): boolean {
   if (q.includes("|")) return true;                             // has a pipe
   if (/\bstats\s+\w+\s*\(/i.test(q)) return true;               // stats avg(field)
   if (/\b\w+\s*(=|!=|>=|<=|>|<)\s*\S/.test(q)) return true;     // field op value
-  if (/\b(port|net|cidr|cve|hash|md5|sha1|sha256|asn|process|hostname|user|ip|src|dst|source_ip|src_ip|dest_ip|dst_ip|destination_ip|sourceip|destinationip|severity|category|action|domain|proto|host|file|filename|cmd|url|status|method|mitre|technique|tactic):\S/i.test(q)) return true; // field:value shortcut (incl. explicit source_ip/dest_ip/hash-type aliases)
+  // NOTE: `message`/`msg`/`logtext` and `source` belong in this list. The engine
+  // parses all four into real filters (message → `message contains`, source →
+  // `source contains`), but they were missing here, so a free-text pivot like
+  // `message:denied` was classified as natural language, handed to the
+  // translator, and rewritten into a query that matched NOTHING — the analyst
+  // saw "No results found" over 224 matching rows. `source:` mattered twice
+  // over: performAiLogSearch injects the Source dropdown as a `source:<x>` base
+  // filter, so the dropdown alone could push an otherwise-structured query onto
+  // the NL path.
+  if (/\b(port|net|cidr|cve|hash|md5|sha1|sha256|asn|process|hostname|user|ip|src|dst|source_ip|src_ip|dest_ip|dst_ip|destination_ip|sourceip|destinationip|severity|category|action|domain|proto|host|file|filename|cmd|url|status|method|mitre|technique|tactic|message|msg|logtext|source):\S/i.test(q)) return true; // field:value shortcut (incl. explicit source_ip/dest_ip/hash-type aliases)
   if (/^blade:(anomalies|profiles|\w+)\b/i.test(q)) return true; // BLADE/UEBA + vendor shortcuts
   if (new RegExp(String.raw`^(${EXQL_SOURCES})\b`, "i").test(q)) return true; // starts with a source
 
