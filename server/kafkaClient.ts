@@ -23,11 +23,16 @@ const kLog = createChildLogger("kafka");
 // ── Topic Names ───────────────────────────────────────────────────────────────
 
 export const TOPICS = {
-  RAW_LOGS:    "exsiem.raw-logs",
-  PARSED_LOGS: "exsiem.parsed-logs",
-  DETECTIONS:  "exsiem.detections",
-  AI_RESULTS:  "exsiem.ai-results",
-  ALERTS:      "exsiem.alerts",
+  RAW_LOGS:       "exsiem.raw-logs",
+  PARSED_LOGS:    "exsiem.parsed-logs",
+  DETECTIONS:     "exsiem.detections",
+  AI_RESULTS:     "exsiem.ai-results",
+  ALERTS:         "exsiem.alerts",
+  // Control plane: the FULL active custom-parser set, published by the Node
+  // engine on refresh so the Go processor can execute tenant custom parsers in
+  // its lane. Single partition + log compaction: consumers read partition 0
+  // from the earliest offset and the latest full-set message is the state.
+  CUSTOM_PARSERS: "exsiem.custom-parsers",
 } as const;
 
 // ── Message Schemas ───────────────────────────────────────────────────────────
@@ -146,13 +151,25 @@ class KafkaService {
       .filter(t => !existing.has(t))
       .map(topic => ({
         topic,
-        numPartitions: topic === TOPICS.RAW_LOGS ? 16 : 4,   // more partitions for raw ingest
+        // RAW_LOGS: wide for ingest parallelism. CUSTOM_PARSERS: exactly ONE
+        // partition — consumers read partition 0 from the earliest offset and
+        // must see every full-set publication in order.
+        numPartitions: topic === TOPICS.RAW_LOGS ? 16 : topic === TOPICS.CUSTOM_PARSERS ? 1 : 4,
         replicationFactor: 1,
-        configEntries: [
-          { name: "retention.ms", value: "86400000" },         // 24 h
-          { name: "compression.type", value: "lz4" },
-          { name: "min.insync.replicas", value: "1" },
-        ],
+        configEntries: topic === TOPICS.CUSTOM_PARSERS
+          ? [
+              // Compacted control topic: the latest full-set message IS the
+              // state, so a consumer starting from the earliest offset reaches
+              // current state without replaying history.
+              { name: "cleanup.policy", value: "compact" },
+              { name: "compression.type", value: "lz4" },
+              { name: "min.insync.replicas", value: "1" },
+            ]
+          : [
+              { name: "retention.ms", value: "86400000" },         // 24 h
+              { name: "compression.type", value: "lz4" },
+              { name: "min.insync.replicas", value: "1" },
+            ],
       }));
     if (toCreate.length > 0) {
       await this.admin.createTopics({ topics: toCreate });
@@ -189,6 +206,17 @@ class KafkaService {
     await this.producer.send({
       topic: TOPICS.AI_RESULTS,
       messages: [{ key: result.tenantId, value: JSON.stringify(result) }],
+    });
+  }
+
+  // Publish the FULL active custom-parser set for the Go processor lane. One
+  // message, constant key (the topic is compacted, so the newest message per
+  // key is retained — a constant key makes "latest publication" the state).
+  async publishCustomParsers(payload: unknown): Promise<void> {
+    if (!this.producer) return;
+    await this.producer.send({
+      topic: TOPICS.CUSTOM_PARSERS,
+      messages: [{ key: "custom-parsers", value: JSON.stringify(payload) }],
     });
   }
 

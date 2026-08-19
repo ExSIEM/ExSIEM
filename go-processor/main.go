@@ -116,8 +116,9 @@ func (p *processor) processMessage(msg kafka.Message) {
 		return
 	}
 
-	// Parse the log line
-	parsed := parser.Parse(raw.Line)
+	// Parse the log line — tenant custom parsers first (fed from the
+	// exsiem.custom-parsers control topic), then the built-in format chain.
+	parsed := parser.ParseWithTenant(raw.Line, raw.TenantID)
 
 	// Punt lane (fidelity contract): this processor knows the structural
 	// formats (CEF/LEEF/syslog/JSON/…) but NOT the Node side's 3,864-parser
@@ -354,6 +355,43 @@ func main() {
 		}(i)
 	}
 
+	// Custom-parser control-topic tail. The Node engine publishes the FULL
+	// active custom-parser set to this compacted topic on refresh; each message
+	// atomically replaces the compiled set used by parser.ParseWithTenant.
+	// Reading partition 0 from the FIRST offset means a fresh processor reaches
+	// current state from the compacted head without waiting for the next
+	// publication. No consumer group: every processor instance needs the state.
+	if cfg.CustomParsersTopic != "" {
+		go func() {
+			for ctx.Err() == nil {
+				reader := kafka.NewReader(kafka.ReaderConfig{
+					Brokers:     cfg.KafkaBrokers,
+					Topic:       cfg.CustomParsersTopic,
+					Partition:   0,
+					MinBytes:    1,
+					MaxBytes:    10 * 1024 * 1024,
+					StartOffset: kafka.FirstOffset,
+				})
+				for {
+					msg, err := reader.ReadMessage(ctx)
+					if err != nil {
+						break // topic may not exist yet — back off and re-dial
+					}
+					loaded, skipped, perr := parser.SetCustomParsersFromJSON(msg.Value)
+					if perr != nil {
+						fmt.Printf("[custom-parsers] bad control message ignored: %v\n", perr)
+						continue
+					}
+					fmt.Printf("[custom-parsers] active set replaced: %d loaded, %d skipped (RE2-incompatible)\n", loaded, skipped)
+				}
+				reader.Close()
+				if ctx.Err() == nil {
+					time.Sleep(10 * time.Second)
+				}
+			}
+		}()
+	}
+
 	// Stats reporter goroutine
 	go func() {
 		ticker := time.NewTicker(10 * time.Second)
@@ -393,6 +431,7 @@ func main() {
 		mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 			uptime := time.Since(startTime).Seconds()
 			stats := chWriter.Stats()
+			cpLoaded, cpSkipped, cpVersion := parser.CustomParserStats()
 			json.NewEncoder(w).Encode(map[string]any{
 				"status":      "ok",
 				"uptime_sec":  uptime,
@@ -401,6 +440,11 @@ func main() {
 				"errors":      statErrors.Load(),
 				"ch_inserted": stats["inserted"],
 				"ch_dropped":  stats["dropped"],
+				"custom_parsers": map[string]any{
+					"loaded":  cpLoaded,
+					"skipped": cpSkipped,
+					"version": cpVersion,
+				},
 			})
 		})
 		srv := newHealthServer(":8090", mux)
