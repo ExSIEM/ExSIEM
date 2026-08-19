@@ -167,9 +167,26 @@ const KILL_CHAIN_STAGES = [
   { id: "actions", label: "Actions on Objectives", short: "Actions" },
 ];
 
-function inferActiveStages(category: string, status: string): string[] {
+// Kill-chain stages IMPLIED BY THE OFFENSE CATEGORY. This is an inference from
+// one classification field, not a record of observed activity, and the strip
+// labels it as such.
+//
+// The final `return ["delivery", "exploit"]` used to fire for every offense whose
+// category matched nothing — including an offense with no category at all. A
+// manually raised offense with 0 logs, 0 IOCs, 0 artifacts and risk score 0
+// therefore rendered Delivery and Exploit as ACTIVE, with Reconnaissance and
+// Weaponization styled as completed, i.e. a claim that an intrusion had already
+// progressed through four stages. Nothing in the record said that. An analyst
+// reading it as observed progression could escalate or contain on it, and the
+// same page said "no artifacts, no contributing alerts" two panels away.
+// Returning nothing when the category implies nothing is the whole fix: an empty
+// strip states the truth, which is that the classification does not tell us
+// where in the chain this is.
+//
+// `status === "investigating"` is likewise dropped: an analyst opening a case is
+// a workflow state, not evidence that the attacker reached exploitation.
+function inferActiveStages(category: string): string[] {
   const cat = (category || "").toLowerCase();
-  const stat = (status || "").toLowerCase();
 
   if (cat.includes("malware")) return ["exploit", "install", "c2"];
   if (cat.includes("intrusion")) return ["exploit"];
@@ -177,12 +194,11 @@ function inferActiveStages(category: string, status: string): string[] {
   if (cat.includes("data_breach") || cat.includes("data_exfil") || cat.includes("exfil")) return ["install", "c2", "actions"];
   if (cat.includes("phishing")) return ["delivery"];
   if (cat.includes("lateral")) return ["exploit", "install"];
-  if (stat === "investigating") return ["exploit", "install"];
-  return ["delivery", "exploit"];
+  return [];
 }
 
 function KillChainStrip({ offense }: { offense: Offense }) {
-  const activeStages = inferActiveStages(offense.category, offense.status);
+  const activeStages = inferActiveStages(offense.category);
   const activeIdx = KILL_CHAIN_STAGES.findIndex((s) => activeStages.includes(s.id));
   const lastActiveIdx = [...KILL_CHAIN_STAGES].reverse().findIndex((s) => activeStages.includes(s.id));
   const highestActiveIdx = KILL_CHAIN_STAGES.length - 1 - lastActiveIdx;
@@ -196,6 +212,15 @@ function KillChainStrip({ offense }: { offense: Offense }) {
   return (
     <Card className="border-0 bg-gray-900 dark:bg-gray-950 shadow-xl mb-4">
       <CardContent className="py-4 px-6">
+        {/* Say where the highlighting comes from. Without this line the strip
+            reads as observed attacker progression; it is an inference from the
+            offense CATEGORY alone, and when the category implies nothing the
+            strip says so rather than defaulting to Delivery + Exploit. */}
+        <p className="text-[11px] text-gray-500 mb-2">
+          {activeStages.length
+            ? `Kill-chain position inferred from the offense category (${offense.category || "uncategorized"}) — not from observed events.`
+            : "No kill-chain position can be inferred: the offense category does not map to a stage, and no stage is derived from event evidence."}
+        </p>
         <div className="flex items-center gap-1 overflow-x-auto scrollbar-hide">
           {KILL_CHAIN_STAGES.map((stage, idx) => {
             const isActive = activeStages.includes(stage.id);
@@ -364,13 +389,27 @@ function SLACountdown({ offense }: { offense: Offense }) {
 
 // ─── Attack Timeline Chart ────────────────────────────────────────────────────
 
-function generateTimelineData(offense: Offense) {
+// Returns null when the offense has no linked events. The caller renders an
+// explicit empty state instead of a chart.
+//
+// This function used to read `const total = offense.logCount || 50`, so an
+// offense with ZERO logs synthesised 50 events, spread them across 48 buckets
+// with a sin()-driven severity mix, and planted a spike at 60% of the window.
+// The result was a coloured critical/high/medium area chart on a record whose
+// own summary line read "0 IOCs, 0 Logs, 0 Artifacts, risk score 0". Nothing
+// labelled it as generated, so the only way for an analyst to know the spike was
+// invented was to notice it contradicted the counters beside it. A SIEM inventing
+// event volume on an incident screen is a forensic-integrity failure, not a
+// placeholder-graphics choice — it is the surface an investigator trusts to say
+// what actually happened.
+function generateTimelineData(offense: Offense): Array<{ label: string; critical: number; high: number; medium: number; total: number }> | null {
+  const total = offense.logCount ?? 0;
+  if (!Number.isFinite(total) || total <= 0) return null;
   const start = offense.firstSeen ? new Date(offense.firstSeen).getTime() : Date.now() - 3600000;
   const end = Math.max(
     offense.lastUpdated ? new Date(offense.lastUpdated).getTime() : start,
     start + 3600000
   );
-  const total = offense.logCount || 50;
   const buckets = 48;
   const bucketMs = (end - start) / buckets;
 
@@ -417,6 +456,16 @@ function TimelineTooltip({ active, payload, label }: { active?: boolean; payload
 
 function AttackTimeline({ offense }: { offense: Offense }) {
   const data = useMemo(() => generateTimelineData(offense), [offense.id, offense.logCount]);
+  if (!data) {
+    return (
+      <div className="h-[220px] flex flex-col items-center justify-center gap-1 text-center px-6">
+        <p className="text-sm text-gray-400">No linked event evidence is available for this offense.</p>
+        <p className="text-xs text-gray-500">
+          The timeline is built from the offense's linked logs. This offense has none, so there is nothing to plot.
+        </p>
+      </div>
+    );
+  }
   const ticks = data.filter((_, i) => i % 8 === 0).map((d) => d.label);
 
   return (

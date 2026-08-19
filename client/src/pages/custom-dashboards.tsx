@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import { useRoute, useLocation } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -49,11 +50,7 @@ function DashboardListView() {
 
   const deleteDashboard = useMutation({
     mutationFn: async (id: string) => {
-      const res = await fetch(`/api/custom-dashboards/${id}`, {
-        method: "DELETE",
-        credentials: "include",
-      });
-      if (!res.ok) throw new Error("Failed to delete dashboard");
+      await apiRequest(`/api/custom-dashboards/${id}`, "DELETE");
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/custom-dashboards"] });
@@ -357,7 +354,7 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
     // resolves to null so the friendly "not found" empty state renders instead
     // of trying to draw an error body as a dashboard.
     queryFn: async () => {
-      const r = await fetch(`/api/custom-dashboards/${dashboardId}`, { credentials: "include" });
+      const r = await apiRequest(`/api/custom-dashboards/${dashboardId}`, "GET");
       if (!r.ok) return null;
       return r.json();
     },
@@ -366,14 +363,7 @@ function DashboardDetailView({ dashboardId }: { dashboardId: string }) {
 
   const updateDashboard = useMutation({
     mutationFn: async (data: Partial<CustomDashboard>) => {
-      const res = await fetch(`/api/custom-dashboards/${dashboardId}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify(data),
-      });
-      if (!res.ok) throw new Error("Failed to update dashboard");
-      return res.json();
+      return await apiJson<CustomDashboard>(`/api/custom-dashboards/${dashboardId}`, "PUT", data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/custom-dashboards", dashboardId] });
