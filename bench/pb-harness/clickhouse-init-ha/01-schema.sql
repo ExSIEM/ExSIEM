@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS exsiem.security_logs (
   ai_mitre_technique LowCardinality(String) DEFAULT '',
   ai_confidence     Float32 DEFAULT 0,
   ai_action         LowCardinality(String) DEFAULT '',
+  custom_fields Map(LowCardinality(String), String) DEFAULT map() CODEC(ZSTD(1)),
   INDEX idx_source source TYPE bloom_filter(0.01) GRANULARITY 1,
   INDEX idx_message message TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 1,
   INDEX idx_source_ip source_ip TYPE bloom_filter(0.01) GRANULARITY 1

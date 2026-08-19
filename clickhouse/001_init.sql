@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS security_logs (
     ai_mitre_technique LowCardinality(String) DEFAULT '',
     ai_confidence     Float32    DEFAULT 0,
     ai_action         LowCardinality(String) DEFAULT '',
+    -- Custom parser fields (parser-defined names → values). Must match
+    -- initSchema in server/clickhouseClient.ts (see the header).
+    custom_fields Map(LowCardinality(String), String) DEFAULT map() CODEC(ZSTD(1)),
     -- Index set MUST match initSchema exactly (see the header). The message
     -- index is an ngrambf_v1 on lowerUTF8(message) because that is the exact
     -- expression the search predicate uses; a tokenbf_v1 here would be dead

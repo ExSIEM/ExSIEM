@@ -38,6 +38,10 @@ type LogRow struct {
 	AIMitreTechnique string
 	AIConfidence     float32
 	AIAction         string
+	// CustomFields carries tenant custom-parser fields into the
+	// custom_fields Map(LowCardinality(String), String) column. nil is
+	// normalized to an empty map at append time.
+	CustomFields map[string]string
 }
 
 // BatchWriter accumulates rows and flushes to ClickHouse in batches.
@@ -219,7 +223,8 @@ func (w *BatchWriter) tryInsertBatch(rows []LogRow) error {
 			id, tenant_id, timestamp, source, level, category, message,
 			source_ip, dest_ip, port, protocol, action, user, hostname,
 			application, raw_line, parser_used,
-			ai_threat_score, ai_category, ai_mitre_technique, ai_confidence, ai_action
+			ai_threat_score, ai_category, ai_mitre_technique, ai_confidence, ai_action,
+			custom_fields
 		)`,
 	)
 	if err != nil {
@@ -227,11 +232,16 @@ func (w *BatchWriter) tryInsertBatch(rows []LogRow) error {
 	}
 
 	for _, r := range rows {
+		cf := r.CustomFields
+		if cf == nil {
+			cf = map[string]string{}
+		}
 		if err := batch.Append(
 			r.ID, r.TenantID, r.Timestamp, r.Source, r.Level, r.Category, r.Message,
 			r.SourceIP, r.DestIP, r.Port, r.Protocol, r.Action, r.User, r.Hostname,
 			r.Application, r.RawLine, r.ParserUsed,
 			r.AIThreatScore, r.AICategory, r.AIMitreTechnique, r.AIConfidence, r.AIAction,
+			cf,
 		); err != nil {
 			return fmt.Errorf("batch append: %w", err)
 		}
