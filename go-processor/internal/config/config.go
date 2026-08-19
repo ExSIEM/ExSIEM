@@ -27,6 +27,12 @@ type Config struct {
 	// (3,864 parsers + custom parsers + AI promotion) instead of being stored
 	// as raw. Empty (default) keeps the historical store-raw behavior.
 	PuntTopic string
+	// CustomParsersTopic is the compacted control topic carrying the full
+	// active custom-parser set (published by the Node engine on refresh).
+	// The processor tails it and executes those parsers BEFORE the built-in
+	// chain, so tenant custom parsers apply on this lane too. Set to "" to
+	// disable (CUSTOM_PARSERS_TOPIC=off also disables).
+	CustomParsersTopic string
 }
 
 func Load() *Config {
@@ -59,6 +65,13 @@ func Load() *Config {
 		AISampleRate:   aiSampleRate,
 		LogLevel:       getEnvDefault("LOG_LEVEL", "info"),
 		PuntTopic:      os.Getenv("PUNT_TOPIC"),
+		CustomParsersTopic: func() string {
+			t := getEnvDefault("CUSTOM_PARSERS_TOPIC", "exsiem.custom-parsers")
+			if strings.EqualFold(t, "off") {
+				return ""
+			}
+			return t
+		}(),
 	}
 }
 

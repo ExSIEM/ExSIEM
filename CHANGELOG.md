@@ -3,6 +3,446 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1035.0] - 2026-08-19
+
+### Fixed — a threshold bench that could not fire, and had been reporting zero
+
+`tools/bench-threshold-false-positives.ts` asks the one question the
+single-event false-positive bench cannot: does a *normal day* fill a threshold
+window? It answered "no threshold rule fires on attack-free traffic" while
+being structurally unable to fire one.
+
+`_fullScanMatchIds` applies a strict tenant filter — a rule whose `tenantId`
+differs from the log's is skipped outright. The bench inserts its traffic under
+its own tenant and probed with a log carrying that tenant, while every rule in
+the compiled set is `default`. Three probe sites, all matching nothing:
+coverage `0/273`, evaluations `0`, and its own positive control unable to fire.
+
+It was not born broken. Its stored baseline records 15 exercised rules, so it
+measured correctly when written on 5 August. The strict tenant filter arrived
+eleven days later in a per-tenant prefilter fix that was right on its own terms,
+and disarmed this bench as a side effect. Nothing noticed, because the bench is
+not in the gate suite and a structural zero looks exactly like a measured one.
+
+**Its own positive control is the only reason this surfaced** — without it the
+zero would have been quoted as a clean result. Repaired, it reports 19/273
+rules exercised, 0 firing on clean traffic, 1 on policy traffic (a nightly
+`pg_dump`, which is a tuning choice), and the control fires. Invariant 837 pins
+all three probes.
+
+### Fixed — "low and slow" spraying that caught nothing the fast rule missed
+
+`Low-and-Slow Password Spraying` counted 10 distinct accounts per source over
+60 minutes. Its sibling counts 10 over 15 minutes. A longer window at the *same*
+bar is a strict superset: every spray that trips the fast rule trips this one,
+and this one caught nothing the fast rule missed — one extra alert per spray, no
+coverage. An earlier fix raised its threshold from 3 to 10 to stop false
+positives and stopped there; the window alone cannot make a rule low-and-slow.
+
+Low-and-slow means pacing *under* the fast rule's rate, so the bar has to be
+lower: **5 distinct accounts from one source in an hour** never reaches ten in
+fifteen minutes. Measured on attack-free traffic at 600 events/hour/template
+before shipping — 0 threshold false positives. Invariant 838 pins it as a
+relation between the two rules rather than a hardcoded number.
+
+### Fixed — two AWS console-login rules that CloudTrail could never satisfy
+
+Both required `contains "FAILED"`. CloudTrail writes
+`{"ConsoleLogin":"Failure"}`; the literal `FAILED` appears only in the optional
+`errorMessage` field. A canonical console-login failure — the shape AWS emits
+for every failed sign-in — fired **neither rule**, verified by replaying one
+through the real matcher. AWS console brute-force detection did not work.
+
+They were also a whole-record conjunction: two `contains` conditions ANDed while
+each searches the entire record, so they could be satisfied by different parts
+of one event. One regex on the shape CloudTrail actually emits replaces both.
+
+### Fixed — a rule that fired on the hardened case
+
+`Kubernetes Privileged Container Deployment` matched
+`securityContext.{0,40}privileged` — the key, without the value — so
+`securityContext.privileged=false`, the line a correctly-hardened pod emits,
+raised a **critical**. Every routine container start was an alert. A sweep of 27
+boolean security settings in four spellings each found no other instance.
+
+### Fixed — six more duplicate clusters
+
+`PrintNightmare Exploitation Attempt`, `SSL/TLS Certificate Pinning Bypass
+Attempt`, `Container Escape Attempt`, `Ransomware Activity - Mass Rename or
+Ransom Note`, `Kubernetes ClusterRole Binding to Admin` and `AWS Console Login
+Failure` withdrawn into their survivors. In each case the withdrawn side was the
+weaker pattern — unbounded `.*` across the whole record, or a branch waiting for
+the log to call itself an *escape*, *bypass* or *attempt*.
+
+The survivors were rewritten on evidence rather than verdicts: the pinning rule
+now keys on the tools that unpin (Frida, objection, SSL Kill Switch) instead of
+the phrase "pinning bypass"; the container rule on CVEs, `release_agent`,
+`nsenter --target 1` and `/proc/self/exe` instead of "container escape". And
+`ClusterRole\b` gained a word boundary so the escalation rule stops matching
+inside `clusterrolebindings`, which the binding rule owns.
+
+`Database Brute Force Attack` had `sa.*login.*fail` — a two-letter token bridged
+across the record — and fired on an AWS console login. It now uses real engine
+vocabulary: MSSQL 18456, `ORA-01017`, Postgres `password authentication failed`,
+MySQL `Access denied ... (using password`. `MFA Bypass or OTP Fatigue Attack`
+had `FAILURE.*MFA`, which matched any CloudTrail failure carrying
+`additionalEventData.MFAUsed` — a failed password is not an MFA bypass.
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 432 / 432 | **443 / 443** |
+| false-positive rate | 0.00% | **0.00%** (291 → 298 templates) |
+| threshold false positives | *unmeasurable* | **0 firing, 19/273 exercised, control fires** |
+| alert multiplicity | 1.47 mean / 389 detected | **1.45 mean / 397 detected** |
+| rule reachability | 1,657 / 1,657 | **1,651 / 1,651** |
+| shipped rules | 1,657 | **1,651** |
+| regression invariants | 3,020 | **3,027** |
+
+Read before quoting: the threshold bench exercises 19 of 273 threshold rules —
+the corpus does not contain traffic for the rest, and its rate is an assumption
+about a small business, printed with the result. 1,254 rules (76.0%) remain
+UNTESTED: nothing has reached them, which is unexamined, not passing.
+
+## [2.1034.0] - 2026-08-19
+
+### Parsers
+- **A report is not an enforcement.** Twenty-two parsers hardcoded `action: "allow"` or `action: "deny"` — vulnerability scanners (Qualys, Nessus, InsightVM, InsightAppSec, Burp, Acunetix, Semgrep, JFrog Xray, CrowdStrike Spotlight, Inspector and Macie syslog, container-scan), threat-intel feeds (Talos, PhishTank), attack-surface discovery (Censys), bug-bounty reports, a log aggregator (Grafana Loki) and a firewall-policy analyser (FireMon). None of them has an enforcement path, so the field asserted a fact the product never stated. `allow` is the worse direction: a rule reading "not blocked" treats every unpatched critical CVE as an event that was let through. **Four corpus fixtures asserted the fabrication as their expectation** and were corrected — an expectation can encode a defect just as a parser can. Products with a real enforcement path (Sysdig runtime policy, Stamus/Suricata, ISE TACACS authorization, AnyConnect) were examined and deliberately left alone.
+- **Varonis filed as Microsoft Defender.** Defender's guard accepted a bare `AlertId`, the most generic alert identifier in the industry, so a DatAlert insider-threat model firing on a service account touching 4,210 payroll files was reported as a Defender alert with its message a raw JSON dump. That guard already pairs `DeviceId` and `IncidentId` for exactly this reason. The Varonis parser itself then read only snake_case while DatAlert emits PascalCase, so even unshadowed no Varonis parser would have claimed a real record.
+- **CyberArk EPM filed as Jamf.** `computerName` had been added to Jamf's "distinctive marker" list — the exact mistake the two comments directly above it warn against, since it is the most common field name on Windows telemetry and Jamf manages Apple estates. An EPM record *blocking* `mimikatz.exe` became a Jamf MDM event with an empty user, no verdict and level `info`.
+- **Trend Micro Apex One** names the endpoint `EndpointHostName`/`EndpointIP` and states enforcement in `Action`; none were read, so a CRITICAL process injection into `lsass.exe` arrived with no host, no address and no verdict, and a message identical for every instance of that detection.
+- **ThousandEyes** BGP alerts (`ruleName`/`alertType`) and **HashiCorp Boundary** sessions (everything nested under `data`) both failed their gates entirely and were stored unparsed — a route leak of the company's own prefix, and a session broker authorizing access to a production database target.
+- **Qualys** read only `CVE_LIST` and not `CVE_ID`, so the one identifier a vulnerability record exists to carry was missing from the message on every single-CVE finding.
+
+### Tests
+- Gate **3bi** pins the removals and forbids any of the twenty-two report-only products from reacquiring a hardcoded verdict; **3bj** pins the eight product behaviours, including that a genuine SSM session still routes to SSM.
+- Defect ledger: 99 fixed, 0 open, 3 dismissed of 102 confirmed.
+
+## [2.1033.0] - 2026-08-19
+
+### Added — the approval queue becomes actionable
+
+`requiresApproval` playbooks — which every AI draft containing containment
+actions is forced to be — queued as `waiting_approval` with a complete
+backend (separation of duties, compare-and-swap transition, resume on
+approval, timeout expiry) and **no way to act on them from the UI**: the
+execution row showed a passive yellow badge. The Execution History tab now
+surfaces pending approvals first (they expire on the playbook's approval
+timeout, so they must not hide below newer completed runs), shows a count
+badge on the tab, polls for new arrivals, and gives each waiting run
+Approve/Reject buttons wired to the existing guarded transition — the
+server still rejects self-approval and double-approval. Verified live:
+waiting → self-approve 403 → second-admin approve 200 with `approvedBy`
+set → double-approve rejected → run resumed.
+
+### Added — generate a response playbook from the offense you're looking at
+
+The offense investigation header gains **Response Playbook** (content-dev+):
+the AI generation dialog seeded with that offense's title, severity,
+category, and details — the `offenseId` path the generation API already
+supported, now one click from the incident. The dialog moved to a shared
+component (`AiPlaybookGenerateDialog`) used by both the SOAR page and the
+offense page; same grounding, validation, forced-approval, and
+save-disabled semantics everywhere.
+## [2.1032.0] - 2026-08-19
+
+### Fixed — eleven duplicate clusters, and a fold that had to be undone
+
+The library-wide multiplicity sweep left eight clusters where three or four
+rules all fired on each other's records. This pass judged them one at a time
+instead of folding on the ratio, because two of the eight were not duplication
+at all.
+
+**Verdict vocabulary, again.** Six of the withdrawn rules asked the log to
+announce its own conclusion: `EHR.*snooping.*detect`, `database.*destruction`,
+`browser.*password.*steal.*detect`, `unconstrained.*delegation.*abuse`,
+`malware.*initial.*compromise`. No product describes its own records that way,
+so none of these could fire on a real event however the attack went. Where a
+withdrawn rule carried real evidence the survivor lacked, that evidence moved
+first; where it carried only a verdict, nothing moved.
+
+**Two rules named for checks they never performed.** "Database Schema
+Modification in Production" read no environment. "Windows Event 4625 - Account
+Lockout Spike" matched 4625 (logon failure), not 4740 (lockout) — its own alert
+title said "Mass Account Login Failures (Password Spray)", which is what it
+actually was, and 4740 is covered elsewhere. Both withdrawn into the rules that
+do the work.
+
+**Generic rules narrowed so the specific rule owns its own tool.** SharpHound
+moved to AD enumeration, Invoke-Mimikatz to credential dumping, and bare
+`rubeus` in the kerberoasting rule now needs a Kerberos subcommand — one host
+running one tool was raising two alerts that said different things.
+
+**Branches that described normal operation.** `connection\s+(refused|reset)`
+in the port-scan rule fired on every closed port, health check and mistyped
+hostname. `DROP.{0,10}TABLE` in the SQL-injection rule fired on every scheduled
+migration — a planned schema change is not an injection; the signature is the
+statement terminator that precedes it, `; DROP TABLE`, which was already there.
+`EXEC\s*\(` fired on every T-SQL stored-procedure call and now needs the
+dynamic-SQL argument that makes EXEC an injection primitive.
+
+**The EHR rule was inverted.** It demanded the words `unauthorized` and
+`snooping` from an audit trail that only records that a chart was opened — so
+the threshold, which is the part that actually decides whether access was
+legitimate, never got a candidate to count. It now matches ordinary chart
+access and lets 30 distinct patient records touched by one user in an hour be
+the detection. That number is a starting point, not a truth; sites should tune
+it against their busiest role.
+
+### Fixed — a fold that quietly disarmed a rule, and the guard that caught it
+
+"Network Enumeration - nmap / Masscan" (pattern_match, fires on sight) was
+withdrawn into "Port Scan Detected" (threshold, 10 firewall denies in 2
+minutes) because they matched the same tool names. That converted "alert the
+moment a scanner is named" into "alert after the tenth deny". **A pattern rule
+must never be folded into a threshold rule.** The scanner rule is back, with
+the bare tool names now living only in it.
+
+The detection-efficacy gate stayed green through this, because it counts a
+threshold rule as coverage. The alert-multiplicity bench caught it: its
+detected-event count is measured over single-event rules only. Invariant 836
+pins that guard.
+
+### Fixed — a compile-clean escaping bug that disarmed nine rules
+
+The bulk edit that applied these rewrites built its replacement with Python's
+`re.sub`, whose string replacement processes backslash escapes. Every `\\b`
+became `\b` — and in a TypeScript literal `"\b"` is the BACKSPACE character,
+not a word boundary. The patterns compiled, passed the ReDoS shape gate and
+seeded cleanly; eight scenarios that had been detected stopped being detected.
+Only the efficacy gate caught it. A sweep found no other instance in the
+library, and invariant 835 makes sure there never is one.
+
+### Fixed — the reachability audit reported a working rule as unreachable
+
+Its character-class sampler rewrote every escape to `a`, so `[\s_=:-]` became
+`a_=:-` and it emitted a character the class does not contain. It now picks a
+real member. Two further rules moved from corpus-proven to constructed.
+
+### Changed — cloud object identity in the ECS tree
+
+`resolveFilePath` now also reads `object_key`, `blob_name`, `resource_name` and
+`object_name`, so a bucket record normalizes to a real `file.path` instead of
+no `file.*` at all, and a threshold rule counting distinct objects can resolve
+one whatever the parser called it. Appended, not reordered — existing keys keep
+priority.
+
+An earlier draft of this change was larger and wrong. It added ECS paths for
+`resource`, `repository` and `file_id` on the theory that four aggregation
+rules were dead because nothing resolved their `uniqueField`. A runtime test
+showed all four resolve today, through the generic key=value extractor, and
+that those three paths would have **shadowed** a correct exact match with a
+different identity. They were dropped before shipping.
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 421 / 421 | **432 / 432** |
+| false-positive rate | 0.00% | **0.00%** (283 → 291 templates) |
+| alert multiplicity | 1.49 mean / 380 detected | **1.47 mean / 389 detected** |
+| rule reachability | 1,667 / 1,667 | **1,657 / 1,657** |
+| shipped rules | 1,667 | **1,657** |
+| regression invariants | 3,016 | **3,020** |
+
+Read before quoting: reachability is a floor — it proves a rule *can* fire, not
+that the thing firing it is an attack. 1,258 rules remain UNTESTED: nothing has
+reached them, which is unexamined, not passing.
+
+
+## [2.1031.0] - 2026-08-19
+
+### Added — the HTTP/HEC collector takes whatever a source can send; PAN-OS CSV parses in full
+
+The collector's promise is "change only the URL". It kept that promise for
+senders speaking Splunk HEC JSON — and answered **400** for three bodies real
+senders actually post:
+
+- a **Panorama / PAN-OS firewall HTTP server profile** posting its default
+  **CSV** payload to `/event`: not JSON, so the envelope scanner found nothing
+  and the firewall got `{"text":"No data"}` for a perfectly good TRAFFIC record;
+- an appliance webhook posting **bare JSON without an `event` wrapper** (which
+  is also exactly what a PAN-OS *JSON* payload format looks like):
+  `{"text":"Invalid data format"}`;
+- any line-oriented body (syslog, CEF, LEEF, plain text) on anything but `/raw`.
+
+**Every collector path is now format-agnostic** (`server/hecReceiver.ts`, with
+the pure decision layer split into `server/hecFormats.ts` so it is testable
+without a database). Each request body is classified once and routed:
+
+- **HEC envelopes** — single object, JSON array, or Splunk's real-world
+  *concatenated* objects stream — keep their Splunk semantics unchanged.
+- **Bare JSON / NDJSON** — the object itself is the event: serialized into the
+  message for the gate's JSON parsers, `src_ip`/`severity` lifted, and the
+  event time read from the keys appliances actually use (`time`, `timestamp`,
+  `@timestamp`, `receive_time`, `generated_time`, …) instead of ingest time.
+- **Lines** — one event per non-empty line, exactly like `/raw`, so a Panorama
+  pointed at *any* collector path just works. Each line gets a cheap origin
+  sniff (`paloalto` / `cef` / `leef` / `syslog` / `http-raw`) so `source` — a
+  groupBy dimension and the per-source parser-health key — reflects the wire
+  format instead of one undifferentiated bucket, and an event-time read that
+  now also understands PAN-OS's `YYYY/MM/DD HH:MM:SS` shape (the shared
+  timestamp scanner knew ISO/RFC-3164/Fortinet/epoch but not that one, so a
+  backlog replay would have been stamped with ingest time). A body that merely
+  *contains* braces in prose stays in the line lane — a JSON fragment inside a
+  text line must not become the whole event.
+
+All lanes land in `processIngestedLogs` → gate → parser universe → batch
+writer/Kafka/AI, same as every other ingest surface; caps unchanged (20 MB
+body, 10,000 events/request); the Splunk `{text, code}` response envelope with
+ExSIEM's `accepted`/`dropped` extension is unchanged.
+
+**Auth widened to what shippers can actually present** — `Authorization:
+Splunk <token>` and `Bearer` as before, plus `Basic` (token as the password,
+any username — some appliances can only speak Basic), `X-Api-Key` (ExSIEM's
+native machine-ingest header), and `?token=` for devices that cannot set
+headers at all, documented with the caveat that query strings can land in
+access logs. Same credentials as `/api/logs/ingest` (API key with `write:logs`,
+or an agent token); per-key IP allowlists, scope checks and rate limits apply
+unchanged via `authorizeIngestApiKey`.
+
+**PAN-OS parsing grew from the TRAFFIC/THREAT/SYSTEM trio to every record type
+the firewall or Panorama forwards** (`parsePaloAlto`, pack01): CONFIG (audit
+trail: host/command/admin), AUTHENTICATION (ip/user, failures level warn),
+HIP-MATCH (posture: user/endpoint ip), DECRYPTION (`encrypted_traffic`,
+traffic-shaped columns), TUNNEL/GTP/SCTP (network), CORRELATION (the
+firewall's own correlated-threat verdict → error/threat), IPTAG (identity).
+Three ownership guards keep the extension from stealing anyone's lines, pinned
+against the corpus: **GLOBALPROTECT and USERID/AUTH stay with their dedicated
+parsers** (`parseGlobalProtect`, `parsePaloAltoAuth`), **Panorama-relayed
+short/CONFIG records stay with `parsePanorama`**, and the newer types are
+claimed only when the line also carries PAN-OS's `YYYY/MM/DD HH:MM:SS`
+timestamp column — a 4th CSV column reading "CONFIG" is not, by itself,
+evidence of a PAN-OS record. The type token must sit in its CSV *column*
+(a line merely containing `,TRAFFIC,` in some field no longer parses), and a
+short (<31-field) genuine TRAFFIC/THREAT record — custom HTTP payload format,
+truncation — is now claimed conservatively instead of falling through to the
+generic parsers.
+
+**The CSV split is quote-aware.** PAN-OS wraps a field containing commas in
+double quotes; the naive `split(",")` shifted every later column, so a THREAT
+record carrying `"malicious,file.php"` read its port/protocol/action one
+column off. The new split honours quotes at field start (doubled quotes
+embed) and is byte-identical to `split(",")` on unquoted lines — verified
+column-for-column against the existing corpus. The dispatch prefilter gained
+the new types' 3-gram literals; the necessary-literal discipline holds
+(prefilter is never sufficient — the parser's own gates still decide).
+
+- Verified: new suite `tests/hec-universal-formats.test.ts` — **44/44** — body
+  classification, envelope/bare-JSON/scalar materialization, credential
+  extraction, per-line sniff + event time, all seven new record types through
+  `parseLogLine` with real column assertions, quoted-comma column integrity,
+  and the three ownership guards. Wired into CI.
+- Regression: parser-universe **485/485** (ratchet holds, 0 ingest-stamping
+  parsers), parser-gate-reachability 19/19, category-fidelity 25/25,
+  parser-completeness 197/197, parser-affinity 17/17, severity-fidelity,
+  event-time-fidelity, field-keying, exql parity, corpus-redos,
+  security-regression — all green; `tsc --noEmit` clean.
+- Docs: `docs/SUPPORTED_LOG_SOURCES.md` gained a "Universal HTTP/HEC
+  Collector" section with the exact PAN-OS/Panorama HTTP server profile
+  configuration (URI, header, payload format) and the widened auth matrix.
+- **Scope note — not runtime-proven:** wire formats, lane routing and parser
+  claims are unit-proven end-to-end through `parseLogLine`; a live POST from a
+  physical Panorama or PAN-OS firewall needs a real appliance and is not
+  claimed here. The Go firehose lane still parses TRAFFIC/THREAT only (its
+  documented punt) — the new record types ride the Node lane.
+
+## [2.1030.0] - 2026-08-18
+
+### Added — AI-authored SOAR playbooks from the model you assign
+
+The SOAR Playbooks page gains **Generate with AI**: describe the response in
+natural language (optionally seeded from a live offense) and the model
+assigned to the *Rule Generation* task on the AI Task Assignments page
+authors a complete draft — trigger, conditions, and executable steps — via
+the same harness routing, per-tenant ACLs, budgets, and inference accounting
+as every other AI task. What makes it trustworthy is the validation layer
+(`server/soarPlaybookGenerator.ts`), not the model:
+
+- The prompt is **grounded in the engine's real action catalog** (the 15
+  executable action types in `soarEngine.ts`), and output is validated
+  against it — unknown or vendor-invented actions are dropped with a
+  warning, intuitive aliases (notify, block, threat_intel_lookup, …) map to
+  real actions.
+- **run_script is never AI-authored.** Shell execution stays human-written
+  and admin-gated.
+- Any draft containing containment or identity actions (block_ip,
+  isolate_host, disable_user, rate_limit) is **forced to require approval**
+  — the human-in-the-loop default.
+- Invented or placeholder endpoints are cleared for the operator to fill in;
+  drafts always save **disabled** and carry an `ai-generated` tag.
+
+**Refine with AI** applies the same machinery to existing playbooks: the
+model receives the current definition with **secrets redacted** (never
+plaintext), the analyst previews the updated steps, and applying persists
+exactly the previewed draft — re-validated server-side with no second
+inference — then disables the playbook for re-review, merging the masked
+secrets back from the stored config. A 33-check validation suite
+(`tests/soar-ai-playbook-generation.test.ts`) includes a catalog↔engine
+drift guard so the prompt can never teach actions the engine dropped.
+
+### Added — custom playbook icons
+
+Playbooks accept an uploaded icon (PNG/JPEG/GIF/WebP/SVG, ≤100KB, stored as
+a validated base64 data-URL; SVG renders via `<img>` where script cannot
+execute). Upload/replace/remove in the create and edit dialogs; shown on the
+playbook cards.
+
+## [2.1029.0] - 2026-08-18
+
+### Fixed — tenant custom parsers were bypassed on live ingest (B47-P1-01, P1)
+
+The Build 47 tenant-isolation audit proved a deployed, UI-tested Tenant A
+custom parser never ran on Tenant A's **fresh** ingested events: the live gate
+had the tenant identifier in scope and passed `undefined` into `parseLogLine`,
+so the custom-parser hook could not select the tenant's concrete parser bucket
+and every line fell through to the built-in parser. The UI live test, the
+direct engine, and reparse all worked — only the path that matters most,
+normal ingest, ignored the tune. One argument fixed
+(`server/logGate.ts`), and the fix is now pinned three ways: a live-gate
+end-to-end regression test (`tests/live-gate-tenant-custom-parser.test.ts` —
+tenant A gets `custom:` attribution, tenant B and tenantless lines do not), a
+source-level invariant in the security-regression gate, and the CI
+db-simulation job.
+
+### Fixed — tenant parser stats disclosed process-wide state (B47-P2-01)
+
+`GET /api/custom-parsers/stats` returned the process-wide compiled count and
+built-in override names to any authenticated tenant, so Tenant B's parser page
+read "1 custom parsers loaded" after Tenant A deployed a rule. The route is
+now tenant-scoped: tenant callers get `tenantParserCount`,
+`effectiveGlobalParserCount`, and `effectiveParserCount` for their own tenant
+only; the platform-wide diagnostics (loaded/overrides/refresh health) require
+superadmin with no tenant selected. The Custom Parsers page renders the counts
+with explicit scope wording ("N custom parsers active for this tenant, M
+platform-global parsers also apply").
+
+### Changed — forwarder agent IDs are server-issued credentials, managed on Log Sources (B47-P2-03)
+
+Tenant Management accepted free-text BindPlane/Fluent Bit agent IDs and then
+advertised upload endpoints the server rejected with 400 before tenant lookup
+(the routes require full UUID syntax). Agent IDs are transport credentials,
+not labels: `POST /api/tenants` now generates opaque UUIDs when none is
+supplied, rejects non-UUID or duplicate values with field-specific errors, and
+a new `POST /api/tenants/:id/rotate-agent-id` rotates a credential —
+invalidating the old endpoint immediately, with an audit event that never logs
+the secret. The configuration moved off the Tenant Management page entirely to
+**Log Sources → Forwarders**, alongside the rest of the ingest surface, which
+leads with the recommended OpenTelemetry (OTLP) endpoints and collector
+snippet; BindPlane/Fluent Bit remain as labelled legacy forwarders with copy
+and rotate controls.
+
+### Fixed — the advertised legacy upload endpoints actually work
+
+Exercising the endpoints end-to-end surfaced two breakages in the routes the
+UI advertises: the Fluent Bit route crashed with a 500 on every valid JSON
+payload (the app-level JSON parser consumed the body before the route's raw
+reader, and `Buffer.byteLength(array)` threw), and the BindPlane route ran
+multer before validating the agent ID, so malformed IDs and rejected files
+surfaced as 500s instead of 400s. Both fixed; `.log` joined the upload
+extension allowlist — a log forwarder's default filename being rejected by a
+log-upload endpoint was an operational trap.
 ## [2.1028.0] - 2026-08-19
 
 ### Parsers

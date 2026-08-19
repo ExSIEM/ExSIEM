@@ -1069,16 +1069,32 @@ export const RULES_PACK07: SeedRule[] = [
   // ── Healthcare Specific ───────────────────────────────────────────────────
   {
     name: "EHR System Unauthorized Access - PHI Records",
-    description: "Detects unauthorized access to Electronic Health Record systems containing PHI.",
+    description: "Flags a user who opens an anomalous number of distinct patient records in an hour — the volume signature of record snooping.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EHR.*unauthorized.*patient.*access|Epic.*EMR.*unauthorized.*PHI|Cerner.*unauth.*patient.*record|EHR.*snooping.*detect|patient.*record.*access.*non.*treating)" },
+      // These conditions used to demand that the log say `unauthorized`,
+      // `snooping` or `non-treating`. No EHR audit trail describes its own
+      // records that way: Epic and Cerner log that a chart was opened, not that
+      // opening it was wrong. So the rule sat waiting for a verdict its source
+      // never emits — and the THRESHOLD, which is the part that actually decides
+      // whether access was legitimate, never got a candidate to count.
+      //
+      // Inverted: match ordinary chart access, and let 30 DISTINCT patient
+      // records touched by one user in an hour be the detection. That is the
+      // real control — a clinician works a caseload, a snoop works a list.
+      //
+      // 30/hour is a starting point, not a truth. A triage nurse or a records
+      // clerk legitimately clears more; a single-provider clinic clears far
+      // fewer. Sites should tune it against their own busiest role before
+      // trusting the alert, and `break the glass` is included because an
+      // explicit emergency override is worth counting even on its own.
+      { field: "message", operator: "regex", value: "(?i)((\\bEHR\\b|\\bEMR\\b|\\bEpic\\b|\\bCerner|PowerChart|Hyperspace|Meditech|Allscripts|athenahealth)[^\\n]{0,40}(\\bpatient|\\bchart|\\brecord|\\bPHI\\b|\\bMRN\\b)[^\\n]{0,24}(\\baccess|\\bview|\\bopen|\\bread|\\bretriev)|(\\bpatient|\\bmedical|\\bhealth)[\\s_-]?record[\\s_-]{0,3}(access|view|open|read)|\\bchart[\\s_-]?(access|view|open)|\\bMRN[\\s_=:-]{1,3}\\d|break[\\s_-]?the[\\s_-]?glass)" },
     ],
-    ruleLogic: { threshold: 10, groupBy: "user", uniqueField: "patient_id" },
+    ruleLogic: { threshold: 30, groupBy: "user", uniqueField: "patient_id" },
     timeWindowMinutes: 60,
-    outputSeverity: "critical",
+    outputSeverity: "high",
     outputCategory: "Policy Violation",
-    alertTitle: "EHR Unauthorized PHI Access - Possible HIPAA Violation",
+    alertTitle: "EHR Bulk Patient Record Access - Possible HIPAA Violation",
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1213"],
   },

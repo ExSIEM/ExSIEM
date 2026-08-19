@@ -30,7 +30,8 @@ import { getPipelineStats } from "../realtimePipeline";
 import { batchLogWriter } from "../batchLogWriter";
 import { PARSER_REGISTRY } from "../logParsers";
 import { customParsers } from "@shared/schema";
-import { testParser, getCustomParserStats, refreshCustomParsers, isSafeRegex } from "../customParserEngine";
+import { testParser, getCustomParserStats, getTenantParserStats, refreshCustomParsers, isSafeRegex } from "../customParserEngine";
+import { generateCustomParser } from "../customParserGenerator";
 import { DETECTORS, BLADE_CONFIG } from "../uebaEngine";
 import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
 import { executeExQL, EXQL_SYNTAX_HELP, structuredExQLPreflight } from "../exqlEngine";
@@ -236,10 +237,25 @@ router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (re
   }
 });
 
-// Get custom parser engine stats (must be before /:id to avoid route shadowing)
-router.get("/custom-parsers/stats", isAuthenticated, async (_req: Request, res: Response) => {
+// Get custom parser stats (must be before /:id to avoid route shadowing).
+// Tenant-scoped (B47-P2-01): a tenant caller gets only their own rule count
+// plus the count of platform-global rules that legitimately apply to them —
+// never process-wide compiled state or other tenants' override names. The
+// tenant is resolved server-side by enforceTenantIsolation; a client-supplied
+// tenant ID is never authority. Superadmins with no tenant context get the
+// platform-wide diagnostics (loaded/overrides/refresh health), explicitly
+// labelled as platform scope.
+router.get("/custom-parsers/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    res.json(getCustomParserStats());
+    const tenantId: string | null = (req as any).tenantId ?? null;
+    const isSuperAdmin = (req as any).isSuperAdmin;
+    if (tenantId) {
+      return res.json({ scope: "tenant", ...getTenantParserStats(tenantId) });
+    }
+    if (isSuperAdmin) {
+      return res.json({ scope: "platform", ...getCustomParserStats() });
+    }
+    return res.status(400).json({ error: "Tenant context required" });
   } catch (error: any) {
     featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to get stats" });
@@ -415,6 +431,52 @@ router.post("/custom-parsers/test", apiLimiter, isAuthenticated, requireContentD
   } catch (error: any) {
     featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Test failed" });
+  }
+});
+
+// AI-generate a custom parser from sample log lines (Charlotte-AI-style).
+// Does NOT save — returns a draft config plus measured validation (match
+// coverage per sample line, per-field extraction counts) for the analyst to
+// review, tweak, live-test and then save via POST /custom-parsers, which
+// re-runs the full regex-safety validation on whatever is actually submitted.
+// requireContentDev for the same reason as /test: the draft is compiled and
+// executed synchronously against the samples in this request. aiSearchLimiter:
+// this fans out to a configured AI model (token spend + latency), the same
+// limiter class as the other AI generation endpoints.
+const aiGenerateSchema = z.object({
+  sampleLines: z.array(z.string().min(1).max(2000)).min(1).max(20),
+  hint: z.string().max(1000).optional(),
+  // Iterative refinement: pass the current editor draft and use `hint` as the
+  // change request — the AI revises this parser instead of starting over.
+  // Passthrough by design: the draft is only serialized into the prompt (size-
+  // capped in the generator); whatever comes back is fully re-validated.
+  currentParser: z.object({}).passthrough().optional(),
+});
+
+router.post("/custom-parsers/ai-generate", aiSearchLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const userId = (req.user as any)?.claims?.sub;
+    const parsed = aiGenerateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+    }
+    const result = await generateCustomParser(parsed.data.sampleLines, {
+      tenantId,
+      userId,
+      hint: parsed.data.hint,
+      currentParser: parsed.data.currentParser,
+    });
+    // 200 for a validated draft AND for a draft that failed validation (the
+    // analyst still gets the draft + errors to hand-fix); 502 only when the AI
+    // produced nothing usable at all.
+    if (!result.success && !result.parser) {
+      return res.status(502).json({ error: result.error || "Parser generation failed" });
+    }
+    res.json(result);
+  } catch (error: any) {
+    featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Parser generation failed" });
   }
 });
 

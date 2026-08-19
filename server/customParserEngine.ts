@@ -25,6 +25,10 @@
  *   timestamp, source, level, category, message, sourceIp, destinationIp,
  *   port, protocol, action, user, hostname, application
  *
+ * Any OTHER field name (e.g. "transactionId", "deviceSerial") is treated as a
+ * CUSTOM field: it lands in NormalizedLog.fields and flows into
+ * normalizedPayload/ECS labels, so correlation rules and ExQL can key on it.
+ *
  * Special features:
  *   - "map" object: maps extracted values to normalized values (e.g., severity names → levels)
  *   - "type": "number" — converts extracted string to integer
@@ -34,6 +38,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { createHash } from "crypto";
 import { db } from "./db";
 import { customParsers } from "@shared/schema";
 import { eq, and, desc, sql, asc } from "drizzle-orm";
@@ -85,6 +90,32 @@ export interface NormalizedLog {
   application?: string;
   rawLine: string;
   parserUsed?: string;
+  // Arbitrary custom fields extracted by rules whose `field` name is not one of
+  // the core names above. Mirrors parsers/common.ts NormalizedLog.fields — the
+  // post-parse pipeline merges these into normalizedPayload (ECS labels), where
+  // correlation rules and ExQL can key on them.
+  fields?: Record<string, string | number>;
+}
+
+// Core field names that map to flat NormalizedLog members. Every other rule
+// `field` name is routed into the `fields` map instead of being dropped.
+const CORE_FIELD_NAMES = new Set([
+  "timestamp", "source", "level", "category", "message",
+  "sourceIp", "destinationIp", "port", "protocol", "action",
+  "user", "hostname", "application",
+]);
+
+// Guard rails for custom field names: reject prototype-pollution vectors and
+// names that would collide with NormalizedLog's own structural members, and
+// require a sane identifier shape (ECS-style dotted paths allowed). Bounded so
+// a misconfigured parser can't bloat every stored row.
+const RESERVED_FIELD_NAMES = new Set(["__proto__", "constructor", "prototype", "rawLine", "parserUsed", "iocs", "fields"]);
+const CUSTOM_FIELD_NAME_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const MAX_CUSTOM_FIELDS = 32;
+const MAX_CUSTOM_FIELD_VALUE_LEN = 512;
+
+export function isValidCustomFieldName(name: string): boolean {
+  return !RESERVED_FIELD_NAMES.has(name) && CUSTOM_FIELD_NAME_RE.test(name);
 }
 
 // ── ReDoS Guard ──────────────────────────────────────────────────────────────
@@ -617,6 +648,13 @@ async function _refreshCustomParsersOnce(): Promise<number> {
       log.info(`Loaded ${compiled.length} custom parsers (${overrides.size} built-in overrides)`);
     }
 
+    // Best-effort control-plane publish for the Go processor lane: the RAW
+    // (uncompiled) definitions of every parser that compiled here, so the Go
+    // side can run tenant custom parsers at its own throughput. Publishes on
+    // change (or a 10-minute heartbeat) — never blocks or fails the refresh.
+    publishParserSetForGoLane(rows.filter((r: any) => compiled.some(c => c.id === r.id)))
+      .catch((e: any) => log.debug(`Custom-parser Kafka publish failed (non-fatal): ${e?.message ?? String(e)}`));
+
     return compiled.length;
   } catch (err: any) {
     _refreshFailures++;
@@ -631,6 +669,43 @@ async function _refreshCustomParsersOnce(): Promise<number> {
     }
     return 0;
   }
+}
+
+// ── Go-lane control-plane publication ────────────────────────────────────────
+// The Go processor (go-processor/) executes custom parsers in its high-
+// throughput lane, compiled with Go's RE2 engine. It learns the active set from
+// the compacted `exsiem.custom-parsers` topic; this publishes the raw parser
+// definitions there after each successful refresh. Deduped by content hash with
+// a 10-minute heartbeat so a idle system still re-asserts state periodically.
+let _lastPublishedHash = "";
+let _lastPublishedAt = 0;
+const PUBLISH_HEARTBEAT_MS = 10 * 60 * 1000;
+
+async function publishParserSetForGoLane(rows: any[]): Promise<void> {
+  const { kafka } = await import("./kafkaClient");
+  if (!kafka.isEnabled) return;
+  const parsers = rows.map(r => ({
+    id: r.id,
+    tenantId: r.tenantId ?? null,
+    name: r.name,
+    priority: r.priority ?? 100,
+    detectRegex: r.detectRegex,
+    detectContains: r.detectContains ?? undefined,
+    fieldRules: typeof r.fieldRules === "string" ? JSON.parse(r.fieldRules) : r.fieldRules,
+    defaultSource: r.defaultSource ?? undefined,
+    defaultCategory: r.defaultCategory ?? undefined,
+    defaultLevel: r.defaultLevel ?? undefined,
+    timestampField: r.timestampField ?? undefined,
+    timestampFormat: r.timestampFormat ?? undefined,
+  }));
+  const body = JSON.stringify(parsers);
+  const hash = createHash("sha256").update(body).digest("hex");
+  const now = Date.now();
+  if (hash === _lastPublishedHash && now - _lastPublishedAt < PUBLISH_HEARTBEAT_MS) return;
+  await kafka.publishCustomParsers({ version: now, count: parsers.length, parsers });
+  _lastPublishedHash = hash;
+  _lastPublishedAt = now;
+  log.debug(`Published ${parsers.length} custom parsers to the Go-lane control topic`);
 }
 
 // ── Timestamp-format parsing ─────────────────────────────────────────────────
@@ -834,9 +909,26 @@ function executeParser(parser: CompiledParser, line: string): NormalizedLog | nu
     }
 
     // Validate level
-    const level = (["error", "warn", "info", "debug"].includes(extracted.level) 
-      ? extracted.level 
+    const level = (["error", "warn", "info", "debug"].includes(extracted.level)
+      ? extracted.level
       : parser.defaultLevel || "info") as "error" | "warn" | "info" | "debug";
+
+    // Collect CUSTOM fields — rule names outside the core set used to be
+    // silently dropped here (the return object below has a fixed shape), which
+    // made "extract your own fields" a lie for custom parsers. Route them into
+    // the `fields` map the rest of the pipeline already understands.
+    let customFields: Record<string, string | number> | undefined;
+    for (const key of Object.keys(extracted)) {
+      if (CORE_FIELD_NAMES.has(key)) continue;
+      if (!isValidCustomFieldName(key)) continue;
+      if (customFields && Object.keys(customFields).length >= MAX_CUSTOM_FIELDS) break;
+      const v = extracted[key];
+      if (typeof v === "number") {
+        (customFields ??= {})[key] = v;
+      } else if (typeof v === "string" && v.length > 0) {
+        (customFields ??= {})[key] = v.slice(0, MAX_CUSTOM_FIELD_VALUE_LEN);
+      }
+    }
 
     return {
       timestamp,
@@ -854,6 +946,7 @@ function executeParser(parser: CompiledParser, line: string): NormalizedLog | nu
       application: extracted.application,
       rawLine: line,
       parserUsed: `custom:${parser.name}`,
+      ...(customFields ? { fields: customFields } : {}),
     };
   } catch (err: any) {
     // Record error without crashing
@@ -1037,6 +1130,29 @@ export function getCustomParserStats(): {
     refreshFailures: _refreshFailures,
     refreshBackoffMs: _refreshFailures === 0 ? 0
       : Math.min(REFRESH_RETRY_MIN_MS * 2 ** (_refreshFailures - 1), REFRESH_RETRY_MAX_MS),
+  };
+}
+
+// Tenant-facing statistics (B47-P2-01): a tenant-local parser page must report
+// only that tenant's own rule count plus the count of intentionally-global
+// (NULL-tenant) rules that apply to every tenant. It must NOT disclose other
+// tenants' parser names, override names, or process-wide compilation state —
+// that remains in getCustomParserStats(), which is superadmin diagnostics.
+export function getTenantParserStats(tenantId: string): {
+  tenantId: string;
+  tenantParserCount: number;
+  effectiveGlobalParserCount: number;
+  effectiveParserCount: number;
+  lastRefresh: number;
+} {
+  const tenantParserCount = parsersByTenant.get(tenantId)?.length ?? 0;
+  const effectiveGlobalParserCount = parsersGlobal.length;
+  return {
+    tenantId,
+    tenantParserCount,
+    effectiveGlobalParserCount,
+    effectiveParserCount: tenantParserCount + effectiveGlobalParserCount,
+    lastRefresh,
   };
 }
 

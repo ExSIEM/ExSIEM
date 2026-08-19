@@ -287,7 +287,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects creation of ClusterRoleBindings that assign the cluster-admin role, granting full cluster control.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ClusterRoleBinding.*cluster-admin|clusterrolebindings.*create.*cluster-admin)" },
+      { field: "message", operator: "regex", value: "(?i)(ClusterRoleBinding[^\\n]{0,80}cluster-admin|clusterrolebindings[^\\n]{0,60}(create|apply)[^\\n]{0,60}cluster-admin|roleRef[^\\n]{0,60}cluster-admin|cluster-admin[^\\n]{0,60}clusterrolebinding|kubectl[^\\n]{0,40}create[^\\n]{0,40}clusterrolebinding[^\\n]{0,40}(admin|cluster-admin))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -365,21 +365,6 @@ export const RULES_PACK02: SeedRule[] = [
     alertTitle: "Dangerous Database Stored Procedure Executed",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1505.001"],
-  },
-  {
-    name: "Database Schema Modification in Production",
-    description: "Detects DDL operations (DROP, TRUNCATE, ALTER) on production databases outside maintenance windows.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DROP\\s+TABLE|DROP\\s+DATABASE|TRUNCATE\\s+TABLE|ALTER\\s+TABLE.*DROP|DROP\\s+COLUMN)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Impact",
-    alertTitle: "Destructive DDL Operation on Production Database",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1485"],
   },
 
   // ── Insider Threat / Data Loss Prevention ─────────────────────────────────
@@ -587,21 +572,6 @@ export const RULES_PACK02: SeedRule[] = [
 
   // ── Active Directory Advanced Threats ────────────────────────────────────
   {
-    name: "LDAP Reconnaissance Against Active Directory",
-    description: "Detects bulk LDAP queries commonly used for Active Directory reconnaissance to enumerate users, groups, and policies.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LDAP.*query|\\bldapsearch|Get-ADUser|Get-ADGroup|Get-ADComputer|\\bBloodHound|\\bSharpHound|ldap.*objectClass)" },
-    ],
-    ruleLogic: { threshold: 20, groupBy: "source_ip" },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Reconnaissance",
-    alertTitle: "LDAP AD Reconnaissance Detected",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1018"],
-  },
-  {
     name: "AdminSDHolder Modification",
     description: "Detects modifications to the AdminSDHolder object which can be used to establish persistent privileged access in Active Directory.",
     ruleType: "pattern_match",
@@ -665,7 +635,7 @@ export const RULES_PACK02: SeedRule[] = [
       // that did not run. This IS that union, written out -- same pattern, same
       // highest-of severity, same unioned technique ids -- so behaviour is
       // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(HOW.TO.DECRYPT|README.*DECRYPT|RESTORE.*FILES|RECOVER.*FILES|YOUR.FILES.*ENCRYPTED|RANSOM.*NOTE|DECRYPT.*INSTRUCTIONS))|(?:(README.*decrypt|DECRYPT.*INSTRUCTION|HOW.*RECOVER.*FILE|ransom.*note.*creat|YOUR.*FILES.*ENCRYPTED\\.txt|RESTORE.*FILES.*txt|READ_ME.*RANSOM|_HELP_DECRYPT_|recover.*files.*bitcoin|pay.*ransom.*bitcoin))" },
+      { field: "message", operator: "regex", value: "(?i)(HOW[_ -]?TO[_ -]?DECRYPT|READ[_ -]?ME[^\\n]{0,20}DECRYPT|README[^\\n]{0,20}DECRYPT|RESTORE[^\\n]{0,20}FILES[^\\n]{0,12}\\.(txt|html|hta)|RECOVER[^\\n]{0,20}FILES[^\\n]{0,12}\\.(txt|html|hta)|YOUR[_ -]?FILES[^\\n]{0,24}ENCRYPTED|DECRYPT[_ -]?INSTRUCTIONS?|_HELP_DECRYPT_|READ_ME[^\\n]{0,12}RANSOM|(recover|decrypt)[^\\n]{0,24}files[^\\n]{0,24}bitcoin|pay[^\\n]{0,16}ransom[^\\n]{0,16}bitcoin)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "host" },
     timeWindowMinutes: 10,

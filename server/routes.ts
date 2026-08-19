@@ -228,7 +228,11 @@ const SECURITY_LOG_UPLOAD_MIMES = new Set([
   'application/json', 'text/json',
 ]);
 const GENERIC_UPLOAD_MIMES = new Set(['application/octet-stream', '']);
-const SECURITY_LOG_UPLOAD_EXTENSIONS = ['.csv', '.txt', '.json'];
+// .log included: BindPlane/Fluent Bit agents ship files named *.log — the
+// advertised upload endpoints rejecting the forwarder's default filename was
+// an operational trap (Build 47 audit). A .log file takes the same plain-text
+// parse path as .txt.
+const SECURITY_LOG_UPLOAD_EXTENSIONS = ['.csv', '.txt', '.json', '.log'];
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -2926,6 +2930,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (hasFilters) {
         const page = Math.max(1, parseInt(q.page as string) || 1);
         const result = await storage.getSecurityLogsPaginated({
+          // This handler returns result.logs only — the count would be computed
+          // and discarded, doubling the work of every filtered search.
+          skipTotal: true,
           tenantId,
           page,
           limit,
@@ -3895,13 +3902,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (tenantData.alertThreshold != null && !["critical", "high", "medium", "low"].includes(tenantData.alertThreshold)) {
         return res.status(400).json({ message: "alertThreshold must be one of critical|high|medium|low" });
       }
-      // bindplane_agent_id / fluentbit_agent_id are UNIQUE + nullable: Postgres allows many
-      // NULLs but not two identical ''. The create form sends "" for a blank agent ID, so a
-      // second blank-ID tenant collided on the unique constraint (23505 → a confusing
-      // "already exists" toast). Coerce empty/whitespace to null so blanks store as NULL.
+      // Agent IDs are transport credentials, not labels (B47-P2-03): the
+      // BindPlane/Fluent Bit upload routes require full UUID syntax, so a
+      // free-text ID stored here produced a UI-advertised endpoint the server
+      // rejected with 400 before tenant lookup. Generate opaque UUIDs
+      // server-side; if a caller supplies one explicitly (API automation), it
+      // must already be a UUID. Blank/whitespace means "generate for me".
+      const AGENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       for (const k of ["bindplaneAgentId", "fluentbitAgentId"] as const) {
-        if (typeof (tenantData as any)[k] === "string" && (tenantData as any)[k].trim() === "") {
-          (tenantData as any)[k] = null;
+        const v = (tenantData as any)[k];
+        if (v == null || (typeof v === "string" && v.trim() === "")) {
+          (tenantData as any)[k] = randomUUID();
+        } else if (typeof v !== "string" || !AGENT_ID_RE.test(v.trim())) {
+          return res.status(400).json({ message: `${k} must be a UUID — the ingest endpoints reject any other format. Omit it to have one generated.`, field: k });
+        } else {
+          (tenantData as any)[k] = v.trim().toLowerCase();
         }
       }
       const tenant = await storage.createTenant(tenantData);
@@ -3934,6 +3949,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(tenant);
     } catch (error: any) {
       routeLog.error(`POST /api/tenants failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      // 23505 = unique violation — with generated UUIDs this only fires for an
+      // explicitly supplied agent ID already claimed by another tenant.
+      // Drizzle wraps the pg error, so the code sits on error.cause.
+      if (error?.code === "23505" || (error?.cause as any)?.code === "23505") {
+        return res.status(400).json({ message: "That agent ID is already in use by another tenant" });
+      }
       res.status(400).json({ message: "Invalid tenant data" });
     }
   });
@@ -4061,6 +4082,40 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       routeLog.error(`Error updating tenant: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to update tenant" });
+    }
+  });
+
+  // Rotate (or first-generate) a tenant's forwarder agent ID (B47-P2-03
+  // lifecycle requirement). The ID is the upload credential for the BindPlane/
+  // Fluent Bit routes, so rotation immediately invalidates the old endpoint —
+  // the ingest routes look the ID up per-request, no cache to flush there.
+  // Admins may rotate their own tenant's IDs; superadmins any tenant's.
+  app.post("/api/tenants/:id/rotate-agent-id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+    try {
+      const currentUser = await storage.getUser((req as any).user?.claims?.sub || (req as any).user?.id);
+      const isSuper = currentUser?.role === 'superadmin';
+      const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
+      if (!id) return res.status(400).json({ message: "Tenant context required" });
+      if (!isSuper && id !== (req as any).tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      const agent = (req.body as any)?.agent;
+      if (agent !== "bindplane" && agent !== "fluentbit") {
+        return res.status(400).json({ message: 'agent must be "bindplane" or "fluentbit"' });
+      }
+      const field = agent === "bindplane" ? "bindplaneAgentId" : "fluentbitAgentId";
+      const tenant = await storage.updateTenant(id, { [field]: randomUUID() } as Partial<Tenant>);
+      try {
+        const tenantCache = CacheService.getInstance();
+        tenantCache.delete('query', 'tenants:all');
+        tenantCache.delete('query', `tenant:${id}`);
+      } catch {/* cache delete is best-effort */}
+      // Lifecycle audit without logging the secret value itself.
+      auditLog(SecurityEvents.CONFIG_CHANGED, { userId: currentUser?.id, action: `${agent}_agent_id_rotated`, tenantId: id }, req);
+      res.json(tenant);
+    } catch (error: any) {
+      routeLog.error(`POST /api/tenants/:id/rotate-agent-id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to rotate agent ID" });
     }
   });
 
@@ -5955,9 +6010,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agentId)) {
         return res.status(400).json({ message: "Invalid agent ID format" });
       }
-      const logData = req.body;
-      
-      if (!logData || logData.length === 0) {
+      // The app-level express.json() has usually already parsed an
+      // application/json body before this route's express.raw() sees it, so
+      // req.body arrives as an Array/object, not a Buffer — and
+      // Buffer.byteLength(array) below threw, 500ing every valid payload the
+      // UI advertises (Build 47 audit, AGENT-04). Accept both shapes.
+      const logData: Buffer = Buffer.isBuffer(req.body)
+        ? req.body
+        : Buffer.from(typeof req.body === "string" ? req.body : JSON.stringify(req.body ?? ""));
+
+      if (!logData || logData.length === 0 || logData.toString() === '""') {
         return res.status(400).json({ message: "No log data received" });
       }
 
@@ -6003,13 +6065,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // BindPlane agent endpoint for log uploads
   // Auth is via the agentId path param (a secret UUID provisioned per tenant agent)
-  app.post("/api/bindplane/logs/:agentId", apiLimiter, upload.single('logFile'), async (req, res) => {
+  // The agent-ID check runs BEFORE multer so an invalid ID is rejected without
+  // buffering the file, and a multer fileFilter/limit rejection surfaces as a
+  // clean 400 — previously it escaped to the express error handler as a 500
+  // (Build 47 audit, AGENT-05).
+  app.post("/api/bindplane/logs/:agentId", apiLimiter, (req, res, next) => {
+    // Require full UUID format — prevents brute-force and path traversal
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.agentId)) {
+      return res.status(400).json({ message: "Invalid agent ID format" });
+    }
+    upload.single('logFile')(req, res, (err: any) => {
+      if (err) return res.status(400).json({ message: err?.message || "Invalid upload" });
+      next();
+    });
+  }, async (req, res) => {
     try {
       const { agentId } = req.params;
-      // Require full UUID format — prevents brute-force and path traversal
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agentId)) {
-        return res.status(400).json({ message: "Invalid agent ID format" });
-      }
       const file = req.file;
       
       if (!file) {
@@ -6053,7 +6124,45 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const metrics = await storage.getLatestSystemMetrics();
       if (metrics) {
-        res.json(metrics);
+        // The live counters used to be reachable ONLY on a fresh install: once
+        // the metrics recorder had written its first row this branch returned
+        // that row and nothing else, so syslogDrops/queue depth — the numbers
+        // that say whether ingest is silently shedding — became invisible for
+        // the entire life of the deployment. Measured during a 4,000 EPS run:
+        // 179,819 events were accepted off the socket and 1,867 stored, with no
+        // way for an operator to see where the rest went. The stored row is
+        // still the payload; the live block rides alongside it.
+        const w = batchLogWriter.getStats();
+        const p = getPipelineStats();
+        const cluster = getClusterStats();
+        res.json({
+          ...metrics,
+          live: {
+            // Cluster-wide first: ingest runs in whichever worker owns the
+            // socket, and an API request is served by a DIFFERENT worker, so
+            // this worker's own writer reads 0 while the node is at full rate.
+            // Reporting the local number here made the live block look idle
+            // during a 1,500 EPS run.
+            eps: cluster.totalEps || w.eventsPerSecond,
+            peakEps: w.peakEps,
+            totalWritten: cluster.totalWritten || w.totalWritten,
+            totalDropped: cluster.totalDropped || w.totalDropped,
+            thisWorker: {
+              eps: w.eventsPerSecond,
+              totalWritten: w.totalWritten,
+              totalDropped: w.totalDropped,
+            },
+            pipeline: p,
+            cluster: {
+              workers: cluster.workerCount,
+              totalEps: cluster.totalEps,
+              totalWritten: cluster.totalWritten,
+              totalDropped: cluster.totalDropped,
+            },
+            syslogDrops: { ...syslogDropStats },
+            fairness: getSyslogFairnessStats(),
+          },
+        });
       } else {
         // No DB record yet — return live pipeline stats as a sensible default
         const w = batchLogWriter.getStats();
@@ -7445,15 +7554,22 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/storage/usage", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      
+
       if (!tenantId) {
         // Return empty usage if no tenant context
         return res.json({
           totalSize: 0,
           hotTierSize: 0,
+          warmTierSize: 0,
           coldTierSize: 0,
           archiveTierSize: 0,
           objectCount: 0,
+          totalLogCount: 0,
+          hotTierLogs: 0,
+          warmTierLogs: 0,
+          coldTierLogs: 0,
+          archiveTierLogs: 0,
+          residentEstimated: false,
           lastCalculated: new Date().toISOString(),
         });
       }
@@ -7469,11 +7585,15 @@ Be specific, actionable, and concise. Use security terminology.`;
       // SQL — the previous getAllLogObjects() loop capped at 5000 refs, silently
       // undercounting any archive with more objects. uncompressed_bytes is summed
       // only over refs that carry it (paired with the same refs' file bytes) so
-      // the compression ratio compares like with like.
+      // the compression ratio compares like with like. row_count is summed too:
+      // each ref records how many log rows its parquet object holds, which is
+      // the only way to count ARCHIVED logs (the rows were hard-deleted from
+      // security_logs at the warm→cold transition).
       const refRows: any = await db.execute(sql`
         SELECT storage_tier AS tier,
                COUNT(*)::bigint AS objects,
                COALESCE(SUM(file_size_bytes), 0)::bigint AS bytes,
+               COALESCE(SUM(row_count), 0)::bigint AS logs,
                COALESCE(SUM(uncompressed_bytes) FILTER (WHERE uncompressed_bytes > 0), 0)::bigint AS un_bytes,
                COALESCE(SUM(file_size_bytes)    FILTER (WHERE uncompressed_bytes > 0), 0)::bigint AS bytes_with_un
         FROM log_object_references
@@ -7481,18 +7601,20 @@ Be specific, actionable, and concise. Use security terminology.`;
         GROUP BY storage_tier
       `);
       let hotTierSize = 0, warmTierSize = 0, coldTierSize = 0, archiveTierSize = 0;
+      let hotTierLogs = 0, warmTierLogs = 0, coldTierLogs = 0, archiveTierLogs = 0;
       let objectCount = 0, archivedUncompressedBytes = 0, archivedBytesWithUncompressed = 0;
       for (const r of ((refRows as any).rows ?? refRows ?? [])) {
         const bytes = Number(r.bytes) || 0;
+        const logs = Number(r.logs) || 0;
         objectCount += Number(r.objects) || 0;
         archivedUncompressedBytes += Number(r.un_bytes) || 0;
         archivedBytesWithUncompressed += Number(r.bytes_with_un) || 0;
         // storageTier enum is hot|warm|cold|frozen (schema.ts:1023); `frozen`
         // (the deepest tier) fills the archive line for API compat.
-        if (r.tier === 'hot') hotTierSize += bytes;
-        else if (r.tier === 'warm') warmTierSize += bytes;
-        else if (r.tier === 'cold') coldTierSize += bytes;
-        else if (r.tier === 'frozen') archiveTierSize += bytes;
+        if (r.tier === 'hot') { hotTierSize += bytes; hotTierLogs += logs; }
+        else if (r.tier === 'warm') { warmTierSize += bytes; warmTierLogs += logs; }
+        else if (r.tier === 'cold') { coldTierSize += bytes; coldTierLogs += logs; }
+        else if (r.tier === 'frozen') { archiveTierSize += bytes; archiveTierLogs += logs; }
       }
 
       // Resident tiers: hot/warm rows still live in security_logs, NOT in
@@ -7503,7 +7625,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       // real on-disk size by the tenant's share of rows (exact for single-tenant;
       // flagged `residentEstimated` for the UI). reltuples is the planner's
       // estimate — cheap, but -1/0 before first ANALYZE, so floor it with the
-      // tenant's own counted rows.
+      // tenant's own counted rows. The same query's hot/warm row counts are the
+      // RESIDENT log counts — exact, unlike the byte proration.
       let residentHotBytes = 0, residentWarmBytes = 0, residentEstimated = false;
       try {
         const [resident]: any = await db.execute(sql`
@@ -7517,19 +7640,35 @@ Be specific, actionable, and concise. Use security terminology.`;
         const tableBytes = Number(resident?.table_bytes) || 0;
         const hotRows = Number(resident?.hot_rows) || 0;
         const warmRows = Number(resident?.warm_rows) || 0;
+        hotTierLogs += hotRows;
+        warmTierLogs += warmRows;
         const totalRows = Math.max(Number(resident?.est_total_rows) || 0, hotRows + warmRows, 1);
         residentHotBytes = Math.round((tableBytes * hotRows) / totalRows);
         residentWarmBytes = Math.round((tableBytes * warmRows) / totalRows);
         residentEstimated = residentHotBytes > 0 || residentWarmBytes > 0;
       } catch (residentErr: any) {
-        // Size probe unavailable (permissions) — report the ref-based numbers
-        // rather than failing the whole endpoint.
+        // Size probe unavailable (permissions) — fall back to a count-only query
+        // (no catalog access needed) so the log COUNTS stay correct even when
+        // the byte estimate can't be made, then report the ref-based numbers.
         routeLog.warn(`storage/usage resident-size probe failed: ${residentErr?.message ?? String(residentErr)}`);
+        try {
+          const [counts]: any = await db.execute(sql`
+            SELECT COUNT(*) FILTER (WHERE storage_tier = 'warm')::bigint AS warm_rows,
+                   COUNT(*) FILTER (WHERE storage_tier = 'hot' OR storage_tier IS NULL)::bigint AS hot_rows
+            FROM security_logs
+            WHERE tenant_id = ${tenantId}
+          `).then((r: any) => r.rows ?? r);
+          hotTierLogs += Number(counts?.hot_rows) || 0;
+          warmTierLogs += Number(counts?.warm_rows) || 0;
+        } catch (countErr: any) {
+          routeLog.warn(`storage/usage resident-count fallback failed: ${countErr?.message ?? String(countErr)}`);
+        }
       }
       hotTierSize += residentHotBytes;
       warmTierSize += residentWarmBytes;
 
       const totalSize = hotTierSize + warmTierSize + coldTierSize + archiveTierSize;
+      const totalLogCount = hotTierLogs + warmTierLogs + coldTierLogs + archiveTierLogs;
       // Ratio of pre-compression bytes to on-disk bytes over the archived objects
       // that recorded both; null (not 1.0 or 0) when nothing measurable exists.
       const compressionRatio =
@@ -7590,6 +7729,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         coldTierSize,
         archiveTierSize,
         objectCount,
+        totalLogCount,
+        hotTierLogs,
+        warmTierLogs,
+        coldTierLogs,
+        archiveTierLogs,
         residentEstimated,
         compression: {
           uncompressedBytes: archivedUncompressedBytes,
@@ -17362,6 +17506,181 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // AI playbook generation — natural language (optionally seeded from a live
+  // offense) → an executable draft, authored by the tenant's ASSIGNED model
+  // (AI Task Assignments → "rule_generation", the SOAR-authoring task). The
+  // draft is validated against the engine's real action catalog
+  // (server/soarPlaybookGenerator.ts): unknown actions dropped, run_script
+  // never accepted, approval forced for containment actions. With save:true
+  // the playbook persists DISABLED for analyst review — AI output never
+  // auto-arms. aiSearchLimiter: this invokes model inference per request.
+  app.post("/api/soar/playbooks/ai-generate", aiSearchLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
+      const userId = req.user?.claims?.sub;
+
+      const schema = z.object({
+        description: z.string().min(10).max(4000),
+        category: z.string().max(100).optional(),
+        offenseId: z.string().max(100).optional(),
+        save: z.boolean().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Describe the playbook you want (at least 10 characters)", details: parsed.error.errors });
+      }
+
+      // Optional seed: a live offense's details ground the generation the way
+      // "suggest a response for this detection" works in commercial SOARs.
+      let offenseSeed: import("./soarPlaybookGenerator").OffenseSeed | null = null;
+      if (parsed.data.offenseId) {
+        const off = await storage.getOffense(parsed.data.offenseId);
+        // Tenant check: getOffense loads by bare ID.
+        if (!off || off.tenantId !== tenantId) return res.status(404).json({ message: "Offense not found" });
+        offenseSeed = { title: off.title, description: off.description, severity: off.severity, category: off.category, source: off.source };
+      }
+
+      const { generatePlaybookDraft } = await import("./soarPlaybookGenerator");
+      let draft;
+      try {
+        draft = await generatePlaybookDraft(parsed.data.description, {
+          tenantId, userId, offense: offenseSeed, category: parsed.data.category ?? null,
+        });
+      } catch (genErr: any) {
+        // Model/validation failures are the caller's 422, not a server fault —
+        // the message tells the analyst what to change (rephrase, or assign a
+        // model to the rule_generation task on the AI Task Assignments page).
+        return res.status(422).json({ message: genErr?.message ?? "Generation failed" });
+      }
+
+      if (parsed.data.save !== true) {
+        return res.json({ saved: false, ...draft });
+      }
+
+      const playbook = await storage.createSoarPlaybook({
+        ...draft.playbook,
+        isEnabled: false, // AI drafts never auto-arm
+        tenantId,
+        createdBy: userId,
+      } as any);
+      if (draft.steps.length > 0) {
+        await storage.createSoarPlaybookSteps(
+          draft.steps.map((step) => ({
+            ...step,
+            actionConfig: encryptActionConfigSecrets(step.actionConfig ?? {}),
+            playbookId: playbook.id,
+          })),
+        );
+      }
+      res.status(201).json({ saved: true, playbookId: playbook.id, ...draft });
+    } catch (error: any) {
+      routeLog.error(`POST /api/soar/playbooks/ai-generate failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to generate playbook" });
+    }
+  });
+
+  // AI refinement of an EXISTING playbook — "make step 3 also notify Slack",
+  // "add an approval gate before containment", etc. The model receives the
+  // current definition with secrets REDACTED (masked, never plaintext), and
+  // its output passes the same validation as generation. Preview by default;
+  // apply:true replaces the steps atomically, restores any secrets the mask
+  // hid (mergeActionConfigSecrets), and DISABLES the playbook for re-review —
+  // AI edits never leave a playbook armed unreviewed.
+  app.post("/api/soar/playbooks/:id/ai-refine", aiSearchLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
+      const userId = req.user?.claims?.sub;
+
+      const schema = z.object({
+        instruction: z.string().min(5).max(4000),
+        apply: z.boolean().optional(),
+        // Apply-what-was-previewed: the client passes back the draft it showed
+        // the analyst; the server RE-VALIDATES it through the same
+        // validateDraft rules (deterministic — no second model call, so the
+        // applied playbook is exactly the previewed one).
+        draft: z.object({
+          playbook: z.record(z.any()),
+          steps: z.array(z.record(z.any())).min(1).max(20),
+          explanation: z.string().optional(),
+        }).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Describe the change you want (at least 5 characters)", details: parsed.error.errors });
+      }
+
+      const existing = await storage.getSoarPlaybook(req.params.id);
+      if (!existing) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
+      const existingSteps = await storage.getSoarPlaybookSteps(req.params.id);
+
+      const { refinePlaybookDraft, validateDraft } = await import("./soarPlaybookGenerator");
+      let draft;
+      try {
+        if (parsed.data.apply === true && parsed.data.draft) {
+          // Re-validate the previewed draft (same catalog/approval/URL rules);
+          // a tampered or stale draft fails here rather than persisting.
+          draft = validateDraft({
+            ...parsed.data.draft.playbook,
+            explanation: parsed.data.draft.explanation,
+            steps: parsed.data.draft.steps,
+          });
+        } else {
+          draft = await refinePlaybookDraft(parsed.data.instruction, {
+            playbook: existing as any,
+            steps: existingSteps.map((s: any) => ({
+              ...s,
+              actionConfig: redactActionConfigSecrets(decryptActionConfigSecrets(s.actionConfig || {})),
+            })),
+          }, { tenantId, userId });
+        }
+      } catch (genErr: any) {
+        return res.status(422).json({ message: genErr?.message ?? "Refinement failed" });
+      }
+
+      if (parsed.data.apply !== true) {
+        return res.json({ applied: false, ...draft });
+      }
+
+      // Restore secrets the redaction masked: match each new step to its old
+      // step by name (fallback: same position), then merge blank/masked secret
+      // fields from the old decrypted config.
+      const oldByName = new Map<string, any>();
+      existingSteps.forEach((s: any) => oldByName.set(String(s.name), decryptActionConfigSecrets(s.actionConfig || {})));
+      const mergedSteps = draft.steps.map((step, i) => {
+        const oldCfg = oldByName.get(step.name) ?? decryptActionConfigSecrets((existingSteps[i] as any)?.actionConfig || {});
+        return {
+          ...step,
+          actionConfig: encryptActionConfigSecrets(mergeActionConfigSecrets(step.actionConfig ?? {}, oldCfg ?? {})),
+          playbookId: req.params.id,
+        };
+      });
+
+      for (const s of existingSteps) await storage.deleteSoarPlaybookStep((s as any).id);
+      if (mergedSteps.length > 0) await storage.createSoarPlaybookSteps(mergedSteps as any);
+      const updated = await storage.updateSoarPlaybook(req.params.id, {
+        name: draft.playbook.name,
+        description: draft.playbook.description,
+        category: draft.playbook.category,
+        triggerType: draft.playbook.triggerType,
+        triggerConditions: draft.playbook.triggerConditions,
+        priority: draft.playbook.priority,
+        requiresApproval: draft.playbook.requiresApproval,
+        cooldownMinutes: draft.playbook.cooldownMinutes,
+        tags: draft.playbook.tags,
+        isEnabled: false, // AI edits force re-review before re-arming
+        lastModifiedBy: userId,
+      } as any);
+
+      res.json({ applied: true, playbook: updated, steps: draft.steps, warnings: draft.warnings, explanation: draft.explanation, modelUsed: draft.modelUsed });
+    } catch (error: any) {
+      routeLog.error(`POST /api/soar/playbooks/:id/ai-refine failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to refine playbook" });
+    }
+  });
+
   app.post("/api/soar/playbooks", apiLimiter, isAuthenticated, requirePermission("playbooks:create"), enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -17391,9 +17710,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         isEnabled: z.boolean().optional(),
         priority: z.number().int().min(1).max(10).optional(),
         requiresApproval: z.boolean().optional(),
+        cooldownMinutes: z.number().int().min(0).max(1440).optional(),
         tags: z.array(z.string()).max(50).optional(),
+        // Custom icon: an inline image data-URL only (rendered via <img src>,
+        // where SVG cannot execute script). 150KB cap keeps list payloads sane.
+        icon: z.string()
+          .max(150_000)
+          .regex(/^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/, "icon must be a base64 image data-URL")
+          .optional()
+          .nullable(),
         steps: z.array(z.object({
           name: z.string().min(1).max(200),
+          description: z.string().max(1000).optional(),
           actionType: z.string().min(1).max(50),
           // `action_config` is NOT NULL. z.any() accepts `undefined`, so a step
           // that omits actionConfig (or sends the legacy `params` field the older
@@ -17465,12 +17793,20 @@ Be specific, actionable, and concise. Use security terminology.`;
       const {
         name, description, category, triggerType, triggerConditions,
         isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
-        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags, icon
       } = req.body;
+      // icon: same contract as create — an inline image data-URL (or null to
+      // clear). Reject anything else so a raw API client can't store an
+      // arbitrary string that the UI then renders as an image source.
+      if (icon !== undefined && icon !== null &&
+          !(typeof icon === "string" && icon.length <= 150_000 &&
+            /^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(icon))) {
+        return res.status(400).json({ message: "icon must be a base64 image data-URL (png/jpeg/gif/webp/svg, ≤150KB) or null" });
+      }
       const updateData: Record<string, any> = { lastModifiedBy: userId };
       const safe = { name, description, category, triggerType, triggerConditions,
         isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
-        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags };
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags, icon };
       for (const [k, v] of Object.entries(safe)) {
         if (v !== undefined) updateData[k] = v;
       }

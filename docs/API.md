@@ -1113,11 +1113,14 @@ POST   /api/custom-parsers          — create
 PATCH  /api/custom-parsers/:id      — partial update
 DELETE /api/custom-parsers/:id      — delete
 POST   /api/custom-parsers/test     — dry-run a config against sample lines
+POST   /api/custom-parsers/ai-generate — AI-draft a parser config from sample lines
 ```
 
 **Create request (key fields):** `{ "name", "detectRegex" (required), "detectContains"?, "fieldRules": [ { "field", "regex"?, "group"?, "value"?, "default"?, "map"?, "type"? } ], "priority"?: 1–999, "defaultSource"?, "defaultCategory"?, "defaultLevel"?, "timestampField"?, "timestampFormat"?, "overridesBuiltIn"? }`. All regexes are ReDoS-checked (`400` on rejection).
 
 **Test request:** `{ "config": { ... }, "sampleLines": ["<raw line>", ...] }` — max 20 lines, each truncated to 2000 chars. **Response:** `{ "results": [ <NormalizedLog> | null ], "errors": [...] }`.
+
+**AI-generate request:** `{ "sampleLines": ["<raw line>", ...], "hint"?: "<analyst context or change request>", "currentParser"?: { <create-request shape> } }` — max 20 lines / 2000 chars each. With `currentParser` set, the call is an iterative REFINEMENT: `hint` is the analyst's change request (e.g. "also extract SensorId") and the AI revises that draft instead of starting over. Uses the model assigned to the `parser_generation` AI task (falls back to the default model). The draft is ReDoS-gated and dry-run against the submitted samples before it is returned; nothing is saved — review, tweak, then `POST /api/custom-parsers`. **Response:** `{ "success", "parser"?: <create-request shape + name/description/explanation>, "validation"?: { "matchedLines", "totalLines", "fieldCoverage", "warnings", "errors" }, "explanation", "modelUsed"?, "repaired"?, "error"? }` (`502` when the AI produced no usable draft). Extraction rules whose `field` is not a core field name land in the event's custom `fields` map, usable by detection rules and ExQL.
 
 ### Detection Validation
 

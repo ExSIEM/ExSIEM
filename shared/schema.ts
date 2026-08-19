@@ -414,7 +414,8 @@ export const aiTaskAssignments = pgTable("ai_task_assignments", {
       "compliance_checking",      // Advertised by AI_TASK_TYPES; was absent here
       "vulnerability_assessment", // Advertised by AI_TASK_TYPES; was absent here
       "forensic_analysis",        // Advertised by AI_TASK_TYPES; was absent here
-      "entity_profiling"          // ML entity profiling and artifact stitching
+      "entity_profiling",         // ML entity profiling and artifact stitching
+      "parser_generation"         // Generate custom log parsers from sample lines
     ]
   }).notNull(),
   systemPrompt: text("system_prompt").notNull(), // Task-specific instructions embedded in every request
@@ -693,7 +694,8 @@ export const AI_TASK_TYPES = [
   "incident_response",
   "compliance_checking",
   "vulnerability_assessment",
-  "forensic_analysis"
+  "forensic_analysis",
+  "parser_generation"
 ] as const;
 
 export type AiTaskType = typeof AI_TASK_TYPES[number];
@@ -3529,6 +3531,10 @@ export const soarPlaybooks = pgTable("soar_playbooks", {
   maxConcurrentExecutions: integer("max_concurrent_executions").default(1),
   cooldownMinutes: integer("cooldown_minutes").default(5), // Minimum time between executions
   tags: text("tags").array(),
+  // Custom icon as a data: URL (image/png|jpeg|gif|webp|svg+xml, ≤150KB —
+  // validated at the routes). Nullable → UI falls back to the default glyph.
+  // A boot ADD COLUMN IF NOT EXISTS in server/index.ts backfills existing DBs.
+  icon: text("icon"),
   tenantId: varchar("tenant_id").references(() => tenants.id),
   createdBy: varchar("created_by").references(() => users.id),
   lastModifiedBy: varchar("last_modified_by").references(() => users.id),

@@ -2862,9 +2862,27 @@ export function parseTrendMicro(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.LogDate || obj.EventTime ? new Date(obj.LogDate || obj.EventTime) : new Date(),
     source: "trendmicro", level: trendLevel, category: "edr",
-    message: obj.EventName || obj.Description || obj.EventType || JSON.stringify(obj).substring(0, 300),
-    sourceIp: safeIp(obj.SourceIP || obj.HostIP), destinationIp: safeIp(obj.DestinationIP),
-    user: safeUser(obj.UserName), hostname: obj.HostName,
+    // The event NAME alone is the same string for every instance of a
+    // detection. Apex One puts the evidence in the process, the target it
+    // acted on, and the rule that fired — "Suspicious Process Injection" said
+    // nothing about winword.exe reaching into lsass.exe.
+    message: [obj.EventName || obj.Description || obj.EventType || "",
+              obj.ProcessName ? `process=${obj.ProcessName}` : "",
+              obj.ProcessCmd ? `cmd=${String(obj.ProcessCmd).slice(0, 200)}` : "",
+              obj.TargetProcess ? `target=${obj.TargetProcess}` : "",
+              obj.RuleName ? `rule=${obj.RuleName}` : "",
+              obj.Action ? `action=${obj.Action}` : ""].filter(Boolean).join(" ")
+      || JSON.stringify(obj).substring(0, 300),
+    // Apex One names the endpoint `EndpointHostName`/`EndpointIP`; only the
+    // generic spellings were read, so a critical detection arrived with no
+    // host and no address — nothing to group on and nothing to act on.
+    sourceIp: safeIp(obj.SourceIP || obj.HostIP || obj.EndpointIP),
+    destinationIp: safeIp(obj.DestinationIP),
+    // …and it states its enforcement in `Action` (Terminated / Blocked /
+    // Quarantined / Passed), which was never read at all: a TERMINATED
+    // injection was indistinguishable from one that was merely observed.
+    action: typeof obj.Action === "string" ? obj.Action : undefined,
+    user: safeUser(obj.UserName), hostname: obj.HostName || obj.EndpointHostName,
     rawLine: JSON.stringify(obj), parserUsed: "trendmicro",
   };
 }

@@ -17,7 +17,7 @@ import { createHash } from 'crypto';
 import { parseLogLine, getParserAffinityStats } from './logParsers';
 import { normalizeParsedLine } from './logNormalizer';
 import { recordParse } from './parserHealth';
-import { isSafeRegex } from './customParserEngine';
+import { isSafeRegex, testParser, type FieldExtractionRule } from './customParserEngine';
 import { db } from './db';
 import { aiModels, gateRules, customParsers } from '@shared/schema';
 import { eq, and, or, sql, isNull } from 'drizzle-orm';
@@ -467,13 +467,18 @@ async function flushAIBatch(): Promise<void> {
       verdicts = group.map(() => ({ keep: true, reason: 'ai-failure-fallback' }));
     }
 
+    const toPromote = new Map<string, { v: AIVerdict; p: PendingUnknown }>();
+
     for (let i = 0; i < group.length; i++) {
       const v = verdicts[i] ?? { keep: true, reason: 'ai-no-verdict' };
       const p = group[i];
 
-      // Auto-promote: if AI identified a format pattern, save as custom parser
-      if (v.keep && v.detectPattern && v.detectedFormat) {
-        promoteToCustomParser(v, p).catch(() => {});
+      // Auto-promote candidates are collected and promoted ONCE per detect
+      // pattern after the loop (see below) — per-line promotion raced parallel
+      // inserts for the same format and could never hand the enrichment stage
+      // more than one sample line.
+      if (v.keep && v.detectPattern && v.detectedFormat && !toPromote.has(v.detectPattern)) {
+        toPromote.set(v.detectPattern, { v, p });
       }
 
       p.resolve({
@@ -486,6 +491,18 @@ async function flushAIBatch(): Promise<void> {
         parserUsed: 'ai-gate',
         isDuplicate: false,
       });
+    }
+
+    // Promote once per detected format, handing the promotion every line in
+    // this group that the detect pattern claims — the enrichment stage needs
+    // real sample breadth, and one line per format also ends the old race of
+    // N parallel inserts against the same detectRegex.
+    for (const { v, p } of toPromote.values()) {
+      let re: RegExp | null = null;
+      try { re = isSafeRegex(v.detectPattern!) ? new RegExp(v.detectPattern!) : null; } catch { re = null; }
+      if (!re) continue;
+      const samples = group.map(g => g.raw).filter(r => re!.test(r.slice(0, 2000))).slice(0, 10);
+      promoteToCustomParser(v, p, samples.length > 0 ? samples : [p.raw]).catch(() => {});
     }
   }));
 }
@@ -522,7 +539,7 @@ export function _aiExtractionRule(field: string, sampleValue: string, raw: strin
   return { field, regex: pattern };
 }
 
-async function promoteToCustomParser(verdict: AIVerdict, pending: PendingUnknown): Promise<void> {
+async function promoteToCustomParser(verdict: AIVerdict, pending: PendingUnknown, samples: string[] = []): Promise<void> {
   try {
     // The AI's detect pattern is untrusted regex — reject ReDoS-prone shapes
     // BEFORE it lands in the customParsers table and gets compiled on the
@@ -549,7 +566,7 @@ async function promoteToCustomParser(verdict: AIVerdict, pending: PendingUnknown
     // so one tenant's AI-discovered pattern would mis-categorize/override all other
     // tenants' logs. Only promote when we know which tenant the sample belongs to.
     if (!pending.tenantId) return;
-    await db.insert(customParsers).values({
+    const [inserted] = await db.insert(customParsers).values({
       tenantId:        pending.tenantId,
       name:            `AI-discovered: ${verdict.detectedFormat}`,
       description:     `Auto-generated from AI gate classification. Source: ${pending.source}. Field rules are extraction regexes generalized from the sample line — review in Log Sources → Custom Parsers.`,
@@ -559,11 +576,117 @@ async function promoteToCustomParser(verdict: AIVerdict, pending: PendingUnknown
       fieldRules:      fieldRules,
       defaultCategory: verdict.category ?? 'unknown',
       defaultLevel:    'info',
-    } as any).onConflictDoNothing();
+    } as any).onConflictDoNothing().returning({ id: customParsers.id });
 
     gateStats.aiPromoted++;
     glog.info('Auto-promoted AI verdict to custom parser', { format: verdict.detectedFormat, source: pending.source, fieldRules: fieldRules.length });
+
+    // Second stage, off the ingest path: hand the format's sample lines to the
+    // full parser generator and upgrade the skeleton's field rules to the rich
+    // set (custom fields included). Fire-and-forget — a failure leaves the
+    // 5-field skeleton exactly as before.
+    if (RICH_PARSERS && inserted?.id) {
+      enrichPromotedParser(inserted.id, verdict, samples.length > 0 ? samples : [pending.raw], pending)
+        .catch((e: any) => glog.debug(`Parser enrichment failed (non-fatal): ${e?.message ?? String(e)}`));
+    }
   } catch { /* non-fatal */ }
+}
+
+// ── Rich-parser enrichment (Charlotte-AI-style full field extraction) ────────
+// The gate's inline classifier is latency-bounded (it holds up ingest verdicts),
+// so it only names the format and a handful of sample field values. This stage
+// runs AFTER the skeleton parser is stored: the full generator (same one behind
+// POST /api/custom-parsers/ai-generate) drafts complete field extraction from
+// the batch's sample lines, and the draft is accepted only if it re-validates
+// against those lines under the GATE's own detect regex. Kill switch:
+// LOG_GATE_RICH_PARSERS=off.
+const RICH_PARSERS = process.env.LOG_GATE_RICH_PARSERS !== 'off';
+
+// Pure + exported for tests: decide whether a generated draft is a safe upgrade
+// for a promoted parser, and build the DB patch. The gate's detectRegex is kept
+// (it is the dedupe key and already matched the live traffic); the generator
+// contributes field rules, defaults, and timestamp handling. Null = keep skeleton.
+export function _enrichmentPatch(
+  detectRegex: string,
+  gen: {
+    fieldRules: FieldExtractionRule[];
+    detectContains?: string;
+    defaultSource?: string;
+    defaultCategory?: string;
+    defaultLevel?: string;
+    timestampField?: string;
+    timestampFormat?: string;
+  },
+  samples: string[],
+): Record<string, unknown> | null {
+  if (!Array.isArray(gen.fieldRules) || gen.fieldRules.length === 0) return null;
+  // detectContains is a hard pre-filter on the hot path — adopt it only when it
+  // is present in EVERY sample, else it would silently unmatch live traffic.
+  const contains = gen.detectContains && samples.every(s => s.includes(gen.detectContains!))
+    ? gen.detectContains : undefined;
+  const { results, errors } = testParser({
+    detectRegex,
+    detectContains: contains,
+    fieldRules: gen.fieldRules,
+    defaultSource: gen.defaultSource,
+    defaultCategory: gen.defaultCategory,
+    defaultLevel: gen.defaultLevel,
+    timestampField: gen.timestampField,
+  }, samples);
+  if (errors.length > 0) return null;
+  const matched = results.filter(Boolean) as any[];
+  if (matched.length === 0) return null;
+  // The upgrade must EXTRACT something real on the samples — a draft whose
+  // every regex misses is worse than the skeleton it replaces.
+  const extracts = gen.fieldRules.some(r =>
+    matched.some(m => {
+      const v = m?.[r.field] ?? m?.fields?.[r.field];
+      return v !== undefined && v !== null && v !== "";
+    }),
+  );
+  if (!extracts) return null;
+  const patch: Record<string, unknown> = { fieldRules: gen.fieldRules, updatedAt: new Date() };
+  if (contains) patch.detectContains = contains;
+  if (gen.defaultSource) patch.defaultSource = gen.defaultSource;
+  if (gen.defaultCategory) patch.defaultCategory = gen.defaultCategory;
+  if (gen.defaultLevel && ["error", "warn", "info", "debug"].includes(gen.defaultLevel)) patch.defaultLevel = gen.defaultLevel;
+  if (gen.timestampField) patch.timestampField = gen.timestampField;
+  if (gen.timestampFormat) patch.timestampFormat = gen.timestampFormat;
+  return patch;
+}
+
+async function enrichPromotedParser(
+  parserId: string,
+  verdict: AIVerdict,
+  samples: string[],
+  pending: PendingUnknown,
+): Promise<void> {
+  // Lazy import: keeps the generator (and its AI-provider graph) off the gate's
+  // module-load path, and out of deployments that never promote a parser.
+  const { generateCustomParser } = await import('./customParserGenerator');
+  const gen = await generateCustomParser(samples, {
+    tenantId: pending.tenantId,
+    hint: `These lines were auto-detected as format "${verdict.detectedFormat}" from source "${pending.source}". Extract every operationally useful field, including custom fields.`,
+  });
+  if (!gen.success || !gen.parser) return;
+  const patch = _enrichmentPatch(verdict.detectPattern!, gen.parser, samples);
+  if (!patch) return;
+
+  const [row] = await db.select({ fieldRules: customParsers.fieldRules, description: customParsers.description })
+    .from(customParsers).where(eq(customParsers.id, parserId)).limit(1);
+  if (!row) return; // deleted (or auto-disabled and cleaned up) since promotion
+  const existingCount = Array.isArray(row.fieldRules) ? (row.fieldRules as unknown[]).length : 0;
+  if ((gen.parser.fieldRules?.length ?? 0) <= existingCount) return; // not richer — keep the skeleton
+
+  await db.update(customParsers).set({
+    ...patch,
+    description: `${row.description ?? ""} [AI-enriched: full field extraction generated from ${samples.length} sample line(s); review in Log Sources → Custom Parsers.]`.trim().slice(0, 2000),
+  } as any).where(eq(customParsers.id, parserId));
+  gateStats.aiEnriched++;
+  glog.info('AI-enriched auto-promoted parser', {
+    parserId, format: verdict.detectedFormat, source: pending.source,
+    fieldRules: gen.parser.fieldRules.length, samples: samples.length,
+  });
 }
 
 // ── AI model cache ────────────────────────────────────────────────────────────
@@ -712,13 +835,14 @@ export interface GateStatsSnapshot {
   droppedAI: number;
   aiClassified: number;
   aiPromoted: number;
+  aiEnriched: number;
   startedAt: string;
 }
 
 const gateStats: GateStatsSnapshot = {
   total: 0, stored: 0, droppedNoise: 0, droppedTenantRule: 0,
   droppedLowScore: 0, droppedDuplicate: 0, droppedRateLimit: 0,
-  droppedAI: 0, aiClassified: 0, aiPromoted: 0,
+  droppedAI: 0, aiClassified: 0, aiPromoted: 0, aiEnriched: 0,
   startedAt: new Date().toISOString(),
 };
 
@@ -799,7 +923,7 @@ export async function gateLog(
     // sourceKey = tenant + source (same key shape as checkSourceRate): per-source
     // parser-affinity hint — remembers which parser claims this source's lines so
     // steady-format sources skip re-detection. Performance only; results unchanged.
-    parsed = parseLogLine(text, undefined, `${tenantId ?? ""}\u0000${source}`);
+    parsed = parseLogLine(text, tenantId, `${tenantId ?? ""}\u0000${source}`);
   } catch {
     parsed = null;
   }

@@ -16,6 +16,7 @@ import { useRole } from "@/hooks/useRole";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RoleGuard } from "@/components/RoleGuard";
+import { AiPlaybookGenerateDialog, type AiDraft } from "@/components/AiPlaybookGenerateDialog";
 import {
   ReactFlow,
   Node,
@@ -56,6 +57,8 @@ import {
   X,
   TestTube,
   Search,
+  Sparkles,
+  Upload,
 } from "lucide-react";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
@@ -74,6 +77,7 @@ interface Playbook {
   requiresApproval: boolean;
   approvalTimeoutMinutes: number;
   tags: string[];
+  icon?: string | null;
   executionCount: number;
   successCount: number;
   failureCount: number;
@@ -917,6 +921,189 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
+// ── Custom playbook icons ────────────────────────────────────────────────────
+// Upload a small image (png/jpeg/gif/webp/svg, ≤100KB) stored as a data-URL on
+// the playbook row; the server validates the same contract. Rendered via
+// <img src>, where SVG cannot execute script.
+const ICON_MAX_BYTES = 100 * 1024;
+const ICON_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"]);
+
+function PlaybookIconUpload({ value, onChange }: { value: string | null | undefined; onChange: (dataUrl: string | null) => void }) {
+  const { toast } = useToast();
+  const inputRef = useRef<HTMLInputElement>(null);
+  return (
+    <div className="flex items-center gap-3">
+      {value ? (
+        <img src={value} alt="Playbook icon" className="h-10 w-10 rounded-md object-contain border bg-background" />
+      ) : (
+        <div className="h-10 w-10 rounded-md border flex items-center justify-center bg-muted/50">
+          <Zap className="h-5 w-5 text-muted-foreground" />
+        </div>
+      )}
+      <input
+        ref={inputRef}
+        type="file"
+        accept={Array.from(ICON_TYPES).join(",")}
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (!file) return;
+          if (!ICON_TYPES.has(file.type)) {
+            toast({ title: "Unsupported image type", description: "Use PNG, JPEG, GIF, WebP, or SVG.", variant: "destructive" });
+            return;
+          }
+          if (file.size > ICON_MAX_BYTES) {
+            toast({ title: "Icon too large", description: "Keep icons under 100KB.", variant: "destructive" });
+            return;
+          }
+          const reader = new FileReader();
+          reader.onload = () => onChange(String(reader.result));
+          reader.readAsDataURL(file);
+        }}
+      />
+      <Button type="button" size="sm" variant="outline" onClick={() => inputRef.current?.click()}>
+        <Upload className="h-3.5 w-3.5 mr-1" /> {value ? "Replace Icon" : "Upload Icon"}
+      </Button>
+      {value && (
+        <Button type="button" size="sm" variant="ghost" onClick={() => onChange(null)}>
+          <X className="h-3.5 w-3.5 mr-1" /> Remove
+        </Button>
+      )}
+    </div>
+  );
+}
+
+// ── AI refinement of an existing playbook ────────────────────────────────────
+// "Add a Slack notification after containment", "gate the block behind an
+// approval", … The server sends the model the CURRENT definition with secrets
+// masked, validates the result like generation, and applying disables the
+// playbook for re-review.
+function AiRefinePlaybookDialog({ playbook }: { playbook: Playbook }) {
+  const [open, setOpen] = useState(false);
+  const [instruction, setInstruction] = useState("");
+  const [draft, setDraft] = useState<AiDraft | null>(null);
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const refineMutation = useMutation({
+    mutationFn: (body: { instruction: string; apply?: boolean; draft?: { playbook: AiDraft["playbook"]; steps: AiDraft["steps"]; explanation?: string } }) =>
+      apiJson<AiDraft & { applied?: boolean }>(`/api/soar/playbooks/${playbook.id}/ai-refine`, "POST", body),
+    onSuccess: (data) => {
+      if ((data as any).applied) {
+        queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
+        queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks", playbook.id, "steps"] });
+        toast({ title: "Changes applied", description: "The playbook was updated and disabled — review, then re-enable it." });
+        setOpen(false);
+        setDraft(null);
+        setInstruction("");
+      } else {
+        setDraft(data);
+      }
+    },
+    onError: (e: any) => toast({
+      title: "Refinement failed",
+      description: e?.message || "Check that a model is assigned to Rule Generation on the AI Task Assignments page.",
+      variant: "destructive",
+    }),
+  });
+
+  const busy = refineMutation.isPending;
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) setDraft(null); }}>
+      <DialogTrigger asChild>
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label={`Refine ${playbook.name} with AI`}
+          title="Refine with AI — describe a change and preview the updated steps"
+        >
+          <Sparkles className="h-4 w-4" />
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Sparkles className="h-5 w-5" />
+            Refine "{playbook.name}" with AI
+          </DialogTitle>
+        </DialogHeader>
+        <div className="space-y-4 mt-2">
+          <div className="space-y-2">
+            <Label>Describe the change</Label>
+            <Textarea
+              rows={3}
+              placeholder="e.g., After the block step, also add the IP to the watchlist and send a Slack notification with the enrichment details."
+              value={instruction}
+              onChange={(e) => setInstruction(e.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">
+              The model sees the current steps with any secrets masked. Applying a change disables the playbook until you review and re-enable it.
+            </p>
+          </div>
+          <Button onClick={() => refineMutation.mutate({ instruction })} disabled={instruction.trim().length < 5 || busy}>
+            {busy && !draft ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Sparkles className="h-4 w-4 mr-2" />}
+            {draft ? "Regenerate Preview" : "Preview Changes"}
+          </Button>
+
+          {draft && (
+            <div className="border rounded-lg p-4 space-y-3 bg-muted/30">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="font-semibold">{draft.playbook.name}</p>
+                  <p className="text-sm text-muted-foreground">{draft.playbook.description}</p>
+                </div>
+                {draft.playbook.requiresApproval && (
+                  <Badge variant="outline" className="border-amber-500 text-amber-600 dark:text-amber-400 shrink-0">Approval required</Badge>
+                )}
+              </div>
+              {draft.warnings.length > 0 && (
+                <div className="text-xs space-y-1">
+                  {draft.warnings.map((w, i) => (
+                    <p key={i} className="flex items-start gap-1 text-amber-600 dark:text-amber-400">
+                      <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" /> {w}
+                    </p>
+                  ))}
+                </div>
+              )}
+              <div className="space-y-2">
+                {draft.steps.map((s) => (
+                  <div key={s.stepOrder} className="flex items-start gap-3 text-sm border rounded-md px-3 py-2 bg-background">
+                    <span className="font-mono text-xs text-muted-foreground mt-0.5">{s.stepOrder}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-medium">{s.name}</span>
+                        <Badge variant="secondary" className="text-xs">{humanizeEnum(s.actionType)}</Badge>
+                      </div>
+                      {s.description && <p className="text-xs text-muted-foreground">{s.description}</p>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {draft.explanation && <p className="text-xs text-muted-foreground border-t pt-2">{draft.explanation}</p>}
+              <Button
+                className="w-full"
+                onClick={() => refineMutation.mutate({
+                  instruction,
+                  apply: true,
+                  // Pass back the previewed draft so the server applies exactly
+                  // what's on screen (re-validated, no second model call).
+                  draft: { playbook: draft.playbook, steps: draft.steps, explanation: draft.explanation },
+                })}
+                disabled={busy}
+              >
+                {busy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
+                Apply Changes (playbook disables for review)
+              </Button>
+            </div>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function SoarPlaybooksPage() {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -929,6 +1116,7 @@ export default function SoarPlaybooksPage() {
     isEnabled: true,
     requiresApproval: false,
     priority: 5,
+    icon: null as string | null,
   });
   const [newPlaybook, setNewPlaybook] = useState({
     name: "",
@@ -939,6 +1127,7 @@ export default function SoarPlaybooksPage() {
     requiresApproval: false,
     priority: 5,
     tags: [] as string[],
+    icon: null as string | null,
   });
   // Visual builder state
   const [activeView, setActiveView] = useState<"list" | "visual">("list");
@@ -960,6 +1149,9 @@ export default function SoarPlaybooksPage() {
 
   const { data: executionsData = [], isError: executionsError } = useQuery<Execution[]>({
     queryKey: ["/api/soar/executions"],
+    // Poll: waiting_approval runs expire on the playbook's approval timeout,
+    // so a pending approval must surface without a manual refresh.
+    refetchInterval: 30000,
   });
   const executions = Array.isArray(executionsData) ? executionsData : [];
 
@@ -992,7 +1184,7 @@ export default function SoarPlaybooksPage() {
       toast({ title: "Playbook Created", description: "New playbook has been created successfully" });
       queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
       setIsCreateOpen(false);
-      setNewPlaybook({ name: "", description: "", category: "incident_response", triggerType: "manual", isEnabled: true, requiresApproval: false, priority: 5, tags: [] });
+      setNewPlaybook({ name: "", description: "", category: "incident_response", triggerType: "manual", isEnabled: true, requiresApproval: false, priority: 5, tags: [], icon: null });
     },
     onError: (error: any) => {
       toast({ title: "Error", description: error?.message || "Operation failed", variant: "destructive" });
@@ -1007,6 +1199,25 @@ export default function SoarPlaybooksPage() {
     },
     onError: (error: any) => {
       toast({ title: "Execution Failed", description: error?.message || "Operation failed", variant: "destructive" });
+    },
+  });
+
+  // Approval workflow: requiresApproval playbooks (which every AI draft with
+  // containment actions is forced to be) queue as waiting_approval — the
+  // server enforces separation of duties (the requester cannot approve their
+  // own run) and a compare-and-swap transition so a double-click can't fire
+  // the actions twice. Approve resumes the run; Reject ends it.
+  const approvalMutation = useMutation({
+    mutationFn: async ({ id, status }: { id: string; status: "approved" | "rejected" }) =>
+      apiJson(`/api/soar/executions/${id}`, "PATCH", { status }),
+    onSuccess: (_data, vars) => {
+      toast(vars.status === "approved"
+        ? { title: "Execution approved", description: "The playbook is now running." }
+        : { title: "Execution rejected", description: "The queued run will not execute." });
+      queryClient.invalidateQueries({ queryKey: ["/api/soar/executions"] });
+    },
+    onError: (error: any) => {
+      toast({ title: "Approval action failed", description: error?.message || "Operation failed", variant: "destructive" });
     },
   });
 
@@ -1162,7 +1373,14 @@ export default function SoarPlaybooksPage() {
     return CATEGORY_TONE_CLASS[tone];
   };
 
-  const recentExecutions = executions.slice(0, 10);
+  // Pending approvals surface FIRST — a queued containment action waiting on a
+  // human should never hide below ten newer completed runs (it also expires on
+  // the playbook's approval timeout, so burying it means losing the window).
+  const pendingApprovals = executions.filter((e) => e.status === "waiting_approval");
+  const recentExecutions = [
+    ...pendingApprovals,
+    ...executions.filter((e) => e.status !== "waiting_approval"),
+  ].slice(0, Math.max(10, pendingApprovals.length + 5));
   const activePlaybooks = playbooks.filter((p) => p.isEnabled);
   const totalExecutions = playbooks.reduce((sum, p) => sum + (p.executionCount || 0), 0);
   const successRate =
@@ -1215,6 +1433,8 @@ export default function SoarPlaybooksPage() {
             <h2 className="text-2xl font-bold">Security Orchestration & Automated Response</h2>
             <p className="text-muted-foreground">Create and manage automated response playbooks for security incidents</p>
           </div>
+          <div className="flex items-center gap-2">
+          <AiPlaybookGenerateDialog />
           <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
             <DialogTrigger asChild>
               <Button>
@@ -1257,6 +1477,10 @@ export default function SoarPlaybooksPage() {
                     value={newPlaybook.description}
                     onChange={(e) => setNewPlaybook({ ...newPlaybook, description: e.target.value })}
                   />
+                </div>
+                <div className="space-y-2">
+                  <Label>Custom Icon (optional)</Label>
+                  <PlaybookIconUpload value={newPlaybook.icon} onChange={(icon) => setNewPlaybook({ ...newPlaybook, icon })} />
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
@@ -1310,6 +1534,7 @@ export default function SoarPlaybooksPage() {
               </div>
             </DialogContent>
           </Dialog>
+          </div>
         </div>
 
         {/* Edit Playbook Dialog */}
@@ -1347,6 +1572,10 @@ export default function SoarPlaybooksPage() {
                   value={editPlaybook.description}
                   onChange={(e) => setEditPlaybook({ ...editPlaybook, description: e.target.value })}
                 />
+              </div>
+              <div className="space-y-2">
+                <Label>Custom Icon (optional)</Label>
+                <PlaybookIconUpload value={editPlaybook.icon} onChange={(icon) => setEditPlaybook({ ...editPlaybook, icon })} />
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
@@ -1503,7 +1732,14 @@ export default function SoarPlaybooksPage() {
         <Tabs defaultValue="playbooks" className="space-y-4">
           <TabsList>
             <TabsTrigger value="playbooks">Playbooks</TabsTrigger>
-            <TabsTrigger value="executions">Execution History</TabsTrigger>
+            <TabsTrigger value="executions" className="gap-1.5">
+              Execution History
+              {pendingApprovals.length > 0 && (
+                <Badge className="bg-yellow-500 text-yellow-950 hover:bg-yellow-500 h-5 px-1.5 text-xs" title={`${pendingApprovals.length} execution(s) waiting for approval`}>
+                  {pendingApprovals.length}
+                </Badge>
+              )}
+            </TabsTrigger>
             <TabsTrigger value="templates">Templates</TabsTrigger>
           </TabsList>
 
@@ -1589,7 +1825,12 @@ export default function SoarPlaybooksPage() {
                     <CardContent className="p-6">
                       <div className="flex items-start justify-between">
                         <div className="flex-1">
-                          <h3 className="text-lg font-semibold mb-2">{playbook.name}</h3>
+                          <div className="flex items-center gap-2 mb-2">
+                            {playbook.icon && (
+                              <img src={playbook.icon} alt="" className="h-7 w-7 rounded object-contain shrink-0" />
+                            )}
+                            <h3 className="text-lg font-semibold">{playbook.name}</h3>
+                          </div>
                           {/* Badges get their own wrapping row. Sharing a row
                               with the title let a long category name wrap
                               mid-badge and squeeze the title onto two lines. */}
@@ -1674,6 +1915,7 @@ export default function SoarPlaybooksPage() {
                             <LayoutDashboard className="h-4 w-4 mr-1" />
                             Visual Builder
                           </Button>
+                          <AiRefinePlaybookDialog playbook={playbook} />
                           <Button
                             variant="ghost"
                             size="sm"
@@ -1686,6 +1928,7 @@ export default function SoarPlaybooksPage() {
                                 isEnabled: playbook.isEnabled,
                                 requiresApproval: playbook.requiresApproval || false,
                                 priority: playbook.priority || 5,
+                                icon: playbook.icon ?? null,
                               });
                               setSelectedPlaybook(playbook);
                               setIsEditOpen(true);
@@ -1756,6 +1999,31 @@ export default function SoarPlaybooksPage() {
                             </div>
                           </div>
                           <div className="flex items-center gap-4">
+                            {execution.status === "waiting_approval" && (
+                              <div className="flex items-center gap-2">
+                                <Button
+                                  size="sm"
+                                  className="bg-green-600 hover:bg-green-700 text-white"
+                                  disabled={approvalMutation.isPending}
+                                  onClick={() => approvalMutation.mutate({ id: execution.id, status: "approved" })}
+                                  title="Approve and run — a different analyst than the requester must approve"
+                                >
+                                  <CheckCircle className="h-4 w-4 mr-1" />
+                                  Approve
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="border-red-500 text-red-600 hover:bg-red-950/30"
+                                  disabled={approvalMutation.isPending}
+                                  onClick={() => approvalMutation.mutate({ id: execution.id, status: "rejected" })}
+                                  title="Reject — the queued run will not execute"
+                                >
+                                  <XCircle className="h-4 w-4 mr-1" />
+                                  Reject
+                                </Button>
+                              </div>
+                            )}
                             <div className="text-right">
                               <Badge className={getStatusColor(execution.status)}>
                                 {execution.status.replace(/_/g, " ")}
@@ -1818,6 +2086,7 @@ export default function SoarPlaybooksPage() {
                             requiresApproval: template.requiresApproval || false,
                             priority: template.priority || 5,
                             tags: [],
+                            icon: (template as any).icon ?? null,
                           });
                           setIsCreateOpen(true);
                         }}

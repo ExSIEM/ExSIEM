@@ -117,6 +117,8 @@ jobs:
         run: npx tsx tests/logger-multiprocess-rotation.test.ts
       - name: Parser gate reachability (mutually-exclusive gates make a parser dead code that looks alive)
         run: npx tsx tests/parser-gate-reachability.test.ts
+      - name: HEC universal formats (any HTTP body ingests — HEC envelopes, bare JSON, PAN-OS CSV of every record type)
+        run: npx tsx tests/hec-universal-formats.test.ts
       - name: Redis probe protocol (errorstat_NOAUTH in INFO must not read as a NOAUTH reply; AUTH is sent and RESP-encoded)
         run: npx tsx tests/redis-probe-protocol.test.ts
       - name: Service health recorder (transitions not samples; edge-triggered; counter resets survive a restart)
@@ -875,6 +877,12 @@ jobs:
         run: npx tsx tests/gamification-score-lost-update.test.ts
       - name: Custom-parser empty-tenant isolation (tenant_id='' parser must not parse every tenant's stream)
         run: npx tsx tests/custom-parser-empty-tenant-isolation.test.ts
+      - name: Live gate applies tenant-scoped custom parsers (B47-P1-01 — gateLog must pass tenantId to parseLogLine)
+        run: npx tsx tests/live-gate-tenant-custom-parser.test.ts
+      - name: Custom-parser stats are tenant-scoped (B47-P2-01 — no process-wide counts/override names to tenant callers)
+        run: npx tsx tests/custom-parser-tenant-stats.test.ts
+      - name: AI SOAR playbook generation validation (catalog grounded in engine, run_script never AI-authored, containment forces approval)
+        run: npx tsx tests/soar-ai-playbook-generation.test.ts
       - name: SOAR cancelled run counts neither success nor failure (per-playbook counters agree with /api/soar/metrics)
         run: npx tsx tests/soar-cancel-metrics.test.ts
       - name: SOAR /check-triggers honors playbook cooldown (same predicate + status set as the auto-trigger path)

@@ -766,4 +766,40 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug  3 12:00:00 ml01 svc: classifier fraud-v3 scored 412{i} records, mean confidence 0.94, latency 12ms` },
   { id: "trading-order-filled", bucket: "clean", why: "An order filling. The manipulation rule needs a strategy or risk limit to be changed, not a trade to happen.",
     line: `<14>Aug  3 12:00:00 trade01 app: order 4120{i} filled 100 shares at 41.20 by strategy mm-eu-01` },
+
+  // ── Decoys for the duplicate-fold pass (2.1028.0) ──────────────────────────
+  // Every one of these is a line a narrowed rule used to fire on. They are the
+  // reason the narrowing happened, so they belong in the corpus permanently.
+  { id: "migration-drop-table", bucket: "policy", why: "A scheduled schema migration dropping a legacy table. \"Database - Bulk DELETE or DROP Statement\" fires here and is right to: on one statement nothing distinguishes a planned migration from a destructive wipe, so this is a tuning choice, not a defect. It is a decoy because the SQL-INJECTION rule also used to fire on it, via a bare `DROP.{0,10}TABLE` branch — a planned schema change is not an injection, and that branch is gone. The injection signature is the statement terminator that precedes it, `; DROP TABLE`.",
+    line: `<86>Aug 19 09:0{i}:00 db01 postgres[4410]: LOG: statement: DROP TABLE legacy_sessions_2024; user=migrator db=prod application_name=flyway` },
+  { id: "tcp-connection-refused", bucket: "clean", why: "A closed port refusing one connection — what every health check and mistyped hostname produces. The port-scan rule counted this as a scan.",
+    line: `<134>Aug 19 09:0{i}:00 fw01 kernel: TCP connection refused from 10.0.0.{i} to 10.0.0.5 port 8443` },
+  { id: "lb-connection-reset", bucket: "clean", why: "A load balancer resetting an idle upstream connection. Same rule, same defect: normal TCP is not reconnaissance.",
+    line: `<14>Aug 19 09:0{i}:00 lb01 nginx: upstream connection reset by peer while reading response header from upstream 10.0.0.{i}:8080` },
+  { id: "tsql-exec-procedure", bucket: "clean", why: "An ordinary stored-procedure call. The SQL-injection rule matched bare `EXEC(`; it now needs the dynamic-SQL argument that makes EXEC an injection primitive.",
+    line: `<14>Aug 19 09:0{i}:00 db01 mssql: EXEC (dbo.RebuildIndexes) completed in 41{i}ms, login=svc_maint` },
+  { id: "nessus-credentialed-audit", bucket: "clean", why: "An authorised scanner naming itself in its own log. The scanner rule needs an offensive tool name, not the word scan.",
+    line: `<14>Aug 19 09:0{i}:00 scan01 nessus: credentialed scan of 10.0.0.0/24 finished, {i} hosts, plugin set 2026.08` },
+  { id: "ehr-client-update", bucket: "clean", why: "The EHR client patching itself. The PHI rule matches chart ACCESS and counts distinct records; a version string is neither.",
+    line: `<14>Aug 19 09:0{i}:00 ehr01 Epic Hyperspace: client updated to 2026.2 build 41{i} on WS-RAD-0{i}` },
+  { id: "ad-user-lookup-helpdesk", bucket: "clean", why: "A help-desk agent looking up one account. `LDAP.*query` and bare Get-ADUser used to page on this; AD enumeration now needs a filter, a bulk read or a named collector.",
+    line: `<13>Aug 19 09:0{i}:00 DC01 PowerShell: Get-ADUser jdoe{i} -Properties Department by CORP\\helpdesk` },
+  { id: "ad-account-rename", bucket: "clean", why: "A 4738 account change with nothing to do with delegation. The delegation rule now needs the attribute or the UAC flag within bounded distance.",
+    line: `<13>Aug 19 09:0{i}:00 DC01 Microsoft-Windows-Security-Auditing: 4738 A user account was changed. Account Name: jdoe{i} Display Name: Jane Doe changed by CORP\\helpdesk` },
+
+  // ── Decoys for the second duplicate-cluster pass (2.1033.0) ────────────────
+  { id: "cloudtrail-console-success", bucket: "clean", why: "A successful console login. The failure rule keys on responseElements.ConsoleLogin = Failure, which is the field CloudTrail actually writes.",
+    line: `{"eventSource":"signin.amazonaws.com","eventName":"ConsoleLogin","userIdentity":{"userName":"user{i}"},"sourceIPAddress":"10.0.0.{i}","responseElements":{"ConsoleLogin":"Success"}}` },
+  { id: "postgres-auth-ok", bucket: "clean", why: "A normal database connection. The brute-force rule now needs a real engine's authentication-failure string, not `sa.*login.*fail` bridged across the record.",
+    line: `<86>Aug 19 10:0{i}:00 db01 postgres[44{i}]: LOG: connection authorized: user=app database=prod SSL=on` },
+  { id: "k8s-get-pods", bucket: "clean", why: "A routine read against the API server. The RBAC rules need a binding to cluster-admin or a wildcard grant.",
+    line: `{"kind":"Event","verb":"get","objectRef":{"resource":"pods","namespace":"default","name":"web-{i}"},"user":{"username":"system:serviceaccount:default:reader"}}` },
+  { id: "tls-pinning-enforced", bucket: "clean", why: "Pinning working as designed. The bypass rule keys on the unpinning TOOLS — Frida, objection, SSL Kill Switch — not on the word pinning.",
+    line: `<14>Aug 19 10:0{i}:00 app01 mobile: TLS certificate validated for api.corp.com, pinning enforced, session {i}` },
+  { id: "container-unprivileged-start", bucket: "clean", why: "A container starting normally. The escape rule needs a CVE, a namespace break-out primitive, or release_agent — not the word container near the word escape.",
+    line: `<13>Aug 19 10:0{i}:00 node01 kubelet: container web-{i} started, securityContext.privileged=false, runtime containerd 1.7` },
+  { id: "mfa-enrollment", bucket: "clean", why: "A user enrolling in MFA. `FAILURE.*MFA` used to fire on any CloudTrail login failure carrying additionalEventData.MFAUsed — a failed password is not an MFA bypass.",
+    line: `<14>Aug 19 10:0{i}:00 okta01 okta: MFA factor enrolled for user{i} via Okta Verify, policy Default` },
+  { id: "git-readme-created", bucket: "clean", why: "A repository checkout writing README.md. The ransom-note rule used unescaped dots as wildcards; it now needs a decrypt/recover instruction filename.",
+    line: `<13>Aug 19 10:0{i}:00 WS0{i} Sysmon: File created: TargetFilename: C:\\repo\\README.md Image: C:\\Program Files\\Git\\git.exe` },
 ];

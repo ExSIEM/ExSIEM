@@ -1041,7 +1041,7 @@ export const RULES_PACK13: SeedRule[] = [
       // exactly that directory, and the decoy `printer-driver-install` had been
       // written for this defect before the rule reintroduced it. The remote
       // driver load and the spoolsv shell spawn are what separate the two.
-      { field: "message", operator: "regex", value: "(?i)(PrintNightmare|CVE-2021-3452[7]|CVE-2021-1675|CVE-2021-36958|(spoolsv\\.exe)[^\\n]{0,120}(ParentImage|spawn|child)[^\\n]{0,60}(cmd\\.exe|powershell|rundll32|wscript)|(cmd\\.exe|powershell|rundll32)[^\\n]{0,120}(ParentImage|parent)[^\\n]{0,60}spoolsv\\.exe|AddPrinterDriverEx|RpcAddPrinterDriver|(spool(er|sv)?)[^\\n]{0,40}(driver)[^\\n]{0,40}(\\\\\\\\|UNC|remote)|Point and Print[^\\n]{0,30}(restriction|NoWarning))" },
+      { field: "message", operator: "regex", value: "(?i)(PrintNightmare|CVE-2021-34527|CVE-2021-1675|CVE-2021-36958|cube0x0|(spoolsv\\.exe)[^\\n]{0,120}(ParentImage|spawn|child)[^\\n]{0,60}(cmd\\.exe|powershell|rundll32|wscript)|(cmd\\.exe|powershell|rundll32)[^\\n]{0,120}(ParentImage|parent)[^\\n]{0,60}spoolsv\\.exe|AddPrinterDriverEx|RpcAddPrinterDriver|(spool(er|sv)?)[^\\n]{0,40}driver[^\\n]{0,40}(\\\\\\\\|UNC|remote)|Point and Print[^\\n]{0,30}(restriction|NoWarning))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1664,7 +1664,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects container escape attempts via runtime vulnerabilities",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*escape|runc.*exploit|cve-2019-5736|cve-2020-15257|CVE-2022-0185|containerd.*shim.*exploit|runC.*overwrite|docker.*breakout|namespace.*escape|cgroup.*v1.*release_agent)" },
+      { field: "message", operator: "regex", value: "(?i)(CVE-2019-5736|CVE-2020-15257|CVE-2022-0185|CVE-2024-21626|runc[^\\n]{0,40}(exploit|overwrite|escape)|containerd[^\\n]{0,24}shim[^\\n]{0,24}exploit|container[^\\n]{0,24}(escape|breakout)|docker[^\\n]{0,24}breakout|namespace[^\\n]{0,16}escape|cgroup[^\\n]{0,24}release_agent|nsenter[^\\n]{0,40}(--target\\s*1|-t\\s*1|\\bmount\\b)|/proc/self/exe|cap_sys_admin|--privileged[^\\n]{0,40}(exploit|escape|host))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

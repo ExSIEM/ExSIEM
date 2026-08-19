@@ -1495,6 +1495,29 @@ const PAYLOAD_FIELD_PATHS: Record<string, string[]> = {
   // The hot-path normalizer maps parseLogLine's `port` → dst_port → destination.port.
   cve: ["vulnerability.id"],
   vulnerability_id: ["vulnerability.id"],
+  // ── Object-identity spellings for COUNT(DISTINCT …) rules ──
+  //
+  // A uniqueField counts `new Set(candidates.map(resolveEntryField))`, so a
+  // spelling that resolves to "" on every candidate counts ZERO forever. That is
+  // survivable here only because the tier BELOW this table reads rawPayload
+  // own-properties and the generic key=value extractor produces arbitrary keys:
+  // a line that literally says `object_key=…` already resolved. These entries
+  // cover the case it cannot — where the parser emitted the identity under a
+  // DIFFERENT name than the rule asked for. A Windows 4663 record carries
+  // `ObjectName`, which normalizes to `file.path`; a rule counting distinct
+  // `object_name` missed it on capitalization alone.
+  //
+  // Deliberately NOT listed: `resource`, `repository`, `file_id`. This tier runs
+  // BEFORE the rawPayload tier, so a path here SHADOWS an exact raw-key match —
+  // and for those three the nearest ECS field (`url.original`, `url.path`,
+  // `file.name`) is a DIFFERENT identity than the rule means, which would have
+  // silently regrouped rules that work correctly today. The four object-identity
+  // spellings below are safe because resolveFilePath now fills `file.path` from
+  // exactly those raw keys, so both tiers yield the same value.
+  object_key: ["file.path", "file.name"],
+  object_name: ["file.path", "file.name"],
+  blob_name: ["file.path", "file.name"],
+  resource_name: ["file.path", "file.name"],
   port: ["destination.port", "source.port"],
   dst_port: ["destination.port"],
   destination_port: ["destination.port"],
@@ -2331,6 +2354,39 @@ function scheduleThresholdCheck(key: string, rule: CompiledRule, log: BatchLogEn
   })();
 }
 
+// ── Event-loop cooperation ───────────────────────────────────────────────────
+// processFlushBatch makes several SYNCHRONOUS passes over the whole batch (rule
+// candidates, IOC lookups, honey-token scan). Each pass is individually fast per
+// log, but a batch is thousands of logs, so the passes hold the event loop for
+// hundreds of milliseconds at a stretch — and this is the SAME thread that
+// serves the HTTP API.
+//
+// Measured on a 4-vCPU box carrying 583k events, during 2,000 EPS of ingest:
+// GET /api/security-logs?limit=50 went from 5 ms idle to 6,758 ms p50 /
+// 16,954 ms p95, while the identical query run directly against Postgres took
+// 87–98 ms and the connection pool sat at 31 idle / 3 active. The database was
+// never the problem and connections were never short: requests were queued
+// behind pipeline work that would not yield. A dashboard whose API takes 17 s
+// looks exactly like a page that never loads.
+//
+// The fix is cooperative scheduling, not more threads: give the loop back every
+// few milliseconds so pending I/O callbacks run between slices. setImmediate
+// (macrotask) is required — awaiting a resolved promise only drains microtasks
+// and never lets I/O in.
+const PIPELINE_SLICE_MS = Math.max(1, parseInt(process.env.PIPELINE_SLICE_MS ?? "8", 10) || 8);
+let _sliceStartedAt = Date.now();
+
+/**
+ * Yield to the event loop if this slice has run longer than PIPELINE_SLICE_MS.
+ * Call it inside long synchronous passes; the `i & 63` guard at the call sites
+ * keeps the clock read itself off the hot path.
+ */
+async function yieldIfSliceExpired(): Promise<void> {
+  if (Date.now() - _sliceStartedAt < PIPELINE_SLICE_MS) return;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  _sliceStartedAt = Date.now();
+}
+
 async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority): Promise<void> {
   pipelineStats.logsProcessed += batch.length;
 
@@ -2352,7 +2408,11 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
   // then fire all threshold checks in parallel so no rule waits for another.
   if (compiledRules.length > 0) {
     const ruleMatches: Array<{ rule: CompiledRule; log: BatchLogEntry }> = [];
+    let _ruleLoopN = 0;
     for (const log of batch) {
+      // Hand the event loop back every few ms so HTTP requests are not queued
+      // behind the whole batch (see yieldIfSliceExpired above).
+      if ((++_ruleLoopN & 63) === 0) await yieldIfSliceExpired();
       // Build the per-log lowercase cache once and reuse across every rule
       // — same speedup as the streaming path (evaluateLogImmediate). The
       // prior implementation called `evaluateRule` which re-lowercases
@@ -2403,7 +2463,9 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       // newest-old timestamp, never now()).
       const dedup = new Map<string, { rule: CompiledRule; log: BatchLogEntry }>();
       const ts = (m: { log: BatchLogEntry }) => new Date((m.log as any).timestamp ?? 0).getTime() || 0;
+      let _dedupN = 0;
       for (const m of ruleMatches) {
+        if ((++_dedupN & 255) === 0) await yieldIfSliceExpired();
         // Resolve the group with the SAME resolver fireIfThresholdMet uses (ECS
         // payload paths via PAYLOAD_FIELD_PATHS, e.g. host→host.name), NOT a flat
         // m.log[field] read. A payload-only group field (host/hostname/url/…) is
@@ -2433,7 +2495,9 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
   // ── 1b. IOC matching — check sourceIp/destinationIp AND host/domain against the
   // IOC cache. O(1) lookup per candidate via the Map<tenant, Map<value, ioc>> index.
   if (iocCacheSize > 0) {
+    let _iocLoopN = 0;
     for (const log of batch) {
+      if ((++_iocLoopN & 63) === 0) await yieldIfSliceExpired();
       const tenantId = log.tenantId || "";
       const srcIp  = ((log as any).sourceIp      || "").toLowerCase();
       const dstIp  = ((log as any).destinationIp || "").toLowerCase();
@@ -2472,7 +2536,9 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
   // ── 1c. Honey-token use — a planted fake secret appearing in a log means the
   // bait was taken. In-memory scan, guarded so it is a no-op unless the tenant
   // has active honey tokens; a hit confirms + alerts asynchronously.
+  let _honeyLoopN = 0;
   for (const log of batch) {
+    if ((++_honeyLoopN & 63) === 0) await yieldIfSliceExpired();
     try { scanLogForHoneyTokens(log); } catch { /* never break ingest */ }
   }
 

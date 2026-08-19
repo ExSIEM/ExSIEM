@@ -40,14 +40,17 @@ import {
   AlertCircle,
   Code,
   Copy,
+  Sparkles,
   Shield,
   Plug,
+  Radio,
   Activity,
   Clock,
   CheckCircle2,
 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import ForwardersPanel from "@/components/ForwardersPanel";
 
 interface LogSource {
   id: string;
@@ -981,6 +984,10 @@ export default function LogSources() {
                 <Shield className="h-3.5 w-3.5" />
                 Platform API Sources{(collectors as EdrCollectorRow[]).length > 0 ? ` (${(collectors as EdrCollectorRow[]).length})` : ""}
               </TabsTrigger>
+              <TabsTrigger value="forwarders" className="gap-1">
+                <Radio className="h-3.5 w-3.5" />
+                Forwarders
+              </TabsTrigger>
               <TabsTrigger value="custom-parsers">Custom Parsers</TabsTrigger>
               <TabsTrigger value="parse-health">Parse Health</TabsTrigger>
             </TabsList>
@@ -1357,6 +1364,10 @@ export default function LogSources() {
                   </div>
                 </CardContent>
               </Card>
+            </TabsContent>
+
+            <TabsContent value="forwarders">
+              <ForwardersPanel />
             </TabsContent>
 
             <TabsContent value="custom-parsers">
@@ -2433,6 +2444,14 @@ function CustomParsersSection() {
   const [testLines, setTestLines] = useState("");
   const [testResult, setTestResult] = useState<any>(null);
   const [editParser, setEditParser] = useState<any>(null);
+  const [aiHint, setAiHint] = useState("");
+  const [aiRefineText, setAiRefineText] = useState("");
+  const [aiResult, setAiResult] = useState<any>(null);
+  // timestampField/Format aren't in the manual form; carry AI-suggested values
+  // through to Save so the generated parser keeps its event-time extraction.
+  const [aiExtras, setAiExtras] = useState<{ timestampField?: string; timestampFormat?: string; description?: string }>({});
+  const [reparseResult, setReparseResult] = useState<any>(null);
+  const { isAdmin } = useRole();
   const [formData, setFormData] = useState({
     name: "", description: "", priority: 100, detectRegex: "", detectContains: "",
     defaultSource: "", defaultCategory: "", defaultLevel: "info",
@@ -2477,6 +2496,52 @@ function CustomParsersSection() {
     onError: (e: any) => toast({ title: "Test failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
 
+  const aiGenerateMutation = useMutation({
+    mutationFn: (data: any) => apiJson("/api/custom-parsers/ai-generate", "POST", data),
+    onSuccess: (data: any) => {
+      setAiResult(data);
+      const p = data?.parser;
+      if (p) {
+        setFormData(f => ({
+          ...f,
+          name: p.name || f.name,
+          description: p.description || f.description,
+          detectRegex: p.detectRegex || "",
+          detectContains: p.detectContains || "",
+          defaultSource: p.defaultSource || "",
+          defaultCategory: p.defaultCategory || "",
+          defaultLevel: p.defaultLevel || "info",
+          fieldRules: JSON.stringify(p.fieldRules || [], null, 2),
+        }));
+        setAiExtras({ timestampField: p.timestampField, timestampFormat: p.timestampFormat, description: p.description });
+        toast({
+          title: data.success ? "Parser drafted by AI" : "AI draft needs fixes",
+          description: data.success
+            ? `Matched ${data.validation?.matchedLines}/${data.validation?.totalLines} sample lines — review, test, then save.`
+            : "The draft failed validation — see the errors below and hand-fix before saving.",
+          variant: data.success ? undefined : "destructive",
+        });
+      } else {
+        toast({ title: "Generation failed", description: data?.error || "No parser produced", variant: "destructive" });
+      }
+    },
+    onError: (e: any) => toast({ title: "Generation failed", description: e?.message || "Operation failed", variant: "destructive" }),
+  });
+
+  // Retroactive backfill: re-run the parser chain (custom parsers included)
+  // over logs already stored, repairing extracted fields in place. Dry-run
+  // first; `apply` only offered after a dry run reports changes. Admin-gated
+  // server-side (POST /api/logs/reparse).
+  const reparseMutation = useMutation({
+    mutationFn: (apply: boolean) => apiJson("/api/logs/reparse", "POST", { apply }),
+    onSuccess: (data: any) => {
+      setReparseResult(data);
+      if (data?.applied > 0) toast({ title: `Backfilled ${data.applied} stored logs with the current parsers` });
+      else if (data?.dryRun && data?.changed === 0) toast({ title: "Nothing to backfill", description: "Stored logs already match the current parser output." });
+    },
+    onError: (e: any) => toast({ title: "Backfill failed", description: e?.message || "Operation failed (admin role required)", variant: "destructive" }),
+  });
+
   const resetForm = () => {
     setFormData({ name: "", description: "", priority: 100, detectRegex: "", detectContains: "",
       defaultSource: "", defaultCategory: "", defaultLevel: "info",
@@ -2484,15 +2549,65 @@ function CustomParsersSection() {
     setEditParser(null);
     setTestResult(null);
     setTestLines("");
+    setAiHint("");
+    setAiRefineText("");
+    setAiResult(null);
+    setAiExtras({});
   };
 
   const handleSave = () => {
     try {
       const rules = JSON.parse(formData.fieldRules);
-      createMutation.mutate({ ...formData, fieldRules: rules });
+      createMutation.mutate({
+        ...formData,
+        fieldRules: rules,
+        ...(aiExtras.timestampField ? { timestampField: aiExtras.timestampField } : {}),
+        ...(aiExtras.timestampFormat ? { timestampFormat: aiExtras.timestampFormat } : {}),
+      });
     } catch {
       toast({ title: "Invalid JSON in field rules", variant: "destructive" });
     }
+  };
+
+  const handleAiGenerate = () => {
+    const lines = testLines.split("\n").map(l => l.trim()).filter(Boolean).slice(0, 20);
+    if (lines.length === 0) {
+      return toast({ title: "Paste sample log lines first", description: "The AI drafts the parser from the sample lines box below.", variant: "destructive" });
+    }
+    setAiResult(null);
+    aiGenerateMutation.mutate({ sampleLines: lines, ...(aiHint.trim() ? { hint: aiHint.trim() } : {}) });
+  };
+
+  // Iterative refinement: send the CURRENT form state plus the analyst's change
+  // request — "also extract the sensor id", "map action deny→blocked" — and the
+  // AI revises the draft instead of starting over.
+  const handleAiRefine = () => {
+    const lines = testLines.split("\n").map(l => l.trim()).filter(Boolean).slice(0, 20);
+    if (lines.length === 0) {
+      return toast({ title: "Paste sample log lines first", description: "Refinement re-tests the revised parser against your samples.", variant: "destructive" });
+    }
+    if (!aiRefineText.trim()) {
+      return toast({ title: "Describe what to change", description: "e.g. 'also extract the ComputerName and SensorId fields'", variant: "destructive" });
+    }
+    let rules: any = [];
+    try { rules = JSON.parse(formData.fieldRules); } catch {
+      return toast({ title: "Invalid JSON in field rules", description: "Fix the field rules JSON before refining.", variant: "destructive" });
+    }
+    const currentParser = {
+      ...(formData.name ? { name: formData.name } : {}),
+      ...(formData.description ? { description: formData.description } : {}),
+      ...(formData.detectRegex ? { detectRegex: formData.detectRegex } : {}),
+      ...(formData.detectContains ? { detectContains: formData.detectContains } : {}),
+      fieldRules: rules,
+      ...(formData.defaultSource ? { defaultSource: formData.defaultSource } : {}),
+      ...(formData.defaultCategory ? { defaultCategory: formData.defaultCategory } : {}),
+      ...(formData.defaultLevel ? { defaultLevel: formData.defaultLevel } : {}),
+      ...(aiExtras.timestampField ? { timestampField: aiExtras.timestampField } : {}),
+      ...(aiExtras.timestampFormat ? { timestampFormat: aiExtras.timestampFormat } : {}),
+    };
+    setAiResult(null);
+    aiGenerateMutation.mutate({ sampleLines: lines, hint: aiRefineText.trim(), currentParser });
+    setAiRefineText("");
   };
 
   const handleTest = () => {
@@ -2516,7 +2631,17 @@ function CustomParsersSection() {
               Custom Parsers
             </CardTitle>
             <CardDescription>
-              Create regex-based parsers for any log format. {stats?.loaded || 0} custom parsers loaded, {stats?.overrides || 0} built-in overrides.
+              Create regex-based parsers for any log format.{" "}
+              {stats?.scope === "tenant" ? (
+                <>
+                  {stats.tenantParserCount} custom parser{stats.tenantParserCount === 1 ? "" : "s"} active for this tenant
+                  {stats.effectiveGlobalParserCount > 0 && (
+                    <>, {stats.effectiveGlobalParserCount} platform-global parser{stats.effectiveGlobalParserCount === 1 ? " also applies" : "s also apply"}</>
+                  )}.
+                </>
+              ) : stats?.scope === "platform" ? (
+                <>{stats.loaded} parser{stats.loaded === 1 ? "" : "s"} compiled platform-wide, {stats.overrides?.length ?? 0} built-in override{(stats.overrides?.length ?? 0) === 1 ? "" : "s"}.</>
+              ) : null}
             </CardDescription>
           </div>
           <Button size="sm" onClick={() => { resetForm(); setShowCreate(!showCreate); }}>
@@ -2528,6 +2653,47 @@ function CustomParsersSection() {
       <CardContent>
         {showCreate && (
           <div className="border rounded-lg p-4 mb-4 space-y-3 bg-muted/30">
+            <div className="border rounded-lg p-3 space-y-2 bg-primary/5">
+              <p className="text-sm font-medium flex items-center gap-1.5"><Sparkles className="h-4 w-4" /> Generate with AI</p>
+              <p className="text-xs text-muted-foreground">
+                Paste sample log lines in the box below, and the assigned AI model drafts the whole parser — detection regex, field extraction (including custom fields), and timestamp format. The draft is safety-checked and dry-run against your samples; nothing is saved until you review and click Save &amp; Deploy.
+              </p>
+              <Input value={aiHint} onChange={e => setAiHint(e.target.value)} placeholder="Optional context, e.g. 'Fortinet-like firewall from vendor X, extract rule name and session id'" className="text-sm" />
+              <Button size="sm" variant="secondary" onClick={handleAiGenerate} disabled={aiGenerateMutation.isPending || !testLines.trim()}>
+                {aiGenerateMutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Generating…</> : <><Sparkles className="h-4 w-4 mr-1" /> Generate with AI</>}
+              </Button>
+              {!testLines.trim() && <p className="text-xs text-muted-foreground">Enter sample log lines below to enable generation.</p>}
+              {aiResult?.parser && (
+                <div className="border rounded p-2 bg-background space-y-1">
+                  <p className="text-xs">
+                    <span className="font-medium">{aiResult.success ? "Draft validated" : "Draft needs fixes"}</span>
+                    {aiResult.validation && <> — matched {aiResult.validation.matchedLines}/{aiResult.validation.totalLines} sample lines{aiResult.modelUsed ? ` · ${aiResult.modelUsed}` : ""}{aiResult.repaired ? " · auto-repaired once" : ""}</>}
+                  </p>
+                  {aiResult.explanation && <p className="text-xs text-muted-foreground">{aiResult.explanation}</p>}
+                  {aiResult.validation && Object.keys(aiResult.validation.fieldCoverage || {}).length > 0 && (
+                    <p className="text-xs text-muted-foreground">
+                      Field coverage: {Object.entries(aiResult.validation.fieldCoverage).map(([f, n]) => `${f} ${n}/${aiResult.validation.matchedLines}`).join(", ")}
+                    </p>
+                  )}
+                  {(aiResult.validation?.errors || []).map((w: string, i: number) => <p key={`e${i}`} className="text-xs text-red-500">✗ {w}</p>)}
+                  {(aiResult.validation?.warnings || []).map((w: string, i: number) => <p key={`w${i}`} className="text-xs text-amber-500">⚠ {w}</p>)}
+                </div>
+              )}
+              {formData.detectRegex && (
+                <div className="flex gap-2 items-center pt-1">
+                  <Input
+                    value={aiRefineText}
+                    onChange={e => setAiRefineText(e.target.value)}
+                    onKeyDown={e => { if (e.key === "Enter" && aiRefineText.trim()) handleAiRefine(); }}
+                    placeholder="Ask for changes, e.g. 'also extract SensorId and ComputerName' or 'map action deny to blocked'"
+                    className="text-sm"
+                  />
+                  <Button size="sm" variant="secondary" onClick={handleAiRefine} disabled={aiGenerateMutation.isPending || !aiRefineText.trim() || !testLines.trim()}>
+                    {aiGenerateMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Refine"}
+                  </Button>
+                </div>
+              )}
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div><label className="text-sm font-medium">Name</label><Input value={formData.name} onChange={e => setFormData(f => ({...f, name: e.target.value}))} placeholder="My Custom Parser" /></div>
               <div><label className="text-sm font-medium">Priority (lower = first)</label><NumberInput value={formData.priority} onValueChange={v => setFormData(f => ({...f, priority: v}))} fallback={100} /></div>
@@ -2590,6 +2756,36 @@ function CustomParsersSection() {
                 </Button>
               </div>
             ))}
+          </div>
+        )}
+
+        {isAdmin && parsers.length > 0 && (
+          <div className="mt-4 border rounded-lg p-3 space-y-2">
+            <p className="text-sm font-medium flex items-center gap-1.5"><RefreshCw className="h-4 w-4" /> Backfill stored logs</p>
+            <p className="text-xs text-muted-foreground">
+              Re-run the parser chain — your custom parsers included — over logs already in storage, repairing extracted fields in place. Useful right after adding a parser for a source you were already collecting: historical events gain the new fields too. Dry run first; nothing is written until you apply.
+            </p>
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" onClick={() => { setReparseResult(null); reparseMutation.mutate(false); }} disabled={reparseMutation.isPending}>
+                {reparseMutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Working…</> : "Preview (dry run)"}
+              </Button>
+              {reparseResult?.dryRun && reparseResult?.changed > 0 && (
+                <Button size="sm" onClick={() => reparseMutation.mutate(true)} disabled={reparseMutation.isPending}>
+                  Apply to {reparseResult.changed} row{reparseResult.changed === 1 ? "" : "s"}
+                </Button>
+              )}
+            </div>
+            {reparseResult && (
+              <div className="text-xs text-muted-foreground space-y-1">
+                <p>
+                  Scanned {reparseResult.scanned} rows — {reparseResult.changed} would change
+                  {reparseResult.applied > 0 ? `, ${reparseResult.applied} updated` : reparseResult.dryRun ? " (dry run, nothing written)" : ""}.
+                </p>
+                {(reparseResult.sampleChanges || []).slice(0, 5).map((c: any, i: number) => (
+                  <p key={i} className="font-mono">{c.field}: {String(c.before ?? "∅")} → {String(c.after ?? "∅")}</p>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </CardContent>

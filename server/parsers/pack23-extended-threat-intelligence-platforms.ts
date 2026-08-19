@@ -648,17 +648,36 @@ export function parseHashicorpBoundaryJson(line: string): NormalizedLog | null {
     // alongside it — mis-attributed telemetry is worse than unparsed telemetry,
     // because it looks like trustworthy data about a product the customer may
     // not even run.
-    if (!obj.boundary_event && obj.product !== "boundary"
+    // Boundary's event stream nests everything under `data` — the principal in
+    // data.auth.user_email, the target in data.request.details.target_id — and
+    // announces itself with a `boundary` marker rather than `product`. None of
+    // those were accepted, so a session broker authorizing access to a
+    // production database target fell through to the generic KV handler.
+    const bd = (obj.data && typeof obj.data === "object") ? obj.data : {};
+    const bAuth = (bd.auth && typeof bd.auth === "object") ? bd.auth : {};
+    const bDetails = (bd.request?.details && typeof bd.request.details === "object") ? bd.request.details : {};
+    if (!obj.boundary_event && !obj.boundary && obj.product !== "boundary"
         && !(obj.session_id && (obj.target_id || obj.scope_id || obj.auth_method_id))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "HashiCorp Boundary",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level: mapSeverity(String(obj.severity ?? obj.level ?? "info")),
       category: "security",
-      message: _msgOrSummary(obj),
+      // A session broker's record exists to say WHO was granted access to WHICH
+      // target. Both sit under `data`, and the generic summariser printed the
+      // envelope instead: "boundary=true id=9f2b type=observation".
+      message: bAuth.user_email || bDetails.target_id
+        ? [`Boundary ${bd.request_info?.method ?? ""} ${bd.request_info?.path ?? ""}`.trim(),
+           bAuth.user_email ? `user=${bAuth.user_email}` : "",
+           bDetails.target_id ? `target=${bDetails.target_id}` : "",
+           bDetails.host_id ? `host_id=${bDetails.host_id}` : "",
+           Array.isArray(bAuth.grants) && bAuth.grants.length
+             ? `grants=${bAuth.grants.map((g: any) => g?.grant).filter(Boolean).slice(0, 3).join(";")}` : "",
+           bd.response?.status !== undefined ? `status=${bd.response.status}` : ""].filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username || obj.user_id),
+      user: safeUser(obj.user || obj.username || obj.user_id || bAuth.user_email),
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseHashicorpBoundaryJson",

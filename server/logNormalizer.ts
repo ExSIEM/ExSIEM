@@ -396,7 +396,16 @@ function clampThreatScore(v: unknown): number | undefined {
 }
 
 function resolveFilePath(raw: Record<string, unknown>): { path?: string; name?: string; directory?: string; extension?: string } {
-  const fp = str(pick(raw, ["file", "filename", "TargetFilename", "file_path", "ObjectName", "file.path"]));
+  // The trailing spellings are the CLOUD-STORAGE object identifier: S3 emits
+  // `object_key`, Azure Blob `blob_name`, GCS audit `resource_name`, Netwrix and
+  // pgAudit `object_name`. Without them a bucket record normalized to no
+  // `file.*` at all, so a rule counting DISTINCT objects downloaded (the mass-
+  // exfil signal) resolved every candidate to "" — a distinct count of zero, and
+  // a rule that cannot fire however many objects are pulled. Appended, not
+  // reordered: the existing keys keep priority, so no record changes meaning.
+  const fp = str(pick(raw, ["file", "filename", "TargetFilename", "file_path", "ObjectName", "file.path",
+    "object_key", "objectKey", "object_name", "objectName",
+    "blob_name", "blobName", "resource_name", "resourceName"]));
   if (!fp) return {};
   const lastSlash = Math.max(fp.lastIndexOf("/"), fp.lastIndexOf("\\"));
   const name = lastSlash >= 0 ? fp.slice(lastSlash + 1) : fp;
@@ -645,6 +654,34 @@ export function normalizeParsedLine(
         const cve = rawText.match(/\bCVE-\d{4}-\d{4,7}\b/i)?.[0];
         if (cve) np.vulnerability = { ...(np.vulnerability ?? {}), id: cve.toUpperCase() };
       }
+    }
+    // Parser-field label backstop. Custom fields a parser extracted — including
+    // AI-generated custom parsers, whose whole point is arbitrary field names —
+    // otherwise VANISH unless doNormalize's pick lists happen to know the name:
+    // `flat` feeds only the ECS pick lists, and the k=v residual harvest above
+    // reads the RAW line, so it misses JSON events entirely (no `key=` pairs)
+    // and stores the vendor's raw spelling rather than the parser's field name.
+    // Rule conditions, groupBy and uniqueField resolve non-column fields through
+    // np.labels (resolveEntryField's last tier, case/separator-folded), so a
+    // custom field that never reaches labels can never match a rule or group an
+    // offense — the extraction would be write-only. Store each parser field
+    // under its OWN name, skipping names the alias map already routes to
+    // first-class ECS homes. Ordering keeps this the least-authoritative tier:
+    // resolveEntryField consults labels last, and existing labels are never
+    // clobbered (`np.labels` spread wins on conflict).
+    if (parsed.fields) {
+      let labels: Record<string, string> | undefined;
+      let n = 0;
+      for (const k of Object.keys(parsed.fields)) {
+        if (n >= _RESIDUAL_MAX) break;
+        if (_NORM_SKIP_KEYS.has(k) || _DANGEROUS_KEYS.has(k)) continue;
+        if (_NORM_FIELD_ALIASES[k] !== undefined || _RESIDUAL_SKIP.has(k.toLowerCase())) continue;
+        const v = parsed.fields[k];
+        if (v === undefined || v === null || v === "") continue;
+        (labels ??= {})[k] = String(v).slice(0, 256);
+        n++;
+      }
+      if (labels) np.labels = { ...labels, ...(np.labels ?? {}) };
     }
     return Object.keys(np).length > 0 ? np : undefined;
   } catch {

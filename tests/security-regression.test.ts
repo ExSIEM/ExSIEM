@@ -6422,15 +6422,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "netflowRoutes GET /flows: page must be floored to >= 1 so OFFSET can't go negative");
 }
 
-// ── 454. Tenant create must coerce blank agent IDs to null (UNIQUE-constraint collision) ─
+// ── 454. Tenant create must issue valid agent IDs (UUID contract, B47-P2-03) ─
 {
   const rt = stripComments(read("server/routes.ts"));
-  // bindplane_agent_id / fluentbit_agent_id are UNIQUE + nullable; the create form sends ""
-  // for a blank id, so a second blank-id tenant collided on the unique constraint (23505).
-  // POST /api/tenants must coerce empty/whitespace to null so blanks store as NULL, not "".
+  // bindplane_agent_id / fluentbit_agent_id are the upload credentials for the
+  // /api/bindplane|fluentbit/logs/:agentId routes, which require full UUID
+  // syntax. POST /api/tenants must generate an opaque UUID for a blank/omitted
+  // ID (which also removes the historic ""-vs-"" UNIQUE collision) and reject a
+  // supplied non-UUID value — otherwise the UI advertises an endpoint the
+  // server 400s before tenant lookup.
   ok(/for \(const k of \["bindplaneAgentId", "fluentbitAgentId"\] as const\)/.test(rt) &&
-     /\(tenantData as any\)\[k\]\.trim\(\) === ""[\s\S]{0,80}\(tenantData as any\)\[k\] = null;/.test(rt),
-    "routes POST /api/tenants: must coerce blank bindplane/fluentbit agent IDs to null to avoid a UNIQUE collision");
+     /\(tenantData as any\)\[k\] = randomUUID\(\);/.test(rt) &&
+     /AGENT_ID_RE\.test\(v\.trim\(\)\)/.test(rt),
+    "routes POST /api/tenants: must generate UUID agent IDs for blanks and reject non-UUID values (B47-P2-03)");
 }
 
 // ── 455. auditd parser must not store the literal "?" as sourceIp/hostname ─
@@ -7277,8 +7281,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const lg = read("server/logGate.ts");
   ok((sw.match(/parseLogLine\(\s*(?:syslog|parsed)\.raw,\s*undefined,/g) || []).length >= 2,
     "syslogWorker: both parseLogLine call sites must pass a sourceKey (worker + relay normalizer)");
-  ok(/parsed = parseLogLine\(text, undefined, `\$\{tenantId \?\? ""\}/.test(lg),
-    "logGate: gateLog must pass the tenant+source key to parseLogLine");
+  // The tenantId argument must be LIVE, not undefined: the custom-parser hook
+  // selects the tenant's concrete parser bucket from it, and passing undefined
+  // silently bypassed every tenant-scoped custom parser on live ingest
+  // (B47-P1-01 — see tests/live-gate-tenant-custom-parser.test.ts).
+  ok(/parsed = parseLogLine\(text, tenantId, `\$\{tenantId \?\? ""\}/.test(lg),
+    "logGate: gateLog must pass tenantId AND the tenant+source key to parseLogLine");
   ok(/parserAffinity: getParserAffinityStats\(\)/.test(lg),
     "logGate: getGateStats must expose the parser-affinity counters");
 }
@@ -13081,8 +13089,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "outOfBoxRules: low-and-slow spraying counts DISTINCT ACCOUNTS per source, like its siblings");
   ok(!/groupBy: "user", uniqueField: "sourceIp"/.test(lns),
     "…not distinct sources per account, which is a different technique entirely");
-  ok(/threshold: 10/.test(lns) && /timeWindowMinutes: 60/.test(lns),
-    "…and stays 'low and slow' through the WINDOW, not through a threshold of 3");
+  // Superseded. Raising the threshold from 3 to 10 fixed the false positives,
+  // but 10-in-60m is a strict SUPERSET of the 10-in-15m sibling: every spray
+  // that trips the fast rule trips this one too, and this one caught nothing
+  // the fast rule missed. The window alone cannot make a rule "low and slow" —
+  // the BAR has to be lower, which invariant 838 now pins as a relation
+  // between the two rules rather than as a hardcoded number here.
+  ok(/threshold: [1-9]/.test(lns) && /timeWindowMinutes: 60/.test(lns),
+    "…and stays 'low and slow' through the WINDOW, at a threshold well clear of the 3 that made it noisy (see 838 for the relation to the fast rule)");
+  ok(!/threshold: 3\b/.test(lns),
+    "…and never returns to the threshold of 3 that fired on one person mistyping a password on three devices");
 }
 
 // ── 717. AI security pack: reachable ingest, honest coverage ────────────────
@@ -16623,6 +16639,116 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "the audit FAILS the build when a rule cannot be shown to fire, rather than printing a number nobody reads");
   ok(/DEAD-BY-FIELD/.test(src) && /no parser emits/.test(src),
     "…and separately reports rules whose source/category/level demands a value no parser emits — the defect that switched seven cloud rules off silently");
+}
+
+// ── 835. A rule's regex may never carry a single-backslash escape ────────────
+{
+  // In a TypeScript double-quoted literal `"\b"` is the BACKSPACE character,
+  // `"\d"` is just `d`, `"\s"` is just `s`. A regex written with single
+  // backslashes therefore compiles, passes the shape gate, seeds cleanly and
+  // means something entirely different from what it looks like.
+  //
+  // This is not hypothetical. A bulk edit in 2.1028.0 built the replacement
+  // with Python's re.sub, whose STRING replacement processes backslash escapes,
+  // and every `\\b` in nine rewritten rules silently became `\b`. Nothing
+  // failed — not tsc, not the seeder, not the shape gate — and eight scenarios
+  // that had been detected stopped being detected. Only the efficacy gate
+  // caught it, and only because those eight happened to be covered.
+  const files = ["server/outOfBoxRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const offenders: string[] = [];
+  for (const f of files) {
+    read(f).split("\n").forEach((line, n) => {
+      for (const m of line.matchAll(/value: "((?:[^"\\]|\\.)*)"/g))
+        if (/(?<!\\)\\[bdswSWDnBAZz]/.test(m[1])) offenders.push(`${f}:${n + 1}`);
+    });
+  }
+  ok(offenders.length === 0,
+    `835: no rule regex carries a single-backslash escape (a TS literal turns those into control characters, not regex classes)${offenders.length ? " — " + offenders.slice(0, 5).join(", ") : ""}`);
+}
+
+// ── 836. A pattern rule may not be folded into a threshold rule ──────────────
+{
+  // Consolidating duplicates is right, but the two rule kinds are not
+  // interchangeable. "Network Enumeration - nmap / Masscan" (pattern_match,
+  // fires on sight) was withdrawn into "Port Scan Detected" (threshold, 10
+  // firewall denies in 2 minutes) because they matched the same tool names —
+  // which quietly converted "alert the moment a scanner is named" into "alert
+  // after the tenth deny". The efficacy gate stayed green because it counts a
+  // threshold rule as coverage.
+  //
+  // The alert-multiplicity bench is what caught it: its detected-event count is
+  // measured over SINGLE-EVENT rules only, so the fold showed up as coverage
+  // loss. That guard has to stay, and it has to fail the build rather than
+  // print a smaller number.
+  const bench = read("tools/bench-alert-multiplicity.ts");
+  ok(/fewerDetected/.test(bench) && /baseline\.detected/.test(bench),
+    "836: the multiplicity bench compares detected-event count against the baseline, so a consolidation cannot buy a lower mean with lost coverage");
+  ok(/process\.exit\(1\)/.test(bench),
+    "836: …and fails the build when it drops, rather than reporting it");
+  // The rule that was wrongly folded is back, and back as a pattern rule.
+  const pack01 = read("server/rules/pack01-gaps-found-by-sweeping-the-library-for-security.ts");
+  const idx = pack01.indexOf('name: "Network Enumeration - nmap / Masscan"');
+  ok(idx > 0 && /ruleType: "pattern_match"/.test(pack01.slice(idx, idx + 400)),
+    "836: the scanner rule fires on a single event, not on a threshold");
+}
+
+// ── 837. A bench that probes rules must probe them with the right tenant ─────
+{
+  // _fullScanMatchIds applies a STRICT tenant filter — a rule whose tenantId
+  // differs from the log's is skipped outright. tools/bench-threshold-false-
+  // positives.ts inserts its traffic under its own bench tenant and then probed
+  // with a log carrying that tenant, while every rule in the compiled set is
+  // "default". It therefore matched ZERO rules: coverage 0/273, evaluations 0,
+  // and its own positive control unable to fire.
+  //
+  // It was not born broken — its stored baseline records 15 exercised rules, so
+  // it measured correctly when written. The strict tenant filter arrived later,
+  // in a per-tenant prefilter fix to realtimePipeline that was right on its own
+  // terms, and disarmed this bench as a side effect eleven days later. Nothing
+  // noticed, because the bench is not in the gate suite and its output went
+  // from a measured zero to a structural zero without changing shape.
+  //
+  // It reported "no threshold rule fires on a normal day" while being
+  // structurally incapable of firing one — the worst failure mode a gate has,
+  // because a silent zero reads as a pass. Only the positive control kept that
+  // from being quoted as a clean result, which is the whole argument for
+  // building one into every bench.
+  const bench = read("tools/bench-threshold-false-positives.ts");
+  const probes = [...bench.matchAll(/_fullScanMatchIds\(([^)]*)\)/g)].map((m) => m[1]);
+  ok(probes.length >= 3,
+    "837: the threshold bench still probes rule matches in all three places (evaluation, positive control, coverage)");
+  ok(probes.every((p) => /tenantId:\s*"default"/.test(p)),
+    `837: every _fullScanMatchIds probe overrides the tenant to "default", or it silently matches nothing — ${probes.filter((p) => !/tenantId:\s*"default"/.test(p)).length} do not`);
+  ok(/positive control/.test(bench) && /proves nothing/.test(bench),
+    "837: …and the bench refuses to report a clean result when its positive control does not fire");
+}
+
+// ── 838. Low-and-slow spraying must sit BELOW the fast rule's bar ────────────
+{
+  // A longer window at the SAME threshold is a strict superset of a shorter
+  // one: every spray that trips "10 distinct users in 15 minutes" also trips
+  // "10 distinct users in 60 minutes", and the longer rule catches nothing the
+  // shorter one misses. That is not tiering, it is a second alert per spray.
+  //
+  // Low-and-slow means pacing UNDER the fast rule's rate, so its bar has to be
+  // lower. Five distinct accounts from one source in an hour never reaches ten
+  // in fifteen minutes — which is exactly the sprayer the fast rule is built to
+  // miss.
+  const src = readRuleSource();
+  const slow = src.indexOf('name: "Low-and-Slow Password Spraying"');
+  const fast = src.indexOf('name: "Password Spray - Failed Logins to Multiple Accounts"');
+  ok(slow > 0 && fast > 0, "838: both password-spray tiers are still shipped");
+  const num = (i: number, key: string) => {
+    const m = new RegExp(key + ":\\s*(\\d+)").exec(src.slice(i, i + 2500));
+    return m ? Number(m[1]) : NaN;
+  };
+  const slowT = num(slow, "threshold"), fastT = num(fast, "threshold");
+  const slowW = num(slow, "timeWindowMinutes"), fastW = num(fast, "timeWindowMinutes");
+  ok(slowW > fastW, `838: the low-and-slow window (${slowW}m) is longer than the fast one (${fastW}m)`);
+  ok(slowT < fastT,
+    `838: …and its threshold (${slowT}) is LOWER, so it detects a spray paced under the fast rule rather than duplicating it`);
 }
 
 console.log("\n═══════════════════════════════════════════════════");
