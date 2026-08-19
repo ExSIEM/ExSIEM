@@ -1841,6 +1841,48 @@ export function parseCiscoSDWAN(line: string): NormalizedLog | null {
 // HashiCorp Consul (service mesh / service discovery)
 //   Text log: YYYY/MM/DD HH:MM:SS [LEVEL] agent: message
 // ══════════════════════════════════════════════════════════════════════════════
+// HashiCorp's hclog JSON envelope — `@level`, `@message`, `@timestamp` — is
+// what Consul, Nomad, Vault and Boundary all emit when JSON logging is on. The
+// existing parsers for those products read the TEXT form only and decline JSON
+// outright, so the whole family reached the generic handler unparsed. The
+// record that prompted this was a Consul service-mesh INTENTION DENIED: one
+// service refused permission to reach another, which is the mesh's entire
+// authorization decision and arrived with no verdict, no principal and no
+// destination.
+export function parseHashiCorpHclogJson(obj: any): NormalizedLog | null {
+  if (!obj || typeof obj !== "object") return null;
+  const lvl = obj["@level"], msg = obj["@message"];
+  if (typeof lvl !== "string" || typeof msg !== "string") return null;
+  // Which product. `intention` and source/destination_name are Consul's mesh
+  // vocabulary; the others identify themselves by their own keys.
+  const product = obj.consul || obj.intention || obj.destination_name ? "consul"
+    : obj.nomad || obj.alloc_id ? "nomad"
+    : obj.vault || obj.mount_type ? "vault"
+    : obj.boundary || obj.session_id ? "boundary"
+    : "hashicorp";
+  const denied = /deny|denied|refus|reject/i.test(String(obj.intention ?? "") + " " + msg);
+  return {
+    timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: product,
+    level: normalizeLevel(lvl),
+    category: product === "consul" ? "service_mesh" : "infrastructure",
+    message: [msg,
+              obj.source_name ? `src=${obj.source_name}` : "",
+              obj.destination_name ? `dst=${obj.destination_name}` : "",
+              obj.intention ? `intention=${obj.intention}` : "",
+              obj.accessor_id ? `accessor=${obj.accessor_id}` : ""].filter(Boolean).join(" "),
+    // The calling service is the principal in a mesh; the remote address is
+    // "ip:port" as Envoy reports it.
+    user: safeUser(obj.source_name ?? obj.user ?? obj.username),
+    hostname: typeof obj.destination_name === "string" ? obj.destination_name : undefined,
+    sourceIp: safeIp(typeof obj.remote_addr === "string"
+      ? obj.remote_addr.split(":")[0] : obj.remote_addr),
+    action: denied ? "deny" : undefined,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "hashicorp-hclog-json",
+  };
+}
+
 export function parseConsul(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   // Accept both the legacy syslog-style "YYYY/MM/DD HH:MM:SS [LEVEL] msg"

@@ -3659,13 +3659,24 @@ const covered = new Set<string>();
   ok(live?.user === "svc_deploy", `3ai: the account involved is named (got ${live?.user})`);
   ok(live?.fields?.killChainIntent === "Execution",
     `3ai: the kill-chain stage survives (got ${live?.fields?.killChainIntent})`);
-  ok(live?.action != null && !/2517/.test(String(live.action)),
-    `3ai: the verdict field holds a verdict, not the alert number (got ${live?.action})`);
+  // REVERSED, for the same reason as block 3u. The original defect here was
+  // that the alert NUMBER was leaking into `action`; the fix at the time put a
+  // status-derived verdict there instead. But Defender for Cloud DETECTS and
+  // enforces nothing, so "deny" on an Active alert and "allow" on a dismissed
+  // one both assert an outcome the product never issued — and the "allow"
+  // reads as "this activity was permitted". The original defect stays fixed:
+  // the serial number must not appear anywhere near the verdict.
+  ok(live?.action === undefined || live?.action === null || live?.action === "",
+    `3ai: a detection product states no verdict (got ${live?.action})`);
+  ok(!/2517/.test(String(live?.action ?? "")),
+    `3ai: the alert number never reaches the verdict field (got ${live?.action})`);
 
   const dismissed: any = parseLogLine(mdfc({ status: "Dismissed" }));
-  ok(String(dismissed?.action) !== String(live?.action),
-    `3ai: a dismissed alert does not present a live alert's verdict ` +
-    `(dismissed=${dismissed?.action} live=${live?.action})`);
+  // The distinction that matters — a dismissed alert must not read like a live
+  // one — is carried by the disposition field, not by a fabricated verdict.
+  ok(String(dismissed?.fields?.outcome) !== String(live?.fields?.outcome),
+    `3ai: a dismissed alert does not read like a live one ` +
+    `(dismissed=${dismissed?.fields?.outcome} live=${live?.fields?.outcome})`);
 
   // The severity must come from the severity, not from what the VM is called.
   const named: any = parseLogLine(mdfc({ severity: "Low", compromisedEntity: "vm-high-critical-01" }));
@@ -4317,7 +4328,7 @@ const covered = new Set<string>();
   }
   ok(candidates > 300,
     `3au: the sweep found slot candidates to check (${candidates}) — a sweep over nothing passes vacuously`);
-  const SLOT_GAP_CEILING = 15;   // may only shrink; see the adjudication above
+  const SLOT_GAP_CEILING = 14;   // may only shrink; see the adjudication above
   ok(gaps.length <= SLOT_GAP_CEILING,
     `3au: parsers leaving a canonical slot empty ${gaps.length} <= ceiling ${SLOT_GAP_CEILING} ` +
     `(new: ${gaps.slice(0, 4).join(", ")})`);
@@ -4609,14 +4620,11 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  // Raised 0 -> 1 deliberately, which is what this ratchet exists to force.
-  // The accepted debt is `four-products-have-no-json-parser`: Zscaler ZPA,
-  // Cloudflare Access, Consul intentions and Defender for Cloud each HAVE a
-  // parser and every one is syslog-only, so their JSON reaches the generic
-  // handler unparsed. Four new parsers plus their dispatch sites is its own
-  // change; recording it beats half-building it inside an unrelated round.
-  const OPEN_CEILING = 1;    // may only shrink
-  const FIXED_FLOOR = 123;    // may only grow
+  // Back to 0: the debt raised last release (`four-products-have-no-json-parser`)
+  // was paid in the next one, which is the outcome this ratchet is for — the
+  // ceiling made the deferral a visible decision rather than a silent one.
+  const OPEN_CEILING = 0;    // may only shrink
+  const FIXED_FLOOR = 129;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5436,6 +5444,176 @@ const covered = new Set<string>();
     `3bo: Proofpoint — a REJECTED impostor mail carries its disposition (action=${pp?.action} level=${pp?.level})`);
   ok(/Urgent wire/.test(String(pp?.message ?? "")) && pp?.sourceIp === "203.0.113.9",
     `3bo: Proofpoint — the record lives under filter/msg.header, not at the top level (got ${pp?.message})`);
+}
+
+
+// ── 3bp. The four products whose JSON reached nothing ──────────────────────
+// Recorded as open debt one release ago: each product HAD a parser and every
+// one was syslog-only, so the JSON form reached the generic handler unparsed.
+// Three were a casing or dataset mismatch inside an existing JSON parser; the
+// fourth needed the hclog envelope Consul, Nomad, Vault and Boundary share.
+{
+  const zpa: any = parseLogLine(JSON.stringify({ zscaler: true,
+    LogTimestamp: "2026-08-21T09:10:00Z", SessionID: "9f2b", ConnectionStatus: "close",
+    Username: "jrivera@acme.com", ServicePort: 443, ClientPublicIP: "203.0.113.44",
+    ConnectionReason: "policy_denied", Policy: "Deny-Contractors",
+    ApplicationSegmentName: "prod-db", Host: "db.prod.acme.internal" }));
+  ok(/zpa/i.test(String(zpa?.source ?? "")),
+    `3bp: Zscaler ZPA is a different product from the ZIA web proxy (got ${zpa?.source})`);
+  ok(/^(?:deny|block)/i.test(String(zpa?.action ?? "")) && zpa?.user === "jrivera@acme.com",
+    `3bp: ZPA — a policy denial to a production database has a verdict and a subject (action=${zpa?.action})`);
+  ok(/prod-db/.test(String(zpa?.message ?? "")),
+    `3bp: ZPA — the application segment is what access was refused TO (got ${zpa?.message})`);
+
+  const acc: any = parseLogLine(JSON.stringify({ cloudflare: true, action: "login",
+    allowed: false, app_domain: "admin.acme.com", app_uuid: "9f2b", ray_id: "9f2c",
+    created_at: "2026-08-21T09:25:00Z", connection: "onetimepin", country: "RU",
+    ip_address: "203.0.113.9", email: "contractor@vendor.example" }));
+  ok(/access/i.test(String(acc?.source ?? "")),
+    `3bp: Cloudflare Access is a different dataset from HTTP Logpush (got ${acc?.source})`);
+  ok(/^(?:deny|block)/i.test(String(acc?.action ?? "")) && acc?.user === "contractor@vendor.example",
+    `3bp: Access — a refused login carries its verdict and its subject (action=${acc?.action})`);
+  // …and an ALLOWED login must not read as a denial.
+  const ok2: any = parseLogLine(JSON.stringify({ cloudflare: true, action: "login",
+    allowed: true, app_domain: "admin.acme.com", ray_id: "9f2d",
+    ip_address: "10.4.2.19", email: "jrivera@acme.com" }));
+  ok(/^allow/i.test(String(ok2?.action ?? "")) && ok2?.level === "info",
+    `3bp: Access — an allowed login is not a denial (action=${ok2?.action})`);
+
+  const mdfc: any = parseLogLine(JSON.stringify({
+    AlertType: "SCUBA_RULE_RDP_BRUTE_FORCE", AlertDisplayName: "Suspicious authentication activity",
+    Severity: "High", Status: "Active", CompromisedEntity: "prod-jump-01",
+    Description: "Multiple RDP login failures then success",
+    ExtendedProperties: { "Attacker IP": "203.0.113.9", "Failed attempts": "4210" },
+    ProductName: "Microsoft Defender for Cloud" }));
+  ok(/defender/i.test(String(mdfc?.source ?? "")),
+    `3bp: Defender for Cloud — the PascalCase schema the product emits is read (got ${mdfc?.source})`);
+  ok(mdfc?.sourceIp === "203.0.113.9" && mdfc?.hostname === "prod-jump-01",
+    `3bp: MDFC — ExtendedProperties carries the attacker, CompromisedEntity the victim (ip=${mdfc?.sourceIp})`);
+  ok(mdfc?.action === undefined || mdfc?.action === null || mdfc?.action === "",
+    `3bp: MDFC — a detection product states no verdict; Active must not become "deny" (got ${mdfc?.action})`);
+
+  const consul: any = parseLogLine(JSON.stringify({ consul: true, "@level": "warn",
+    "@message": "Intention denied", "@timestamp": "2026-08-21T09:30:00Z",
+    source_name: "payments-api", destination_name: "vault", intention: "deny",
+    accessor_id: "acc-9f2b", remote_addr: "10.244.1.9:41234" }));
+  ok(String(consul?.source ?? "") === "consul",
+    `3bp: the hclog JSON envelope reaches a parser (got ${consul?.parserUsed})`);
+  ok(/^(?:deny|block)/i.test(String(consul?.action ?? "")) && consul?.user === "payments-api",
+    `3bp: Consul — a denied intention IS the mesh's authorization decision (action=${consul?.action})`);
+  ok(consul?.sourceIp === "10.244.1.9",
+    `3bp: Consul — remote_addr is "ip:port" as Envoy reports it (got ${consul?.sourceIp})`);
+  // The same envelope must identify its other products rather than all reading
+  // as Consul.
+  const vault: any = parseLogLine(JSON.stringify({ "@level": "info",
+    "@message": "core: post-unseal setup complete", "@timestamp": "2026-08-21T09:31:00Z",
+    vault: true, mount_type: "kv" }));
+  ok(String(vault?.source ?? "") === "vault",
+    `3bp: hclog — Vault is not reported as Consul (got ${vault?.source})`);
+}
+
+
+// ── 3bq. A disposition is not a verdict, and open/closed invert ────────────
+// `normalizeAction` maps "open" to allow and "closed" to block, because for a
+// CONNECTION those are real actions. For a FINDING or a CASE they are
+// dispositions, and the mapping runs backwards: a live, unremediated Tenable
+// finding was filed as ALLOWED and a settled one as BLOCKED. The normaliser
+// cannot tell the two apart from the value alone, so the fix belongs in the
+// parsers — four of which were putting a disposition in the verdict column.
+{
+  const disp: Array<[string, string]> = [
+    ["Tenable", JSON.stringify({ tenable: true, plugin: { id: 42873, name: "SSL Medium Strength Cipher Suites" },
+      asset: { hostname: "prod-web-01", ipv4: "10.9.0.20" }, severity: "high",
+      state: "OPEN", port: { port: 443, protocol: "TCP" } })],
+  ];
+  for (const [what, line] of disp) {
+    const r: any = parseLogLine(line);
+    ok(r?.action === undefined || r?.action === null || r?.action === "",
+      `3bq: ${what} — a scanner's state is a disposition, not a verdict (got ${r?.action})`);
+  }
+  // The inversion is the point: assert it cannot come back in either direction.
+  const t: any = parseLogLine(disp[0][1]);
+  ok(!/^allow$/i.test(String(t?.action ?? "")),
+    `3bq: an OPEN finding is never "allow" — it is the one that is NOT resolved (got ${t?.action})`);
+  ok(t?.level === "error",
+    `3bq: …and the severity still reaches the level (got ${t?.level})`);
+
+  // Source-level: these four products report and enforce nothing, so none may
+  // reacquire a verdict derived from a status.
+  const REPORT_ONLY = new Set(["tenable-cloud", "thehive-json", "expel-json", "nagios-json"]);
+  const packDir = path.join(process.cwd(), "server/parsers");
+  const back: string[] = [];
+  for (const f of fs.readdirSync(packDir).filter((x: string) => x.endsWith(".ts"))) {
+    const lines = fs.readFileSync(path.join(packDir, f), "utf8").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      if (!/^\s*action:.*\b(?:obj\.state|obj\.status|obj\.Status|obj\.State)\b/.test(lines[i])) continue;
+      for (let j = i; j < Math.min(i + 30, lines.length); j++) {
+        const m = /parserUsed: "([^"]+)"/.exec(lines[j]);
+        if (!m) continue;
+        if (REPORT_ONLY.has(m[1])) back.push(`${m[1]} (${f}:${i + 1})`);
+        break;
+      }
+    }
+  }
+  ok(back.length === 0,
+    `3bq: no report-only product derives a verdict from a status again (${back.join(", ")})`);
+}
+
+
+// ── 3br. The user column must hold a person ────────────────────────────────
+// A wrong user is worse than no user: an empty field cannot be counted, while a
+// fabricated one is treated as a real principal by UEBA and by every
+// groupBy-user rule. Two parsers were filling it from a field that names a
+// MECHANISM or a CATEGORY.
+{
+  const s1: any = parseLogLine(JSON.stringify({ sentinelone: true, id: "9f2b",
+    threatInfo: { threatName: "mimikatz.exe", classification: "Malware",
+      confidenceLevel: "malicious", mitigationStatus: "not_mitigated",
+      initiatedBy: "agent_policy", filePath: "C:\\Temp\\mimikatz.exe" },
+    agentRealtimeInfo: { agentComputerName: "WIN-FIN-0221", agentIpV4: "10.9.4.12" } }));
+  ok(s1?.user !== "agent_policy",
+    `3br: SentinelOne — initiatedBy names WHAT started the detection, not WHO (got ${s1?.user})`);
+  ok(s1?.hostname === "WIN-FIN-0221",
+    `3br: SentinelOne — the endpoint still survives (got ${s1?.hostname})`);
+
+  const sx: any = parseLogLine(JSON.stringify({ securonix: true,
+    policyname: "Data Exfiltration - Large Upload", riskscore: 92, violator: "Users",
+    accountname: "jrivera", resourcename: "Box", filename: "customer_master.csv",
+    sourceipaddress: "10.4.2.19" }));
+  ok(sx?.user === "jrivera",
+    `3br: Securonix — "violator" is a category ("Users"/"Resources"), not a principal (got ${sx?.user})`);
+}
+
+
+// ── 3bs. Two records claimed by an unrelated product ───────────────────────
+{
+  const exa: any = parseLogLine(JSON.stringify({ exabeam: true,
+    session_id: "jrivera-2026-08-22", user: "jrivera", risk_score: 142,
+    num_of_reasons: 7, label: "high-risk", asset: "WIN-FIN-0221",
+    top_reasons: ["Abnormal VPN country", "First access to prod-db"] }));
+  ok(!/knowbe4/i.test(String(exa?.source ?? "")),
+    `3bs: a UEBA session is not a phishing-training record — risk_score is universal (got ${exa?.source})`);
+  ok(!/ssm/i.test(String(exa?.source ?? "")),
+    `3bs: …nor an AWS SSM session — a bare session_id is not an SSM marker (got ${exa?.source})`);
+  // A genuine SSM session must still route to SSM.
+  const ssm: any = parseLogLine(JSON.stringify({ eventType: "StartSession",
+    sessionId: "s-0abc123def456", target: "i-0abc123def456789",
+    initiatorId: "jrivera", status: "Connected", documentName: "SSM-SessionManagerRunShell" }));
+  ok(/ssm/i.test(String(ssm?.source ?? "") + String(ssm?.parserUsed ?? "")),
+    `3bs: a genuine SSM session still routes to SSM (got ${ssm?.parserUsed})`);
+  // …and a genuine KnowBe4 record still routes to KnowBe4.
+  const kb: any = parseLogLine(JSON.stringify({ knowbe4: true, event_type: "phish_click",
+    recipient_email: "jrivera@acme.com", campaign_name: "Q3 Invoice Lure",
+    phish_link_clicked: true, risk_score: 44 }));
+  ok(/knowbe4/i.test(String(kb?.source ?? "") + String(kb?.parserUsed ?? "")),
+    `3bs: a genuine KnowBe4 record is unaffected (got ${kb?.parserUsed})`);
+
+  const casb: any = parseLogLine(JSON.stringify({ symantec_casb: true, incident_id: "9f2b",
+    policy_name: "Sensitive Data in Cloud", severity: "High", action_taken: "Quarantine",
+    user_email: "jrivera@acme.com", cloud_app: "Google Drive", file_name: "SSN_list.xlsx",
+    source_ip: "10.4.2.19" }));
+  ok(!/trellix|mvision|mcafee/i.test(String(casb?.source ?? "")),
+    `3bs: a Symantec CASB incident is not reported as a competitor's product (got ${casb?.source})`);
 }
 
 

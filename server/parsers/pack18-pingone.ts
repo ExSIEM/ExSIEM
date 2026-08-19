@@ -136,6 +136,8 @@ export function parseAppDynamics(obj: any): NormalizedLog | null {
     level: /critical|high/.test(sev) ? "error" : /warn|medium/i.test(sev) ? "warn" : "info",
     category: "application",
     message: `[${sev}] ${obj.eventType}: ${obj.summary || ""} app=${obj.application} tier=${obj.tier || ""}`,
+    // `accountName` is the only principal an AppDynamics event carries.
+    user: safeUser(obj.accountName ?? obj.account_name ?? obj.userName),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "appdynamics",
   };
@@ -499,7 +501,12 @@ export function parseTenableCloud(obj: any): NormalizedLog | null {
     // finding to the traffic actually reaching it. Stump Industries, LLC
     port: safePort(obj.port?.port ?? obj.port),
     protocol: typeof obj.port?.protocol === "string" ? obj.port.protocol.toLowerCase() : undefined,
-    action: typeof obj.state === "string" ? obj.state : undefined,
+    // NO verdict. Tenable reports vulnerabilities and enforces nothing, and
+    // `state` is a DISPOSITION whose values are OPEN and CLOSED — which the
+    // action normaliser maps to "allow" and "block" respectively. So a live,
+    // unremediated finding was filed as ALLOWED and a closed one as BLOCKED:
+    // exactly backwards, and both invented. The state goes to a field.
+    fields: { outcome: typeof obj.state === "string" ? obj.state.toLowerCase() : "" },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "tenable-cloud",
   };
@@ -2647,6 +2654,13 @@ export function parseMcAfeeMvisionCasbSyslog(line: string): NormalizedLog | null
 export function parseMcAfeeMvisionCasbJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
+
+    // A cloud-app name plus a policy and a file is the shape of EVERY CASB.
+    // Without this, a Symantec CASB quarantine was reported as McAfee MVISION —
+    // a product the customer may not even run. A competing vendor's own marker
+    // is decisive.
+    if (obj.symantec_casb || obj.netskope || obj.bitglass || obj.forcepoint
+        || /^(?:symantec|netskope|bitglass|forcepoint|zscaler)$/i.test(String(obj.vendor ?? ""))) return null;
     if (!obj.casb_policy && !obj.cloud_app && !obj.mvision_casb) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
@@ -2862,7 +2876,12 @@ export function parseSecuronixUbaB207Json(line: string): NormalizedLog | null {
       message: obj.policy_name || obj.threat_name || obj.message || "",
       sourceIp: safeIp(obj.src_ip || obj.ipaddress),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.violator || obj.user || obj.accountname),
+      // Securonix's `violator` is a CATEGORY — "Users", "Resources",
+      // "Activity Accounts" — not a principal, and it was read FIRST, so the
+      // literal string "Users" landed in the user column ahead of the real
+      // account. A fabricated identity is worse than an empty one: every
+      // groupBy-user rule then counts unrelated people as one principal.
+      user: safeUser(obj.accountname || obj.user || obj.username || obj.employeeid),
       hostname: obj.hostname || obj.devicehostname,
       rawLine: line,
       parserUsed: "parseSecuronixUbaB207Json",

@@ -2802,6 +2802,9 @@ export function parseCensysHost(obj: any): NormalizedLog | null {
       ...(services.length ? { services: services.slice(0, 32).join(",") } : {}),
       ...(obj.location?.country_code ? { country: String(obj.location.country_code) } : {}),
     } : undefined,
+    // The scanned host's address. An exposure record with no address cannot be
+    // correlated to the asset it is about.
+    sourceIp: safeIp(obj.ip ?? obj.host_ip),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "censys",
   };
@@ -3096,7 +3099,10 @@ export function parseNagiosJson(obj: any): NormalizedLog | null {
     category: "monitoring",
     message: `[Nagios] ${obj.state} ${obj.type}=${obj.name || ""} host=${obj.host}: ${obj.message.substring(0, 200)}`,
     hostname: obj.host,
-    action: /CRITICAL|DOWN/i.test(obj.state) ? "deny" : "allow",
+    // NO verdict. Nagios MONITORS; a host being DOWN is not a denial and a
+    // host being UP is not a permission. The state is the whole content of the
+    // record and belongs in a field.
+    fields: { outcome: String(obj.state ?? "").toLowerCase() },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "nagios-json",
   };
@@ -3561,6 +3567,32 @@ export function parseGCPAuditJson(obj: any): NormalizedLog | null {
 //   { "Action": "block|allow|challenge", "ClientIP": "...", "RuleID": "...",
 //     "RayID": "...", "ClientRequestURI": "...", "EdgeColoCode": "..." }
 export function parseCloudflareLogpush(obj: any): NormalizedLog | null {
+  // Cloudflare ACCESS is a different dataset from the HTTP/firewall Logpush
+  // this parser reads, and it is snake_case: ray_id, ip_address, app_domain,
+  // allowed, email. None matched the PascalCase gate below, so a REFUSED
+  // Access login to an admin host — from a contractor, from another country —
+  // reached the generic JSON handler with no verdict and no subject.
+  if (obj?.app_domain && (obj?.ray_id || obj?.app_uuid) && obj?.allowed !== undefined) {
+    const allowed = obj.allowed === true || /^true$/i.test(String(obj.allowed));
+    return {
+      timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+      source: "cloudflare-access",
+      level: allowed ? "info" : "warn",
+      category: "zero_trust",
+      message: [`Cloudflare Access ${obj.action ?? "event"}`,
+                allowed ? "allowed" : "denied",
+                obj.app_domain ? `app=${obj.app_domain}` : "",
+                obj.email ? `user=${obj.email}` : "",
+                obj.connection ? `method=${obj.connection}` : "",
+                obj.country ? `country=${obj.country}` : ""].filter(Boolean).join(" "),
+      sourceIp: safeIp(obj.ip_address),
+      user: safeUser(obj.email),
+      hostname: typeof obj.app_domain === "string" ? obj.app_domain : undefined,
+      action: allowed ? "allow" : "deny",
+      rawLine: JSON.stringify(obj).substring(0, 500),
+      parserUsed: "cloudflare-access",
+    };
+  }
   if (!obj?.RayID && !obj?.ClientRayID) return null;
   if (!obj?.Action && !obj?.Outcome) return null;
   if (!obj?.ClientIP) return null;

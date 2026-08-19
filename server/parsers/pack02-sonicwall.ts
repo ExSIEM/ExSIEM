@@ -311,8 +311,15 @@ export function parseSentinelOne(obj: any): NormalizedLog | null {
     // agentDetectionInfo (agentIpV4 / agentComputerName / …LoggedInUserName).
     sourceIp: safeIp(obj.agentIpAddress || obj.agentIpV4 || obj.agentDetectionInfo?.agentIpV4)
       || obj.networkInterfaces?.[0]?.inet?.[0] || obj.sourceIp || obj.externalIp,
-    user: safeUser(obj.agentLastLoggedInUserName || obj.agentDetectionInfo?.agentLastLoggedInUserName)
-      || obj.threatInfo?.initiatedBy,
+    // `threatInfo.initiatedBy` names WHAT started the detection — "agent_policy",
+    // "cloud_detection", "console_user" — not WHO. Falling back to it put the
+    // string "agent_policy" in the user column, which UEBA and every
+    // groupBy-user rule then treat as a real principal: a fabricated identity
+    // is worse than an empty field, because an empty field cannot be counted.
+    // Only `console_user` names a person, and only then via the console user.
+    user: safeUser(obj.agentLastLoggedInUserName
+      || obj.agentDetectionInfo?.agentLastLoggedInUserName
+      || obj.threatInfo?.processUser),
     // The v2.1 /threats API nests the endpoint under agentRealtimeInfo;
     // agentDetectionInfo holds detection-time state. Reading only the latter left
     // every threat record with NO hostname — nothing to pivot on, and nothing for
@@ -600,6 +607,38 @@ export function parseZscaler(obj: any): NormalizedLog | null {
   // empty separators ("Blocked  : → : rule="). The flat branch below already reads
   // the web names correctly but was unreachable for enveloped records. Read both
   // key families here instead of guessing which feed sent the record.
+  // ZPA (Private Access) is a DIFFERENT product from ZIA (the web proxy this
+  // parser was written for): it brokers zero-trust access to internal
+  // applications and names its fields accordingly — ClientPublicIP rather than
+  // ClientIP, ApplicationSegmentName for the target, ConnectionReason for why
+  // a session ended. None of those were read, so a ZPA record was stored
+  // unparsed — including a policy DENIAL of access to a production database.
+  if (obj.ApplicationSegmentName || obj.ConnectionReason || obj.SessionID
+      || (obj.ClientPublicIP && obj.ConnectionStatus)) {
+    const reason = String(obj.ConnectionReason ?? "");
+    const denied = /denied|deny|blocked|fail/i.test(reason);
+    return {
+      timestamp: obj.LogTimestamp ? new Date(obj.LogTimestamp) : new Date(),
+      source: "zscaler-zpa",
+      level: denied ? "warn" : "info",
+      category: "zero_trust",
+      message: [`ZPA ${obj.ConnectionStatus ?? "session"}`,
+                obj.ApplicationSegmentName ? `app=${obj.ApplicationSegmentName}` : "",
+                obj.Host ? `host=${obj.Host}` : "",
+                obj.Policy ? `policy="${obj.Policy}"` : "",
+                reason ? `reason=${reason}` : "",
+                obj.ClientCountryCode ? `country=${obj.ClientCountryCode}` : ""].filter(Boolean).join(" "),
+      sourceIp: safeIp(obj.ClientPublicIP ?? obj.ClientPrivateIP),
+      port: safePort(obj.ServicePort),
+      user: safeUser(obj.Username ?? obj.User),
+      hostname: typeof obj.Host === "string" ? obj.Host : undefined,
+      // The reason a broker refused a session IS its verdict.
+      action: denied ? "deny" : undefined,
+      rawLine: JSON.stringify(obj).substring(0, 500),
+      parserUsed: "zscaler-zpa",
+    };
+  }
+
   if (typeof obj.sourcetype === "string" && obj.sourcetype.startsWith("zscalernss") && obj.event && typeof obj.event === "object") {
     const e = obj.event;
     const act = e.action || e.reqaction || e.resaction || "";

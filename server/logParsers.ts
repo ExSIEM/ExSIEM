@@ -45,7 +45,7 @@ import {
   parseAnsibleTower, parseAristaEOS, parseArtifactory, parseArubaOS, parseAzureAppGW, parseBINDNamed, parseBarracudaWAF, parseBeyondTrust,
   parseBlueCoatProxySG, parseBomgar, parseBroadcomPAM, parseCassandra, parseCatoNetworks, parseCentrify, parseCeph, parseCircleCI,
   parseCiscoACI, parseCiscoCatalyst, parseCiscoDNAC, parseCiscoESA, parseCiscoIosXE, parseCiscoNXOS, parseCiscoSDWAN, parseCiscoSNA,
-  parseCiscoUmbrellaCSV, parseCiscoWebex, parseCloudWatchText, parseCommvault, parseConsul, parseContainerRuntimeLogfmt, parseCortexAnalytics, parseDB2,
+  parseCiscoUmbrellaCSV, parseCiscoWebex, parseCloudWatchText, parseCommvault, parseConsul, parseHashiCorpHclogJson, parseContainerRuntimeLogfmt, parseCortexAnalytics, parseDB2,
   parseDatadogAgent, parseDelinea, parseDovecot, parseDuoText, parseElasticsearchLog, parseEnvoy, parseExchange, parseExim,
   parseExtremeXOS, parseFMC, parseFTP, parseFalcoText, parseForescout, parseForgeRock, parseGitlabRunner, parseGlobalProtect,
   parseGrafana, parseHPEiLO, parseHadoop, parseInfobloxNIOS, parseInsightConnect, parseIvanti, parseIvantiVPN, parseJBoss,
@@ -951,6 +951,12 @@ function parseJSON(line: string): NormalizedLog | null {
     // ExtraHop — needs risk_score + categories + title
     const extrahop = parseExtraHop(obj);
     if (extrahop) return extrahop;
+
+    // HashiCorp hclog JSON (@level/@message/@timestamp) — Consul, Nomad, Vault
+    // and Boundary all emit it, and every one of those parsers reads the TEXT
+    // form only, so the family reached the generic handler unparsed.
+    const hclog = parseHashiCorpHclogJson(obj);
+    if (hclog) return hclog;
 
     // Darktrace — needs pbid + score + device
     const darktrace = parseDarktrace(obj);
@@ -4054,7 +4060,14 @@ function parseJSON(line: string): NormalizedLog | null {
     if (gcpAuditJson) return gcpAuditJson;
 
     // Cloudflare Logpush JSON — needs RayID + Action + ClientIP
-    const cfLogpush = (NG.has(7496057)||NG.has(6515817)) ? parseCloudflareLogpush(obj) : null; /*lit:rayid,clientrayid*/
+    // The pre-filter must admit the Access dataset too, or the branch added to
+    // parseCloudflareLogpush for it is dead code — the same guard/pre-filter
+    // disagreement that hid Meraki and Radware two releases ago.
+    // `ray_id` shares its first three characters with `rayid`, so the existing
+    // hash already admits the Access dataset; `app_domain` is added for Access
+    // records that carry no ray id. Keeping the pre-filter in step with the
+    // parser is the same discipline that Meraki and Radware needed.
+    const cfLogpush = (NG.has(7496057)||NG.has(6515817)||NG.has(6385776)) ? parseCloudflareLogpush(obj) : null; /*lit:rayid,clientrayid,app_domain*/
     if (cfLogpush) return cfLogpush;
 
     // Bug Bounty (HackerOne/Bugcrowd) — needs type=report + severity.rating + title

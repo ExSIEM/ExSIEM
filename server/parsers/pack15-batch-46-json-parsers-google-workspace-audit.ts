@@ -305,8 +305,16 @@ export function parseAWSSSMJson(obj: any): NormalizedLog | null {
   // was filed as an AWS SSM session, with the approver, the requester and the
   // decision all dropped. Session Manager's own identifier is what identifies
   // an SSM record; a bare target is not.
-  if (!sessionId && !obj?.documentName && !obj?.document_name
-      && !/ssm/i.test(String(obj?.eventSource ?? obj?.source ?? ""))) return null;
+  // A bare `session_id` is not an SSM marker either — every UEBA, VPN and
+  // broker product has one. Tightening this gate to require a session id (from
+  // a previous round) simply moved the problem: an Exabeam UEBA session then
+  // arrived here as "AWS SSM: session target=? initiator=? status=?". Require
+  // something AWS-shaped alongside it.
+  const ssmAws = /ssm/i.test(String(obj?.eventSource ?? obj?.source ?? ""))
+    || obj?.documentName || obj?.document_name
+    || /^(?:i-|mi-)[0-9a-f]/i.test(String(target ?? ""))
+    || /^s-[0-9a-f]/i.test(String(sessionId ?? ""));
+  if (!ssmAws) return null;
   if (!eventType && !initiator && !sessionId) return null;
   return {
     timestamp: obj?.startDate ?? obj?.timestamp ? new Date(obj?.startDate ?? obj?.timestamp) : new Date(),
@@ -1302,6 +1310,12 @@ export function parseTrellixDLPJson(obj: any): NormalizedLog | null {
       && !(typeof evtType === "string" && /dlp/i.test(evtType))
       && !(policyName && (obj?.trellix || obj?.mcafee || obj?.epo_event
                           || obj?.destination_type || obj?.DestinationType))) return null;
+  // A policy name plus a file name is the shape of EVERY DLP product, so this
+  // claimed a Symantec CASB incident and rendered it "rule=? user=? action=?"
+  // — every Trellix field absent because the record is not Trellix's. A
+  // competing vendor's own marker is decisive.
+  if (obj?.symantec_casb || obj?.netskope || obj?.forcepoint || obj?.digitalguardian
+      || /^(?:symantec|netskope|forcepoint|zscaler|digital ?guardian)$/i.test(String(obj?.vendor ?? ""))) return null;
   if (!ruleName && !policyName) return null;
   if (!evtType && !severity) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {

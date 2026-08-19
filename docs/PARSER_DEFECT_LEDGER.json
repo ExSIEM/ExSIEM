@@ -846,9 +846,44 @@
     {
       "id": "four-products-have-no-json-parser",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": true,
-      "note": "Zscaler ZPA, Cloudflare Access, HashiCorp Consul intentions and Microsoft Defender for Cloud alerts all reach the generic JSON handler unparsed: each product HAS a parser, but every one is syslog-only (guarded by _isJsonDoc). Recorded rather than half-built \u2014 four new JSON parsers plus their dispatch sites is its own change, and the records concerned are a ZPA policy denial to a production database, a refused Cloudflare Access login to an admin host from a contractor abroad, a denied service-mesh intention, and an RDP brute-force alert."
+      "note": "Zscaler ZPA, Cloudflare Access, HashiCorp Consul intentions and Microsoft Defender for Cloud alerts all reach the generic JSON handler unparsed: each product HAS a parser, but every one is syslog-only (guarded by _isJsonDoc). Recorded rather than half-built \u2014 four new JSON parsers plus their dispatch sites is its own change, and the records concerned are a ZPA policy denial to a production database, a refused Cloudflare Access login to an admin host from a contractor abroad, a denied service-mesh intention, and an RDP brute-force alert. FIXED: three were a casing or dataset mismatch inside an EXISTING JSON parser rather than a missing one \u2014 Defender for Cloud reads the PascalCase schema Azure actually emits, Cloudflare Access is a snake_case dataset distinct from HTTP Logpush, and ZPA is a different product from the ZIA web proxy with its own field names. The fourth needed a new reader for HashiCorp's hclog JSON envelope (@level/@message/@timestamp), which Consul, Nomad, Vault and Boundary all share, so one handler covered the family."
+    },
+    {
+      "id": "mdfc-alert-status-fabricated-as-a-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Found while fixing the casing: Defender for Cloud mapped an Active alert to `deny` and a Dismissed one to `allow`. It DETECTS and enforces nothing, so both assert an outcome the product never issued \u2014 and `allow` on a dismissed alert reads as 'this activity was permitted', the more dangerous direction. Same class as the Inspector, Macie, SCC, Sumo, Panther, Qualys, QRadar and OCI verdicts removed before it; the alert's status is a disposition and now goes to a field. ExtendedProperties, where Defender puts the attacker address and the attempt count, was also never read."
+    },
+    {
+      "id": "open-closed-disposition-inverted-into-a-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "normalizeAction maps 'open' to allow and 'closed' to block, which is right for a CONNECTION and backwards for a FINDING: a live, unremediated Tenable vulnerability was filed as ALLOWED and a settled one as BLOCKED. The normaliser cannot tell the two apart from the value alone, so the fix belongs in the parsers. Four were putting a disposition in the verdict column \u2014 Tenable (state=OPEN), TheHive and Expel (case status mapped to 'allow'), and Nagios (a host being DOWN is not a denial and UP is not a permission). All four now carry the disposition in a field."
+    },
+    {
+      "id": "user-column-held-a-mechanism-or-a-category",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A wrong user is worse than no user: an empty field cannot be counted, while a fabricated one is treated as a real principal by UEBA and by every groupBy-user rule. SentinelOne fell back to threatInfo.initiatedBy, which names WHAT started the detection ('agent_policy', 'cloud_detection') rather than WHO. Securonix read `violator` FIRST, which is a CATEGORY \u2014 'Users', 'Resources', 'Activity Accounts' \u2014 so the literal string 'Users' landed in the user column ahead of the real accountname. A source scan for this shape found five candidates, three of which correctly test type === 'user'."
+    },
+    {
+      "id": "exabeam-claimed-by-knowbe4-then-by-aws-ssm",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "KnowBe4's gate accepted a bare `risk_score` \u2014 universal to every UEBA, SIEM and scoring product \u2014 so an Exabeam UEBA session (risk 142, seven reasons, first access to prod-db) was rendered as a phishing-training record with campaign=\"\" and clicked=. Tightening that moved the record to parseAWSSSMJson, because a previous round had tightened SSM to require a session id and Exabeam has one: a bare session_id is not an SSM marker either. SSM now requires an AWS-shaped companion. The synthetic fixture {eventType:v1,sessionId:v1} that made the over-broad gate look justified was replaced with a record AWS actually emits."
+    },
+    {
+      "id": "symantec-casb-claimed-by-two-competitors",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A policy name plus a file name is the shape of EVERY DLP and CASB product. Trellix DLP claimed a Symantec CASB incident and rendered it 'rule=? user=? action=?' \u2014 every Trellix field absent because the record is not Trellix's; tightening that moved it to McAfee MVISION CASB, one layer down. Both now defer on a competing vendor's own marker. Mis-attributed telemetry is worse than unparsed telemetry: it looks like trustworthy data about a product the customer may not run."
     }
   ]
 }

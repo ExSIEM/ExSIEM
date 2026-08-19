@@ -90,10 +90,121 @@ workspace C → tenant-C object allowed, tenant-B object 404, aggregate view sti
 
 ---
 
+---
+
+# Continued audit (17 findings) — second pass
+
+The finalized Build 50 register raised the count to 17 (14 P1, 3 P2) around one
+systemic root cause: **selected-tenant transport bypass**. Raw `fetch()`,
+`FormData` uploads and `window.location` downloads cannot carry
+`X-Selected-Tenant`, so the server resolved the caller's own tenant and the
+operator silently received default-tenant data, wrote into the default tenant,
+or downloaded a wrong-tenant artefact under a success toast.
+
+**Most of that family was already remediated in this tree.** Each finding was
+re-verified against current source rather than taken on report; the audit ran
+against the v2.1040.0 snapshot and the tree has moved since. Verified state:
+
+| ID | Feature | State at re-verification |
+|----|---------|--------------------------|
+| B50-UI-004 | Offense forensic export | Already fixed — uses `apiRequest` |
+| B50-UI-005 | Executive Security Report | Already fixed — uses `apiRequest` |
+| B50-UI-006 | Network Hierarchy CSV import | Header present; **migrated to `apiUpload`** |
+| B50-UI-009 | Dashboard widget save | Already fixed — uses `apiRequest` |
+| B50-UI-010 | Security Event Logs widget | Already fixed — carries `tenantHeaders()` |
+| B50-UI-011 | Alert Cluster View | Already fixed — uses `apiRequest` |
+| B50-UI-012 | IP Reputation Badge | Already fixed — carries `tenantHeaders()` |
+| B50-UI-013 | Upload Security Logs | Header present; **migrated to `apiUpload`** |
+| B50-UI-014 | MITRE Coverage CSV export | **Still broken — fixed here** |
+| B50-UI-015/016 | UEBA peer comparison / entity timeline | Already fixed — carry `tenantHeaders()` |
+
+A full sweep of `client/src` confirms the only remaining raw `fetch()` calls to
+`/api` without tenant context are the authentication endpoints (login, logout,
+register, MFA verify), which precede tenant selection by definition.
+
+On query keys: the audit asked for tenant identity in every tenant-scoped cache
+key. The equivalent control is already in place and is stronger —
+`setSelectedTenant` calls `queryClient.clear()`, dropping every cached entry on
+a workspace switch rather than marking it stale. Invalidation alone would keep
+serving the previous tenant's rows until each refetch landed.
+
+### Transport centralization (the audit's priority-1 item)
+
+`client/src/lib/queryClient.ts` gains the two helpers the JSON transport was
+missing:
+
+- **`apiUpload`** — multipart `FormData` with the tenant header attached
+  centrally, deliberately without a manual `Content-Type` so the browser
+  generates the boundary. The three hand-rolled upload call sites (security-log
+  upload, network-hierarchy CSV import, offense-note attachments) now use it;
+  those copies are exactly what drifted.
+- **`apiDownload`** — fetches through the tenant-aware transport, then hands the
+  Blob to the browser, honoring a server `Content-Disposition` filename.
+
+**`tests/client-tenant-transport.test.ts`** is the durable gate: it fails on any
+raw `fetch()` to `/api` lacking tenant context, any tenant-scoped download via
+browser navigation, and any raw `FormData` body — naming the exact file and
+line. Verified by negative control: reintroducing the `window.location` export
+and the tenant-blind upload each makes it fail with the offending location;
+restoring them makes it pass.
+
+### B50-UI-007 — evidence attachments (P2, confirmed still present)
+
+An unconfigured `PRIVATE_OBJECT_DIR` made `getPrivateObjectDir()` throw, and the
+catch collapsed it into a generic `400 "Failed to upload attachment"` —
+indistinguishable from a rejected file, so the operator could not learn the
+feature needs storage configured. The route now returns `503` with
+`code: EVIDENCE_STORAGE_NOT_CONFIGURED` and an actionable message, matching the
+pattern `POST /api/objects/upload` already used. The raw exception can carry
+internal paths, so it stays in the server log.
+
+### B50-UI-008 — Sigma "Load Example" (P2, not reproducible as reported)
+
+Load Example **does** set the controlled value (`setYamlInput(EXAMPLE_SIGMA)`),
+and `EXAMPLE_SIGMA` is non-empty, so Preview/Import enable on the same render.
+The reported failure does not hold against this code. What is real is the cause
+of the report: the full 22-line example was the textarea **placeholder**, so an
+empty editor rendered a complete rule in ghost text while the buttons were
+correctly disabled. Replaced with a short hint, so empty state can no longer
+mimic loaded content.
+
+### B50-UI-017 — GeoIP blocking (P2, confirmed still present)
+
+`getIpReputation` awaited a public `ip-api.com` lookup with a 3s timeout — twice
+per call (once for the heuristic, once to populate `geolocation`) — with no
+coalescing, no concurrency bound, no breaker and no off switch. Now:
+
+- the reputation verdict is built from the tenant's own local IOC/alert/log
+  evidence and **never waits on the network**; a cold public lookup is warmed in
+  the background and lands on the next request;
+- `geolocationPending` is returned when enrichment was deferred, so a missing
+  geo signal cannot read as a confirmed clean verdict;
+- concurrent lookups for the same IP are coalesced into one request;
+- `GEOIP_MAX_CONCURRENCY` (default 4) bounds outbound lookups, and
+  `batchIpReputation` uses a bounded worker pool instead of a 50-wide fan-out;
+- a breaker opens after repeated failures instead of paying the timeout per IP;
+- `GEOIP_PUBLIC_FALLBACK=off` disables the public provider entirely for
+  air-gapped or privacy-sensitive deployments, and
+  `GEOIP_FALLBACK_TIMEOUT_MS` (default 1500) caps the budget.
+
+Measured against a simulated slow provider, reproducing the audit's conditions:
+
+| Scenario | Audit measurement | After |
+|---|---:|---:|
+| Single uncached reputation request | 3,020 ms | **11 ms** |
+| Ten-IP burst | 3,058 ms | **27 ms** (4 outbound calls, not 10) |
+| Warmed lookup | — | 4 ms, geo present, heuristic applied |
+
 ## Regression coverage
 
-- `tests/b50-audit-remediation.test.ts` — new; pins all three remediations (source invariants +
+- `tests/client-tenant-transport.test.ts` — new; static gate against tenant-blind browser
+  requests (raw `fetch`, browser-navigation downloads, raw `FormData`), plus the central
+  helpers' contract. Negative-control verified.
+- `tests/b50-audit-remediation.test.ts` — new; pins all six remediations (source invariants +
   pure-helper behavior).
+- `tests/b47-tenant-scoped-fetch.test.ts` — updated: its multipart assertion pinned the older
+  "uploads must stay raw" mechanism, superseded by `apiUpload`. Both invariants it protects
+  (multipart framing preserved, tenant travels) still hold, now through one helper.
 - `tests/tenant-isolation-guard-invariants.test.ts` — extended with the B50-UI-003 decision matrix.
 - `tests/deploy-migration-lifecycle.test.ts` — passes with `network_flows` promoted into the schema.
 - `tests/security-regression.test.ts`, `tests/case-existence-oracle.test.ts` — pass unchanged.
