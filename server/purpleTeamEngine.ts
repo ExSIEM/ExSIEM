@@ -22,9 +22,9 @@ import { randomUUID } from "crypto";
 import { batchLogWriter } from "./batchLogWriter";
 import { parseLogLine } from "./logParsers";
 import { db } from "./db";
-import { alerts, correlationRules } from "@shared/schema";
+import { alerts, correlationRules, purpleTeamRuns } from "@shared/schema";
 import { createChildLogger } from "./logger";
-import { eq, gte, lte, and, count, sql } from "drizzle-orm";
+import { eq, gte, lte, and, count, sql, desc } from "drizzle-orm";
 
 const log = createChildLogger("purple-team");
 
@@ -58,6 +58,9 @@ export interface SimulationRun {
   detectedCount: number;
   missedCount: number;
   partialCount: number;
+  // Set when status === "failed": a safe (non-stack) description of what broke,
+  // including the synthetic "owning worker lost" reconciliation (see rowToRun).
+  error?: string;
 }
 
 export interface ScenarioResult {
@@ -724,10 +727,149 @@ const SCENARIOS: PurpleTeamScenario[] = [
   },
 ];
 
-// ── In-memory run store ────────────────────────────────────────────────────────
+// ── Run store ──────────────────────────────────────────────────────────────────
+//
+// B48-UI-P1-04: production starts one Node worker per CPU behind a shared port,
+// so the worker that accepts POST /api/purple-team/run is routinely NOT the
+// worker that serves the browser's GET /runs/:id polls. A module-local Map made
+// every cross-worker poll a 404 and the UI showed no history at all. The
+// durable purple_team_runs table is therefore the authoritative store; the Map
+// below survives only as (a) the owning worker's live-progress cache — per-
+// scenario results land here between DB checkpoints — and (b) a degraded mode
+// for an un-migrated database, which restores exactly the old single-worker
+// behaviour instead of failing the feature outright.
 
 const MAX_STORED_RUNS = 100;
 const simulationRuns = new Map<string, SimulationRun>();
+
+// A run's background loop is bounded (~14 min worst case: every scenario at the
+// 30 s max delay). A row still `running` well past that means the worker that
+// owned it died mid-run — reconcile it to `failed` rather than presenting a
+// forever-running ghost (which would also wedge the one-run-per-tenant gate).
+const RUN_STALE_MS = 30 * 60 * 1000;
+
+type PurpleTeamRunRow = typeof purpleTeamRuns.$inferSelect;
+
+function runToRow(run: SimulationRun) {
+  return {
+    id: run.id,
+    tenantId: run.tenantId,
+    status: run.status,
+    scenarioIds: run.scenarioIds,
+    results: run.results,
+    overallCoverageScore: run.overallCoverageScore,
+    totalScenariosRun: run.totalScenariosRun,
+    logsInjected: run.logsInjected,
+    detectedCount: run.detectedCount,
+    missedCount: run.missedCount,
+    partialCount: run.partialCount,
+    error: run.error ?? null,
+    startedAt: run.startedAt,
+    completedAt: run.completedAt ?? null,
+  };
+}
+
+function rowToRun(row: PurpleTeamRunRow): SimulationRun {
+  const startedAt = row.startedAt instanceof Date ? row.startedAt : new Date(row.startedAt as any);
+  let status = row.status as SimulationRun["status"];
+  let error = row.error ?? undefined;
+  let completedAt = row.completedAt ?? undefined;
+  if (status === "running" && Date.now() - startedAt.getTime() > RUN_STALE_MS) {
+    status = "failed";
+    error = "Run exceeded the maximum simulation window without completing (owning worker lost)";
+    completedAt = new Date(startedAt.getTime() + RUN_STALE_MS);
+    // Best-effort write-back so the reconciliation sticks (and unblocks the
+    // active-run gate); losing the race to another reader is harmless.
+    db.update(purpleTeamRuns)
+      .set({ status: "failed", error, completedAt })
+      .where(and(eq(purpleTeamRuns.id, row.id), eq(purpleTeamRuns.status, "running")))
+      .catch(() => {});
+  }
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    scenarioIds: (row.scenarioIds as string[]) ?? [],
+    status,
+    startedAt,
+    completedAt: completedAt ?? undefined,
+    results: (row.results as ScenarioResult[]) ?? [],
+    overallCoverageScore: row.overallCoverageScore,
+    totalScenariosRun: row.totalScenariosRun,
+    logsInjected: row.logsInjected,
+    detectedCount: row.detectedCount,
+    missedCount: row.missedCount,
+    partialCount: row.partialCount,
+    ...(error ? { error } : {}),
+  };
+}
+
+/**
+ * Insert the durable `running` row for a run. The route calls this BEFORE
+ * sending its 202, so by the time any worker sees the poll URL the run exists
+ * for all of them. Returns false (and logs) on an un-migrated/unreachable DB —
+ * the caller proceeds in degraded in-memory mode rather than refusing the run.
+ */
+export async function createRunRecord(runId: string, tenantId: string, scenarioIds: string[]): Promise<boolean> {
+  try {
+    await db.insert(purpleTeamRuns).values({
+      id: runId,
+      tenantId,
+      status: "running",
+      scenarioIds,
+      totalScenariosRun: scenarioIds.length,
+      startedAt: new Date(),
+    }).onConflictDoNothing();
+    return true;
+  } catch (err: any) {
+    log.warn(`purple_team_runs insert failed — run ${runId} degrades to in-memory state: ${err?.message ?? String(err)}`);
+    return false;
+  }
+}
+
+/**
+ * Mark a pre-created run row failed when its simulation never got underway
+ * (e.g. the engine rejected the launch after the route already inserted the
+ * `running` row). Without this the orphaned row would hold the cluster-wide
+ * one-run-per-tenant gate closed until the stale-run reconciliation.
+ */
+export async function markRunFailed(runId: string, error: string): Promise<void> {
+  try {
+    await db.update(purpleTeamRuns)
+      .set({ status: "failed", error, completedAt: new Date() })
+      .where(and(eq(purpleTeamRuns.id, runId), eq(purpleTeamRuns.status, "running")));
+  } catch {
+    // Degraded mode — nothing durable to reconcile.
+  }
+}
+
+/** Upsert the run's current state (progress checkpoint / completion / failure). */
+async function persistRun(run: SimulationRun): Promise<void> {
+  try {
+    const row = runToRow(run);
+    const { id: _id, tenantId: _t, startedAt: _s, ...updatable } = row;
+    await db.insert(purpleTeamRuns).values(row)
+      .onConflictDoUpdate({ target: purpleTeamRuns.id, set: updatable });
+  } catch (err: any) {
+    log.warn(`purple_team_runs update failed for ${run.id} — cross-worker polls may lag: ${err?.message ?? String(err)}`);
+  }
+}
+
+/** Trim a tenant's durable history to the newest MAX_STORED_RUNS rows. */
+async function pruneDurableRuns(tenantId: string): Promise<void> {
+  try {
+    await db.execute(sql`
+      DELETE FROM purple_team_runs
+      WHERE tenant_id = ${tenantId}
+        AND id NOT IN (
+          SELECT id FROM purple_team_runs
+          WHERE tenant_id = ${tenantId}
+          ORDER BY started_at DESC
+          LIMIT ${MAX_STORED_RUNS}
+        )`);
+  } catch {
+    // History trimming is housekeeping — never let it affect a run.
+  }
+}
 
 function pruneRunStore(): void {
   if (simulationRuns.size >= MAX_STORED_RUNS) {
@@ -752,30 +894,57 @@ export function getScenariosByTactic(tacticId: string): PurpleTeamScenario[] {
 }
 
 export async function getSimulationRun(id: string): Promise<SimulationRun | undefined> {
-  return simulationRuns.get(id);
+  // The owning worker's Map has the freshest per-scenario progress; every other
+  // worker resolves the durable row. Both paths return the same shape.
+  const local = simulationRuns.get(id);
+  if (local) return local;
+  try {
+    const [row] = await db.select().from(purpleTeamRuns).where(eq(purpleTeamRuns.id, id)).limit(1);
+    return row ? rowToRun(row) : undefined;
+  } catch {
+    return undefined; // degraded mode — behaves like the old memory-only store
+  }
 }
 
-export function getRecentRuns(tenantId: string, limit = 20): SimulationRun[] {
-  const runs: SimulationRun[] = [];
-  for (const run of simulationRuns.values()) {
-    if (run.tenantId === tenantId) runs.push(run);
+export async function getRecentRuns(tenantId: string, limit = 20): Promise<SimulationRun[]> {
+  const localRuns = [...simulationRuns.values()].filter((r) => r.tenantId === tenantId);
+  try {
+    const rows = await db.select().from(purpleTeamRuns)
+      .where(eq(purpleTeamRuns.tenantId, tenantId))
+      .orderBy(desc(purpleTeamRuns.startedAt))
+      .limit(limit);
+    const seen = new Set(rows.map((r: PurpleTeamRunRow) => r.id));
+    // Prefer the local live object for a run this worker owns; also fold in any
+    // local run whose durable insert failed (degraded mode) so it stays visible.
+    const merged = rows.map((row: PurpleTeamRunRow) => simulationRuns.get(row.id) ?? rowToRun(row));
+    for (const run of localRuns) if (!seen.has(run.id)) merged.push(run);
+    return merged
+      .sort((a: SimulationRun, b: SimulationRun) => b.startedAt.getTime() - a.startedAt.getTime())
+      .slice(0, limit);
+  } catch {
+    // Most recent first (degraded, per-worker view)
+    return localRuns
+      .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())
+      .slice(0, limit);
   }
-  // Most recent first
-  return runs
-    .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())
-    .slice(0, limit);
 }
 
 // Total number of runs for a tenant, ignoring any page limit. The list endpoint
 // reports this as `total` so a client can detect that more runs exist beyond the
 // returned (capped) page — getRecentRuns already slices to `limit`, so counting
 // its result would cap `total` at the page size and hide the rest.
-export function countRuns(tenantId: string): number {
-  let n = 0;
-  for (const run of simulationRuns.values()) {
-    if (run.tenantId === tenantId) n++;
+export async function countRuns(tenantId: string): Promise<number> {
+  try {
+    const [row] = await db.select({ n: count() }).from(purpleTeamRuns)
+      .where(eq(purpleTeamRuns.tenantId, tenantId));
+    return Number(row?.n ?? 0);
+  } catch {
+    let n = 0;
+    for (const run of simulationRuns.values()) {
+      if (run.tenantId === tenantId) n++;
+    }
+    return n;
   }
-  return n;
 }
 
 // ── Core simulation logic ──────────────────────────────────────────────────────
@@ -802,6 +971,29 @@ const activeRunsByTenant = new Set<string>();
 /** Whether a purple-team simulation is currently running for a tenant. */
 export function isSimulationRunning(tenantId: string): boolean {
   return activeRunsByTenant.has(tenantId);
+}
+
+/**
+ * Cluster-wide variant of isSimulationRunning: the per-worker Set above cannot
+ * see a run another worker owns, so with N workers a tenant could launch N
+ * overlapping simulations. This also consults the durable store (bounded by
+ * RUN_STALE_MS so a crashed worker's orphaned `running` row can't wedge the
+ * tenant forever). DB failure degrades to the local answer, never to a refusal.
+ */
+export async function hasActiveSimulation(tenantId: string): Promise<boolean> {
+  if (activeRunsByTenant.has(tenantId)) return true;
+  try {
+    const cutoff = new Date(Date.now() - RUN_STALE_MS);
+    const [row] = await db.select({ n: count() }).from(purpleTeamRuns)
+      .where(and(
+        eq(purpleTeamRuns.tenantId, tenantId),
+        eq(purpleTeamRuns.status, "running"),
+        gte(purpleTeamRuns.startedAt, cutoff),
+      ));
+    return Number(row?.n ?? 0) > 0;
+  } catch {
+    return false;
+  }
 }
 
 export async function runSimulation(
@@ -848,6 +1040,10 @@ export async function runSimulation(
     partialCount: 0,
   };
   simulationRuns.set(runId, run);
+  // Checkpoint `running` durably. When the route pre-inserted the row (so its
+  // 202 was pollable from any worker) this upsert fills in the resolved
+  // scenario list; for direct callers (detection validation) it creates it.
+  await persistRun(run);
 
   log.info("Purple team simulation started", {
     runId,
@@ -865,6 +1061,12 @@ export async function runSimulation(
       if (result.detected) run.detectedCount++;
       else if (result.partial) run.partialCount++;
       else run.missedCount++;
+
+      // Progress checkpoint so a poll served by ANOTHER worker sees per-scenario
+      // results as they land, not just start/end states. One small UPDATE per
+      // scenario (runs are ≤ a few dozen scenarios) — negligible next to the
+      // multi-second injection delay each scenario already takes.
+      await persistRun(run);
     }
 
     // Overall coverage: (detected×100 + partial×50) / (total×100) × 100
@@ -887,12 +1089,19 @@ export async function runSimulation(
   } catch (err: any) {
     run.status = "failed";
     run.completedAt = new Date();
+    // Safe metadata only — message, never the stack — since the run row is
+    // returned verbatim by the polling API.
+    run.error = String(err?.message ?? err ?? "Simulation failed");
     log.error(`Purple team simulation failed (runId=${runId}, tenant=${tenantId}): ${err.message ?? String(err)}`, { stack: err.stack });
   } finally {
     activeRunsByTenant.delete(tenantId);
   }
 
   simulationRuns.set(runId, run);
+  // Terminal checkpoint: completion or failure must be visible cluster-wide,
+  // and it is what releases the durable one-run-per-tenant gate.
+  await persistRun(run);
+  void pruneDurableRuns(tenantId);
   return run;
 }
 

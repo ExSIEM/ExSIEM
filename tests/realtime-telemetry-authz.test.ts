@@ -64,9 +64,14 @@ console.log("\n=== (B) dashboard share validates the recipient's tenant before w
   const guardIdx = block.indexOf("Share target must be a user in your tenant");
   const writeIdx = block.indexOf("storage.shareDashboard(");
   ok(guardIdx !== -1 && writeIdx !== -1 && guardIdx < writeIdx, "the tenant check runs BEFORE the share row is written");
-  // The original owner check is retained.
-  ok(/dashboard\.tenantId !== req\.tenantId \|\| dashboard\.createdBy !== grantedBy/.test(block),
-    "the sharer-owns-the-dashboard check is retained");
+  // Both the cross-tenant and sharer-owns checks are retained. B48-UI-P1-02
+  // split them so cross-tenant returns an indistinguishable 404 (enumeration
+  // oracle) while a same-tenant non-owner still gets 403 — so they are now two
+  // statements rather than one `||`.
+  ok(/if \(!dashboard \|\| dashboard\.tenantId !== req\.tenantId\) \{[\s\S]{0,160}?res\.status\(404\)/.test(block),
+    "cross-tenant (or missing) share target is an indistinguishable 404");
+  ok(/if \(dashboard\.createdBy !== grantedBy\) \{[\s\S]{0,80}?res\.status\(403\)/.test(block),
+    "the sharer-owns-the-dashboard check is retained (403 for a same-tenant non-owner)");
 }
 
 console.log(`\n=== realtime-telemetry-authz: ${passed} passed, ${failed} failed ===`);

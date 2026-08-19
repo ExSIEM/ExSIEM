@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -166,17 +166,45 @@ function PurpleTeamInner() {
 
   const runMutation = useMutation({
     mutationFn: (body: { scenarioIds: string[] | "all" }) =>
-      // The server returns { run } (200, finished fast) OR 202 with no run (async —
-      // poll runs). The old code cast to SimulationRun and set a malformed object.
-      apiJson("/api/purple-team/run", "POST", body) as Promise<{ run?: SimulationRun }>,
+      // The server returns { run } (200, finished fast) OR 202 { runId, status,
+      // pollUrl, scenarioCount } (async). The old code only read `run`, so on
+      // the 202 path activeRun stayed null and the UI depended entirely on the
+      // runs list — which, on a load-balanced worker that hadn't seen the run,
+      // was empty (B48-UI-P1-04). Seed a synthetic running run from the 202's
+      // runId so the detail poller targets the canonical id immediately.
+      apiJson("/api/purple-team/run", "POST", body) as Promise<{
+        run?: SimulationRun;
+        runId?: string;
+        status?: SimulationRun["status"];
+        scenarioCount?: number;
+        pollUrl?: string;
+      }>,
     onSuccess: (resp) => {
-      const run = resp?.run ?? null;
+      const run: SimulationRun | null =
+        resp?.run ??
+        (resp?.runId
+          ? {
+              id: resp.runId,
+              tenantId: "",
+              scenarioIds: [],
+              status: resp.status ?? "running",
+              startedAt: new Date().toISOString(),
+              results: [],
+              overallCoverageScore: 0,
+              totalScenariosRun: resp.scenarioCount ?? 0,
+              detectedCount: 0,
+              missedCount: 0,
+              partialCount: 0,
+            }
+          : null);
       setActiveRun(run);
       qc.invalidateQueries({ queryKey: ["/api/purple-team/runs"] });
       qc.invalidateQueries({ queryKey: ["/api/purple-team/coverage"] });
       toast({
         title: run?.status === "complete" ? "Simulation complete" : "Simulation started",
-        description: run ? `Coverage: ${run.overallCoverageScore?.toFixed(0) ?? "—"}%` : "Running — results will appear shortly.",
+        description: resp?.run
+          ? `Coverage: ${resp.run.overallCoverageScore?.toFixed(0) ?? "—"}%`
+          : "Running — results will appear shortly.",
       });
     },
     onError: (e: any) => toast({ title: "Simulation failed", description: e.message, variant: "destructive" }),
@@ -194,9 +222,26 @@ function PurpleTeamInner() {
     queryKey: ["/api/purple-team/runs", latestRun?.id],
     queryFn: () => apiJson(`/api/purple-team/runs/${latestRun!.id}`) as Promise<{ run: SimulationRun }>,
     enabled: !!latestRun?.id,
-    refetchInterval: latestRun?.status === "running" ? 5000 : false,
+    // Gate the poll on the FETCHED run's status when available: the synthetic
+    // activeRun seeded from a 202 stays "running" locally, so keying off
+    // latestRun alone would poll forever after the run finished elsewhere.
+    refetchInterval: (query) => {
+      const fetched = (query.state.data as { run?: SimulationRun } | undefined)?.run;
+      return (fetched?.status ?? latestRun?.status) === "running" ? 5000 : false;
+    },
   });
   const runDetail = runDetailData?.run ?? null;
+
+  // Once the polled detail reaches a terminal state, promote it over the
+  // synthetic 202 placeholder so list polling stops and coverage refreshes.
+  useEffect(() => {
+    if (runDetail && activeRun && runDetail.id === activeRun.id &&
+        runDetail.status !== "running" && activeRun.status === "running") {
+      setActiveRun(runDetail);
+      qc.invalidateQueries({ queryKey: ["/api/purple-team/runs"] });
+      qc.invalidateQueries({ queryKey: ["/api/purple-team/coverage"] });
+    }
+  }, [runDetail, activeRun, qc]);
 
   const tactics = [...new Set(scenarios.map(s => s.tacticId))];
   const filteredScenarios = filterTactic === "all" ? scenarios : scenarios.filter(s => s.tacticId === filterTactic);

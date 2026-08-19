@@ -115,6 +115,9 @@ export default function LiveLogs() {
   const [maxLogs, setMaxLogs] = useState(500);
   const [stats, setStats] = useState({ total: 0, errors: 0, warnings: 0 });
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  // Non-null when the server said this stream cannot deliver (all-tenants view,
+  // FAST_LANE deployment) — rendered as a banner instead of a silent LIVE badge.
+  const [streamNotice, setStreamNotice] = useState<string | null>(null);
 
   const esRef = useRef<EventSource | null>(null);
   const pendingRef = useRef<LiveLogEntry[]>([]);
@@ -178,6 +181,18 @@ export default function LiveLogs() {
 
     es.onopen = () => setIsConnected(true);
     es.onerror = () => setIsConnected(false);
+
+    // The server announces at connect time whether this stream can actually
+    // deliver (B48-UI-P1-03): the "all tenants" aggregate view and
+    // SYSLOG_FAST_LANE deployments have no live publication, and used to
+    // present a green LIVE badge over a permanently empty pane. Surface the
+    // server's own explanation instead.
+    es.addEventListener("status", (event) => {
+      try {
+        const status = JSON.parse((event as MessageEvent).data);
+        setStreamNotice(status?.live === false ? String(status.message || "Live delivery is unavailable for this stream.") : null);
+      } catch {}
+    });
 
     es.onmessage = (event) => {
       if (isPausedRef.current) return;
@@ -268,12 +283,17 @@ export default function LiveLogs() {
       <div className="space-y-4 p-6">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className={`h-2.5 w-2.5 rounded-full ${isConnected ? "bg-green-500 animate-pulse" : "bg-red-500"}`} />
+            <div className={`h-2.5 w-2.5 rounded-full ${!isConnected ? "bg-red-500" : streamNotice ? "bg-yellow-500" : "bg-green-500 animate-pulse"}`} />
             <h2 className="text-2xl font-bold">Live Log Stream</h2>
-            {isConnected && (
+            {isConnected && !streamNotice && (
               <Badge variant="outline" className="text-green-400 border-green-700">
                 <Radio className="h-3 w-3 mr-1" />
                 LIVE
+              </Badge>
+            )}
+            {isConnected && streamNotice && (
+              <Badge variant="outline" className="text-yellow-400 border-yellow-700">
+                NOT STREAMING
               </Badge>
             )}
           </div>
@@ -296,6 +316,12 @@ export default function LiveLogs() {
             </Button>
           </div>
         </div>
+
+        {streamNotice && (
+          <div className="rounded-md border border-yellow-700 bg-yellow-950/40 px-3 py-2 text-sm text-yellow-300" data-testid="live-stream-notice">
+            {streamNotice}
+          </div>
+        )}
 
         {/* Stats row */}
         <div className="grid grid-cols-4 gap-3">

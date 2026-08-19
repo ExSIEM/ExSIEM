@@ -6964,7 +6964,9 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   // GET /api/logs/live — Server-Sent Events real-time log stream
   app.get("/api/logs/live", isAuthenticated, apiLimiter, enforceTenantIsolation, (req: any, res) => {
-    const tenantId = req.tenantId as string;
+    // null = superadmin "all tenants" view. The bus answers that with an
+    // explicit not-live status event rather than a silent stream (B48-UI-P1-03).
+    const tenantId = (req.tenantId ?? null) as string | null;
     const levelFilter    = (req.query.level    as string) || undefined;
     const categoryFilter = (req.query.category as string) || undefined;
     const searchFilter   = (req.query.search   as string) || undefined;
@@ -6979,7 +6981,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Re-derive active-status + tenant each heartbeat so a suspended / re-tenanted
       // user is dropped instead of streaming the OLD tenant's live log tail (a tenant
       // change does not revoke sessions). Mirrors the WS revalidateSession DB re-check.
-      tenantId,
+      // undefined (not null) for the aggregate view — subscribeLiveLogs returns
+      // before touching auth in that case, and SseAuth.tenantId is string|undefined.
+      tenantId: tenantId ?? undefined,
       defaultTenantId: DEFAULT_TENANT_ID,
       getUser: (id: string) => storage.getUser(id) as any,
     };
@@ -10508,7 +10512,12 @@ Be specific, actionable, and concise. Use security terminology.`;
           db.select({ n: sql<number>`count(*)::int` }).from(offensesTable).where(whereExpr),
         ]);
         const total = Number((totalRows as any)[0]?.n ?? items.length);
-        res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+        // no-store, not max-age: the page refetches this URL right after
+        // creating an offense, and a browser-cached copy made the new offense
+        // (and its counters) invisible until a manual reload (B48-UI-P2-02).
+        // Load protection lives in the in-process CacheService, which the POST
+        // handler invalidates — an invalidation the browser cache can't see.
+        res.set("Cache-Control", "private, no-store");
         res.setHeader("X-Total-Count", String(total));
         return res.json(items);
       }
@@ -10525,7 +10534,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           // Cached body already includes the count value from the original
           // computation; we still need to set X-Total-Count on every response.
           const total = (cached as any)._total ?? cached.length;
-          res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+          res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
           res.setHeader("X-Total-Count", String(total));
           return res.json((cached as any)._items ?? cached);
         }
@@ -10538,7 +10547,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       ]);
       const total = Number((totalRows as any)[0]?.n ?? items.length);
       if (isDefaultPage) cache.set('query', cacheKey, { _items: items, _total: total } as any);
-      res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+      res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
       res.setHeader("X-Total-Count", String(total));
       res.json(items);
     } catch (error: any) {
@@ -10562,7 +10571,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const cacheKey = `offenses:counts:${tenantId}`;
       const cached = cache.get<any>('query', cacheKey);
       if (cached) {
-        res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+        res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
         return res.json(cached);
       }
       // Superadmin (tenantId null) aggregates across all tenants — drop the
@@ -10598,7 +10607,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       const payload = { total, open, resolved, activeCritical, totalArtifacts, bySeverity, activeBySeverity, byStatus };
       cache.set('query', cacheKey, payload, 15_000);
-      res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+      res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
       res.json(payload);
     } catch (error: any) {
       routeLog.error(`Error fetching offense counts: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -15212,9 +15221,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(404).json({ message: "Dashboard not found" });
       }
 
-      // Check permissions (owner or shared with edit access)
+      // Cross-tenant: indistinguishable 404, not 403 — a real foreign-tenant id
+      // must look exactly like a nonexistent one, or the status code becomes an
+      // object-enumeration oracle (B48-UI-P1-02).
       if (existingDashboard.tenantId !== req.tenantId) {
-        return res.status(403).json({ message: "Access denied" });
+        return res.status(404).json({ message: "Dashboard not found" });
       }
       // Object-level edit check: only the owner or an edit/admin share may modify.
       // A tenant-wide *shared* board is read-only to non-owners (isShared alone
@@ -15264,8 +15275,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(404).json({ message: "Dashboard not found" });
       }
 
+      // Cross-tenant: indistinguishable 404 (enumeration oracle otherwise).
+      if (existingDashboard.tenantId !== req.tenantId) {
+        return res.status(404).json({ message: "Dashboard not found" });
+      }
       // Check permissions (only owner can delete)
-      if (existingDashboard.tenantId !== req.tenantId || existingDashboard.createdBy !== userId) {
+      if (existingDashboard.createdBy !== userId) {
         return res.status(403).json({ message: "Access denied" });
       }
 
@@ -15693,7 +15708,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Verify dashboard access
       const dashboard = await storage.getCustomDashboard(dashboardId);
       if (!dashboard || dashboard.tenantId !== req.tenantId) {
-        return res.status(403).json({ message: "Access denied" });
+        // Missing and foreign-tenant are indistinguishable on purpose (B48-UI-P1-02).
+        return res.status(404).json({ message: "Dashboard not found" });
       }
       // Object-level edit check: only owner / edit-share may add widgets.
       if (!(await dashboardAccessAllowed(dashboard, userId, req, "edit"))) {
@@ -15759,7 +15775,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Verify dashboard access
       const dashboard = await storage.getCustomDashboard(existingWidget.dashboardId);
       if (!dashboard || dashboard.tenantId !== req.tenantId) {
-        return res.status(403).json({ message: "Access denied" });
+        // Missing and foreign-tenant are indistinguishable on purpose (B48-UI-P1-02).
+        return res.status(404).json({ message: "Dashboard not found" });
       }
       // Object-level edit check: only owner / edit-share may modify a widget.
       if (!(await dashboardAccessAllowed(dashboard, userId, req, "edit"))) {
@@ -15808,7 +15825,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Verify dashboard access
       const dashboard = await storage.getCustomDashboard(existingWidget.dashboardId);
       if (!dashboard || dashboard.tenantId !== req.tenantId) {
-        return res.status(403).json({ message: "Access denied" });
+        // Missing and foreign-tenant are indistinguishable on purpose (B48-UI-P1-02).
+        return res.status(404).json({ message: "Dashboard not found" });
       }
       // Object-level edit check: only owner / edit-share may delete a widget.
       if (!(await dashboardAccessAllowed(dashboard, userId, req, "edit"))) {
@@ -15841,7 +15859,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       
       // Verify dashboard access
       const dashboard = await storage.getCustomDashboard(dashboardId);
-      if (!dashboard || dashboard.tenantId !== req.tenantId || dashboard.createdBy !== grantedBy) {
+      if (!dashboard || dashboard.tenantId !== req.tenantId) {
+        // Missing and foreign-tenant are indistinguishable on purpose (B48-UI-P1-02).
+        return res.status(404).json({ message: "Dashboard not found" });
+      }
+      if (dashboard.createdBy !== grantedBy) {
         return res.status(403).json({ message: "Access denied" });
       }
 
@@ -15888,7 +15910,17 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Verify dashboard access
       const dashboard = await storage.getCustomDashboard(dashboardId);
       if (!dashboard || dashboard.tenantId !== req.tenantId) {
-        return res.status(403).json({ message: "Access denied" });
+        // Missing and foreign-tenant are indistinguishable on purpose (B48-UI-P1-02).
+        return res.status(404).json({ message: "Dashboard not found" });
+      }
+
+      // The ACL (who can see this board, at what level) is itself sensitive:
+      // without an object-level gate any same-tenant analyst could enumerate a
+      // colleague's private-dashboard shares. Editing rights are what the ACL
+      // administers, so editing rights are what reading it requires.
+      const requesterId = req.user?.claims?.sub;
+      if (!(await dashboardAccessAllowed(dashboard, requesterId, req, "edit"))) {
+        return res.status(404).json({ message: "Dashboard not found" });
       }
 
       const shares = await storage.getDashboardShares(dashboardId);
