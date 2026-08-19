@@ -108,7 +108,11 @@ export function parseNessusScan(obj: any): NormalizedLog | null {
     message: `[Nessus] plugin=${obj.plugin_id} "${obj.plugin_name}" sev=${obj.severity} host=${obj.host.ip || obj.host.hostname}`,
     sourceIp: safeIp(obj.host?.ip),
     hostname: obj.host?.hostname,
-    action: "allow",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     // The affected service was in the line and dropped, so a finding could not
     // be joined to the listener it is about — the same gap already fixed in
     // parseTenableCloud, in the other Nessus shape. `state` (ACTIVE / FIXED /
@@ -605,7 +609,11 @@ export function parseQualysSyslog(line: string): NormalizedLog | null {
     category: "vulnerability",
     message: `[Qualys] QID=${qid || "?"} ${cve || ""} sev=${sev || "?"} host=${ip || ""} ${title || ""}`.substring(0, 300),
     sourceIp: safeIp(ip),
-    action: "allow",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: line,
     parserUsed: "qualys",
   };
@@ -625,7 +633,11 @@ export function parseInsightAppSec(line: string): NormalizedLog | null {
     level: /critical|high/i.test(sev || "") ? "error" : /medium/i.test(sev || "") ? "warn" : "info",
     category: "dast",
     message: `[AppSec] ${vuln || "finding"} sev=${sev || "?"} url=${url || ""}`,
-    action: "allow",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: line,
     parserUsed: "insightappsec",
   };
@@ -645,7 +657,11 @@ export function parseBurpSuite(line: string): NormalizedLog | null {
     level: /high|critical/i.test(sev || "") ? "error" : /medium/i.test(sev || "") ? "warn" : "info",
     category: "dast",
     message: `[Burp] ${issue || "finding"} sev=${sev || "?"} url=${url || ""}`,
-    action: "allow",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: line,
     parserUsed: "burpsuite",
   };
@@ -1314,7 +1330,11 @@ export function parseInsightVMSyslog(line: string): NormalizedLog | null {
     category: "vulnerability",
     message: `[InsightVM] vuln=${vuln || "scan event"} asset=${asset || ""} sev=${sev || "?"}`,
     hostname: asset,
-    action: "allow",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: line,
     parserUsed: "insightvm",
   };

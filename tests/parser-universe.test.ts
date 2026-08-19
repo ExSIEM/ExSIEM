@@ -4601,7 +4601,7 @@ const covered = new Set<string>();
     "3t: every defect carries exactly one of the three statuses");
 
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 93;    // may only grow
+  const FIXED_FLOOR = 99;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5062,6 +5062,115 @@ const covered = new Set<string>();
     `3bh: Forcepoint — a blocked exfiltration has a verdict and a subject (action=${fp?.action} user=${fp?.user})`);
   ok(/matches=4210/.test(String(fp?.message ?? "")) && /Credit Card Number/.test(String(fp?.message ?? "")),
     `3bh: Forcepoint — the rule and the match count say what left (got ${fp?.message})`);
+}
+
+
+// ── 3bi. A report is not an enforcement ────────────────────────────────────
+// Twenty-two parsers HARDCODED a verdict. Vulnerability scanners, threat-intel
+// feeds, attack-surface discovery, a log aggregator and a firewall-policy
+// analyser all asserted `allow` or `deny` on every record they produced. None
+// of those products has an enforcement path at all, so the field stated a fact
+// the product never could. `allow` is the more dangerous direction: a rule
+// reading "not blocked" treats every unpatched critical CVE as an event that
+// was let through.
+//
+// Four corpus fixtures asserted the fabricated verdict as their EXPECTATION
+// and were corrected — an expectation can encode a defect just as a parser can.
+{
+  const reportOnly: Array<[string, string]> = [
+    ["Qualys", JSON.stringify({ qualys: true, QID: 38657, TITLE: "OpenSSH Vulnerability",
+      SEVERITY: 5, CVSS_BASE: 9.8, CVE_ID: "CVE-2024-6387", TYPE: "Confirmed",
+      STATUS: "Active", DNS: "prod-web-01.acme.com", IP: "10.9.0.20" })],
+  ];
+  for (const [what, line] of reportOnly) {
+    const r: any = parseLogLine(line);
+    ok(r?.action === undefined || r?.action === null || r?.action === "",
+      `3bi: ${what} reports a finding and states no verdict (got ${r?.action})`);
+  }
+  const q: any = parseLogLine(reportOnly[0][1]);
+  ok(/CVE-2024-6387/.test(String(q?.message ?? "")) && /cvss=9\.8/.test(String(q?.message ?? "")),
+    `3bi: Qualys — a single CVE_ID and the CVSS reach the message (got ${q?.message})`);
+
+  // Source-level: none of these products may reacquire a hardcoded verdict.
+  const REPORT_ONLY = new Set(["acunetix", "qualys", "qualys-json", "nessus", "insightvm",
+    "insightappsec", "burpsuite", "semgrep", "container-scan", "jfrog-xray", "jfrog-xray-json",
+    "crowdstrike-spotlight", "crowdstrike-spotlight-json", "aws-macie-syslog",
+    "aws-inspector-syslog", "cisco-talos", "phishtank", "censys", "bug-bounty",
+    "grafana-loki", "grafana-loki-json", "firemon"]);
+  const packDir = path.join(process.cwd(), "server/parsers");
+  const regressed: string[] = [];
+  for (const f of fs.readdirSync(packDir).filter((x: string) => x.endsWith(".ts"))) {
+    const lines = fs.readFileSync(path.join(packDir, f), "utf8").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      if (!/^\s*action: "(?:allow|deny|block|blocked|denied|permit)",\s*$/.test(lines[i])) continue;
+      for (let j = i; j < Math.min(i + 25, lines.length); j++) {
+        const m = /parserUsed: "([^"]+)"/.exec(lines[j]);
+        if (!m) continue;
+        if (REPORT_ONLY.has(m[1])) regressed.push(`${m[1]} (${f}:${i + 1})`);
+        break;
+      }
+    }
+  }
+  ok(regressed.length === 0,
+    `3bi: no report-only product hardcodes a verdict again (${regressed.slice(0, 4).join(", ")})`);
+}
+
+
+// ── 3bj. Eight products from the EDR/DLP/network batch ─────────────────────
+{
+  // Two more records claimed by a parser for a different vendor.
+  const varonis: any = parseLogLine(JSON.stringify({ varonis: true, AlertId: "VRN-88213",
+    RuleName: "Abnormal admin behavior: access to atypical files", Severity: "High",
+    Status: "New", UserName: "ACME\\svc_backup", DeviceName: "FIN-FS-01",
+    AffectedAssets: "\\\\FIN-FS-01\\Finance\\Payroll", EventCount: 4210,
+    EventOperation: "File Access", IPAddress: "10.4.2.19", ThreatModel: "Insider Threat" }));
+  ok(/varonis/i.test(String(varonis?.source ?? "")),
+    `3bi: a Varonis DatAlert is not filed as Microsoft Defender (got ${varonis?.source})`);
+  ok(/events=4210/.test(String(varonis?.message ?? "")),
+    `3bj: Varonis — the event count separates mass access from one file open (got ${varonis?.message})`);
+
+  const epm: any = parseLogLine(JSON.stringify({ cyberark_epm: true, eventType: "PolicyAudit",
+    agentId: "9f2b", computerName: "WIN-WKS-0442", userName: "ACME\\jrivera",
+    fileName: "mimikatz.exe", filePath: "C:\\Users\\jrivera\\Downloads\\mimikatz.exe",
+    policyName: "Block Credential Tools", action: "Block", threatProtectionAction: "Blocked",
+    severity: "High" }));
+  ok(/cyberark/i.test(String(epm?.source ?? "")),
+    `3bj: a CyberArk EPM block is not filed as a Jamf MDM event (got ${epm?.source})`);
+  ok(/^(?:block|quarantine)/i.test(String(epm?.action ?? "")) && epm?.hostname === "WIN-WKS-0442"
+    && epm?.user === "ACME\\jrivera",
+    `3bj: CyberArk EPM — the verdict, the workstation and the user all survive (action=${epm?.action} host=${epm?.hostname})`);
+  ok(/mimikatz\.exe/.test(String(epm?.message ?? "")),
+    `3bj: CyberArk EPM — the binary that was blocked is named (got ${epm?.message})`);
+
+  const tm: any = parseLogLine(JSON.stringify({ trendmicro: true, LogType: "Behavior Monitoring",
+    EventName: "Suspicious Process Injection", Severity: "Critical",
+    EndpointHostName: "WIN-FIN-0221", EndpointIP: "10.9.4.12", UserName: "ACME\\mchen",
+    ProcessName: "winword.exe", TargetProcess: "lsass.exe", Action: "Terminated",
+    RuleName: "Cred-Dump-Block", ProductName: "Apex One" }));
+  ok(tm?.hostname === "WIN-FIN-0221" && tm?.sourceIp === "10.9.4.12",
+    `3bj: Trend Micro — Apex One's endpoint spellings are read (host=${tm?.hostname} ip=${tm?.sourceIp})`);
+  ok(String(tm?.action ?? "").length > 0,
+    `3bj: Trend Micro — a TERMINATED injection is not identical to one merely observed (got ${tm?.action})`);
+  ok(/lsass\.exe/.test(String(tm?.message ?? "")),
+    `3bj: Trend Micro — what the process reached into is the evidence (got ${tm?.message})`);
+
+  const te: any = parseLogLine(JSON.stringify({ thousandeyes: true, testId: 88213,
+    testName: "BGP - acme.com prefix", alertType: "BGP", ruleName: "Route Leak Detected",
+    severity: "critical", active: 1, prefix: "203.0.113.0/24",
+    expectedOrigin: "64500", observedOrigin: "65001" }));
+  ok(String(te?.parserUsed ?? "") !== "json" && String(te?.parserUsed ?? "") !== "raw",
+    `3bj: ThousandEyes — a BGP alert reaches a parser (got ${te?.parserUsed})`);
+  ok(/203\.0\.113\.0\/24/.test(String(te?.message ?? "")) && /65001/.test(String(te?.message ?? "")),
+    `3bj: ThousandEyes — the prefix and who originated it ARE the alert (got ${te?.message})`);
+
+  const bnd: any = parseLogLine(JSON.stringify({ boundary: true, id: "9f2b", type: "observation",
+    data: { request_info: { method: "POST", path: "/v1/sessions" },
+      auth: { user_email: "jrivera@acme.com", grants: [{ grant: "type=target;actions=authorize-session" }] },
+      request: { details: { target_id: "ttcp_prod_db" } }, response: { status: 200 } } }));
+  ok(/boundary/i.test(String(bnd?.source ?? "")),
+    `3bj: Boundary — a session-broker record reaches its own parser (got ${bnd?.parserUsed})`);
+  ok(bnd?.user === "jrivera@acme.com" && /ttcp_prod_db/.test(String(bnd?.message ?? "")),
+    `3bj: Boundary — who was granted access to which target (user=${bnd?.user})`);
 }
 
 

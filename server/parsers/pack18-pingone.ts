@@ -84,15 +84,27 @@ export function parseNetflowJson(obj: any): NormalizedLog | null {
 //    { "type": "alert", "alertName": "...", "severity": "CRITICAL|WARN|...", "permalink": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseThousandEyes(obj: any): NormalizedLog | null {
-  if (!obj?.alertName || !obj?.severity || !obj?.type) return null;
-  if (!obj?.permalink && !obj?.agents && !obj?.testId) return null;
+  // The alert API names the rule `ruleName` and the kind `alertType`; only
+  // `alertName`/`type` were accepted, so a BGP route-leak alert — someone
+  // else originating the company's own prefix — failed the gate entirely and
+  // was stored unparsed.
+  const teName = obj?.alertName ?? obj?.ruleName;
+  const teType = obj?.type ?? obj?.alertType;
+  if (!teName || !obj?.severity || !teType) return null;
+  if (!obj?.permalink && !obj?.agents && !obj?.testId && !obj?.thousandeyes && !obj?.monitors) return null;
   const sev = String(obj.severity).toLowerCase();
   return {
     timestamp: obj.dateStart ? new Date(obj.dateStart) : new Date(),
     source: "thousandeyes",
     level: /critical/.test(sev) ? "error" : /warn|major/i.test(sev) ? "warn" : "info",
     category: "monitoring",
-    message: `[${sev}] ${obj.alertName} test=${obj.testName || obj.testId || ""}`,
+    // A BGP alert is ABOUT a prefix and about who originated it; the prefix and
+    // the two origin ASNs are the entire content and none of them appeared.
+    message: [`[${sev}] ${teName}`,
+              `test=${obj.testName || obj.testId || ""}`,
+              obj.prefix ? `prefix=${obj.prefix}` : "",
+              obj.expectedOrigin && obj.observedOrigin
+                ? `origin=${obj.observedOrigin} expected=${obj.expectedOrigin}` : ""].filter(Boolean).join(" "),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "thousandeyes",
   };

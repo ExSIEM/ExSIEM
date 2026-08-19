@@ -2930,6 +2930,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (hasFilters) {
         const page = Math.max(1, parseInt(q.page as string) || 1);
         const result = await storage.getSecurityLogsPaginated({
+          // This handler returns result.logs only — the count would be computed
+          // and discarded, doubling the work of every filtered search.
+          skipTotal: true,
           tenantId,
           page,
           limit,
@@ -6121,7 +6124,45 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const metrics = await storage.getLatestSystemMetrics();
       if (metrics) {
-        res.json(metrics);
+        // The live counters used to be reachable ONLY on a fresh install: once
+        // the metrics recorder had written its first row this branch returned
+        // that row and nothing else, so syslogDrops/queue depth — the numbers
+        // that say whether ingest is silently shedding — became invisible for
+        // the entire life of the deployment. Measured during a 4,000 EPS run:
+        // 179,819 events were accepted off the socket and 1,867 stored, with no
+        // way for an operator to see where the rest went. The stored row is
+        // still the payload; the live block rides alongside it.
+        const w = batchLogWriter.getStats();
+        const p = getPipelineStats();
+        const cluster = getClusterStats();
+        res.json({
+          ...metrics,
+          live: {
+            // Cluster-wide first: ingest runs in whichever worker owns the
+            // socket, and an API request is served by a DIFFERENT worker, so
+            // this worker's own writer reads 0 while the node is at full rate.
+            // Reporting the local number here made the live block look idle
+            // during a 1,500 EPS run.
+            eps: cluster.totalEps || w.eventsPerSecond,
+            peakEps: w.peakEps,
+            totalWritten: cluster.totalWritten || w.totalWritten,
+            totalDropped: cluster.totalDropped || w.totalDropped,
+            thisWorker: {
+              eps: w.eventsPerSecond,
+              totalWritten: w.totalWritten,
+              totalDropped: w.totalDropped,
+            },
+            pipeline: p,
+            cluster: {
+              workers: cluster.workerCount,
+              totalEps: cluster.totalEps,
+              totalWritten: cluster.totalWritten,
+              totalDropped: cluster.totalDropped,
+            },
+            syslogDrops: { ...syslogDropStats },
+            fairness: getSyslogFairnessStats(),
+          },
+        });
       } else {
         // No DB record yet — return live pipeline stats as a sensible default
         const w = batchLogWriter.getStats();

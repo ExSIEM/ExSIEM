@@ -3,6 +3,46 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1034.0] - 2026-08-19
+
+### Parsers
+- **A report is not an enforcement.** Twenty-two parsers hardcoded `action: "allow"` or `action: "deny"` — vulnerability scanners (Qualys, Nessus, InsightVM, InsightAppSec, Burp, Acunetix, Semgrep, JFrog Xray, CrowdStrike Spotlight, Inspector and Macie syslog, container-scan), threat-intel feeds (Talos, PhishTank), attack-surface discovery (Censys), bug-bounty reports, a log aggregator (Grafana Loki) and a firewall-policy analyser (FireMon). None of them has an enforcement path, so the field asserted a fact the product never stated. `allow` is the worse direction: a rule reading "not blocked" treats every unpatched critical CVE as an event that was let through. **Four corpus fixtures asserted the fabrication as their expectation** and were corrected — an expectation can encode a defect just as a parser can. Products with a real enforcement path (Sysdig runtime policy, Stamus/Suricata, ISE TACACS authorization, AnyConnect) were examined and deliberately left alone.
+- **Varonis filed as Microsoft Defender.** Defender's guard accepted a bare `AlertId`, the most generic alert identifier in the industry, so a DatAlert insider-threat model firing on a service account touching 4,210 payroll files was reported as a Defender alert with its message a raw JSON dump. That guard already pairs `DeviceId` and `IncidentId` for exactly this reason. The Varonis parser itself then read only snake_case while DatAlert emits PascalCase, so even unshadowed no Varonis parser would have claimed a real record.
+- **CyberArk EPM filed as Jamf.** `computerName` had been added to Jamf's "distinctive marker" list — the exact mistake the two comments directly above it warn against, since it is the most common field name on Windows telemetry and Jamf manages Apple estates. An EPM record *blocking* `mimikatz.exe` became a Jamf MDM event with an empty user, no verdict and level `info`.
+- **Trend Micro Apex One** names the endpoint `EndpointHostName`/`EndpointIP` and states enforcement in `Action`; none were read, so a CRITICAL process injection into `lsass.exe` arrived with no host, no address and no verdict, and a message identical for every instance of that detection.
+- **ThousandEyes** BGP alerts (`ruleName`/`alertType`) and **HashiCorp Boundary** sessions (everything nested under `data`) both failed their gates entirely and were stored unparsed — a route leak of the company's own prefix, and a session broker authorizing access to a production database target.
+- **Qualys** read only `CVE_LIST` and not `CVE_ID`, so the one identifier a vulnerability record exists to carry was missing from the message on every single-CVE finding.
+
+### Tests
+- Gate **3bi** pins the removals and forbids any of the twenty-two report-only products from reacquiring a hardcoded verdict; **3bj** pins the eight product behaviours, including that a genuine SSM session still routes to SSM.
+- Defect ledger: 99 fixed, 0 open, 3 dismissed of 102 confirmed.
+
+## [2.1033.0] - 2026-08-19
+
+### Added — the approval queue becomes actionable
+
+`requiresApproval` playbooks — which every AI draft containing containment
+actions is forced to be — queued as `waiting_approval` with a complete
+backend (separation of duties, compare-and-swap transition, resume on
+approval, timeout expiry) and **no way to act on them from the UI**: the
+execution row showed a passive yellow badge. The Execution History tab now
+surfaces pending approvals first (they expire on the playbook's approval
+timeout, so they must not hide below newer completed runs), shows a count
+badge on the tab, polls for new arrivals, and gives each waiting run
+Approve/Reject buttons wired to the existing guarded transition — the
+server still rejects self-approval and double-approval. Verified live:
+waiting → self-approve 403 → second-admin approve 200 with `approvedBy`
+set → double-approve rejected → run resumed.
+
+### Added — generate a response playbook from the offense you're looking at
+
+The offense investigation header gains **Response Playbook** (content-dev+):
+the AI generation dialog seeded with that offense's title, severity,
+category, and details — the `offenseId` path the generation API already
+supported, now one click from the incident. The dialog moved to a shared
+component (`AiPlaybookGenerateDialog`) used by both the SOAR page and the
+offense page; same grounding, validation, forced-approval, and
+save-disabled semantics everywhere.
 ## [2.1032.0] - 2026-08-19
 
 ### Fixed — eleven duplicate clusters, and a fold that had to be undone

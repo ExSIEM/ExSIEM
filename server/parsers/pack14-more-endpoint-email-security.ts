@@ -474,7 +474,11 @@ export function parseGrafanaLoki(line: string): NormalizedLog | null {
     category: "application",
     message: `[Loki] job=${labels.job || labels.service_name || ""} instance=${labels.instance || ""} ${message}`,
     hostname: labels.instance,
-    action: "allow",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     // Same as the JSON push form: the peers are in the entry text, not the
     // labels. Stump Industries, LLC
     ..._lokiEmbeddedPeers(message),
@@ -556,7 +560,11 @@ export function parseAWSMacieSyslog(line: string): NormalizedLog | null {
     level: isHigh ? "error" : "warn",
     category: "cloud",
     message: `[AWS Macie] type=${findingType || ""} severity=${severity || ""} bucket=${bucket || ""} account=${account || ""} region=${region || ""}`,
-    action: "deny",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: line,
     parserUsed: "aws-macie-syslog",
   };
@@ -579,7 +587,11 @@ export function parseAWSInspectorSyslog(line: string): NormalizedLog | null {
     level: isHigh ? "error" : "warn",
     category: "vulnerability",
     message: `[AWS Inspector] ${cve ? cve + " " : ""}severity=${severity || ""} cvss=${cvss || ""} resource=${resource || ""}`,
-    action: "deny",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: line,
     parserUsed: "aws-inspector-syslog",
   };
@@ -1421,7 +1433,11 @@ export function parseJFrogXrayJson(obj: any): NormalizedLog | null {
     level: /Critical|High/i.test(issue.severity) ? "error" : /Medium/i.test(issue.severity) ? "warn" : "info",
     category: "vulnerability",
     message: `[JFrog Xray] ${cve} severity=${issue.severity} artifact=${artifact} summary="${(issue.summary || "").substring(0, 100)}"`,
-    action: "deny",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "jfrog-xray-json",
@@ -2053,8 +2069,14 @@ export function parseJamfJson(obj: any): NormalizedLog | null {
   // asset tool on the market reports one, so a Dell Windows laptop enrolled in
   // Microsoft Intune arrived here as a Jamf record — Jamf manages Apple estates
   // and cannot have produced it. Require something only Jamf emits.
-  const jamfMarker = obj.udid ?? obj.jssID ?? obj.jamfProId ?? obj.jamfId ?? obj.managementId
-    ?? obj.computerName ?? obj.computer_name;
+  // …and `computerName` is not an Apple device id either — it is the most
+  // common field name on Windows telemetry. It slipped into this very list,
+  // which is the exact mistake the two comments above warn about: a CyberArk
+  // EPM record BLOCKING mimikatz.exe on a Windows workstation was rendered as a
+  // Jamf MDM event with an empty user, no verdict and level info. Jamf manages
+  // Apple estates; only an Apple/Jamf identifier may claim a record here.
+  const jamfMarker = obj.udid ?? obj.jssID ?? obj.jamfProId ?? obj.jamfId
+    ?? obj.managementId ?? obj.jamf_version ?? obj.jamf;
   if (!jamfMarker && !/jamf/i.test(String(obj.source ?? obj.vendor ?? ""))) return null;
   const computer = obj.computerName ?? obj.computer_name ?? obj.deviceName ?? "";
   const user = obj.username ?? obj.user ?? obj.userEmailAddress ?? "";
