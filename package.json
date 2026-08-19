@@ -24,6 +24,7 @@
     "parsers:claims": "tsx --env-file-if-exists=.env tools/parser-claim-gate-audit.mjs",
     "rules:promises": "tsx --env-file-if-exists=.env tools/rule-promise-audit.mjs",
     "rules:deadbranch": "tsx --env-file-if-exists=.env tools/rule-dead-branch-audit.mjs",
+    "rules:healthy": "tsx --env-file-if-exists=.env tools/rule-healthy-state-audit.mjs",
     "rules:ledger": "tsx --env-file-if-exists=.env tools/rule-verification-ledger.mjs",
     "rules:ledger:write": "tsx --env-file-if-exists=.env tools/rule-verification-ledger.mjs --write",
     "rules:verify": "tsx --env-file-if-exists=.env tests/rule-verification.test.ts",

@@ -1054,6 +1054,12 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects deployment of privileged containers in Kubernetes that can escape to host.",
     ruleType: "pattern_match",
     conditions: [
+      // Fired on the HEALTHY state — the line a working system emits. That class
+      // has now surfaced five times (privileged=false, riskState=none, "no
+      // jailbreak indicators", "chassis intrusion sensor armed", and this),
+      // always the same shape: the rule matches a key, a control name or a noun
+      // and ignores the polarity around it, so the hardened case becomes the
+      // alert. tools/rule-healthy-state-audit.mjs now asks the question directly.
       // The `securityContext.{0,40}privileged` branch read the KEY and ignored
       // the VALUE, so it fired on `securityContext.privileged=false` — the line a
       // correctly-hardened pod emits. Every routine container start was a
@@ -1071,7 +1077,7 @@ export const RULES_PACK05: SeedRule[] = [
       //
       // "Container Runtime Escape Detected" is NOT folded in: runc/CVE exploitation
       // is different evidence from a privileged pod being scheduled.
-      { field: "message", operator: "regex", value: "(?i)(\"?privileged\"?\\s*[:=]\\s*true|privileged[^\\n]{0,20}container[^\\n]{0,10}(\\bcreat|\\bstart)|container[^\\n]{0,20}privileged[^\\n]{0,10}true|docker[^\\n]{0,20}run[^\\n]{0,40}--privileged|securityContext[^\\n]{0,40}privileged[\"'\\s]{0,3}[:=][\"'\\s]{0,3}true|allowPrivilegeEscalation[^\\n]{0,10}[:=][^\\n]{0,4}true|host(PID|Network|IPC)[^\\n]{0,10}:?\\s*true|capabilities[^\\n]{0,20}add[^\\n]{0,20}SYS_ADMIN|k8s[^\\n]{0,20}privileged[^\\n]{0,20}container)" },
+      { field: "message", operator: "regex", value: "(?i)(\"?privileged\"?\\s*[:=]\\s*true|privileged[^\\n]{0,20}container[^\\n]{0,14}(\\bcreat|\\bstart|\\badmit|\\bdeploy|\\blaunch|\\brunning)|container[^\\n]{0,20}privileged[^\\n]{0,10}true|docker[^\\n]{0,20}run[^\\n]{0,40}--privileged|securityContext[^\\n]{0,40}privileged[\"'\\s]{0,3}[:=][\"'\\s]{0,3}true|allowPrivilegeEscalation[^\\n]{0,10}[:=][^\\n]{0,4}true|host(PID|Network|IPC)[^\\n]{0,10}:?\\s*true|capabilities[^\\n]{0,20}add[^\\n]{0,20}SYS_ADMIN)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1820,7 +1826,13 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     description: "Detects stopping or removal of SIEM/EDR agents that would create blind spots.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(splunk.*forwarder.*stopped|sysmon.*service.*stopped|winlogbeat.*stopped|ossec.*agent.*stopped|EDR.*agent.*uninstall|SIEM.*collector.*offline)" },
+      // Fired on the HEALTHY state — the line a working system emits. That class
+      // has now surfaced five times (privileged=false, riskState=none, "no
+      // jailbreak indicators", "chassis intrusion sensor armed", and this),
+      // always the same shape: the rule matches a key, a control name or a noun
+      // and ignores the polarity around it, so the hardened case becomes the
+      // alert. tools/rule-healthy-state-audit.mjs now asks the question directly.
+      { field: "message", operator: "regex", value: "(?i)((splunk[\\s_-]?forwarder|sysmon|winlogbeat|filebeat|ossec|wazuh|osquery|nxlog|rsyslog|auditd|EDR[\\s_-]?agent|SIEM[\\s_-]?(agent|collector))[^\\n]{0,30}(service[\\s_-]?stop|stopped|uninstall|removed|disabled|terminated|kill)|(service|process)[^\\n]{0,20}(sysmon|splunkd|winlogbeat|wazuh)[^\\n]{0,20}(stop|delete)|heartbeat[^\\n]{0,24}(lost|missing|timeout|stale)|agent[^\\n]{0,20}(check-?in|heartbeat)[^\\n]{0,20}(overdue|missed))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

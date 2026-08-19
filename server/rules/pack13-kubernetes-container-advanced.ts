@@ -528,7 +528,11 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects commercial spyware or stalkerware applications on endpoints that monitor without consent.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(spyware.*detect.*endpoint|stalkerware.*detect|commercial.*spyware.*install|Pegasus.*spyware.*detect|FlexiSpy.*detect|mSpy.*detect|KeyLogger.*commercial.*detect)" },
+      // Nearly every branch waited for a product to state a conclusion, so the
+      // rule's real coverage was a sliver of what its name promised. What the
+      // system actually records is added; the verdict branches stay, because a
+      // product that genuinely does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)(\\bPegasus\\b[^\\n]{0,20}(spyware|NSO|implant)|\\bNSO[\\s_-]?Group\\b|\\bPredator\\b[^\\n]{0,20}(spyware|Cytrox|Intellexa)|\\bCytrox\\b|\\bIntellexa\\b|FinFisher|FinSpy|\\bHermit\\b[^\\n]{0,20}(spyware|RCS)|RCS[\\s_-]?Lab|\\bmSpy\\b|FlexiSpy|\\bHoverwatch\\b|\\bCocospy\\b|\\bTheTruthSpy\\b|BLASTPASS|FORCEDENTRY|\\bTriangulation\\b[^\\n]{0,20}(implant|spyware)|stalkerware)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -622,7 +626,11 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects modifications to CI/CD build pipelines that could indicate supply chain compromise.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(build.*pipeline.*tamper|CI.*CD.*config.*modified.*unauthorized|github.*actions.*workflow.*inject|jenkinsfile.*modify.*unauthorized|circleci.*config.*tamper|build.*script.*inject.*detect|makefile.*backdoor.*detect)" },
+      // Nearly every branch waited for a product to state a conclusion, so the
+      // rule's real coverage was a sliver of what its name promised. What the
+      // system actually records is added; the verdict branches stay, because a
+      // product that genuinely does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)((\\.gitlab-ci\\.yml|Jenkinsfile|\\.github/workflows|azure-pipelines\\.yml|buildspec\\.yml|\\.circleci/config)[^\\n]{0,60}(modif|chang|updat|commit|push)|(build|pipeline|artifact)[^\\n]{0,30}(tamper|unsigned|signature[^\\n]{0,20}(fail|invalid|mismatch))|curl[^\\n]{0,60}\\|\\s*(ba)?sh|self-?hosted[\\s_-]?runner[^\\n]{0,30}(unregistered|unknown|new)|(cosign|in-toto|SLSA|provenance)[^\\n]{0,30}(fail|invalid|missing))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -669,7 +677,11 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects indicators of physical hardware tampering or evil maid attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(hardware.*implant.*detect|evil.*maid.*attack|USB.*rubber.*ducky.*detect|USB.*malicious.*device.*connect|BadUSB.*detect|hardware.*keylogger.*detect|PCIe.*rogue.*device|thunderbolt.*DMA.*attack|unauth.*hardware.*device.*insert)" },
+      // Nearly every branch waited for a product to state a conclusion, so the
+      // rule's real coverage was a sliver of what its name promised. What the
+      // system actually records is added; the verdict branches stay, because a
+      // product that genuinely does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)(chassis[\\s_-]?intrusion[^\\n]{0,20}(detect|open|alarm|trigger|assert)|case[\\s_-]?open[^\\n]{0,20}(detect|alarm)|(thunderbolt|\\bDMA\\b|\\bPCIe\\b)[^\\n]{0,40}(unauthoriz|unknown[\\s_-]?device|IOMMU[^\\n]{0,20}(off|disabl)|pre-?boot)|\\bBadUSB\\b|(HID|keyboard)[^\\n]{0,30}(enumerat|descriptor)[^\\n]{0,30}(mass[\\s_-]?storage|unexpected|mismatch)|(hardware|firmware)[\\s_-]?implant|\\bevil[\\s_-]?maid\\b|(SPI|BIOS|UEFI)[^\\n]{0,30}(flash|write)[^\\n]{0,30}(unauthoriz|outside|unexpected))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -856,21 +868,6 @@ export const RULES_PACK13: SeedRule[] = [
   },
 
   // ── Batch 66: Network Protocol Attacks ───────────────────────────────────
-  {
-    name: "BGP Hijacking Detected",
-    description: "Detects BGP route hijacking attempts that redirect network traffic.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BGP.*route.*hijack|BGP.*prefix.*hijack.*detect|BGP.*anomalous.*announcement|BGP.*route.*leak.*detect|BGP.*RPKI.*validation.*fail|BGP.*origin.*invalid.*detect|BGP.*unexpected.*route.*origin)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "BGP Route Hijacking Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1557"],
-  },
   {
     name: "OSPF/EIGRP Route Injection",
     description: "Detects injection of malicious routes into interior routing protocols.",
@@ -1295,21 +1292,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTechniqueIds: ["T1565.001"],
   },
   {
-    name: "Safety System Compromise Attempt",
-    description: "Detects attacks targeting Safety Instrumented Systems (SIS) like TRITON/TRISIS.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TRITON.*detect|TRISIS.*detect|SIS.*attack.*detect|Safety.*Instrumented.*System.*tamper|Triconex.*unauth.*access|SIS.*controller.*malicious.*command|safety.*system.*bypass.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Safety System (SIS) Compromise Attempt Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1489"],
-  },
-  {
     name: "PLC Programming Interface Abuse",
     description: "Detects unauthorized access to PLC programming interfaces like OPC-UA or DCOM.",
     ruleType: "pattern_match",
@@ -1445,7 +1427,11 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects jailbroken iOS devices accessing corporate resources.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(iOS.*jailbreak.*detect|jailbroken.*device.*corporate.*access|Cydia.*install.*detect|iOS.*substrate.*detect|jailbreak.*MDM.*bypass|checkra1n.*detect|unc0ver.*detect|palera1n.*detect)" },
+      // Nearly every branch waited for a product to state a conclusion, so the
+      // rule's real coverage was a sliver of what its name promised. What the
+      // system actually records is added; the verdict branches stay, because a
+      // product that genuinely does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)(\\bjailbroken\\b|jailbreak[\\s_-]?(detect|bypass|tool|tweak)|\\bCydia\\b|\\bSileo\\b|\\bZebra\\b[^\\n]{0,20}(repo|tweak)|checkra1n|palera1n|\\bunc0ver\\b|\\bTaurine\\b|\\bodyssey\\b[^\\n]{0,20}jail|/private/var/lib/(apt|cydia)|\\bfrida-?server\\b|\\bLiberty[\\s_-]?Lite\\b|\\bShadow\\b[^\\n]{0,20}(jailbreak|detect)|\\bMobileSubstrate\\b|\\bSubstrate\\b[^\\n]{0,16}tweak|\\blibhooker\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

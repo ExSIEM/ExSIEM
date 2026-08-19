@@ -432,12 +432,19 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects connection of USB mass storage devices which could be used to exfiltrate data or introduce malware.",
     ruleType: "pattern_match",
     conditions: [
+      // `new (high-speed )?USB device number` matches EVERY USB enumeration — a
+      // keyboard, a webcam, a wireless receiver — and this rule is named for
+      // MASS STORAGE. On a laptop fleet it fired all day. `Kernel-PnP … USB\\VID_`
+      // was the same defect in Windows form: a Logitech receiver install matched
+      // it. Both branches were redundant anyway, because the storage-specific
+      // ones — usbstor, usb-storage, SCSI\\Disk&Ven_, Attached SCSI removable
+      // disk — identify the device class the name promises.
       // Windows names the DEVICE, not the category: Kernel-PnP EventID 400 logs
       // `SCSI\Disk&Ven_SanDisk&Prod_Ultra`, and the words "mass storage" never
       // appear. Linux does say it, but only in the usb-storage line — the SCSI
       // attach that follows says "removable disk". Both spellings are now read,
       // and a USB keyboard enumerating is not a storage device.
-      { field: "message", operator: "regex", value: "(?i)(USB[^\\n]{0,20}mass[^\\n]{0,10}storage|\\busbstor|\\bUSBSTOR|removable[^\\n]{0,20}(\\bdrive|\\bmedia|\\bstorage)[^\\n]{0,20}(\\bconnect|\\bmount|\\binsert|\\battach)|Kernel-PnP[^\\n]{0,200}(SCSI\\\\Disk&Ven_|USB\\\\VID_)|EventID=(400|410|1006)[^\\n]{0,200}(\\bUSB|\\bremovable)|Attached SCSI removable disk|new (high-speed |full-speed )?USB device number|DriveLetter[^\\n]{0,20}assigned[^\\n]{0,20}removable)" },
+      { field: "message", operator: "regex", value: "(?i)(USB[^\\n]{0,20}mass[^\\n]{0,10}storage|\\busbstor|removable[^\\n]{0,20}(\\bdrive|\\bmedia|\\bstorage)[^\\n]{0,20}(\\bconnect|\\bmount|\\binsert|\\battach)|Kernel-PnP[^\\n]{0,200}SCSI\\\\Disk&Ven_|EventID=(400|410|1006)[^\\n]{0,200}(removable|SCSI\\\\Disk|mass[\\s_-]?storage)|Attached SCSI removable disk|\\busb-storage\\b|DriveLetter[^\\n]{0,20}assigned[^\\n]{0,20}removable|\\bsd \\d:\\d:\\d:\\d\\b[^\\n]{0,40}removable)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -979,7 +986,13 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects prompt injection attempts targeting AI systems including jailbreak attempts and instruction override patterns.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ignore.*previous.*instructions|disregard.*system.*prompt|\\bjailbreak|DAN.*mode|act.*as.*if.*no.*restrictions|you.*are.*now.*DAN|\\[SYSTEM OVERRIDE\\]|new.*persona.*no.*limits)" },
+      // Fired on the HEALTHY state — the line a working system emits. That class
+      // has now surfaced five times (privileged=false, riskState=none, "no
+      // jailbreak indicators", "chassis intrusion sensor armed", and this),
+      // always the same shape: the rule matches a key, a control name or a noun
+      // and ignores the polarity around it, so the hardened case becomes the
+      // alert. tools/rule-healthy-state-audit.mjs now asks the question directly.
+      { field: "message", operator: "regex", value: "(?i)(ignore[^\\n]{0,20}previous[^\\n]{0,20}instructions|disregard[^\\n]{0,20}system[^\\n]{0,20}prompt|(prompt|LLM|model|assistant|chatbot)[^\\n]{0,24}jailbreak|jailbreak[^\\n]{0,24}(prompt|persona|model|LLM)|\\bDAN[\\s_-]?mode\\b|you[^\\n]{0,12}are[^\\n]{0,12}now[^\\n]{0,12}DAN|\\[SYSTEM OVERRIDE\\]|new[^\\n]{0,16}persona[^\\n]{0,16}no[^\\n]{0,10}limits|act[^\\n]{0,16}as[^\\n]{0,16}if[^\\n]{0,16}no[^\\n]{0,16}restrictions)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1219,12 +1232,16 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects suspicious BGP route announcements that may indicate BGP hijacking, which can redirect internet traffic through adversary infrastructure.",
     ruleType: "pattern_match",
     conditions: [
+      // Nearly every branch waited for a product to state a conclusion, so the
+      // rule's real coverage was a sliver of what its name promised. What the
+      // system actually records is added; the verdict branches stay, because a
+      // product that genuinely does say it is real evidence.
       // Survivor of 2 rules that all fired on each other's records.
       // A library-wide multiplicity sweep found them: the alert-multiplicity
       // bench only sees rules a SCENARIO reaches, and none of these had one, so
       // 2 rules for one signal cost nothing until the signal arrived. This is
       // the union of the family, at the highest severity any member carried.
-      { field: "message", operator: "regex", value: "(?i)(?:(?:(BGP.*hijack|route.*leak|unexpected.*ASN.*announcement|prefix.*hijack|BGP.*anomal|MOAS.*conflict|route.*origin.*unauthorized))|(?:(BGP.*prefix.*hijack|route.*announcement.*unexpected.*ASN|BGP.*route.*leak.*detected|unexpected.*BGP.*origin.*AS|BGP.*hijack.*alert)))|(?:(BGP.*route.*inject|BGP.*hijack|BGP.*prefix.*hijack|BGP.*unauthorized.*AS.*path|BGP.*route.*leak.*anomaly|BGP.*session.*tamper|RPKI.*invalid.*route.*accepted))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bMOAS\\b|(RPKI|ROA)[^\\n]{0,30}(invalid|not[\\s_-]?found|fail)|origin[\\s_-]?AS[^\\n]{0,30}(mismatch|unexpected|unauthoriz|chang)|(prefix|route)[^\\n]{0,20}hijack|route[\\s_-]?leak|more[\\s_-]?specific[^\\n]{0,40}(announce|advertis)|AS[\\s_-]?path[^\\n]{0,30}(prepend[^\\n]{0,20}anomal|unauthoriz|forged)|bgp[^\\n]{0,20}(anomal|unexpected[\\s_-]?announce))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

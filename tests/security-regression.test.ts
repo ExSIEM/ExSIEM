@@ -16982,6 +16982,38 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "842: the rogue-RA rule reads ICMPv6 type 134, the router advertisement itself");
 }
 
+// ── 843. A rule may not fire on the state it exists to protect ───────────────
+{
+  // This class surfaced five times in one release cycle, every time by accident,
+  // and every time a CRITICAL or HIGH rule was alerting on the line a WORKING
+  // system emits: `securityContext.privileged=false` (a hardened pod),
+  // `"riskState":"none"` (a clean sign-in), `no jailbreak indicators` (a
+  // compliant device), `chassis intrusion sensor armed` (the sensor doing its
+  // job), `no privileged containers` / `no collector offline`.
+  //
+  // The shape is always the same: the rule matches a KEY, a control name or a
+  // noun and ignores the value or the polarity around it, so the hardened case
+  // becomes the alert. That is the inversion of the rule's purpose, and the kind
+  // of alert that teaches an analyst to close the queue without reading it.
+  const pkg = read("package.json");
+  ok(/"rules:healthy"\s*:/.test(pkg),
+    "843: package.json exposes `rules:healthy`, so the class stops being found by accident");
+  const tool = read("tools/rule-healthy-state-audit.mjs");
+  ok(/process\.exit\(1\)/.test(tool),
+    "843: the audit fails the build when a rule fires on a healthy system's own output");
+  ok(/WRITTEN, not captured/.test(tool) && /Add a line here/.test(tool),
+    "843: …and says plainly that its corpus is written, so passing means it does not fire on THESE shapes — the ones the class has actually taken");
+  // The corpus must keep covering every instance found so far; dropping one
+  // would let that exact defect return.
+  // Escaping the JSON shape through two layers of quoting was more trouble than
+  // it was worth and produced a false failure; `riskState` alone identifies that
+  // line uniquely in this corpus.
+  for (const shape of ["privileged=false", "riskState", "no jailbreak indicators",
+                       "chassis intrusion sensor armed", "no privileged containers", "no collector offline"])
+    ok(tool.includes(shape),
+      `843: the healthy corpus still carries the \`${shape}\` shape`);
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

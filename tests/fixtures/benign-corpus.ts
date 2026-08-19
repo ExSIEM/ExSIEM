@@ -874,4 +874,24 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug 19 13:0{i}:00 pacs01 dicom: C-STORE from AE title CT-SCANNER-{i} accepted, 412 images, study complete` },
   { id: "aad-consent-internal-app", bucket: "clean", why: "Consent granted to an internal single-tenant app. The cross-tenant rule needs a multi-tenant or foreign-tenant qualifier.",
     line: `{"activityDisplayName":"Consent to application","targetResources":[{"displayName":"Corp Internal Timesheets {i}","type":"ServicePrincipal"}]}` },
+
+  // ── Decoys for the healthy-state class (2.1054.0) ──────────────────────────
+  // The line a WORKING system emits. Five rules were caught alerting on exactly
+  // this shape — the hardened case becoming the alert.
+  { id: "k8s-compliance-clean", bucket: "clean", why: "A namespace compliance report saying there is nothing wrong. The privileged-container rule's `k8s…privileged…container` branch had no polarity and raised a CRITICAL on it.",
+    line: `<14>Aug 19 14:0{i}:00 k8s-audit: no privileged containers, no hostPID, no hostNetwork in namespace production-{i}` },
+  { id: "siem-agents-healthy", bucket: "clean", why: "A collector health report. `SIEM.*collector.*offline` crossed the whole line, so \"no collector offline\" matched at CRITICAL.",
+    line: `<14>Aug 19 14:0{i}:00 siem01 health: agent running, heartbeat current, no collector offline, {i}12 agents checked in` },
+  { id: "mdm-device-compliant", bucket: "clean", why: "A compliant handset. `\\bjailbreak` with no context matched \"no jailbreak indicators\" — the LLM prompt-injection rule fired on an MDM report.",
+    line: `<14>Aug 19 14:0{i}:00 mdm01 intune: device SN-441{i} compliant, iOS 18.2, no jailbreak indicators, no malware found` },
+  { id: "bmc-chassis-armed", bucket: "clean", why: "An intrusion sensor doing its job. `chassis[\\s_-]?intrusion` matched the armed state as well as the breach.",
+    line: `<14>Aug 19 14:0{i}:00 bmc0{i} ipmi: chassis intrusion sensor armed, cover closed, srv1{i} healthy` },
+  { id: "rpki-valid-route", bucket: "clean", why: "A route that validates. The BGP rule now needs an invalid RPKI state, a MOAS conflict or a hijack, not the word RPKI.",
+    line: `<14>Aug 19 14:0{i}:00 rtr01 bgpd: RPKI validation valid for 203.0.113.0/22 from AS6450{i}, ROA present` },
+  { id: "sis-keyswitch-run", bucket: "clean", why: "A safety controller in its normal position after a proof test. The SIS rule keys on PROGRAM mode and on the TRITON/Triconex tooling.",
+    line: `<134>Aug 19 14:0{i}:00 ot01 sis: SIS controller key switch in RUN position, weekly proof test passed, SIL 3 maintained` },
+  { id: "ci-reviewed-merge", bucket: "clean", why: "A pipeline change that went through review. The build-tampering rule needs the change to bypass it, an unsigned artifact, or a piped remote script.",
+    line: `<14>Aug 19 14:0{i}:00 gitlab01 audit: .gitlab-ci.yml reviewed and merged via MR 41{i} by two approvers, pipeline green` },
+  { id: "kernel-usb-enumerate", bucket: "clean", why: "An ordinary kernel message. The kernel-exploit rule needs a named CVE, a crash trace, or credential-structure tampering.",
+    line: `<13>Aug 19 14:0{i}:00 lnx01 kernel: usb 1-{i}: new high-speed USB device number 4 using ehci-pci` },
 ];

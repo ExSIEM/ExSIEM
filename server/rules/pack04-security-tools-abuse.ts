@@ -59,27 +59,6 @@ export const RULES_PACK04: SeedRule[] = [
 
   // ── Healthcare IT Specific ─────────────────────────────────────────────────
   {
-    name: "Medical Device Network Anomaly",
-    description: "Detects anomalous network behavior from connected medical devices such as imaging systems, infusion pumps, or patient monitors.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(medical.*device.*anomaly|DICOM.*unauthorized|infusion.*pump.*network.*unexpected|pacemaker.*network.*anomaly|HL7.*unexpected.*source))|(?:(medical.*device.*anomaly.*network|infusion.*pump.*network.*unusual|connected.*medical.*device.*scan|MRI.*scanner.*network.*anomaly|medical.*IoT.*unexpected.*traffic))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Medical Device Network Anomaly Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1498"],
-  },
-  {
     name: "HL7 / FHIR API Unauthorized Access",
     description: "Detects unauthorized access to healthcare interoperability APIs (HL7, FHIR) which expose patient health records.",
     ruleType: "pattern_match",

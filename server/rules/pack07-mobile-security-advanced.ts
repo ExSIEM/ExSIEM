@@ -27,27 +27,6 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTechniqueIds: ["T1553"],
   },
   {
-    name: "iOS Jailbreak Detection Bypass",
-    description: "Detects jailbroken iOS devices bypassing corporate MDM jailbreak checks.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(iOS.*jailbreak.*detect.*bypass|Cydia.*bypass.*MDM|jailbroken.*iOS.*corp.*app|shadowsocks.*jailbreak.*bypass|iOS.*jailbreak.*MDM.*enrolled))|(?:(jailbreak.*detection.*bypass|cydia.*substrate.*hook.*detect|iOS.*jailbreak.*bypass.*app|frida.*iOS.*jailbreak.*bypass|liberty.*lite.*bypass|shadow.*jailbreak.*detect.*bypass))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Jailbroken iOS Device Bypassing Corporate Security",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1553","T1629.001"],
-  },
-  {
     name: "Mobile Device SIM Swap Attack",
     description: "Detects SIM swap attacks targeting corporate user phone numbers for MFA bypass.",
     ruleType: "pattern_match",

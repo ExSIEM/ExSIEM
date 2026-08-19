@@ -1458,7 +1458,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects kernel exploitation attempts on Linux systems including dirty cow, dirty pipe, and similar local privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dirty.*cow.*exploit|dirty.*pipe.*CVE-2022-0847|kernel.*local.*privesc.*exploit|linux.*kernel.*CVE.*exploit.*detect|kernel.*exploit.*local.*root|CVE-2021-4034.*polkit.*exploit|PwnKit.*exploit)" },
+      // Nearly every branch waited for a product to state a conclusion, so the
+      // rule's real coverage was a sliver of what its name promised. What the
+      // system actually records is added; the verdict branches stay, because a
+      // product that genuinely does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)(dirty[\\s_-]?(cow|pipe)|\\bPwnKit\\b|Looney[\\s_-]?Tunables|CVE-201[6-9]-\\d{4,5}[^\\n]{0,20}kernel|CVE-202[0-9]-(5195|0847|4034|4911|1086|3269|32233|2588)|\\bnf_tables\\b[^\\n]{0,30}(exploit|UAF|use-after-free)|kernel[^\\n]{0,20}(BUG:|Oops:|general protection fault)|(setuid|commit_creds|prepare_kernel_cred)[^\\n]{0,30}(exploit|shell|root)|\\bDirtyCred\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1914,7 +1918,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects attacks against Safety Instrumented Systems (SIS) similar to TRITON/TRISIS malware.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SIS.*attack|TRITON.*malware|TRISIS.*detect|safety.*instrumented.*system.*attack|Triconex.*unauthorized.*access|safety.*system.*controller.*attack|SIL.*system.*compromise)" },
+      // Nearly every branch waited for a product to state a conclusion, so the
+      // rule's real coverage was a sliver of what its name promised. What the
+      // system actually records is added; the verdict branches stay, because a
+      // product that genuinely does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)(\\bTRITON\\b|\\bTRISIS\\b|\\bHATMAN\\b|Triconex|TriStation|\\bSIS\\b[^\\n]{0,30}(attack|tamper|bypass|unauthoriz|program[\\s_-]?mode)|safety[\\s_-]?(instrumented[\\s_-]?system|controller)[^\\n]{0,40}(attack|tamper|bypass|unauthoriz|disabl|write)|key[\\s_-]?switch[^\\n]{0,24}PROGRAM|\\bSIL[\\s_-]?[1-4]\\b[^\\n]{0,30}(bypass|disabl|compromis))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

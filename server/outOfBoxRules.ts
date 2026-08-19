@@ -129,6 +129,15 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1054.0 — duplicate pairs the dead-branch sweep exposed ─────────────
+  // Each pair described one signal in two rules, and BOTH sides were mostly
+  // verdict vocabulary — which is why neither had ever fired and neither had
+  // shown up as duplication: two rules that cannot fire never co-fire. The
+  // survivor is the one now rewritten on real evidence.
+  "Medical Device Network Anomaly": "Medical Device Network Communication Anomaly",
+  "BGP Hijacking Detected": "BGP Route Hijacking Detected",
+  "Safety System Compromise Attempt": "Safety Instrumented System (SIS) Attack",
+  "iOS Jailbreak Detection Bypass": "iOS Jailbreak Detected",
   // ── 2.1050.0 — two rules a rewrite could not honestly save ───────────────
   // Both had every branch waiting on a verdict word, and neither has evidence
   // to key on instead. "Food Safety SCADA System Intrusion" was OT with a
