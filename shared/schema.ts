@@ -414,7 +414,8 @@ export const aiTaskAssignments = pgTable("ai_task_assignments", {
       "compliance_checking",      // Advertised by AI_TASK_TYPES; was absent here
       "vulnerability_assessment", // Advertised by AI_TASK_TYPES; was absent here
       "forensic_analysis",        // Advertised by AI_TASK_TYPES; was absent here
-      "entity_profiling"          // ML entity profiling and artifact stitching
+      "entity_profiling",         // ML entity profiling and artifact stitching
+      "parser_generation"         // Generate custom log parsers from sample lines
     ]
   }).notNull(),
   systemPrompt: text("system_prompt").notNull(), // Task-specific instructions embedded in every request
@@ -693,7 +694,8 @@ export const AI_TASK_TYPES = [
   "incident_response",
   "compliance_checking",
   "vulnerability_assessment",
-  "forensic_analysis"
+  "forensic_analysis",
+  "parser_generation"
 ] as const;
 
 export type AiTaskType = typeof AI_TASK_TYPES[number];

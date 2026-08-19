@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { safeNumber } from "@/lib/safeDate";
+import { apiRequest } from "@/lib/queryClient";
 import {
   DollarSign,
   TrendingUp,
@@ -93,7 +94,9 @@ export default function RoiDashboardPage() {
   const { data: calculatedMetrics, isLoading: metricsLoading, isError: metricsError } = useQuery<CostMetric>({
     queryKey: ["/api/calculated-roi-metrics", periodType],
     queryFn: async () => {
-      const res = await fetch(`/api/calculated-roi-metrics?periodType=${periodType}`, { credentials: "include" });
+      // Tenant-aware: a raw fetch omits X-Selected-Tenant, so the ROI page showed
+      // the DEFAULT tenant's metrics while the shell named the selected one.
+      const res = await apiRequest(`/api/calculated-roi-metrics?periodType=${periodType}`, "GET");
       if (!res.ok) throw new Error("Failed to fetch metrics");
       return res.json();
     },
