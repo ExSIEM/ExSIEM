@@ -9,6 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
+import { getSelectedTenant } from "@/lib/queryClient";
 import {
   Activity, Pause, Play, Trash2, Download, Radio, Filter,
   AlertTriangle, Info, Bug, Zap, ChevronRight
@@ -150,6 +151,19 @@ export default function LiveLogs() {
     if (levelFilter !== "all") params.set("level", levelFilter);
     if (categoryFilter !== "all") params.set("category", categoryFilter);
     if (debouncedSearch) params.set("search", debouncedSearch);
+    // The selected tenant must ride in the URL. Browser EventSource cannot set a
+    // custom header, so the X-Selected-Tenant that every other call in the app
+    // sends is simply unavailable here — and the server's resolver falls through
+    // `header || query.tenantId || body.tenantId || DEFAULT_TENANT_ID`. Without
+    // this parameter a superadministrator watching "Audit Tenant B" was bound to
+    // the DEFAULT tenant's stream: the page would either sit empty while Tenant B
+    // events streamed elsewhere, or — worse, once cross-worker delivery works —
+    // render another tenant's events under a Tenant B label. The server already
+    // treats ?tenantId as an authorization SELECTOR subject to the same
+    // middleware checks, not as trusted identity, so this grants nothing a
+    // non-superadmin did not already have.
+    const selectedTenant = getSelectedTenant();
+    if (selectedTenant) params.set("tenantId", selectedTenant);
     const qs = params.toString();
     return `/api/logs/live${qs ? `?${qs}` : ""}`;
   }, [levelFilter, categoryFilter, debouncedSearch]);

@@ -86,5 +86,49 @@ console.log("\n=== B47-UI-P1-04/07, P2-05/06: selected-tenant fidelity ===");
   }
 }
 
+console.log("\n=== B47-UI-P1-08: the Register Agent form validates only operator fields ===");
+{
+  const src = read("client/src/pages/agents.tsx");
+  ok(/insertAgentSchema\.omit\(\{ tenantId: true \}\)/.test(src),
+    "the form resolver omits tenantId, which the server derives from the session");
+  ok(!/resolver: zodResolver\(insertAgentSchema\)/.test(src),
+    "…and no longer resolves against the raw database insert schema");
+  ok(/form\.handleSubmit\(onSubmit, onInvalid\)/.test(src),
+    "a validation failure with no rendered control is surfaced instead of swallowed");
+  // The server contract must not have been weakened to make the form pass.
+  const schema = read("shared/schema.ts");
+  const agents = schema.slice(schema.indexOf("export const agents = pgTable"), schema.indexOf("export const agents = pgTable") + 900);
+  ok(/tenantId: varchar\("tenant_id"\)[^\n]*\.notNull\(\)/.test(agents),
+    "tenantId is still NOT NULL on the agents table — the fix is client-side only");
+}
+
+console.log("\n=== B47-UI-P1-10: the live stream carries the selected tenant ===");
+{
+  const src = read("client/src/pages/live-logs.tsx");
+  ok(/params\.set\("tenantId", selectedTenant\)/.test(src),
+    "the EventSource URL carries tenantId (EventSource cannot send X-Selected-Tenant)");
+  ok(/getSelectedTenant/.test(src) && /from "@\/lib\/queryClient"/.test(src),
+    "…read from the same tenant-context utility apiRequest uses");
+}
+
+console.log("\n=== B47-UI-P2-03: the correlation window that is shown is the one that runs ===");
+{
+  const src = read("client/src/pages/correlation-rules.tsx");
+  const hits = src.match(/timeWindow: data\.ruleLogic\?\.timeWindow/g) ?? [];
+  ok(hits.length === 2,
+    `both create and edit send the top-level timeWindow the server reads (found ${hits.length})`);
+}
+
+console.log("\n=== B47-UI-P3-12: navigation does not advertise a page that does not exist ===");
+{
+  const nav = read("client/src/lib/navigation.ts");
+  ok(!/label: "Autonomous Investigator"/.test(nav),
+    "the Autonomous Investigator entry, which routed to /offenses, is gone");
+  ok(/"autonomous", "auto investigation", "ai investigation", "investigator", "robot"/.test(nav),
+    "…and its search terms now find AI Analyst, which is a page that exists");
+  const app = read("client/src/App.tsx");
+  ok(/path="\/ai-analyst"/.test(app), "…and /ai-analyst is a registered route");
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:"); for (const f of fails) console.log("  - " + f); process.exit(1); }

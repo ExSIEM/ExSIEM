@@ -296,6 +296,16 @@ export default function CorrelationRules() {
       return apiJson('/api/siem/correlation-rules', 'POST', {
         ...data,
         mitreAttackIds: mitreIds,
+        // Send the window where the SERVER reads it, not only nested in ruleLogic.
+        // The server schema defaults a missing TOP-LEVEL `timeWindow` to 300, and
+        // the live correlation compiler reads `time_window_minutes` — so a rule
+        // authored here with "Time Window (minutes) = 1" persisted as
+        // rule_logic.timeWindow 1 AND time_window_minutes 300, and ran with a
+        // five-hour window. The page kept displaying 1 forever, so a detection
+        // author reviewing their own rule had no way to see that its alerting,
+        // suppression and threshold behaviour were nothing like what they
+        // configured.
+        timeWindow: data.ruleLogic?.timeWindow,
         // ruleLogic is persisted verbatim as JSON, so the editor-only _key has to be
         // stripped from both copies of the conditions, not just the top-level one.
         ruleLogic: { ...data.ruleLogic, conditions },
@@ -323,6 +333,9 @@ export default function CorrelationRules() {
         mitreAttackIds: typeof data.mitreAttackIds === 'string'
           ? data.mitreAttackIds.split(',').map((s: string) => s.trim()).filter(Boolean)
           : data.mitreAttackIds,
+        // Same on edit: re-saving a rule must not silently re-acquire the 300
+        // default either.
+        timeWindow: data.ruleLogic?.timeWindow,
         ruleLogic: { ...data.ruleLogic, conditions },
         conditions,
       });

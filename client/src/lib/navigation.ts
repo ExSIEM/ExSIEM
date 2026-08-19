@@ -199,7 +199,8 @@ export const NAV_SECTIONS: NavSection[] = [
       {
         icon: Brain, label: "AI Analyst", href: "/ai-analyst", requires: "analyst",
         description: "Ask the AI analyst to explain or investigate activity",
-        keywords: ["ai", "assistant", "copilot", "llm", "ask", "summarise", "summarize", "explain", "chat"],
+        keywords: ["ai", "assistant", "copilot", "llm", "ask", "summarise", "summarize", "explain", "chat",
+                   "autonomous", "auto investigation", "ai investigation", "investigator", "robot"],
       },
       {
         icon: Search, label: "Threat Hunting", href: "/threat-hunting", requires: "analyst",
@@ -246,10 +247,14 @@ export const NAV_SECTIONS: NavSection[] = [
         description: "Estimated financial impact of a breach scenario",
         keywords: ["breach", "cost", "impact", "calculator", "estimate", "financial", "damage"],
       },
-      {
-        icon: Bot, label: "Autonomous Investigator", href: "/offenses",
-        keywords: ["autonomous", "auto investigation", "ai investigation", "robot"],
-      },
+      // REMOVED: an "Autonomous Investigator" entry pointed at /offenses. There is
+      // no autonomous-investigator route or page module in this client, so the
+      // label advertised a capability the product does not have and dropped the
+      // operator on Security Offenses with no explanation of why. The real
+      // AI-driven investigation surface is "AI Analyst" (/ai-analyst) above; its
+      // search keywords now carry the terms this entry was discoverable by, so
+      // nobody loses the ability to find it — they just land on a page that
+      // exists.
       {
         icon: Fingerprint, label: "Agent Identity", href: "/agent-identity", minRole: "analyst", requires: "analyst",
         description: "Agent enrolment identity, certificates and trust",
