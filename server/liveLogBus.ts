@@ -117,12 +117,15 @@ function getEmitter(tenantId: string): EventEmitter {
     emitter = new EventEmitter();
     emitter.setMaxListeners(200);
     tenantEmitters.set(tenantId, emitter);
+    // A tenant just gained its first subscriber ON THIS WORKER. Tell the primary
+    // so ingest running on other workers stops short-circuiting this tenant.
+    reportLocalSubscriptions();
   }
   return emitter;
 }
 
-/** Called by batchLogWriter / realtimePipeline after each log insert */
-export function publishLog(tenantId: string, entry: LiveLogEntry): void {
+/** Deliver to THIS process's subscribers. Never relays — see publishLog. */
+function emitLocal(tenantId: string, entry: LiveLogEntry): void {
   const emitter = tenantEmitters.get(tenantId);
   if (emitter && emitter.listenerCount("log") > 0) {
     // Serialize ONCE per published log, not once per subscriber: each handler
@@ -131,6 +134,87 @@ export function publishLog(tenantId: string, entry: LiveLogEntry): void {
     // filter evaluation, and write the shared pre-serialized string.
     emitter.emit("log", entry, JSON.stringify(entry));
   }
+}
+
+/**
+ * Called by batchLogWriter / realtimePipeline after each log insert.
+ *
+ * Delivers locally AND to sibling workers. Production runs a primary plus N
+ * workers, and the emitters above are per-PROCESS: an SSE subscription attached
+ * to worker A could never receive a publish from ingest running on worker B —
+ * separate heaps, separate maps, no shared listeners. The Build 47 audit
+ * ingested a real event through the authenticated production path, got
+ * `{"accepted":1,"dropped":0}`, and watched the page sit at "LIVE — Events
+ * Received: 0" indefinitely. A green LIVE badge over an empty pane during active
+ * triage is worse than a visibly broken stream, because the analyst believes
+ * they are watching. With six workers the tail was empty roughly 5 times in 6,
+ * and appeared to work only when ingest and the viewer happened to share a
+ * worker — which also made it look intermittent rather than broken.
+ *
+ * Fan-out uses the same primary-relay path WS_BROADCAST already uses
+ * (cluster.ts): the producing worker delivers locally, ships one message to the
+ * primary, and the primary forwards to every OTHER worker, which apply it
+ * locally and never re-relay. That is what makes delivery EXACTLY once — a
+ * naive rebroadcast that echoed back to the origin would double-deliver to the
+ * viewer sharing a worker with ingest.
+ */
+export function publishLog(tenantId: string, entry: LiveLogEntry): void {
+  emitLocal(tenantId, entry);
+  relayToSiblings(tenantId, entry);
+}
+
+// ── Cross-worker fan-out ─────────────────────────────────────────────────────
+
+const LIVE_LOG_RELAY = "LIVE_LOG_PUBLISH";
+const LIVE_LOG_SUBS = "LIVE_LOG_SUBSCRIBERS";
+
+function relayToSiblings(tenantId: string, entry: LiveLogEntry): void {
+  // Only worth the IPC hop when someone on ANOTHER worker is listening. The
+  // local delivery already happened above.
+  if (!process.send || remoteSubscribedTenants.size === 0) return;
+  if (!remoteSubscribedTenants.has(tenantId)) return;
+  try {
+    process.send({ type: LIVE_LOG_RELAY, tenantId, entry });
+  } catch {
+    /* primary gone / channel closed — local delivery already happened */
+  }
+}
+
+// Tenants with at least one SSE subscriber on some OTHER worker, as last
+// reported by the primary. Publishing decisions have to be CLUSTER-wide now:
+// the "is anyone watching" short-circuit below is what makes ingest cheap when
+// nobody is, and if it stayed process-local it would discard exactly the
+// publishes this fan-out exists to deliver.
+let remoteSubscribedTenants = new Set<string>();
+
+/** Worker → primary: this worker's currently subscribed tenants. */
+function reportLocalSubscriptions(): void {
+  if (!process.send) return;
+  try {
+    process.send({ type: LIVE_LOG_SUBS, tenants: Array.from(tenantEmitters.keys()) });
+  } catch {
+    /* primary gone */
+  }
+}
+
+/** Primary → worker: the tenants OTHER workers are subscribed to. */
+export function applyRemoteSubscriptions(tenants: string[]): void {
+  remoteSubscribedTenants = new Set(tenants);
+}
+
+/** Primary → worker: a sibling published; deliver locally, never re-relay. */
+export function applyRelayedPublish(tenantId: string, entry: LiveLogEntry): void {
+  emitLocal(tenantId, entry);
+}
+
+if (typeof process !== "undefined" && typeof process.on === "function") {
+  process.on("message", (msg: any) => {
+    if (msg?.type === LIVE_LOG_RELAY && msg.tenantId && msg.entry) {
+      applyRelayedPublish(String(msg.tenantId), msg.entry as LiveLogEntry);
+    } else if (msg?.type === LIVE_LOG_SUBS && Array.isArray(msg.tenants)) {
+      applyRemoteSubscriptions(msg.tenants.map(String));
+    }
+  });
 }
 
 /**
@@ -148,13 +232,18 @@ export function publishLog(tenantId: string, entry: LiveLogEntry): void {
  * build, never a dropped publish.
  */
 export function hasAnyLiveLogSubscribers(): boolean {
-  return tenantEmitters.size > 0;
+  // Cluster-wide. A process-local answer here would re-create the very defect
+  // the fan-out fixes: the ingest worker would skip BUILDING the entry because
+  // nobody on ITS process is watching, and the viewer on another worker would
+  // still see nothing.
+  return tenantEmitters.size > 0 || remoteSubscribedTenants.size > 0;
 }
 
 /** Exactly the predicate publishLog applies, exposed so it can be checked first. */
 export function hasLiveLogSubscribers(tenantId: string): boolean {
   const emitter = tenantEmitters.get(tenantId);
-  return !!emitter && emitter.listenerCount("log") > 0;
+  if (!!emitter && emitter.listenerCount("log") > 0) return true;
+  return remoteSubscribedTenants.has(tenantId);
 }
 
 /** Attach an SSE response to receive logs for a tenant */
@@ -253,6 +342,9 @@ export function subscribeLiveLogs(
     // of a server process.
     if (remaining === 0 && tenantEmitters.get(tenantId) === emitter) {
       tenantEmitters.delete(tenantId);
+      // Last subscriber for this tenant on this worker left — re-report so the
+      // other workers stop paying to build and relay entries nobody reads.
+      reportLocalSubscriptions();
     }
   };
 }
