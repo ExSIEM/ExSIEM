@@ -3,6 +3,41 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1049.0] - 2026-08-19
+
+### Added — deliberate global custom parser authoring (B47-P2-02, the audit's last open finding)
+
+The parser engine has always supported an intentional NULL-tenant "global"
+parser that runs against EVERY tenant's log stream — the Build 47 audit
+verified the runtime semantics — but no supported UI or API could author
+one, so the capability existed only via direct database manipulation.
+`POST /api/custom-parsers` now accepts `scope: "global"`, gated three ways
+with none of it client-controlled: the server-derived superadmin flag; an
+explicit `confirmGlobal: true` acknowledgement (400 without it, so a
+generic client cannot create one by accident); and an audit-logged actor.
+A non-superadmin asking for global scope is refused loudly — never
+silently downgraded to their own tenant, which would store a different
+rule than the one they reviewed — and a superadmin with no tenant selected
+is refused rather than defaulting to an implicit global.
+
+Global rules are now transparent and managed: tenant users SEE the global
+rules already running on their stream (a Global badge in the parser list;
+counted as `effectiveGlobalParserCount` in the tenant stats shape) but
+cannot modify or delete them — those are superadmin-only and audit-logged.
+The create form gains a superadmin-only "Platform-global parser" checkbox
+with a blast-radius warning.
+
+### Fixed — deleting a global parser was a silent no-op
+
+The tenant-scoped delete used `eq(tenant_id, <null>)`, which compiles to
+SQL `= NULL` and matches nothing — a superadmin deleting a global row got
+`deleted: true` while the parser kept running for every tenant. Global
+deletes now match `IS NULL` explicitly. Verified live: the row is gone.
+
+Four new security-gate invariants pin the authoring boundary, and two
+detection_count checks left stale by the ingest-perf batching refactor
+were repaired to assert the same invariants against the new shape.
+
 ## [2.1048.0] - 2026-08-19
 
 ### Added — playbook version history with verbatim revert

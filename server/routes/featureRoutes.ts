@@ -27,6 +27,7 @@ import { getStorageTierStats, runTieringCycle } from "../storageTieringEngine";
 import { getRelatedOffensesForArtifact } from "../artifactLifecycle";
 import { handleOllamaDiscovery } from "../ollamaDiscovery";
 import { getPipelineStats } from "../realtimePipeline";
+import { zeroResultConsistencyCheck } from "../searchConsistency";
 import { batchLogWriter } from "../batchLogWriter";
 import { PARSER_REGISTRY } from "../logParsers";
 import { customParsers } from "@shared/schema";
@@ -712,12 +713,30 @@ router.post("/exql/execute", exqlSearchLimiter, isAuthenticated, enforceTenantIs
     const rejected = structuredExQLPreflight(enriched);
     if (rejected) return res.status(rejected.status).json(rejected.body);
     const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
+    await attachZeroResultConsistency(result, query, enriched, tenantId);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {
     featureLog.error(`ExQL execute error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Query execution failed" });
   }
 });
+
+// Ingest-to-search consistency for the structured ExQL surfaces (B50-UI-002).
+// A structured query's semantics must not be silently widened, so the probe
+// only ATTACHES warnings here (unlike AI Log Search, which serves the hot-store
+// rows as a marked fallback): when the search tier answers 0 for a row query
+// while the tenant's relational store contains events matching the query's
+// high-value terms — or accepted rows are still queued for indexing — the UI
+// renders the warning instead of presenting a clean "0 results" conclusion.
+async function attachZeroResultConsistency(result: any, originalQuery: string, exqlQuery: string, tenantId: string | null): Promise<void> {
+  try {
+    if (!result?.success || result.totalCount !== 0 || result.aggregation || result.timechart || !tenantId) return;
+    const probe = await zeroResultConsistencyCheck({ originalQuery, exqlQuery, tenantId });
+    if (probe && probe.warnings.length > 0) {
+      result.warnings = [...(result.warnings ?? []), ...probe.warnings];
+    }
+  } catch { /* the probe must never break the search response */ }
+}
 
 // /api/logs/exql — UI alias for /api/exql/execute (same structured-only path,
 // same structured limiter; see the P2-01 note above).
@@ -733,6 +752,7 @@ router.post("/logs/exql", exqlSearchLimiter, isAuthenticated, enforceTenantIsola
     const rejected = structuredExQLPreflight(enriched);
     if (rejected) return res.status(rejected.status).json(rejected.body);
     const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
+    await attachZeroResultConsistency(result, query, enriched, tenantId);
     res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {
     featureLog.error(`ExQL execute error: ${error?.message ?? String(error)}`, { stack: error?.stack });

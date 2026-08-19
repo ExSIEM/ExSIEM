@@ -8512,9 +8512,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline.ts: must not short-circuit the dst-side IOC lookup when the src side matches (dst indicator under-count)");
   ok(!/srcIp === ipIoc\.value \? srcIp : dstIp/.test(rp),
     "realtimePipeline.ts: must not attribute the IOC hit via string-equality against the single stored spelling");
-  // Batched form: the queue site is where the stored-spelling key is chosen.
-  ok(/queueIocDetectionBump\(matchedIoc\.tenantId \|\| null, \(matchedIoc\.value \|\| ""\)\.toLowerCase\(\)\)/.test(rp),
-    "realtimePipeline.ts: detection_count bump must key on matchedIoc.value (the stored spelling), not the log's variant hitValue");
+  // Coalesced path: the stored spelling is lowercased at ENQUEUE time from the
+  // matched row, and the flush keys its UPDATE on that queued value — hitValue
+  // (the log's own variant) still never reaches the counter.
+  ok(/queueIocDetectionBump\([^)]*\(matchedIoc\.value \|\| ""\)\.toLowerCase\(\)\)/.test(rp)
+     && /lower\(value\) = \$\{b\.value\}/.test(rp) && !/lower\(value\) = \$\{hitValue/.test(rp),
+    "realtimePipeline.ts: detection_count UPDATE must key on matchedIoc.value (the stored spelling), not the log's variant hitValue");
 }
 
 // ── 570. Agent file-tail drains the old inode on rotation (no lost trailing lines) (Round 333) ──

@@ -80,7 +80,11 @@ console.log("\n=== source invariant: default case warns + fails closed ===");
 {
   const src = read("server/realtimePipeline.ts");
   const compileStart = src.indexOf("export function compileRule");
-  const body = src.slice(compileStart, compileStart + 9000);
+  // Slice to the NEXT exported function, not a fixed byte count: the switch
+  // gained operators until the default case sat past the old 9000-char window,
+  // so lastIndexOf missed it and both invariants failed against correct source.
+  const compileEnd = src.indexOf("export function", compileStart + 1);
+  const body = src.slice(compileStart, compileEnd === -1 ? undefined : compileEnd);
   const def = body.slice(body.lastIndexOf("default:"));
   ok(/plog\.warn\(`Correlation rule \$\{r\.id\}: unknown condition operator/.test(def),
     "the default case warns loudly with the rule id + operator");

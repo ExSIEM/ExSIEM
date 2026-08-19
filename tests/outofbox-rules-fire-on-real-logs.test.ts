@@ -127,11 +127,17 @@ const src = [join(here, "..", "server", "outOfBoxRules.ts"),
   .map((p) => readFileSync(p, "utf8")).join("\n");
 const ruleBlock = src.slice(src.indexOf('name: "Badge Access After Logical Security Alert"'));
 const ruleDef = ruleBlock.slice(0, ruleBlock.indexOf("},\n  {"));
+// De-anchored before the vocabulary checks, same as security-regression.test.ts:
+// a bulk sweep added leading `\b` to bare short literals across the library
+// (`(?i)(\bLenel|\bGenetec…`), and these assertions are about which TOKENS the
+// rule keys on, not about anchoring. The file spells the anchor `\\b`, so the
+// strip needs both backslashes.
+const ruleDefV = ruleDef.replace(/\\\\b/g, "");
 ok(!/operator: "equals", value: "intrusion"/.test(ruleDef),
    "shipped rule no longer carries the dead `category equals intrusion` gate");
-ok(/field: "source", operator: "regex", value: "\(\?i\)\(Lenel\|Genetec/.test(ruleDef),
+ok(/field: "source", operator: "regex", value: "\(\?i\)\(Lenel\|Genetec/.test(ruleDefV),
    "shipped rule now gates on the real PACS `source` regex");
-ok(/access\\\\s\+\(granted\|denied\)/.test(ruleDef),
+ok(/access\\\\s\+\(granted\|denied\)/.test(ruleDefV),
    "shipped rule now matches real access-control message tokens");
 // Metadata preserved (same threat / severity / MITRE).
 ok(/outputSeverity: "high"/.test(ruleDef), "severity unchanged (high)");
