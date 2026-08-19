@@ -110,7 +110,7 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects mobile or application attempts to bypass TLS certificate pinning.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certificate.*pinning.*bypass|SSL.*kill.*switch.*active|TrustKit.*bypass.*detected|Frida.*SSL.*unpin|apk.*ssl.*unpin.*hook)" },
+      { field: "message", operator: "regex", value: "(?i)(frida[^\\n]{0,40}(unpin|ssl|pinning|hook)|objection[^\\n]{0,80}(sslpinning|unpin|disable)|SSL[_ -]?Kill[_ -]?Switch|TrustKit[^\\n]{0,24}(bypass|disabl)|certificate[^\\n]{0,16}pinning[^\\n]{0,16}(bypass|disabl|defeat|removed)|xposed[^\\n]{0,24}(justtrustme|sslunpinning)|frida-server|\\bapk[^\\n]{0,24}(repack|patch)[^\\n]{0,24}(pin|cert))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

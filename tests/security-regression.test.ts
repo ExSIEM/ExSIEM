@@ -13089,8 +13089,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "outOfBoxRules: low-and-slow spraying counts DISTINCT ACCOUNTS per source, like its siblings");
   ok(!/groupBy: "user", uniqueField: "sourceIp"/.test(lns),
     "…not distinct sources per account, which is a different technique entirely");
-  ok(/threshold: 10/.test(lns) && /timeWindowMinutes: 60/.test(lns),
-    "…and stays 'low and slow' through the WINDOW, not through a threshold of 3");
+  // Superseded. Raising the threshold from 3 to 10 fixed the false positives,
+  // but 10-in-60m is a strict SUPERSET of the 10-in-15m sibling: every spray
+  // that trips the fast rule trips this one too, and this one caught nothing
+  // the fast rule missed. The window alone cannot make a rule "low and slow" —
+  // the BAR has to be lower, which invariant 838 now pins as a relation
+  // between the two rules rather than as a hardcoded number here.
+  ok(/threshold: [1-9]/.test(lns) && /timeWindowMinutes: 60/.test(lns),
+    "…and stays 'low and slow' through the WINDOW, at a threshold well clear of the 3 that made it noisy (see 838 for the relation to the fast rule)");
+  ok(!/threshold: 3\b/.test(lns),
+    "…and never returns to the threshold of 3 that fired on one person mistyping a password on three devices");
 }
 
 // ── 717. AI security pack: reachable ingest, honest coverage ────────────────
@@ -16684,6 +16692,63 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const idx = pack01.indexOf('name: "Network Enumeration - nmap / Masscan"');
   ok(idx > 0 && /ruleType: "pattern_match"/.test(pack01.slice(idx, idx + 400)),
     "836: the scanner rule fires on a single event, not on a threshold");
+}
+
+// ── 837. A bench that probes rules must probe them with the right tenant ─────
+{
+  // _fullScanMatchIds applies a STRICT tenant filter — a rule whose tenantId
+  // differs from the log's is skipped outright. tools/bench-threshold-false-
+  // positives.ts inserts its traffic under its own bench tenant and then probed
+  // with a log carrying that tenant, while every rule in the compiled set is
+  // "default". It therefore matched ZERO rules: coverage 0/273, evaluations 0,
+  // and its own positive control unable to fire.
+  //
+  // It was not born broken — its stored baseline records 15 exercised rules, so
+  // it measured correctly when written. The strict tenant filter arrived later,
+  // in a per-tenant prefilter fix to realtimePipeline that was right on its own
+  // terms, and disarmed this bench as a side effect eleven days later. Nothing
+  // noticed, because the bench is not in the gate suite and its output went
+  // from a measured zero to a structural zero without changing shape.
+  //
+  // It reported "no threshold rule fires on a normal day" while being
+  // structurally incapable of firing one — the worst failure mode a gate has,
+  // because a silent zero reads as a pass. Only the positive control kept that
+  // from being quoted as a clean result, which is the whole argument for
+  // building one into every bench.
+  const bench = read("tools/bench-threshold-false-positives.ts");
+  const probes = [...bench.matchAll(/_fullScanMatchIds\(([^)]*)\)/g)].map((m) => m[1]);
+  ok(probes.length >= 3,
+    "837: the threshold bench still probes rule matches in all three places (evaluation, positive control, coverage)");
+  ok(probes.every((p) => /tenantId:\s*"default"/.test(p)),
+    `837: every _fullScanMatchIds probe overrides the tenant to "default", or it silently matches nothing — ${probes.filter((p) => !/tenantId:\s*"default"/.test(p)).length} do not`);
+  ok(/positive control/.test(bench) && /proves nothing/.test(bench),
+    "837: …and the bench refuses to report a clean result when its positive control does not fire");
+}
+
+// ── 838. Low-and-slow spraying must sit BELOW the fast rule's bar ────────────
+{
+  // A longer window at the SAME threshold is a strict superset of a shorter
+  // one: every spray that trips "10 distinct users in 15 minutes" also trips
+  // "10 distinct users in 60 minutes", and the longer rule catches nothing the
+  // shorter one misses. That is not tiering, it is a second alert per spray.
+  //
+  // Low-and-slow means pacing UNDER the fast rule's rate, so its bar has to be
+  // lower. Five distinct accounts from one source in an hour never reaches ten
+  // in fifteen minutes — which is exactly the sprayer the fast rule is built to
+  // miss.
+  const src = readRuleSource();
+  const slow = src.indexOf('name: "Low-and-Slow Password Spraying"');
+  const fast = src.indexOf('name: "Password Spray - Failed Logins to Multiple Accounts"');
+  ok(slow > 0 && fast > 0, "838: both password-spray tiers are still shipped");
+  const num = (i: number, key: string) => {
+    const m = new RegExp(key + ":\\s*(\\d+)").exec(src.slice(i, i + 2500));
+    return m ? Number(m[1]) : NaN;
+  };
+  const slowT = num(slow, "threshold"), fastT = num(fast, "threshold");
+  const slowW = num(slow, "timeWindowMinutes"), fastW = num(fast, "timeWindowMinutes");
+  ok(slowW > fastW, `838: the low-and-slow window (${slowW}m) is longer than the fast one (${fastW}m)`);
+  ok(slowT < fastT,
+    `838: …and its threshold (${slowT}) is LOWER, so it detects a spray paced under the fast rule rather than duplicating it`);
 }
 
 console.log("\n═══════════════════════════════════════════════════");

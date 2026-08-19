@@ -169,7 +169,25 @@ async function main(): Promise<void> {
   for (const { tpl, last } of lastPerTemplate) {
     // _fullScanMatchIds returns default-tenant rule ids; the compiled rules were
     // re-pointed at the bench tenant but keep their ids, so this compares cleanly.
-    const matching = [...(rp._fullScanMatchIds(last) as Set<string>)];
+    //
+    // The probe must carry the DEFAULT tenant. _fullScanMatchIds applies a
+    // strict tenant filter — `(rule.tenantId||"") !== (log.tenantId||"")` skips
+    // the rule — and every rule in the pipeline's compiled set is "default"
+    // while `last` was built with the bench tenant. So this matched ZERO rules,
+    // always: coverage 0/273, evaluations 0, and the positive control dead.
+    // The bench was reporting "no threshold rule fires on a normal day" while
+    // being structurally incapable of firing one. Its own positive control is
+    // what surfaced that — without it the zero would have read as a pass.
+    //
+    // It measured correctly when written (the stored baseline records 15
+    // exercised rules). The strict tenant filter landed later, in a per-tenant
+    // prefilter fix that was correct on its own terms, and disarmed this bench
+    // as a side effect — the failure mode of a measurement that lives outside
+    // the gate suite and whose broken output looks exactly like its good one.
+    //
+    // Only the CONDITION test needs the default tenant; the fire path below
+    // still runs against the bench tenant, whose rows are the ones inserted.
+    const matching = [...(rp._fullScanMatchIds({ ...last, tenantId: "default" }) as Set<string>)];
     for (const r of rules) {
       if (!matching.includes(r.id)) continue;
       evaluated++;
@@ -210,9 +228,14 @@ async function main(): Promise<void> {
   // the rules. Most threshold rules target surfaces this corpus does not contain
   // at all, so they were never given a chance to misbehave. Printing the fraction
   // keeps the result from being read as a clean bill of health for all 292.
+  // Third instance of the same strict-tenant probe: the coverage figure was
+  // computed from a bench-tenant log against default-tenant rules, so it read
+  // 0/273 even in the run where 37 rules WERE evaluated. Coverage that always
+  // reports zero is worse than no coverage line — it makes an honest caveat
+  // look like a measured one.
   const exercised = new Set<string>();
   for (const { last } of lastPerTemplate)
-    for (const id of (rp._fullScanMatchIds(last) as Set<string>)) exercised.add(id);
+    for (const id of (rp._fullScanMatchIds({ ...last, tenantId: "default" }) as Set<string>)) exercised.add(id);
   const covered = rules.filter((r) => exercised.has(r.id)).length;
   console.log("───────────────────────────────────────────────────────────────");
   console.log(`  COVERAGE: ${covered}/${rules.length} threshold rules ` +
@@ -275,7 +298,9 @@ async function main(): Promise<void> {
       rows2.flat());
     const before = Number((await c.query(`SELECT COUNT(*)::int n FROM alerts WHERE tenant_id=$1`, [TENANT])).rows[0].n);
     for (const r of rules) {
-      if (!(rp._fullScanMatchIds(ctlLast) as Set<string>).has(r.id)) continue;
+      // Same strict-tenant probe as above — this is the line that made the
+      // control itself unable to fire.
+      if (!(rp._fullScanMatchIds({ ...ctlLast, tenantId: "default" }) as Set<string>).has(r.id)) continue;
       try { await rp.fireIfThresholdMet(r as any, ctlLast as any); } catch { /* keep going */ }
     }
     const after = Number((await c.query(`SELECT COUNT(*)::int n FROM alerts WHERE tenant_id=$1`, [TENANT])).rows[0].n);

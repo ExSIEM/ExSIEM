@@ -846,7 +846,7 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects repeated database login failures indicating a brute force attack.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Login failed for user.*\\[CLIENT|mssql.*login.*fail.*client|sql.*brute.*force|sa.*login.*fail|Login\\s+failed.*sa.*CLIENT|MSSQL.*auth.*fail.*203\\.)" },
+      { field: "message", operator: "regex", value: "(?i)(Login failed for user[^\\n]{0,80}\\[CLIENT|\\bMSSQL\\b[^\\n]{0,40}login[^\\n]{0,24}fail|Login\\s+failed\\s+for\\s+user\\s+'(sa|admin)'|\\bORA-01017\\b|password authentication failed for user|Access denied for user[^\\n]{0,60}\\(using password|\\bError\\s+18456\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1532,21 +1532,6 @@ export const RULES_PACK14: SeedRule[] = [
 
   // ── Batch 120 – AWS CloudTrail Extended ──────────────────────────────────
   {
-    name: "AWS Console Login Failure",
-    description: "Detects failed AWS Console logins which may indicate credential stuffing.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ConsoleLogin.*Failure|ConsoleLogin.*FAIL|responseElements.*Failure.*Console|aws.*console.*login.*fail|eventName.*ConsoleLogin.*Failure)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Authentication",
-    alertTitle: "AWS Console Login Failure",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1078.004"],
-  },
-  {
     name: "AWS Secrets Manager Secret Accessed",
     description: "Detects GetSecretValue API calls from unusual sources indicating credential theft.",
     ruleType: "pattern_match",
@@ -2166,21 +2151,6 @@ export const RULES_PACK14: SeedRule[] = [
     alertTitle: "DLP Sensitive Data Transmission Blocked",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1048"],
-  },
-  {
-    name: "Kubernetes ClusterRole Binding to Admin",
-    description: "Detects ClusterRoleBinding to cluster-admin role giving full cluster access.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(clusterrolebindings.*cluster-admin|roleRef.*cluster-admin|cluster-admin.*clusterrolebinding|resource.*clusterrolebindings.*cluster.admin|ClusterRole.*cluster-admin)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Kubernetes Cluster-Admin Binding Created",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078"],
   },
   {
     name: "Kubernetes Namespace Deleted",

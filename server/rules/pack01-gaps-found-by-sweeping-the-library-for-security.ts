@@ -1018,21 +1018,6 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1526"],
   },
-  {
-    name: "Container Escape Attempt",
-    description: "Process or capability abuse indicating attempt to escape container isolation",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*escape|privileged.*container.*exec|cap_sys_admin.*exploit|cgroup.*release_agent|docker.*--privileged.*exploit|nsenter.*container)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Cloud Security",
-    alertTitle: "Container Escape Attempt",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
 
   // ── Reconnaissance ─────────────────────────────────────────────────────
   // ── Reconnaissance ─────────────────────────────────────────────────────
@@ -1752,7 +1737,7 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "Repeated MFA push/OTP failures suggesting MFA fatigue bombing or bypass attempt",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mfa.*denied|push.*rejected|otp.*failed|mfa.*timeout|authenticator.*rejected|duo.*denied|resultType\\D{0,4}(500121|50074|50076|50158)\\b|strong.?authentication.*(\\bdenied|\\brequired)|user.declined.*(\\bmfa|verification)|FAILURE.*MFA|mfa.*(\\bchallenge|verification).*(\\bfail|\\bdeny|\\bdenied))" },
+      { field: "message", operator: "regex", value: "(?i)(mfa[^\\n]{0,24}(\\bdenied|\\bdeny|\\bbypass)|push[^\\n]{0,16}(rejected|denied|fatigue)|otp[^\\n]{0,16}(failed|reuse|replay)|authenticator[^\\n]{0,16}rejected|duo[^\\n]{0,16}denied|resultType\\D{0,4}(500121|50074|50076|50158)\\b|strong.?authentication[^\\n]{0,24}(\\bdenied|\\brequired)|user[^\\n]{0,12}declined[^\\n]{0,24}(\\bmfa|verification)|mfa[^\\n]{0,24}(\\bchallenge|verification)[^\\n]{0,24}(\\bfail|\\bdeny|\\bdenied))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "userId" },
     timeWindowMinutes: 15,
@@ -1951,21 +1936,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
   // These are single-event, high-confidence composite indicators — each one is
   // an incident on its own the first time it appears, which is what justifies
   // threshold 1 out of the box.
-  {
-    name: "Ransomware Activity - Mass Rename or Ransom Note",
-    description: "High-confidence ransomware execution indicators in a single event: a mass-rename summary to a known ransomware extension (.locked/.encrypted/.crypt*), a dropped ransom-note filename (READ_ME_RANSOM, HOW_TO_DECRYPT and variants), or decrypt-instruction artifacts. Behavioural threshold rules for the same activity group per host, which purple-team-simulated and agent-summarised telemetry cannot always populate — one confirmed indicator of encryption in progress must page on its own.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mass file rename[^\\n]{0,80}\\.(\\blocked|\\bencrypted|crypt\\w{0,8})|read_?me_?ransom|ransom[-_ ]?note|how_?to_?decrypt|decrypt[-_ ]?(instructions?|files?)\\b|your files have been encrypted)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Ransomware Activity - Mass File Rename / Ransom Note Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
-  },
   {
     name: "Critical Service Stopped - Core Infrastructure",
     description: "A core infrastructure service (NTDS, Kdc, Netlogon, DNS, MSSQLSERVER, EventLog) entered the stopped state, or `net stop`/`sc stop` was issued against one. Ransomware operators stop directory, database and logging services before encryption so files unlock and the trail goes dark; outside change windows this is service disruption either way. Windows 7036 service-state transitions carry no source IP or user, so per-entity threshold rules never see them — the first stop of a critical service is the alert.",

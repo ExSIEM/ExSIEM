@@ -1367,21 +1367,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1553.004"],
   },
-  {
-    name: "SSL/TLS Certificate Pinning Bypass Attempt",
-    description: "Detects attempts to bypass SSL/TLS certificate pinning in mobile or desktop applications to intercept encrypted traffic.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certificate.*pinning.*bypass|ssl.*pinning.*defeat|Frida.*ssl.*unpin|objection.*ssl.*unpin|TrustKit.*bypass|objection.*android.*sslpinning)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "SSL Certificate Pinning Bypass Attempt",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1553.004"],
-  },
 
   // ── Email Advanced Threats ─────────────────────────────────────────────────
   {
