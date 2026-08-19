@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1052.0] - 2026-08-19
+
+### Parsers
+- **`open`/`closed` inverted into a verdict.** `normalizeAction` maps "open" to `allow` and "closed" to `block` — correct for a connection, backwards for a finding — so a **live, unremediated Tenable vulnerability was filed as ALLOWED** and a settled one as BLOCKED. The normaliser cannot distinguish the two from the value alone (a firewall session genuinely opens and closes), so the fix belongs in the parsers. Four were putting a disposition in the verdict column: **Tenable** (`state=OPEN`), **TheHive** and **Expel** (a case outcome mapped to "allow"), and **Nagios** — a host being DOWN is not a denial and a host being UP is not a permission. All four now carry it in a field.
+- **The user column held a mechanism or a category.** **SentinelOne** fell back to `threatInfo.initiatedBy`, which names *what* started the detection ("agent_policy", "cloud_detection") rather than *who*. **Securonix** read `violator` first — a category, "Users"/"Resources"/"Activity Accounts" — so the literal string "Users" landed in the user column ahead of the real `accountname`. A wrong user is worse than no user: an empty field cannot be counted, while a fabricated one is treated as a real principal. A source scan for this shape found five candidates, three of which correctly test `type === "user"`.
+- **Exabeam claimed by KnowBe4, then by AWS SSM.** KnowBe4's gate accepted a bare `risk_score`, universal to every scoring product, so a UEBA session (risk 142, seven reasons, first access to prod-db) rendered as a phishing-training record with `campaign=""` and `clicked=`. Tightening that moved the record to AWS SSM — because an earlier round here had tightened SSM to require a session id, and Exabeam has one. A bare `session_id` is not an SSM marker either; SSM now needs an AWS-shaped companion.
+- **Symantec CASB claimed by two competitors.** A policy name plus a file name is the shape of every DLP and CASB product. Trellix DLP claimed the incident and rendered it `rule=? user=? action=?` — every Trellix field absent because the record is not Trellix's — and tightening that moved it one layer down to McAfee MVISION CASB. Both now defer on a competing vendor's own marker: mis-attributed telemetry is worse than unparsed telemetry, because it looks like trustworthy data about a product the customer may not run.
+
+### Fixtures
+- The synthetic corpus fixture `{"eventType":"v1","sessionId":"v1"}` that made the over-broad SSM gate look justified was replaced with a record AWS actually emits. A fixture invented to exercise a gate will always ratify whatever that gate does.
+
+### Tests
+- Gate **3bq** pins the disposition fix and forbids the four report-only products from deriving a verdict from a status again; **3br** pins the user column; **3bs** pins both mis-claims, including that a genuine SSM session and a genuine KnowBe4 record still route correctly.
+- Defect ledger: 129 fixed, 0 open, 3 dismissed of 132 confirmed.
+
 ## [2.1051.0] - 2026-08-19
 
 ### Parsers — the recorded debt, paid
