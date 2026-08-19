@@ -296,6 +296,11 @@ export function startCluster(startServer: () => Promise<void>): void {
       const aliveMs = spawnedAt ? Date.now() - spawnedAt : 0;
       workerSlots.delete(worker.id);
       workerSpawnedAt.delete(worker.id);
+      // Drop the dead worker's live-log subscriptions. Its SSE connections died
+      // with it, so leaving them in the aggregate would keep every surviving
+      // worker building and relaying entries for a stream nobody is on — and on
+      // a crash-looping worker that leak never clears.
+      liveLogSubsByWorker.delete(worker.id);
       // Also evict the dead worker's stats. worker.id auto-increments on every
       // respawn, so without this the map leaks one entry per crash for the life
       // of the primary, and the dead worker's last EPS reading keeps inflating
@@ -620,6 +625,11 @@ function broadcastRateSync(): void {
   }
 }
 
+// worker.id → the tenants that worker currently has live-log subscribers for.
+// Cleared when a worker exits so a dead worker cannot keep ingest publishing to
+// a stream nobody is on.
+const liveLogSubsByWorker = new Map<number, string[]>();
+
 function setupPrimaryMetrics(): void {
   cluster.on("message", (worker, msg: any) => {
     // v13 QA #7: license activation only updated the cache of the worker
@@ -667,6 +677,42 @@ function setupPrimaryMetrics(): void {
         if (w && w.process.pid !== worker.process.pid) {
           try { w.send(msg); } catch { /* worker dying */ }
         }
+      }
+      return;
+    }
+    // Fourth instance of the same class, on the live log tail. liveLogBus keeps
+    // a per-PROCESS Map of tenant emitters, so an SSE subscription on worker A
+    // could never receive a publish from ingest on worker B. With six workers
+    // the live tail was empty roughly five times in six while the UI showed a
+    // green LIVE badge — an analyst watching a pane that structurally cannot
+    // show them anything. Relay to every OTHER worker; each delivers locally and
+    // does not re-relay, so a viewer sharing a worker with ingest is not served
+    // twice.
+    if (msg?.type === "LIVE_LOG_PUBLISH") {
+      for (const id in cluster.workers) {
+        const w = cluster.workers[id];
+        if (w && w.process.pid !== worker.process.pid) {
+          try { w.send(msg); } catch { /* worker dying */ }
+        }
+      }
+      return;
+    }
+    // Which tenants each worker currently has live subscribers for. Ingest skips
+    // BUILDING an entry when nobody is watching — the steady state of a SIEM —
+    // and that check has to be cluster-wide now, or it would discard exactly the
+    // publishes the relay above exists to deliver. Each worker is told the union
+    // of the OTHER workers' subscriptions, so it never counts its own twice.
+    if (msg?.type === "LIVE_LOG_SUBSCRIBERS" && Array.isArray(msg.tenants)) {
+      liveLogSubsByWorker.set(worker.id, msg.tenants.map(String));
+      for (const id in cluster.workers) {
+        const w = cluster.workers[id];
+        if (!w) continue;
+        const others = new Set<string>();
+        for (const [wid, tenants] of liveLogSubsByWorker) {
+          if (wid === w.id) continue;
+          for (const t of tenants) others.add(t);
+        }
+        try { w.send({ type: "LIVE_LOG_SUBSCRIBERS", tenants: Array.from(others) }); } catch { /* worker dying */ }
       }
       return;
     }

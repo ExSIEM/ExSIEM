@@ -46,15 +46,26 @@ async function main() {
   ok(bus.hasLiveLogSubscribers?.("any-tenant") === false,
     "…and so is the per-tenant check");
 
-  console.log("\n=== the per-tenant check IS publishLog's own condition ===");
-  // If these two ever diverge, the gate would silently drop publishes that
-  // previously happened — the one way this optimisation could be wrong.
+  console.log("\n=== the per-tenant check is a SUPERSET of the local emit condition ===");
+  // The invariant that matters is one-directional: the gate must never skip a
+  // publish that would have been delivered. It used to be stated as "the gate
+  // applies the IDENTICAL predicate", which was right while the bus was
+  // process-local — but the cluster fan-out (B47-UI-P1-09) makes the gate
+  // deliberately BROADER than the local emit. A subscriber on another worker is
+  // a real subscriber; requiring the two predicates to be identical would force
+  // the gate back to a process-local answer and re-create the defect, where
+  // ingest on worker A discards an entry a viewer on worker B was waiting for.
+  // So: the local emit condition still has to be there, and the gate has to
+  // return true for everything it covers PLUS the remote set.
   const src = readFileSync(join(here, "..", "server", "liveLogBus.ts"), "utf8");
   const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const publishCond = /const emitter = tenantEmitters\.get\(tenantId\);\s*if \(emitter && emitter\.listenerCount\("log"\) > 0\)/.test(code);
-  const gateCond = /const emitter = tenantEmitters\.get\(tenantId\);\s*return !!emitter && emitter\.listenerCount\("log"\) > 0;/.test(code);
-  ok(publishCond && gateCond,
-    "hasLiveLogSubscribers applies the identical emitter+listenerCount predicate publishLog does — the gate can never skip a publish that would have happened");
+  const gateLocal = /const emitter = tenantEmitters\.get\(tenantId\);\s*if \(!!emitter && emitter\.listenerCount\("log"\) > 0\) return true;/.test(code);
+  const gateRemote = /return remoteSubscribedTenants\.has\(tenantId\);/.test(code);
+  ok(publishCond && gateLocal,
+    "hasLiveLogSubscribers still returns true for exactly what the local emit delivers — the gate can never skip a publish that would have happened here");
+  ok(gateRemote,
+    "…and also for a tenant watched on another worker, so ingest does not discard an entry a sibling would deliver");
 
   console.log("\n=== MEASURED: how many entries get built, with and without a watcher ===");
   // Reproduce the flush loop exactly, counting builds. `built` stands in for the
