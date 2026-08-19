@@ -379,7 +379,11 @@ export function parseCarbonBlack(obj: any): NormalizedLog | null {
     timestamp: obj.create_time ? new Date(obj.create_time)
              : obj.timestamp ? new Date(typeof obj.timestamp === "number" && obj.timestamp < 1e12 ? obj.timestamp * 1000 : obj.timestamp)
              : new Date(),
-    source: "carbonblack", level: normalizeLevel(obj.severity?.toString() || "medium"),
+    // CB Response grades a watchlist hit with `sensor_criticality`, not
+    // `severity`, so a hit on a Credential Theft watchlist — procdump against
+    // lsass.exe — defaulted to "medium" and arrived at `info`.
+    source: "carbonblack",
+    level: normalizeLevel(String(obj.severity ?? obj.sensor_criticality ?? "medium")),
     // Endpoint-event records (endpoint.event.procstart / .netconn / .filemod, the
     // bulk of CB Cloud's volume) carry neither `reason` nor `alert_type`, so the
     // message fell through to a raw JSON dump — the process, its command line and
@@ -407,7 +411,14 @@ export function parseCarbonBlack(obj: any): NormalizedLog | null {
       obj.process_name || obj.process_path || "",
       obj.ioc_hit ? String(obj.ioc_hit).slice(0, 400) : "",
       obj.severity !== undefined && obj.severity !== null ? `severity=${obj.severity}` : "",
-      obj.process_cmdline ? String(obj.process_cmdline).slice(0, 400) : "",
+      // CB RESPONSE spells the command line `cmdline`, and the watchlist that
+      // fired `watchlist_name`. The docs[] branch above already reads both
+      // spellings; this flat branch read only the CB Cloud ones, so a
+      // watchlist hit rendered as "watchlist.hit.process procdump64.exe" —
+      // with `-ma lsass.exe`, the entire evidence of a credential dump, and
+      // the name of the watchlist that caught it, both absent.
+      obj.watchlist_name ? `watchlist=${obj.watchlist_name}` : "",
+      obj.process_cmdline || obj.cmdline ? String(obj.process_cmdline || obj.cmdline).slice(0, 400) : "",
       obj.parent_name || obj.parent_path ? `parent=${obj.parent_name || obj.parent_path}` : "",
       obj.netconn_domain ? `domain=${obj.netconn_domain}` : "",
       obj.threat_cause_actor_name && obj.threat_cause_actor_name !== obj.process_name
@@ -418,7 +429,11 @@ export function parseCarbonBlack(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.device_internal_ip || obj.device_external_ip || obj.sensor_ip
                      || obj.netconn_local_ipv4),
     user: safeUser(obj.device_username || obj.username || obj.process_username),
-    hostname: obj.device_name || obj.computer_name,
+    // …and it spells the endpoint `hostname`, which was not among the read
+    // spellings, so the machine a credential dump ran on was dropped — the one
+    // field an analyst needs to act on the detection, and the entity a
+    // threshold rule groups on.
+    hostname: obj.device_name || obj.computer_name || obj.hostname,
     // sensor_action is the CB Cloud enforcement verdict (TERMINATE / DENY /
     // ALLOW); run_state/threat_cause_vector never carry a verb.
     action: obj.sensor_action?.toLowerCase?.() || obj.sensor_action || obj.workflow?.state,

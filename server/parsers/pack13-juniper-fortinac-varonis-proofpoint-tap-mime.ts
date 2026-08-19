@@ -809,7 +809,7 @@ export function parseAWSDetectiveSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "aws-detective",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "cloud_security",
     message: `AWS Detective: ${findingType ?? "finding"} severity=${severity ?? "?"} entity=${entityArn ?? "?"} account=${accountId ?? "?"}`,
     rawLine: line,
@@ -1694,7 +1694,7 @@ export function parseCrowdStrikeOverWatch(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "crowdstrike-overwatch",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "endpoint",
     message: `CrowdStrike OverWatch: ${activity ?? "threat"} threat=${threat ?? "?"} host=${hostname ?? "?"} tactic=${tactic ?? "?"} technique=${technique ?? "?"}`,
     hostname: hostname,
@@ -1723,7 +1723,7 @@ export function parseTrellixDLP(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "trellix-dlp",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "endpoint",
     message: `Trellix DLP: policy="${policy ?? "?"}" rule="${rule ?? "?"}" user=${user ?? "?"} dest=${destHost ?? "?"} action=${action ?? "?"}${fileType ? " type=" + fileType : ""}`,
     user: safeUser(user),
@@ -1753,7 +1753,7 @@ export function parseMSDefenderATPSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "ms-defender-atp",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "endpoint",
     message: `Defender ATP: ${title ?? alertId ?? "alert"} severity=${severity ?? "?"} device=${deviceId ?? "?"} process=${process ?? "?"}`,
     user: safeUser(user),
@@ -1994,7 +1994,7 @@ export function parseAnchoreSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "anchore",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "vulnerability",
     message: `Anchore: ${vuln ?? "finding"} in ${pkg ?? "?"} (image=${image ?? "?"}) severity=${severity ?? "?"}${fix ? " fix=" + fix : ""}`,
     rawLine: line,
@@ -2020,7 +2020,7 @@ export function parseInvictiNetsparker(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "invicti",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "vulnerability",
     message: `Invicti: ${vulnType ?? "finding"} at ${url ?? "unknown"} (CVSS: ${cvss ?? "N/A"})`,
     rawLine: line,
@@ -2044,7 +2044,7 @@ export function parseNucleiSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "nuclei",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "vulnerability",
     message: `Nuclei: ${templateId ?? "template"} matched ${matched ?? host ?? "target"}`,
     hostname: host,
@@ -2070,7 +2070,7 @@ export function parseBanditSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "bandit",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "vulnerability",
     message: `Bandit ${testId ?? ""}: ${issue ?? "finding"} in ${filename ?? "unknown"}:${lineNo ?? "?"}`,
     rawLine: line,
@@ -2142,7 +2142,7 @@ export function parseAcronisSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "acronis",
-    level: sevMap[(status ?? "").toLowerCase()] ?? "info",
+    level: sevMap[String(status ?? "").toLowerCase()] ?? "info",
     category: "system",
     message: `Acronis: ${taskType ?? eventType ?? "event"} status=${status ?? "?"} machine=${machine ?? "?"} plan=${plan ?? "?"}`,
     hostname: machine,
@@ -2168,7 +2168,7 @@ export function parseDattoSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "datto",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "system",
     message: `Datto: ${alertType ?? "alert"} device=${device ?? "?"} site=${site ?? "?"}${desc ? " — " + desc : ""}`,
     hostname: device,
@@ -2195,7 +2195,8 @@ export function parseOpsGenieSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "opsgenie",
-    level: sevMap[(priority ?? "").toUpperCase()] ?? "info",
+    // A numeric priority throws TypeError here and discards the record.
+    level: sevMap[String(priority ?? "").toUpperCase()] ?? "info",
     category: "incident_management",
     message: `OpsGenie: [${priority ?? "?"}] ${message ?? alertId ?? "alert"} — ${status ?? "new"}${sourceField ? ` (from ${sourceField})` : ""}`,
     rawLine: line,
@@ -2220,7 +2221,7 @@ export function parseNtopngSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "ntopng",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "info",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "info",
     category: "network_security",
     message: `ntopng: ${alertType ?? "traffic alert"}${srcIp ? ` from ${srcIp}` : ""}${dstIp ? ` to ${dstIp}` : ""}${proto ? ` [${proto}]` : ""}${info ? ` — ${info}` : ""}`,
     sourceIp: safeIp(srcIp),
@@ -2246,7 +2247,7 @@ export function parseSemgrepSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "semgrep",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "info",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "info",
     category: "application_security",
     message: `Semgrep: [${severity ?? "?"}] ${ruleId ?? "finding"}${file ? ` in ${file}` : ""}${message ? ` — ${message}` : ""}`,
     rawLine: line,
@@ -2271,7 +2272,7 @@ export function parseGitLabSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "gitlab",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "info",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "info",
     category: "application_security",
     message: `GitLab ${scanType ?? event ?? "security"}: [${severity ?? "?"}] ${vulnerability ?? "finding"}${project ? ` in ${project}` : ""}`,
     user: safeUser(user),
@@ -2296,7 +2297,8 @@ export function parseXMatters(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "xmatters",
-    level: sevMap[(priority ?? "").toUpperCase()] ?? "info",
+    // A numeric priority throws TypeError here and discards the record.
+    level: sevMap[String(priority ?? "").toUpperCase()] ?? "info",
     category: "incident_management",
     message: `xMatters: ${eventType ?? "event"} [${priority ?? "?"}] — ${status ?? "created"}${recipient ? ` → ${recipient}` : ""}${eventId ? ` (${eventId})` : ""}`,
     user: safeUser(recipient),
@@ -2325,7 +2327,7 @@ export function parseProwler(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "prowler",
-    level: isFail ? (sevMap[(severity ?? "").toLowerCase()] ?? "warn") : "info",
+    level: isFail ? (sevMap[String(severity ?? "").toLowerCase()] ?? "warn") : "info",
     category: "cloud_security",
     message: `Prowler: ${status ?? "check"} ${checkId ?? ""}${service ? ` [${service}]` : ""}${region ? ` in ${region}` : ""}${accountId ? ` (${accountId})` : ""} — ${severity ?? "?"}`,
     rawLine: line,
@@ -2446,7 +2448,7 @@ export function parseNeuVector(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "neuvector",
-    level: isBlock ? (sevMap[(severity ?? "").toLowerCase()] ?? "warn") : "info",
+    level: isBlock ? (sevMap[String(severity ?? "").toLowerCase()] ?? "warn") : "info",
     category: "container_security",
     message: `NeuVector: ${category ?? "alert"} ${threat ?? ""}${fromPod ? ` from ${fromPod}` : ""}${toPod ? ` to ${toPod}` : ""}${action ? ` — ${action}` : ""}`,
     rawLine: line,
@@ -2542,7 +2544,7 @@ export function parseCheckmarxSyslog(line: string): NormalizedLog | null {
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     critical: "error", high: "error", medium: "warn", low: "info", informational: "info", info: "info",
   };
-  const level = sevMap[(severity ?? "").toLowerCase()] ?? "info";
+  const level = sevMap[String(severity ?? "").toLowerCase()] ?? "info";
   return {
     timestamp: new Date(),
     source: "checkmarx",
@@ -2588,7 +2590,7 @@ export function parseFortifySyslog(line: string): NormalizedLog | null {
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
-  const level = sevMap[(severity ?? "").toLowerCase()] ?? "info";
+  const level = sevMap[String(severity ?? "").toLowerCase()] ?? "info";
   return {
     timestamp: new Date(),
     source: "fortify-ssc",
@@ -2614,7 +2616,7 @@ export function parseDynatraceSyslog(line: string): NormalizedLog | null {
     availability: "error", error: "error", performance: "warn", resource_contention: "warn",
     custom_alert: "info", info: "info",
   };
-  const level = sevMap[(severity ?? "").toLowerCase()] ?? "warn";
+  const level = sevMap[String(severity ?? "").toLowerCase()] ?? "warn";
   return {
     timestamp: new Date(),
     source: "dynatrace",

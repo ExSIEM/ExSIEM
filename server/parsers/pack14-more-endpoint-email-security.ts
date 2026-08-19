@@ -2381,6 +2381,8 @@ export function parseNewRelicSecurityJson(obj: any): NormalizedLog | null {
     category: "threat",
     message: `NewRelic ${conditionName} policy=${policyName} state=${state} threshold=${threshold} value=${currentValue} account=${accountId}`,
     action: conditionName || policyName,
+    // `account_name` is the principal on a New Relic security event.
+    user: safeUser(obj.account_name ?? obj.user_name ?? obj.userName),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseNewRelicSecurityJson",
   };
@@ -2828,7 +2830,17 @@ export function parseWizJson(obj: any): NormalizedLog | null {
   // rendering "severity=[object Object]" — decline non-scalar severities so
   // bug-bounty reports reach their own parser.
   if (typeof severity !== "string" && typeof severity !== "number") return null;
-  if (!obj.type && !obj.sourceRules && !obj.resource?.type) return null;
+  // `id` + `severity` + `type` are the three most universal keys in security
+  // JSON, and `type: "alert"` satisfied the third — so a Nozomi OT alert
+  // ("Unauthorized PLC Program Download", severity 9) was relabelled a Wiz
+  // cloud issue and rendered "Wiz issue … resource=: cloud=" at level info,
+  // because Wiz severities are WORDS and 9 matched neither CRITICAL nor HIGH.
+  // Require something Wiz actually emits.
+  if (!obj.sourceRules && !obj.resource?.type && !obj.entitySnapshot
+      && !obj.wiz && !obj.wiz_issue_id && !obj.vendorSeverity && !obj.control) return null;
+  // A numeric severity is not Wiz's scale; a product that grades 1-10 is
+  // announcing it is a different product.
+  if (typeof severity === "number") return null;
   const issueType = obj.type ?? "";
   const resourceType = obj.resource?.type ?? "";
   const resourceId = obj.resource?.id ?? "";
@@ -3434,6 +3446,9 @@ export function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
     // fields, and an unmanaged device is the only thing resembling a verdict.
     action: /unmanaged|rogue|unauthorized/i.test(managed) ? "deny" : undefined,
     fields: Object.keys(extras).length ? extras : undefined,
+    // Ranger names the account the asset belongs to; it is the only principal
+    // the record carries, and a grouping rule has nothing without it.
+    user: safeUser(obj.accountName ?? obj.account_name),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSentinelOneRangerJson",
   };

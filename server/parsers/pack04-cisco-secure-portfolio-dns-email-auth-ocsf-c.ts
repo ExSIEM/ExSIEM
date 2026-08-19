@@ -23,7 +23,7 @@ export function parseCiscoStealthwatch(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "cisco-stealthwatch",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "network_security",
     message: `Stealthwatch: ${alarmType ?? "alarm"}${srcIp ? ` from ${srcIp}` : ""}${dstIp ? ` to ${dstIp}` : ""}${hostGroups ? ` [${hostGroups}]` : ""} — ${severity ?? "?"}`,
     sourceIp: safeIp(srcIp),
@@ -72,7 +72,7 @@ export function parseMicrosoftDefenderIoT(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "defender-iot",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "iot_security",
     message: `Defender for IoT: ${alertType ?? "alert"} on ${deviceName ?? "device"}${srcIp ? ` [${srcIp}]` : ""}${protocol ? ` (${protocol})` : ""} — ${severity ?? "?"}`,
     sourceIp: safeIp(srcIp),
@@ -98,7 +98,7 @@ export function parseGoogleCloudIDSSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "google-cloud-ids",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "network_security",
     message: `Google Cloud IDS: ${threat ?? "threat"}${srcIp ? ` from ${srcIp}` : ""}${dstIp ? ` to ${dstIp}` : ""}${direction ? ` [${direction}]` : ""} — ${severity ?? "?"}`,
     sourceIp: safeIp(srcIp),
@@ -124,7 +124,7 @@ export function parseSnykSyslog(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "snyk",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "info",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "info",
     category: "vulnerability_management",
     message: `Snyk: [${severity ?? "?"}] ${vulnId ?? vulnType ?? "vulnerability"} in ${pkg ?? "package"}${project ? ` (${project})` : ""}`,
     rawLine: line,
