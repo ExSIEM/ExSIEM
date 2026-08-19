@@ -16835,6 +16835,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "840: the Metasploit parser no longer claims any line containing the three letters `msf`");
 }
 
+// ── 841. A rule must perform the check its own name advertises ───────────────
+{
+  // A rule name is a promise to the analyst, and this class kept turning up by
+  // accident: "Windows Event 4625 - Account Lockout Spike" matched 4625 rather
+  // than the 4740 lockout it names; "Database Schema Modification in
+  // Production" read no environment; "Azure Storage Container Made Public"
+  // fired on setting a container to `off`, the HARDENING action, at CRITICAL;
+  // "Azure AD Privileged Role Assigned" fired on Message Center Reader; and
+  // "Phishing Link Clicked - Multiple Users" counted three CLICKS, so one
+  // person clicking the same link three times satisfied it.
+  const pkg = read("package.json");
+  ok(/"rules:promises"\s*:/.test(pkg),
+    "841: package.json exposes `rules:promises`, so the class stops being found by luck");
+  const tool = read("tools/rule-promise-audit.mjs");
+  ok(/REPORT, NOT A GATE/.test(tool) && /a human decides/.test(tool),
+    "841: …and says plainly that it is a report — name-matching is a heuristic whose false positives are structural, and gating on it would mean contorting good rules");
+
+  // The cloud rules live in their own file, outside readRuleSource()'s barrel +
+  // packs — the first draft of this invariant read only the latter and reported
+  // two rules it had itself just fixed as unfixed.
+  const src = readRuleSource() + "\n" + read("server/cloudDetectionRules.ts");
+  const bodyOf = (name: string) => {
+    const i = src.indexOf(`name: "${name}"`);
+    return i < 0 ? "" : src.slice(i, src.indexOf("\n  },", i));
+  };
+  // The four whose promises were actually restored.
+  ok(/publicAccess|x-ms-blob-public-access/.test(bodyOf("Azure Storage Container Made Public")),
+    "841: the Azure container rule tests that the ACL became PUBLIC, not merely that it changed");
+  ok(/Company Administrator/.test(bodyOf("Azure AD Privileged Role Assigned")),
+    "841: the Entra role rule names the privileged roles — including `Company Administrator`, the directory's internal spelling for Global Administrator");
+  ok(/19\|2\[0-3\]/.test(bodyOf("Admin Account Created Outside Business Hours")),
+    "841: the out-of-hours rule actually reads a clock");
+  ok(/uniqueField: "user"/.test(bodyOf("Phishing Link Clicked - Multiple Users")),
+    "841: the multiple-users rule counts DISTINCT users, not repeated clicks by one");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
