@@ -39,6 +39,7 @@ import { storage } from "./storage";
 import { createChildLogger } from "./logger";
 import { processIngestedLogs, authorizeIngestApiKey, type IngestableLog } from "./routes";
 import { classifyBody, eventToLog, extractHecToken, rawLineToLog } from "./hecFormats";
+import { cachedIngestLookup } from "./ingestAuthCache";
 
 const log = createChildLogger("hec");
 
@@ -111,9 +112,13 @@ async function resolveHecTenant(req: Request): Promise<{ tenantId: string } | { 
 
   const hash = createHash("sha256").update(token).digest("hex");
 
-  // Try an ExSIEM API key first (the recommended HEC token), then an agent token.
+  // Try an ExSIEM API key first (the recommended HEC token), then an agent
+  // token. Both lookups ride the ingest auth cache — a Panorama HTTP server
+  // profile sends ONE event per request, so an uncached SELECT per request is
+  // the dominant cost of that pattern. Policy (active/expiry/IP/scope/rate)
+  // still runs per-request inside authorizeIngestApiKey.
   try {
-    const key = await (storage as any).getApiKeyByHash?.(hash);
+    const key = await cachedIngestLookup("apiKey", hash, () => (storage as any).getApiKeyByHash?.(hash));
     if (key) {
       const verdict = authorizeIngestApiKey(key, req);
       if ("status" in verdict) return { status: verdict.status, body: { text: verdict.message, code: 4 } };
@@ -122,7 +127,7 @@ async function resolveHecTenant(req: Request): Promise<{ tenantId: string } | { 
   } catch { /* fall through */ }
 
   try {
-    const agentCfg = await storage.getAgentByTokenHash?.(hash);
+    const agentCfg = await cachedIngestLookup("agentToken", hash, () => storage.getAgentByTokenHash?.(hash));
     if (agentCfg?.tenantId) return { tenantId: agentCfg.tenantId };
   } catch { /* fall through */ }
 

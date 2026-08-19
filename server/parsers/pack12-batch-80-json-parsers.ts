@@ -1323,15 +1323,34 @@ export function parseNetAppONTAPJson(obj: any): NormalizedLog | null {
   const clientIp = obj.client_ip ?? obj.clientIp ?? "";
   const result = obj.result ?? "";
   if (!event || !path) return null;
-  if (!/^\/vol\//i.test(String(path)) || (!svType && !event)) return null;
-  const isFailure = /\b(failure|deny|error)\b/i.test(String(result));
+  // `^/vol/` is one literal spelling of an ONTAP junction path. Real audit
+  // records name the volume directly ("/vol_payroll/2026/Q3"), so a DENIED
+  // delete on a payroll volume failed this test and was stored unparsed.
+  // An ONTAP-specific companion identifies the record far better than the
+  // shape of its path does.
+  const ontapMarker = obj.ontap_version ?? obj.vserver ?? obj.svm ?? obj.node
+    ?? obj.volume ?? obj.netapp ?? svType;
+  if (!ontapMarker && !/^\/vol\//i.test(String(path))) return null;
+  const isFailure = /\b(failure|deny|denied|error)\b/i.test(String(result));
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "netapp-ontap",
-    level: isFailure ? "warn" : "info",
+    // ONTAP states its own severity on EMS events; it was ignored entirely.
+    level: worstLevel(isFailure ? "warn" : "info",
+      mapSeverity(String(obj.severity ?? "info"))),
     category: "data_access",
-    message: `NetApp ONTAP: ${event}${path ? ` path=${path}` : ""}${user ? ` user=${user}` : ""}${result ? ` result=${result}` : ""}`,
+    // The storage VM and the volume are how a filer's records are grouped —
+    // one filer serves many tenants — and neither reached the message.
+    message: [`NetApp ONTAP: ${event}`,
+              obj.vserver ? `vserver=${obj.vserver}` : "",
+              obj.volume ? `volume=${obj.volume}` : "",
+              path ? `path=${path}` : "",
+              user ? `user=${user}` : "",
+              result ? `result=${result}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(clientIp || undefined),
+    // A denied operation is a verdict, and it was never set.
+    action: isFailure ? "deny" : (typeof obj.operation === "string" ? obj.operation : undefined),
+    hostname: typeof obj.node === "string" ? obj.node : undefined,
     user: safeUser(user || undefined),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseNetAppONTAPJson",
@@ -1918,7 +1937,15 @@ export function parseIstioJson(obj: any): NormalizedLog | null {
   const path = obj.path ?? obj.request_url_path ?? "";
   const srcWorkload = obj.source_workload ?? obj.src_workload ?? "";
   const dstWorkload = obj.destination_workload ?? obj.dst_workload ?? "";
-  const srcIp = obj.source_address ?? obj.source_ip ?? "";
+  // Istio's access log names the caller `downstream_remote_address`, as
+  // "ip:port", and forwards the original client in `x-forwarded-for` (hyphens,
+  // not underscores). Neither spelling was read, so an RBAC-denied call to
+  // Vault's secrets API arrived with no source address at all — and in a mesh
+  // the calling address is what identifies the workload that tried.
+  const _istioDsr = String(obj.downstream_remote_address ?? "");
+  const _istioXff = String(obj["x-forwarded-for"] ?? obj.x_forwarded_for ?? "").split(",")[0].trim();
+  const srcIp = obj.source_address ?? obj.source_ip ?? (_istioXff
+    || (_istioDsr.includes(":") ? _istioDsr.slice(0, _istioDsr.lastIndexOf(":")) : _istioDsr));
   const duration = obj.duration ?? obj.response_duration ?? 0;
   const lvl: "error" | "warn" | "info" = Number(responseCode) >= 400 ? "warn" : "info";
   return {

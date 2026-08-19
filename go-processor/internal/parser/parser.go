@@ -45,10 +45,8 @@ type ParsedLog struct {
 	RawLine     string
 	ParserUsed  string
 	// Fields carries custom (non-core) fields extracted by tenant custom
-	// parsers (see custom.go). The ClickHouse security_logs table has no
-	// custom-fields column yet on either lane, so this is not persisted here —
-	// it exists so the engine is complete and callers (and a future schema
-	// migration) can consume it.
+	// parsers (see custom.go). Persisted to the security_logs.custom_fields
+	// Map column by the ClickHouse writer.
 	Fields map[string]string
 }
 

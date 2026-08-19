@@ -3366,7 +3366,18 @@ export function parseSlackAudit(obj: any): NormalizedLog | null {
     source: "slack-enterprise",
     level: isRisky ? "warn" : "info",
     category: "application",
-    message: `${obj.action}: entity=${obj.entity?.type || ""} user=${obj.actor?.user?.email || obj.actor?.user?.name || ""}`,
+    // "entity=file" says a file was involved; WHICH file is the entire content
+    // of a download record. Q4-financials.xlsx leaving the workspace read the
+    // same as any other download, and the channel or workspace it came from
+    // was absent too.
+    message: [`${obj.action}:`,
+              obj.entity?.file?.name ? `file=${obj.entity.file.name}`
+                : obj.entity?.channel?.name ? `channel=${obj.entity.channel.name}`
+                : obj.entity?.app?.name ? `app=${obj.entity.app.name}`
+                : obj.entity?.user?.email ? `target=${obj.entity.user.email}`
+                : `entity=${obj.entity?.type || ""}`,
+              `user=${obj.actor?.user?.email || obj.actor?.user?.name || ""}`,
+              obj.context?.location?.name ? `workspace=${obj.context.location.name}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.context?.ip_address),
     user: safeUser(obj.actor?.user?.email || obj.actor?.user?.name),
     action: obj.action,

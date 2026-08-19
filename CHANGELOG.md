@@ -3,6 +3,121 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1038.0] - 2026-08-19
+
+### Parsers
+- **Rubrik** states its own severity and the parser ignored it — level came only from whether the operation *failed*. A CRITICAL security event, the retention lock disabled on an SLA domain, arrived at `info` precisely because it **succeeded**. On an immutability platform a successful retention-lock removal is the alarming case, not the quiet one. The event's own message and the operator who ran it were dropped too.
+- **Veeam** emits PascalCase (`Severity`, `JobResult`, `JobName`, `ErrorMessage`, `InitiatedBy`) and only the lowercase spellings were read, so a job that failed with severity Error arrived at `info` under a raw key dump. The reason was "Repository immutability period modified" — a ransomware-defence control being weakened — and neither it nor the initiator reached any field.
+- Worth noting: both are exactly what gate **3be** scans for, and neither could have been found by it. That scan reads the corpus, and neither product has a corpus record. Scans and probes cover different ground; neither replaces the other.
+- **NetApp ONTAP**'s gate required the audit path to match `^/vol/`, one literal spelling of a junction path. Real records name the volume directly (`/vol_payroll/2026/Q3`), so a DENIED delete on a payroll volume was stored unparsed. An ONTAP-specific companion identifies the record far better than the shape of its path.
+- **JFrog Artifactory** names the artifact `repo_path` and the operation `event_type`; only the `subject`/`action` spellings were read, so a denied anonymous pull against a production Docker repository — a 403 on `docker-prod` — reached no parser. Its risk list also had no word for a refusal.
+- **ForgeRock** nests the request under `http.request` and the outcome under `response`; an UNAUTHORIZED self-service attempt carried no principal, no client address and no verdict, under a message that was the bare event name. (`principal` is an array and was being passed through whole.)
+- **Terraform Cloud** hides the operation in `resource.action` and the human in `auth.description`; a workspace **destroy** on `prod-network` rendered as a dump of envelope keys with no actor, at `info`. Destroying a workspace tears down the infrastructure it manages.
+- **Slack** said `entity=file`. *Which* file is the entire content of a download record — `Q4-financials.xlsx` leaving the workspace read the same as any other download. **Atlassian** dropped both the recipient and the privilege, so granting `jira-admin` to an external contractor read as `user_granted_product_access by admin@acme.com`, and no verb in its risk list matched a grant. **Istio** reads the caller from `downstream_remote_address` ("ip:port") and `x-forwarded-for` (hyphens, not underscores) — neither was read, so an RBAC-denied call to Vault's secrets API had no source address, and in a mesh that address is what identifies the workload that tried.
+
+### Tests
+- Gate **3bk** pins all nine.
+- Defect ledger: 108 fixed, 0 open, 3 dismissed of 111 confirmed.
+
+## [2.1037.0] - 2026-08-19
+
+### Performance — machine-ingest auth stopped paying a database round-trip per request
+
+A PAN-OS/Panorama HTTP server profile sends **one event per request** — the
+appliance cannot batch — so the per-request cost IS the ingest ceiling for
+logs arriving straight from a firewall. Measured live, each request paid:
+
+- a fresh `SELECT` to resolve the API key (or agent token) by hash, and
+- a fire-and-forget `UPDATE api_keys SET usage_count = usage_count + 1 …` —
+  at ingest rates, hundreds of row-lock acquisitions per second on the same
+  row, all to say "used again".
+
+Both are off the hot path now.
+
+**Ingest auth cache** (`server/ingestAuthCache.ts`), used by all three
+machine-ingest surfaces — the HEC/HTTP collector, `/api/logs/ingest`
+(`resolveIngestAuth`), and the Beats/Lumberjack receiver:
+
+- Caches only the credential **row**, keyed by the credential's SHA-256 hash;
+  the raw token is never stored. TTL `INGEST_AUTH_CACHE_TTL_MS` (default 15s,
+  `0` disables and restores per-request lookups); 5,000-entry cap.
+- **Negative caching** (min(TTL, 3s)): an invalid-token flood is answered
+  from memory instead of becoming a per-request `SELECT` — a DB-DoS lever an
+  unauthenticated sender used to hold.
+- **Every policy check still runs per request** on the cached row:
+  active/revoked/expired, the IP allowlist, the `write:logs` scope, and the
+  per-key in-memory rate limit, all via the unchanged
+  `authorizeIngestApiKey`; `getAgentByTokenHash`'s lifecycle WHERE clause is
+  re-applied on each refetch.
+- A fetch that **throws is never cached** — DB-down still surfaces as the
+  503 / fall-through each caller already implements, and the next request
+  retries, so an outage cannot be laundered into "invalid token".
+- **Revocation stays a kill switch.** Storage's API-key and log-agent
+  mutators (create/revoke key; create/update/delete agent config — both
+  storage implementations, 8 sites) call `invalidateIngestAuthCache()`, so
+  the node that served the revoke drops the credential immediately; other
+  nodes converge within one TTL. Proven live: a direct-SQL
+  `is_active=false` (simulating another node's revoke) kept serving inside
+  the window and returned **401 immediately after it**. The
+  interactive/admin API-key middleware (`server/auth.ts`) deliberately does
+  **not** use the cache — admin-facing revocation stays instantaneous on
+  every node, and `tests/ingest-auth-cache.test.ts` pins that it stays out.
+
+**Usage telemetry coalesced** (`recordApiKeyUsage`,
+`API_KEY_USAGE_FLUSH_MS`, default 5s, `0` restores per-use writes): uses are
+aggregated per key and flushed as **one UPDATE per key per window**, carrying
+the summed `usage_count` and the latest use's timestamp/IP/user-agent — the
+same telemetry minus sub-window latency. The flush timer is unref'd so
+pending telemetry never holds the process open. The per-key **rate limit is
+unaffected** — it was always enforced in-memory, not from these columns.
+
+Measured (live server, 4 vCPU dev VM, tsx runtime, single ingest worker,
+`tools/bench-hec-ingest.mjs`):
+
+| scenario | before | after |
+|---|---|---|
+| PAN-OS single-event requests (Panorama's real pattern) | 254 req/s | **344 req/s (+35%)** |
+| PAN-OS CSV, 100-line batches | ~1,080 events/s | unchanged within noise |
+
+- Honest bounds: batches were never lookup-bound (one `SELECT` per 100
+  events), so they don't move. A bare `/services/collector/health` round
+  trip on the same box does ~1,250 req/s — the remaining single-event gap is
+  the **global middleware stack**, a platform-wide cost recorded here for a
+  future pass and deliberately not touched by this change.
+- Verified: `tests/ingest-auth-cache.test.ts` — **20/20**, wired into CI —
+  cache hit/expiry, negative caching, invalidation clearing positives AND
+  negatives, error passthrough, kind-namespace isolation, the entry cap, the
+  three-surface wiring, the 8 storage invalidation sites, auth.ts staying
+  uncached, and the coalescing contract (summed count, real last-use time,
+  unref'd timer, `0`-disables).
+- Regression: security-regression, fleet-apikey-hardening (27/27),
+  ingest-rejection-classification (17/17), api-key-security-logs-read-floor
+  (19/19), smoke, repo-integrity, and main's new ingest/search hot-path
+  suite (111 assertions) — all green; `tsc --noEmit` clean.
+
+## [2.1036.0] - 2026-08-19
+
+### Added — the AI Analyst can author response playbooks, under the capability model
+
+The agentic AI investigation loop gains a 21st action:
+`draft_response_playbook`. When an investigation concludes that no existing
+playbook covers the situation, the analyst agent can author a NEW one —
+through the same grounded generator as the UI (engine action catalog,
+run_script never accepted, containment forces approval), seeded from the
+investigation's offense when there is one.
+
+The action sits inside the existing zero-trust capability model, not beside
+it: it is registered in `SIDE_EFFECT_CAPABILITIES`, granted per-run and
+per-action (never ambiently), at **analyst** minimum role — the artifact is
+inert by construction (saved disabled, ai-generated tagged, approval forced
+on containment steps, a human must enable it), the same blast radius as
+create_ticket. Verified live both ways: with the grant, the planner chose
+the action and a disabled, approval-required draft landed in the tenant;
+without the grant, the action was returned as PROPOSED with zero rows
+written. The capability-provenance suite (69 checks) covers the new
+capability, including that an analyst-role grant resolves to exactly the
+analyst-tier set.
+
 ## [2.1035.0] - 2026-08-19
 
 ### Fixed — a threshold bench that could not fire, and had been reporting zero

@@ -281,6 +281,11 @@ export interface CHSecurityLog {
   ai_mitre_technique?: string;
   ai_confidence?: number;
   ai_action?: string;
+  // Custom (non-core) fields extracted by tenant custom parsers — the parser's
+  // own field names, mirrored from normalizedPayload.labels on the Node lane
+  // and ParsedLog.Fields on the Go lane. Map column so ad-hoc ClickHouse SQL
+  // can filter with custom_fields['key'] = 'value' at any scale.
+  custom_fields?: Record<string, string>;
 }
 
 export interface CHQueryOptions {
@@ -496,6 +501,7 @@ class ClickHouseService {
           ai_mitre_technique: l.ai_mitre_technique || "",
           ai_confidence:      l.ai_confidence || 0,
           ai_action:          l.ai_action || "",
+          custom_fields:      l.custom_fields || {},
         })),
         format: "JSONEachRow",
       });
@@ -1284,6 +1290,10 @@ class ClickHouseService {
             ai_mitre_technique LowCardinality(String) DEFAULT '',
             ai_confidence     Float32 DEFAULT 0,
             ai_action         LowCardinality(String) DEFAULT '',
+            -- Custom parser fields (parser-defined names → values). Keys are
+            -- LowCardinality: a tenant's parsers define a small fixed key set,
+            -- repeated across millions of rows.
+            custom_fields Map(LowCardinality(String), String) DEFAULT map() CODEC(ZSTD(1)),
             INDEX idx_source source TYPE bloom_filter(0.01) GRANULARITY 1,
             -- ngrambf_v1 on the SAME expression the search predicate uses
             -- (lowerUTF8(message)), or the planner cannot match them and the
@@ -1381,6 +1391,18 @@ class ClickHouseService {
         });
       } catch (idxErr) {
         chLog.warn(`security_logs message index reconcile skipped: ${(idxErr as any)?.message ?? String(idxErr)}`);
+      }
+
+      // Reconcile the custom_fields column onto an ALREADY-existing table
+      // (CREATE TABLE IF NOT EXISTS never adds columns). ADD COLUMN is a
+      // metadata change — existing rows read as the DEFAULT map() without a
+      // rewrite. Best-effort: never block init.
+      try {
+        await this.client.command({
+          query: `ALTER TABLE security_logs ADD COLUMN IF NOT EXISTS custom_fields Map(LowCardinality(String), String) DEFAULT map() CODEC(ZSTD(1))`,
+        });
+      } catch (cfErr) {
+        chLog.warn(`security_logs custom_fields column reconcile skipped: ${(cfErr as any)?.message ?? String(cfErr)}`);
       }
 
       // Same reconcile for the dest_ip skip index on an ALREADY-existing table:

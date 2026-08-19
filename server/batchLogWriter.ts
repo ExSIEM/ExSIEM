@@ -171,6 +171,29 @@ interface BatchWriterStats {
  *
  * Anything added here reaches both paths by construction, which is the point.
  */
+// Custom-field map for the ClickHouse row. Sourced from normalizedPayload.labels
+// — where the normalizer lands every parser-extracted custom field under the
+// parser's own name (plus the residual k=v harvest) — because that is the one
+// place both the direct-parse and the punt-lane entries agree on. Bounded like
+// every other custom-field sink (32 keys, 512-char values); non-scalar values
+// are dropped rather than stringified into "[object Object]".
+export function toCustomFieldsMap(log: any): Record<string, string> {
+  const labels = log?.normalizedPayload?.labels;
+  const out: Record<string, string> = {};
+  if (!labels || typeof labels !== "object") return out;
+  let n = 0;
+  for (const k of Object.keys(labels)) {
+    if (n >= 32) break;
+    const v = (labels as Record<string, unknown>)[k];
+    if (typeof v !== "string" && typeof v !== "number") continue;
+    const s = String(v);
+    if (!s) continue;
+    out[k] = s.slice(0, 512);
+    n++;
+  }
+  return out;
+}
+
 export function toClickHouseRow(log: any) {
   return {
             // Carry the entry's id into ClickHouse so post-hoc AI enrichment can
@@ -195,6 +218,7 @@ export function toClickHouseRow(log: any) {
             hostname:    log.source ?? "",
             raw_line:    JSON.stringify((log as any).rawPayload ?? {}),
             parser_used: (log as any).rawPayload?.parserUsed ?? "raw",
+            custom_fields: toCustomFieldsMap(log),
           };
 }
 
