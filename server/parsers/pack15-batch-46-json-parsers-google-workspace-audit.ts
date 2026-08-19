@@ -1705,18 +1705,26 @@ export function parseAnchoreJson(obj: any): NormalizedLog | null {
 // JFrog Artifactory audit JSON
 //   { "timestamp": "...", "subject": "...", "action": "downloaded", "user": "svc-deploy", "address": "10.0.0.1", "repo": "npm-local" }
 export function parseJFrogArtifactoryJson(obj: any): NormalizedLog | null {
-  const subject = obj?.subject;
-  const action = obj?.action;
-  const user = obj?.user;
-  const address = obj?.address;
-  const repo = obj?.repo ?? obj?.repository;
+  // Artifactory's access log names the artifact `repo_path` and the operation
+  // `event_type`/`event_name`; only the subject/action spellings were read, so
+  // a DENIED anonymous pull against a production Docker repository — a 403 on
+  // docker-prod — failed the gate and was stored unparsed.
+  const subject = obj?.subject ?? obj?.repo_path ?? obj?.repoPath;
+  const action = obj?.action ?? obj?.event_type ?? obj?.event_name;
+  const user = obj?.user ?? obj?.username;
+  const address = obj?.address ?? obj?.ip ?? obj?.client_ip;
+  const repo = obj?.repo ?? obj?.repository
+    ?? (typeof obj?.repo_path === "string" ? String(obj.repo_path).split("/")[0] : undefined);
   if (!subject || !action) return null;
   if (!user && !repo) return null;
   // rspamd verdicts also carry subject/action/user — but with a symbols map
   // and required_score no artifact record has. Declining keeps a PHISHING
   // reject from rendering as "Artifactory: reject".
   if (obj?.symbols !== undefined || obj?.required_score !== undefined) return null;
-  const isRisky = /delete|override|overwrite|deploy.*malicious|blocked/i.test(action);
+  // A DENIED pull and a 403 are refusals — the exact records worth alerting on
+  // in a registry — and neither word was in this list.
+  const isRisky = /delete|override|overwrite|deploy.*malicious|blocked|denied|deny|unauthori[sz]ed/i.test(String(action))
+    || Number(obj?.response_code ?? obj?.status) === 403 || Number(obj?.response_code ?? obj?.status) === 401;
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "jfrog-artifactory",
