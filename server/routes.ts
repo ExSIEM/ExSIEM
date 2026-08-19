@@ -7513,15 +7513,22 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/storage/usage", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      
+
       if (!tenantId) {
         // Return empty usage if no tenant context
         return res.json({
           totalSize: 0,
           hotTierSize: 0,
+          warmTierSize: 0,
           coldTierSize: 0,
           archiveTierSize: 0,
           objectCount: 0,
+          totalLogCount: 0,
+          hotTierLogs: 0,
+          warmTierLogs: 0,
+          coldTierLogs: 0,
+          archiveTierLogs: 0,
+          residentEstimated: false,
           lastCalculated: new Date().toISOString(),
         });
       }
@@ -7537,11 +7544,15 @@ Be specific, actionable, and concise. Use security terminology.`;
       // SQL — the previous getAllLogObjects() loop capped at 5000 refs, silently
       // undercounting any archive with more objects. uncompressed_bytes is summed
       // only over refs that carry it (paired with the same refs' file bytes) so
-      // the compression ratio compares like with like.
+      // the compression ratio compares like with like. row_count is summed too:
+      // each ref records how many log rows its parquet object holds, which is
+      // the only way to count ARCHIVED logs (the rows were hard-deleted from
+      // security_logs at the warm→cold transition).
       const refRows: any = await db.execute(sql`
         SELECT storage_tier AS tier,
                COUNT(*)::bigint AS objects,
                COALESCE(SUM(file_size_bytes), 0)::bigint AS bytes,
+               COALESCE(SUM(row_count), 0)::bigint AS logs,
                COALESCE(SUM(uncompressed_bytes) FILTER (WHERE uncompressed_bytes > 0), 0)::bigint AS un_bytes,
                COALESCE(SUM(file_size_bytes)    FILTER (WHERE uncompressed_bytes > 0), 0)::bigint AS bytes_with_un
         FROM log_object_references
@@ -7549,18 +7560,20 @@ Be specific, actionable, and concise. Use security terminology.`;
         GROUP BY storage_tier
       `);
       let hotTierSize = 0, warmTierSize = 0, coldTierSize = 0, archiveTierSize = 0;
+      let hotTierLogs = 0, warmTierLogs = 0, coldTierLogs = 0, archiveTierLogs = 0;
       let objectCount = 0, archivedUncompressedBytes = 0, archivedBytesWithUncompressed = 0;
       for (const r of ((refRows as any).rows ?? refRows ?? [])) {
         const bytes = Number(r.bytes) || 0;
+        const logs = Number(r.logs) || 0;
         objectCount += Number(r.objects) || 0;
         archivedUncompressedBytes += Number(r.un_bytes) || 0;
         archivedBytesWithUncompressed += Number(r.bytes_with_un) || 0;
         // storageTier enum is hot|warm|cold|frozen (schema.ts:1023); `frozen`
         // (the deepest tier) fills the archive line for API compat.
-        if (r.tier === 'hot') hotTierSize += bytes;
-        else if (r.tier === 'warm') warmTierSize += bytes;
-        else if (r.tier === 'cold') coldTierSize += bytes;
-        else if (r.tier === 'frozen') archiveTierSize += bytes;
+        if (r.tier === 'hot') { hotTierSize += bytes; hotTierLogs += logs; }
+        else if (r.tier === 'warm') { warmTierSize += bytes; warmTierLogs += logs; }
+        else if (r.tier === 'cold') { coldTierSize += bytes; coldTierLogs += logs; }
+        else if (r.tier === 'frozen') { archiveTierSize += bytes; archiveTierLogs += logs; }
       }
 
       // Resident tiers: hot/warm rows still live in security_logs, NOT in
@@ -7571,7 +7584,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       // real on-disk size by the tenant's share of rows (exact for single-tenant;
       // flagged `residentEstimated` for the UI). reltuples is the planner's
       // estimate — cheap, but -1/0 before first ANALYZE, so floor it with the
-      // tenant's own counted rows.
+      // tenant's own counted rows. The same query's hot/warm row counts are the
+      // RESIDENT log counts — exact, unlike the byte proration.
       let residentHotBytes = 0, residentWarmBytes = 0, residentEstimated = false;
       try {
         const [resident]: any = await db.execute(sql`
@@ -7585,19 +7599,35 @@ Be specific, actionable, and concise. Use security terminology.`;
         const tableBytes = Number(resident?.table_bytes) || 0;
         const hotRows = Number(resident?.hot_rows) || 0;
         const warmRows = Number(resident?.warm_rows) || 0;
+        hotTierLogs += hotRows;
+        warmTierLogs += warmRows;
         const totalRows = Math.max(Number(resident?.est_total_rows) || 0, hotRows + warmRows, 1);
         residentHotBytes = Math.round((tableBytes * hotRows) / totalRows);
         residentWarmBytes = Math.round((tableBytes * warmRows) / totalRows);
         residentEstimated = residentHotBytes > 0 || residentWarmBytes > 0;
       } catch (residentErr: any) {
-        // Size probe unavailable (permissions) — report the ref-based numbers
-        // rather than failing the whole endpoint.
+        // Size probe unavailable (permissions) — fall back to a count-only query
+        // (no catalog access needed) so the log COUNTS stay correct even when
+        // the byte estimate can't be made, then report the ref-based numbers.
         routeLog.warn(`storage/usage resident-size probe failed: ${residentErr?.message ?? String(residentErr)}`);
+        try {
+          const [counts]: any = await db.execute(sql`
+            SELECT COUNT(*) FILTER (WHERE storage_tier = 'warm')::bigint AS warm_rows,
+                   COUNT(*) FILTER (WHERE storage_tier = 'hot' OR storage_tier IS NULL)::bigint AS hot_rows
+            FROM security_logs
+            WHERE tenant_id = ${tenantId}
+          `).then((r: any) => r.rows ?? r);
+          hotTierLogs += Number(counts?.hot_rows) || 0;
+          warmTierLogs += Number(counts?.warm_rows) || 0;
+        } catch (countErr: any) {
+          routeLog.warn(`storage/usage resident-count fallback failed: ${countErr?.message ?? String(countErr)}`);
+        }
       }
       hotTierSize += residentHotBytes;
       warmTierSize += residentWarmBytes;
 
       const totalSize = hotTierSize + warmTierSize + coldTierSize + archiveTierSize;
+      const totalLogCount = hotTierLogs + warmTierLogs + coldTierLogs + archiveTierLogs;
       // Ratio of pre-compression bytes to on-disk bytes over the archived objects
       // that recorded both; null (not 1.0 or 0) when nothing measurable exists.
       const compressionRatio =
@@ -7658,6 +7688,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         coldTierSize,
         archiveTierSize,
         objectCount,
+        totalLogCount,
+        hotTierLogs,
+        warmTierLogs,
+        coldTierLogs,
+        archiveTierLogs,
         residentEstimated,
         compression: {
           uncompressedBytes: archivedUncompressedBytes,
