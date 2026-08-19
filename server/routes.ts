@@ -82,6 +82,7 @@ import { parseLogFile } from './logParsers';
 import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL, validateExQL, detectUnknownSqlSource } from './exqlEngine';
+import { zeroResultConsistencyCheck } from './searchConsistency';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
 import { triageAnomaly, recordAnomalyFeedback, suggestDetectorTuning, ensureBladeAITable, type AnomalyInput } from './bladeAI';
 import { listUserModelAccess, setUserModelAccess } from './aiModelAcl';
@@ -793,9 +794,39 @@ async function performAiLogSearch(query: string, filters: {
   // Step 2: Execute via ExQL engine (parameterized, limited, safe)
   const result = await executeExQL(exqlQuery, tenantId ?? null);
 
+  // Step 2a: Ingest-to-search consistency contract (B50-UI-002). A zero-result
+  // answer over a tenant whose relational evidence store DOES contain matching
+  // accepted events is an analyst false negative — the search tier (ClickHouse
+  // primary, staging/queue drain) can lag the ingest acknowledgement. When the
+  // search tier says 0 for a plain row query, probe the tenant-scoped hot store
+  // for the query's high-value terms: matches are served as an explicitly
+  // MARKED fallback, pending-tier rows are reported as indexing lag, and a true
+  // zero is qualified with the tenant's window watermark.
+  let consistencyWarnings: string[] = [];
+  let fallbackServed = false;
+  if (result.success && result.totalCount === 0 && !result.aggregation && !result.timechart && tenantId) {
+    const probe = await zeroResultConsistencyCheck({ originalQuery: query, exqlQuery, tenantId });
+    if (probe) {
+      consistencyWarnings = probe.warnings;
+      if (probe.fallbackTotal > 0) {
+        fallbackServed = true;
+        result.rows = probe.fallbackRows;
+        result.totalCount = probe.fallbackTotal;
+      } else if (probe.warnings.length === 0) {
+        consistencyWarnings = [
+          probe.tenantEventsInWindow > 0
+            ? `No events matched. This is a true no-match: the tenant has ${probe.tenantEventsInWindow} searchable event(s) in this window (latest at ${probe.latestEventAt ?? "unknown"}).`
+            : `No events matched, and the tenant has no searchable events in this window at all${probe.latestEventAt ? ` (latest stored event: ${probe.latestEventAt})` : ""}.`,
+        ];
+      }
+    }
+  }
+
   // Step 2b: Active learning — persist a successful AI translation so future
   // searches in this tenant get it as a few-shot example (and as an exact cache).
-  if (aiGenerated && tenantId && result.success && result.totalCount > 0) {
+  // Skip when the rows came from the hot-store fallback: the ExQL itself found
+  // nothing, so the translation must not be recorded as a proven success.
+  if (aiGenerated && tenantId && result.success && result.totalCount > 0 && !fallbackServed) {
     void recordSuccessfulGeneration(query, exqlQuery, result.totalCount, tenantId);
   }
 
@@ -823,7 +854,11 @@ async function performAiLogSearch(query: string, filters: {
     // "AI unavailable → fell back to keyword search" (naturalLanguage + heuristic)
     // apart from "user typed ExQL directly" (also heuristic, but no AI was expected).
     naturalLanguage: !isExQL,
-    warnings: result.warnings ?? [],
+    warnings: [...(result.warnings ?? []), ...consistencyWarnings],
+    // True when the rows came from the tenant-scoped relational hot-store
+    // fallback rather than the search tier (B50-UI-002) — the UI must present
+    // them as fallback evidence with the accompanying indexing-lag warning.
+    hotStoreFallback: fallbackServed,
   };
 }
 
@@ -18338,7 +18373,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   // outputData so repeat views don't re-run inference.
   app.post("/api/soar/executions/:id/summarize", aiSearchLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId = (req as any).tenantId;
+      // requestTenantId, not a raw req.tenantId read: the superadmin aggregate
+      // ("All tenants") view deliberately sets req.tenantId null, and a raw
+      // read + refusal 400'd this action the moment that view was selected.
+      const tenantId = requestTenantId(req);
       if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
       const [execution] = await db.select().from(soarPlaybookExecutions)
         .where(and(eq(soarPlaybookExecutions.id, req.params.id), eq(soarPlaybookExecutions.tenantId, tenantId)))

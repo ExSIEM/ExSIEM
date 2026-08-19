@@ -37,6 +37,7 @@ import {
 import { eq, and, desc, sql, ilike, gte, or } from "drizzle-orm";
 import { extractIOCs, matchMitrePatterns, MITRE_TACTICS } from "./mitreAttackLibrary";
 import { escapeLike } from "./storage";
+import { extractHighValueTerms } from "./searchConsistency";
 import { executePlaybook } from "./soarEngine";
 import { aiModelProvider } from "./aiModelProvider";
 import { createChildLogger } from "./logger";
@@ -203,18 +204,61 @@ reg({
   parameters: "keyword?: string, level?: string, source?: string, sourceIp?: string, category?: string, timeRange?: number (hours)",
   execute: async (params, ctx) => {
     const t0 = Date.now();
-    const conds: any[] = [eq(securityLogs.tenantId, ctx.tenantId)];
-    if (params.keyword) conds.push(ilike(securityLogs.message, `%${escapeLike(params.keyword)}%`));
-    if (params.level) conds.push(eq(securityLogs.level, params.level));
-    if (params.source) conds.push(ilike(securityLogs.source, `%${escapeLike(params.source)}%`));
-    if (params.sourceIp) conds.push(eq(securityLogs.sourceIp, params.sourceIp));
-    if (params.category) conds.push(ilike(securityLogs.category, `%${escapeLike(params.category)}%`));
-    if (params.timeRange) conds.push(gte(securityLogs.timestamp, new Date(Date.now() - params.timeRange * 3600000)));
-    const logs = await db.select().from(securityLogs).where(and(...conds)).orderBy(desc(securityLogs.timestamp)).limit(50);
-    const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(and(...conds));
+    const buildConds = (keyword?: string): any[] => {
+      const conds: any[] = [eq(securityLogs.tenantId, ctx.tenantId)];
+      if (keyword) conds.push(ilike(securityLogs.message, `%${escapeLike(keyword)}%`));
+      if (params.level) conds.push(eq(securityLogs.level, params.level));
+      if (params.source) conds.push(ilike(securityLogs.source, `%${escapeLike(params.source)}%`));
+      if (params.sourceIp) conds.push(eq(securityLogs.sourceIp, params.sourceIp));
+      if (params.category) conds.push(ilike(securityLogs.category, `%${escapeLike(params.category)}%`));
+      if (params.timeRange) conds.push(gte(securityLogs.timestamp, new Date(Date.now() - params.timeRange * 3600000)));
+      return conds;
+    };
+    const runQuery = async (keyword?: string) => {
+      const conds = buildConds(keyword);
+      const logs = await db.select().from(securityLogs).where(and(...conds)).orderBy(desc(securityLogs.timestamp)).limit(50);
+      const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(and(...conds));
+      return { logs, total: cnt.count as number };
+    };
+
+    let usedKeyword: string | undefined = params.keyword;
+    let { logs, total } = await runQuery(params.keyword);
+
+    // Broadened bounded retry (B50-UI-002): a literal free-prose keyword ("show
+    // me everything about…") almost never occurs verbatim in log messages, so
+    // its zero must not stand as the answer. Retry each high-value term derived
+    // from the keyword — markers, event ids, hostnames — before concluding.
+    let retriedTerms: string[] = [];
+    if (total === 0 && params.keyword) {
+      const alts = extractHighValueTerms(params.keyword).filter(t => t.toLowerCase() !== String(params.keyword).toLowerCase());
+      for (const alt of alts) {
+        retriedTerms.push(alt);
+        const r = await runQuery(alt);
+        if (r.total > 0) { logs = r.logs; total = r.total; usedKeyword = alt; break; }
+      }
+    }
+
+    // Qualify a zero instead of reporting an unqualified absence of evidence:
+    // "0 logs" for a keyword that matched nothing is a statement about the
+    // QUERY, not about the tenant's activity — say which it is.
+    let summary: string;
+    if (total > 0) {
+      summary = `Found ${total} logs (showing ${logs.length})` +
+        (usedKeyword && usedKeyword !== params.keyword ? ` — matched on extracted term "${usedKeyword}" after the literal phrase matched nothing` : "");
+    } else if (params.keyword) {
+      const windowConds: any[] = [eq(securityLogs.tenantId, ctx.tenantId)];
+      if (params.timeRange) windowConds.push(gte(securityLogs.timestamp, new Date(Date.now() - params.timeRange * 3600000)));
+      const [windowCnt] = await db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(and(...windowConds));
+      summary = windowCnt.count > 0
+        ? `No logs matched "${params.keyword}"${retriedTerms.length ? ` (also tried: ${retriedTerms.join(", ")})` : ""}, but the tenant HAS ${windowCnt.count} logs in this window — treat this as an unmatched query, not as absence of activity`
+        : `Found 0 logs — the tenant has no logs in this window at all`;
+    } else {
+      summary = `Found 0 logs (showing 0)`;
+    }
+
     return { actionName: "query_logs", success: true, duration: Date.now() - t0,
-      summary: `Found ${cnt.count} logs (showing ${logs.length})`,
-      data: { total: cnt.count, logs: logs.map((l: any) => ({ id: l.id, timestamp: l.timestamp, level: l.level, source: l.source, category: l.category, sourceIp: l.sourceIp, message: (l.message || "").substring(0, 300) })) },
+      summary,
+      data: { total, keywordUsed: usedKeyword ?? null, retriedTerms, logs: logs.map((l: any) => ({ id: l.id, timestamp: l.timestamp, level: l.level, source: l.source, category: l.category, sourceIp: l.sourceIp, message: (l.message || "").substring(0, 300) })) },
     };
   },
 });
@@ -803,7 +847,19 @@ function regexFallback(query: string, ctx: InvestigationContext): Array<{ action
   if (/alert|alarm/i.test(q)) plan.push({ action: "list_alerts", params: { limit: 20 } });
   if (/mitre|att&ck|coverage/i.test(q)) plan.push({ action: "get_mitre_coverage", params: {} });
   if (/block|ban/i.test(q) && ipM) plan.push({ action: "block_ip", params: { ip: ipM[1], reason: query } });
-  if (plan.length === 0) { plan.push({ action: "query_logs", params: { keyword: query.split(" ").slice(0, 5).join(" "), timeRange: 24 } }); plan.push({ action: "get_blade_anomalies", params: { limit: 10 } }); plan.push({ action: "list_alerts", params: { limit: 10 } }); }
+  if (plan.length === 0) {
+    // Keyword derivation for free prose (B50-UI-002): the old "first five words
+    // as one literal" almost never occurs verbatim in a log message, so the
+    // query_logs action truthfully answered 0 for an over-restrictive query and
+    // the investigation read as "no evidence". Prefer the query's high-value
+    // terms (markers, event ids, hostnames — the tokens that actually appear in
+    // messages); query_logs also retries the remaining terms itself when the
+    // first matches nothing.
+    const terms = extractHighValueTerms(query);
+    plan.push({ action: "query_logs", params: { keyword: terms[0] ?? query.split(" ").slice(0, 5).join(" "), timeRange: 24 } });
+    plan.push({ action: "get_blade_anomalies", params: { limit: 10 } });
+    plan.push({ action: "list_alerts", params: { limit: 10 } });
+  }
   return plan;
 }
 

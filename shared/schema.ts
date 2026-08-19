@@ -4717,3 +4717,43 @@ export const logRollupDistinctHourly = pgTable("log_rollup_distinct_hourly", {
 ]);
 
 export type LogRollupDistinctHourly = typeof logRollupDistinctHourly.$inferSelect;
+
+// NetFlow / IPFIX flow records (see server/netflowCollector.ts for the UDP
+// collector and server/netflowRoutes.ts for the REST API). Declared here so a
+// clean `db:push` creates the relation — when this table lived inline in the
+// collector module, a fresh install had no network_flows relation and every
+// /api/netflow endpoint returned 500 (Build 50 audit, B50-UI-001).
+export const networkFlows = pgTable("network_flows", {
+  id:            varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId:      varchar("tenant_id"),
+  collectorIp:   text("collector_ip").notNull(),
+  srcIp:         text("src_ip").notNull(),
+  dstIp:         text("dst_ip").notNull(),
+  srcPort:       integer("src_port").default(0),
+  dstPort:       integer("dst_port").default(0),
+  protocol:      integer("protocol").default(0),
+  protocolName:  text("protocol_name").default("OTHER"),
+  bytes:         bigint("bytes", { mode: "number" }).default(0),
+  packets:       bigint("packets", { mode: "number" }).default(0),
+  durationMs:    integer("duration_ms").default(0),
+  tcpFlags:      integer("tcp_flags").default(0),
+  tos:           integer("tos").default(0),
+  srcAsn:        integer("src_asn").default(0),
+  dstAsn:        integer("dst_asn").default(0),
+  flowVersion:   integer("flow_version").default(5),
+  flowDirection: text("flow_direction").default("unknown"),
+  threatScore:   real("threat_score").default(0),
+  isAnomalous:   boolean("is_anomalous").default(false),
+  tags:          jsonb("tags").default(sql`'[]'::jsonb`),
+  flowStartAt:   timestamp("flow_start_at"),
+  flowEndAt:     timestamp("flow_end_at"),
+  createdAt:     timestamp("created_at").defaultNow(),
+}, (t) => [
+  index("idx_network_flows_tenant").on(t.tenantId),
+  index("idx_network_flows_src_ip").on(t.srcIp),
+  index("idx_network_flows_dst_ip").on(t.dstIp),
+  index("idx_network_flows_anomalous").on(t.isAnomalous),
+  index("idx_network_flows_created").on(t.createdAt),
+]);
+
+export type NetworkFlow = typeof networkFlows.$inferSelect;

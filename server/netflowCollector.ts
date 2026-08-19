@@ -12,53 +12,20 @@
 
 import dgram from "dgram";
 import { createChildLogger } from "./logger";
-import { workerId } from "./cluster";
 const nfLog = createChildLogger("netflow");
 import { db } from "./db";
-import { sql } from "drizzle-orm";
-import {
-  pgTable, text, varchar, integer, boolean, real, jsonb, timestamp, bigint, index
-} from "drizzle-orm/pg-core";
-import { tenants, DEFAULT_TENANT_ID } from "@shared/schema";
+import { tenants, DEFAULT_TENANT_ID, networkFlows } from "@shared/schema";
 import { eq, asc } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
-// ── Schema (inline, drizzle) ─────────────────────────────────────────────────
-
-export const networkFlows = pgTable("network_flows", {
-  id:            varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  tenantId:      varchar("tenant_id"),
-  collectorIp:   text("collector_ip").notNull(),
-  srcIp:         text("src_ip").notNull(),
-  dstIp:         text("dst_ip").notNull(),
-  srcPort:       integer("src_port").default(0),
-  dstPort:       integer("dst_port").default(0),
-  protocol:      integer("protocol").default(0),
-  protocolName:  text("protocol_name").default("OTHER"),
-  bytes:         bigint("bytes", { mode: "number" }).default(0),
-  packets:       bigint("packets", { mode: "number" }).default(0),
-  durationMs:    integer("duration_ms").default(0),
-  tcpFlags:      integer("tcp_flags").default(0),
-  tos:           integer("tos").default(0),
-  srcAsn:        integer("src_asn").default(0),
-  dstAsn:        integer("dst_asn").default(0),
-  flowVersion:   integer("flow_version").default(5),
-  flowDirection: text("flow_direction").default("unknown"),
-  threatScore:   real("threat_score").default(0),
-  isAnomalous:   boolean("is_anomalous").default(false),
-  tags:          jsonb("tags").default(sql`'[]'::jsonb`),
-  flowStartAt:   timestamp("flow_start_at"),
-  flowEndAt:     timestamp("flow_end_at"),
-  createdAt:     timestamp("created_at").defaultNow(),
-}, (t) => [
-  index("idx_network_flows_tenant").on(t.tenantId),
-  index("idx_network_flows_src_ip").on(t.srcIp),
-  index("idx_network_flows_dst_ip").on(t.dstIp),
-  index("idx_network_flows_anomalous").on(t.isAnomalous),
-  index("idx_network_flows_created").on(t.createdAt),
-]);
-
-export type NetworkFlow = typeof networkFlows.$inferSelect;
+// The network_flows table is declared in shared/schema.ts (the canonical
+// schema db:push creates), NOT here. It used to be defined inline in this
+// module with only a best-effort boot-time CREATE TABLE that never ran unless
+// the collector started — so a clean install had no network_flows relation and
+// every /api/netflow endpoint returned 500 (Build 50 audit, B50-UI-001).
+// Re-exported for existing importers.
+export { networkFlows } from "@shared/schema";
+export type { NetworkFlow } from "@shared/schema";
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -865,51 +832,11 @@ export function startNetflowCollector(): void {
   // open duplicate listeners (double-ingested flows) and orphan the prior
   // handles — stopNetflowCollector can only close the most-recent ones.
   if (sock2055 || sock4739) return;
-  // Gate DDL to worker 1 / single-process. The DDL is best-effort
-  // bootstrap (migrations should own it) and parallel workers racing
-  // on CREATE TABLE / CREATE INDEX IF NOT EXISTS produced one identical
-  // warn per worker at startup. The UDP collector itself still runs on
-  // every worker so NetFlow ingestion scales horizontally.
-  const _doDdl = workerId() <= 1;
-
-  // Ensure table exists (best-effort; migrations should handle this)
-  if (_doDdl) db.execute(sql`
-    CREATE TABLE IF NOT EXISTS network_flows (
-      id              varchar PRIMARY KEY DEFAULT gen_random_uuid(),
-      tenant_id       varchar,
-      collector_ip    text NOT NULL,
-      src_ip          text NOT NULL,
-      dst_ip          text NOT NULL,
-      src_port        integer DEFAULT 0,
-      dst_port        integer DEFAULT 0,
-      protocol        integer DEFAULT 0,
-      protocol_name   text DEFAULT 'OTHER',
-      bytes           bigint DEFAULT 0,
-      packets         bigint DEFAULT 0,
-      duration_ms     integer DEFAULT 0,
-      tcp_flags       integer DEFAULT 0,
-      tos             integer DEFAULT 0,
-      src_asn         integer DEFAULT 0,
-      dst_asn         integer DEFAULT 0,
-      flow_version    integer DEFAULT 5,
-      flow_direction  text DEFAULT 'unknown',
-      threat_score    real DEFAULT 0,
-      is_anomalous    boolean DEFAULT false,
-      tags            jsonb DEFAULT '[]'::jsonb,
-      flow_start_at   timestamp,
-      flow_end_at     timestamp,
-      created_at      timestamp DEFAULT now()
-    )
-  `).then(() => {
-    // Create indexes after table creation
-    return Promise.all([
-      db.execute(sql`CREATE INDEX IF NOT EXISTS idx_network_flows_tenant   ON network_flows(tenant_id)`),
-      db.execute(sql`CREATE INDEX IF NOT EXISTS idx_network_flows_src_ip   ON network_flows(src_ip)`),
-      db.execute(sql`CREATE INDEX IF NOT EXISTS idx_network_flows_dst_ip   ON network_flows(dst_ip)`),
-      db.execute(sql`CREATE INDEX IF NOT EXISTS idx_network_flows_anomalous ON network_flows(is_anomalous)`),
-      db.execute(sql`CREATE INDEX IF NOT EXISTS idx_network_flows_created  ON network_flows(created_at)`),
-    ]);
-  }).catch((err: any) => nfLog.warn(`Table init warning: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+  // No DDL here: network_flows is declared in shared/schema.ts and created by
+  // the db:push/migration chain (migrations/0020_network_flows.sql covers the
+  // supplemental-SQL path). The old best-effort boot-time CREATE TABLE only ran
+  // when the collector started, which is exactly why clean installs shipped
+  // without the relation.
 
   sock2055 = createSocket(NETFLOW_PORT, "NetFlow v5/v9");
   sock4739 = createSocket(IPFIX_PORT,   "IPFIX/v10");
