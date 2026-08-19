@@ -2450,6 +2450,8 @@ function CustomParsersSection() {
   // timestampField/Format aren't in the manual form; carry AI-suggested values
   // through to Save so the generated parser keeps its event-time extraction.
   const [aiExtras, setAiExtras] = useState<{ timestampField?: string; timestampFormat?: string; description?: string }>({});
+  const [reparseResult, setReparseResult] = useState<any>(null);
+  const { isAdmin } = useRole();
   const [formData, setFormData] = useState({
     name: "", description: "", priority: 100, detectRegex: "", detectContains: "",
     defaultSource: "", defaultCategory: "", defaultLevel: "info",
@@ -2524,6 +2526,20 @@ function CustomParsersSection() {
       }
     },
     onError: (e: any) => toast({ title: "Generation failed", description: e?.message || "Operation failed", variant: "destructive" }),
+  });
+
+  // Retroactive backfill: re-run the parser chain (custom parsers included)
+  // over logs already stored, repairing extracted fields in place. Dry-run
+  // first; `apply` only offered after a dry run reports changes. Admin-gated
+  // server-side (POST /api/logs/reparse).
+  const reparseMutation = useMutation({
+    mutationFn: (apply: boolean) => apiJson("/api/logs/reparse", "POST", { apply }),
+    onSuccess: (data: any) => {
+      setReparseResult(data);
+      if (data?.applied > 0) toast({ title: `Backfilled ${data.applied} stored logs with the current parsers` });
+      else if (data?.dryRun && data?.changed === 0) toast({ title: "Nothing to backfill", description: "Stored logs already match the current parser output." });
+    },
+    onError: (e: any) => toast({ title: "Backfill failed", description: e?.message || "Operation failed (admin role required)", variant: "destructive" }),
   });
 
   const resetForm = () => {
@@ -2740,6 +2756,36 @@ function CustomParsersSection() {
                 </Button>
               </div>
             ))}
+          </div>
+        )}
+
+        {isAdmin && parsers.length > 0 && (
+          <div className="mt-4 border rounded-lg p-3 space-y-2">
+            <p className="text-sm font-medium flex items-center gap-1.5"><RefreshCw className="h-4 w-4" /> Backfill stored logs</p>
+            <p className="text-xs text-muted-foreground">
+              Re-run the parser chain — your custom parsers included — over logs already in storage, repairing extracted fields in place. Useful right after adding a parser for a source you were already collecting: historical events gain the new fields too. Dry run first; nothing is written until you apply.
+            </p>
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" onClick={() => { setReparseResult(null); reparseMutation.mutate(false); }} disabled={reparseMutation.isPending}>
+                {reparseMutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Working…</> : "Preview (dry run)"}
+              </Button>
+              {reparseResult?.dryRun && reparseResult?.changed > 0 && (
+                <Button size="sm" onClick={() => reparseMutation.mutate(true)} disabled={reparseMutation.isPending}>
+                  Apply to {reparseResult.changed} row{reparseResult.changed === 1 ? "" : "s"}
+                </Button>
+              )}
+            </div>
+            {reparseResult && (
+              <div className="text-xs text-muted-foreground space-y-1">
+                <p>
+                  Scanned {reparseResult.scanned} rows — {reparseResult.changed} would change
+                  {reparseResult.applied > 0 ? `, ${reparseResult.applied} updated` : reparseResult.dryRun ? " (dry run, nothing written)" : ""}.
+                </p>
+                {(reparseResult.sampleChanges || []).slice(0, 5).map((c: any, i: number) => (
+                  <p key={i} className="font-mono">{c.field}: {String(c.before ?? "∅")} → {String(c.after ?? "∅")}</p>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </CardContent>
