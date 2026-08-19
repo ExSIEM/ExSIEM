@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1042.0] - 2026-08-19
+
+### Parsers
+- **A parser's guard and its dispatch pre-filter can disagree.** The chain carries its own copy of each parser's guard as a cheap pre-filter, so widening the parser alone changes nothing — it is never called. Meraki and Radware were each fixed twice before this was noticed. A direct call to either parser passed throughout; only a full-chain probe shows it, which is why gate **3bl** exercises `parseLogLine`.
+- **`DS_` matched case-insensitively and unanchored.** Deep Security's event-code prefix, tested as a bare substring, meant the letters "ds_" anywhere claimed the line — a Cisco Meraki IDS alert (`type=ids_alerted`) for an SMB remote-code-execution attempt was reported as a Trend Micro endpoint event that had **allowed** something, at level `info`.
+- **`action="Drop"` is not a Check Point marker.** Radware, Fortinet, PAN-OS and F5 all quote the same verdict words. On its own it claimed a Radware DefensePro DDoS mitigation and rendered it as `CheckPoint action=drop src= dst= rule=` — every field empty, because none of Check Point's field spellings were present.
+- Both products then needed their own gates widened: `ids-alerts` is the Dashboard *category* name while the syslog line carries the *event type* `ids_alerted`, and DefensePro appeared in neither Radware list (`/ddos/` does not match `threat-category="DoS"`). Meraki IDS alerts also carry a Snort priority — `priority=1` is the most severe band the signature set defines — and were filed as routine firewall traffic with the raw line as the message.
+- **Darktrace Antigena**: on an Antigena breach the model name is a description and the verdict is `action` ("Block matching connections"). Neither it nor the flat `modelName`/`destination` spellings were read, so an autonomous response that actively **blocked** a connection reported no verdict at all.
+- **Aruba ClearPass** namespaces every field (`Common.Username`, `Auth.Status`, `Common.Client-Mac-Address`) and the key/value scanner's `\w+` matched neither the dot nor the hyphen. A DENIED 802.1X authentication had no user, no verdict and the raw line as its message. The generic RADIUS reader claimed it first — ClearPass *is* a RADIUS server — and had no word for `Auth.Status=Deny`. The failure reason is a sentence and stopped at the first space, so "Client did not respond to challenge" became "Client".
+- **A10 Thunder**, **NetScout Arbor**, **BlueCat** and **Gigamon** each used field spellings their parsers did not read: a 4.2 Mpps SYN flood entering mitigation stored unparsed; a host DoS detection rendered as `id=undefined src=? dst=?`; a blocked DGA lookup indistinguishable from any other query; and a TLS 1.0 / RC4 session to `*.evil.example` reading like an ordinary flow.
+
+### Tests
+- Gate **3bl** routes through the full chain and keeps both over-broad alternatives shut; **3bm** pins the nine product behaviours.
+- Two more security-regression invariants pinned the Darktrace parser's *source text* and broke when its destination read was widened — a change that strengthened the rule they protect. Converted to run `parseLogLine`. That is five separate occasions this session, and the pattern is consistent: a test that pins formatting fails on improvements and passes on regressions it cannot see.
+- Defect ledger: 119 fixed, 0 open, 3 dismissed of 122 confirmed.
+
 ## [2.1041.0] - 2026-08-19
 
 ### Performance — the correlation prefilter got 3.5× faster with bit-identical results
