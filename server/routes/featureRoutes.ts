@@ -30,7 +30,7 @@ import { getPipelineStats } from "../realtimePipeline";
 import { batchLogWriter } from "../batchLogWriter";
 import { PARSER_REGISTRY } from "../logParsers";
 import { customParsers } from "@shared/schema";
-import { testParser, getCustomParserStats, refreshCustomParsers, isSafeRegex } from "../customParserEngine";
+import { testParser, getCustomParserStats, getTenantParserStats, refreshCustomParsers, isSafeRegex } from "../customParserEngine";
 import { generateCustomParser } from "../customParserGenerator";
 import { DETECTORS, BLADE_CONFIG } from "../uebaEngine";
 import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
@@ -237,10 +237,25 @@ router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (re
   }
 });
 
-// Get custom parser engine stats (must be before /:id to avoid route shadowing)
-router.get("/custom-parsers/stats", isAuthenticated, async (_req: Request, res: Response) => {
+// Get custom parser stats (must be before /:id to avoid route shadowing).
+// Tenant-scoped (B47-P2-01): a tenant caller gets only their own rule count
+// plus the count of platform-global rules that legitimately apply to them —
+// never process-wide compiled state or other tenants' override names. The
+// tenant is resolved server-side by enforceTenantIsolation; a client-supplied
+// tenant ID is never authority. Superadmins with no tenant context get the
+// platform-wide diagnostics (loaded/overrides/refresh health), explicitly
+// labelled as platform scope.
+router.get("/custom-parsers/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    res.json(getCustomParserStats());
+    const tenantId: string | null = (req as any).tenantId ?? null;
+    const isSuperAdmin = (req as any).isSuperAdmin;
+    if (tenantId) {
+      return res.json({ scope: "tenant", ...getTenantParserStats(tenantId) });
+    }
+    if (isSuperAdmin) {
+      return res.json({ scope: "platform", ...getCustomParserStats() });
+    }
+    return res.status(400).json({ error: "Tenant context required" });
   } catch (error: any) {
     featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to get stats" });

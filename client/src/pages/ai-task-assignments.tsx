@@ -110,9 +110,9 @@ const TASK_DETAILS: Record<string, { phase?: string; controls: string; details: 
   },
   rule_generation: {
     phase: "Rules & Automation",
-    controls: "AI authoring of automation (SOAR) rules.",
-    details: "Builds automation rules — triggers, conditions, actions, and rate-limits — from analyst requirements.",
-    unassigned: "Automation rules must be configured manually.",
+    controls: "AI authoring of SOAR playbooks and automation rules.",
+    details: "Powers 'Generate with AI' on the SOAR Playbooks page: builds complete draft playbooks — trigger, conditions, and executable response steps (enrich, branch, contain, ticket, notify) — from an analyst's description. Drafts save disabled and containment steps require approval. Also generates detection-rule patterns.",
+    unassigned: "SOAR playbooks and automation rules must be authored manually.",
   },
   ioc_extraction: {
     phase: "Enrichment",

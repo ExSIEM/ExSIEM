@@ -1,0 +1,430 @@
+/**
+ * AI SOAR playbook generation — natural language (optionally seeded from a
+ * live offense) → a complete, executable draft playbook.
+ *
+ * The model is resolved through the AI harness/task-assignment layer
+ * (aiModelProvider.chat with taskType "rule_generation" — the assignment the
+ * AI Task Assignments page labels "AI authoring of automation (SOAR) rules"),
+ * so whichever model the tenant assigned there authors the playbook, with the
+ * usual ACL/budget/inference-event accounting.
+ *
+ * Two properties keep this safe and useful:
+ *
+ *  1. GROUNDED — the prompt enumerates the EXACT action types the execution
+ *     engine implements (server/soarEngine.ts executeStep switch) with their
+ *     real config fields, so generated steps are executable rather than
+ *     hallucinated vendor actions.
+ *
+ *  2. VALIDATED — the model's output is checked against that same catalog:
+ *     unknown action types are dropped (with a warning), run_script is never
+ *     accepted from a model (shell execution stays human-authored and
+ *     admin-gated), numeric fields are clamped, and any playbook containing a
+ *     containment/identity action (block_ip, isolate_host, disable_user,
+ *     rate_limit) is forced to requiresApproval — the human-in-the-loop
+ *     default every mainstream SOAR applies to AI-authored response.
+ *
+ * Drafts are returned for review and, when persisted, saved DISABLED — an
+ * AI-generated playbook never auto-arms.
+ *
+ * #StumpIndustriesLLC;)
+ */
+
+import { aiModelProvider } from "./aiModelProvider";
+
+// ── Engine action catalog ────────────────────────────────────────────────────
+// Mirrors the executeStep switch in server/soarEngine.ts. `config` documents
+// the fields that executor actually reads (aliases resolved to the canonical
+// name). A drift here doesn't break execution — validation only ever REJECTS
+// unknown action types — but keep it in sync so the model authors well.
+export const SOAR_ACTION_CATALOG: Record<string, { summary: string; config: string; containment?: boolean }> = {
+  block_ip: {
+    summary: "Block one or more IPs at the covering endpoint agent's host firewall.",
+    config: `{ "ip": "1.2.3.4" | "{{triggerData.sourceIp}}", "ipList": ["..."] (optional), "field": "sourceIp|destinationIp" (read from triggerData), "source": "enrichment_result" (block the IOC a prior enrichment surfaced), "reason": "why" }`,
+    containment: true,
+  },
+  isolate_host: {
+    summary: "Isolate a host from the network via covering agent or EDR connector (CrowdStrike/Defender/SentinelOne).",
+    config: `{ "hostname": "host-01" | "{{triggerData.hostname}}", "reason": "why" }`,
+    containment: true,
+  },
+  disable_user: {
+    summary: "Disable a user account (locally, or via the configured identity-provider API).",
+    config: `{ "username": "{{triggerData.user}}", "reason": "why" }`,
+    containment: true,
+  },
+  rate_limit: {
+    summary: "Apply a temporary request-rate limit to a source IP.",
+    config: `{ "ip": "{{triggerData.sourceIp}}", "requestsPerSecond": 10, "durationMinutes": 60 }`,
+    containment: true,
+  },
+  enrichment: {
+    summary: "Look up an indicator in local threat intelligence; result is exposed to later steps as enrichment_result.",
+    config: `{ "ioc": "{{triggerData.sourceIp}}" or "field": "destinationIp|hostname|user" }`,
+  },
+  query_logs: {
+    summary: "Search recent security logs for a term; results exposed to later steps as queryResults.",
+    config: `{ "query": "search term or {{triggerData.sourceIp}}", "limit": 50 }`,
+  },
+  condition: {
+    summary: "Branch the playbook. Preferred shape: a string expression plus branch actions.",
+    config: `{ "condition": "<path> <op> <value>" e.g. "enrichmentResult.found == true" or "triggerData.severity == critical", "trueAction": "continue|skip_next|end|escalate", "falseAction": "continue|skip_next|end", "escalationSeverity": "high", "escalationMessage": "..." }`,
+  },
+  send_notification: {
+    summary: "Notify the SOC — email to the tenant contact, or webhook/Slack/Teams/Discord when a webhookUrl is configured.",
+    config: `{ "channel": "email|webhook|slack|teams|discord", "subject": "...", "message": "... may use {{triggerData.*}}", "webhookUrl": "https://..." (required for non-email channels; leave empty for the operator to fill in), "severity": "high" }`,
+  },
+  create_ticket: {
+    summary: "Open an incident ticket (an ExSIEM offense) for analyst follow-up.",
+    config: `{ "title": "...", "body": "... may use {{triggerData.*}}", "priority": "critical|high|medium|low", "category": "malware|unauthorized_access|data_breach|other" }`,
+  },
+  add_to_watchlist: {
+    summary: "Add an indicator to the tenant IOC watchlist so future hits enrich/alert.",
+    config: `{ "ioc": "{{triggerData.sourceIp}}", "iocType": "ip|domain|hash|url|email", "confidence": 80, "reason": "why" }`,
+  },
+  collect_evidence: {
+    summary: "Snapshot recent logs related to a target into the execution record for forensics.",
+    config: `{ "target": "{{triggerData.sourceIp}}", "limit": 100, "windowHours": 24 }`,
+  },
+  tag_entity: {
+    summary: "Apply a categorization tag to the triggering alert/offense.",
+    config: `{ "tag": "ai-triaged", "entityType": "alert|offense" (defaults to the trigger entity) }`,
+  },
+  api_call: {
+    summary: "Call an external HTTPS API (SSRF-guarded; private/loopback addresses are blocked at runtime).",
+    config: `{ "url": "https://...", "method": "GET|POST", "headers": {...}, "body": {...} }`,
+  },
+  set_variable: {
+    summary: "Store a value in the execution context for later steps to interpolate.",
+    config: `{ "name": "varName", "value": "..." }`,
+  },
+  wait: {
+    summary: "Pause the playbook (e.g. before re-checking a condition).",
+    config: `{ "durationSeconds": 60 }`,
+  },
+  // run_script exists in the engine but is intentionally ABSENT here: shell
+  // execution stays human-authored (and admin-gated at the create route).
+};
+
+const CONTAINMENT_ACTIONS = new Set(
+  Object.entries(SOAR_ACTION_CATALOG).filter(([, v]) => v.containment).map(([k]) => k),
+);
+
+const TRIGGER_TYPES = ["manual", "alert_based", "offense_based", "scheduled", "threshold"] as const;
+const CATEGORIES = ["incident_response", "threat_containment", "investigation", "remediation", "notification"];
+const ON_SUCCESS = new Set(["continue", "skip_next", "goto_step", "end"]);
+const ON_FAILURE = new Set(["stop", "continue", "retry", "goto_step"]);
+
+// A few intuitive aliases models reach for, mapped onto real engine actions.
+const ACTION_ALIASES: Record<string, string> = {
+  notify: "send_notification",
+  notification: "send_notification",
+  send_email: "send_notification",
+  email: "send_notification",
+  slack: "send_notification",
+  block: "block_ip",
+  ban_ip: "block_ip",
+  quarantine_host: "isolate_host",
+  quarantine: "isolate_host",
+  contain_host: "isolate_host",
+  lock_user: "disable_user",
+  suspend_user: "disable_user",
+  threat_intel_lookup: "enrichment",
+  enrich: "enrichment",
+  ioc_lookup: "enrichment",
+  search_logs: "query_logs",
+  ticket: "create_ticket",
+  open_ticket: "create_ticket",
+  create_offense: "create_ticket",
+  watchlist: "add_to_watchlist",
+  sleep: "wait",
+  delay: "wait",
+  branch: "condition",
+  if: "condition",
+};
+
+// ── Output types ─────────────────────────────────────────────────────────────
+
+export interface GeneratedStep {
+  name: string;
+  description?: string;
+  actionType: string;
+  actionConfig: Record<string, any>;
+  onSuccess: string;
+  onFailure: string;
+  stepOrder: number;
+}
+
+export interface GeneratedPlaybookDraft {
+  playbook: {
+    name: string;
+    description: string;
+    category: string;
+    triggerType: (typeof TRIGGER_TYPES)[number];
+    triggerConditions: Record<string, any> | null;
+    priority: number;
+    requiresApproval: boolean;
+    cooldownMinutes: number;
+    tags: string[];
+  };
+  steps: GeneratedStep[];
+  explanation: string;
+  warnings: string[];
+  modelUsed?: string;
+}
+
+// ── Prompt ───────────────────────────────────────────────────────────────────
+
+function buildSystemPrompt(): string {
+  const actions = Object.entries(SOAR_ACTION_CATALOG)
+    .map(([type, a]) => `- ${type}: ${a.summary}\n  config: ${a.config}`)
+    .join("\n");
+  return `You are a SOAR (Security Orchestration, Automation and Response) playbook engineer for the ExSIEM platform. You design incident-response playbooks that the ExSIEM execution engine runs step by step.
+
+AVAILABLE ACTION TYPES (use ONLY these — anything else will be rejected):
+${actions}
+
+EXECUTION MODEL:
+- Steps run strictly in order (stepOrder 1..N). Each step has onSuccess ("continue", "skip_next", "end") and onFailure ("stop", "continue", "retry").
+- {{triggerData.<field>}} placeholders interpolate fields from the triggering alert/offense/log (common fields: sourceIp, destinationIp, hostname, user, severity, category, message). {{<var>}} reads variables from set_variable or prior step outputs (enrichmentResult, queryResults).
+- A "condition" step with trueAction/falseAction is how you branch: e.g. enrich first, then condition on "enrichmentResult.found == true" before containment.
+- Trigger types: ${TRIGGER_TYPES.join(", ")}. For alert_based/offense_based, triggerConditions is an object like { "severity": ["critical","high"], "category": "malware" } describing when to fire.
+- Categories: ${CATEGORIES.join(", ")}.
+
+DESIGN PRINCIPLES:
+1. Investigate before you contain: enrich/query first, branch on the result, and only then take containment actions.
+2. Containment (block_ip, isolate_host, disable_user, rate_limit) must be conditional on evidence, never unconditional on every trigger.
+3. Always end with visibility: a create_ticket and/or send_notification step so an analyst sees what happened.
+4. 3–10 steps. Prefer fewer, well-configured steps.
+5. Any webhookUrl or external URL you don't know: leave it as an empty string for the operator to fill in — never invent endpoints.
+
+Respond with ONLY a JSON object (no markdown fences, no prose outside the JSON):
+{
+  "name": "short playbook name",
+  "description": "one-paragraph description of what it does and when it fires",
+  "category": "one of the categories",
+  "triggerType": "one of the trigger types",
+  "triggerConditions": { ... } or null,
+  "priority": 1-10,
+  "requiresApproval": true|false,
+  "cooldownMinutes": 5,
+  "tags": ["..."],
+  "explanation": "why the playbook is designed this way, for the reviewing analyst",
+  "steps": [
+    { "name": "...", "description": "...", "actionType": "...", "actionConfig": { ... }, "onSuccess": "continue", "onFailure": "stop" }
+  ]
+}`;
+}
+
+export interface OffenseSeed {
+  title: string;
+  description: string;
+  severity: string;
+  category: string;
+  source?: string | null;
+}
+
+// ── Generation ───────────────────────────────────────────────────────────────
+
+export async function generatePlaybookDraft(
+  description: string,
+  opts: { tenantId: string; userId?: string | null; offense?: OffenseSeed | null; category?: string | null },
+): Promise<GeneratedPlaybookDraft> {
+  let userPrompt = `Create a SOAR playbook for the following requirement:\n\n${description}`;
+  if (opts.offense) {
+    userPrompt += `\n\nThe playbook should respond to incidents like this live one:\n` +
+      `Title: ${opts.offense.title}\nSeverity: ${opts.offense.severity}\nCategory: ${opts.offense.category}\n` +
+      `Source: ${opts.offense.source ?? "unknown"}\nDetails: ${opts.offense.description.slice(0, 1500)}`;
+  }
+  if (opts.category) userPrompt += `\n\nUse category "${opts.category}" if it fits.`;
+
+  const response = await aiModelProvider.chat(
+    [
+      { role: "system", content: buildSystemPrompt() },
+      { role: "user", content: userPrompt },
+    ],
+    {
+      tenantId: opts.tenantId,
+      userId: opts.userId ?? undefined,
+      taskType: "rule_generation",
+      maxTokens: 2500,
+      temperature: 0.2,
+      selfHeal: true,
+    },
+  );
+
+  const content = response?.content;
+  if (!content) throw new Error("The assigned AI model returned no content");
+
+  let raw: any;
+  try {
+    raw = parseModelJson(content);
+  } catch {
+    throw new Error("The AI model's response was not valid JSON — try rephrasing the description");
+  }
+
+  return validateDraft(raw, (response as any)?.modelUsed);
+}
+
+// Refine an EXISTING playbook: the model receives the current definition and
+// a change instruction, and returns the full updated playbook in the same
+// contract — which then passes through the exact same validation (unknown
+// actions dropped, run_script never accepted, containment forces approval).
+export async function refinePlaybookDraft(
+  instruction: string,
+  current: {
+    playbook: Record<string, any>;
+    steps: Array<Record<string, any>>;
+  },
+  opts: { tenantId: string; userId?: string | null },
+): Promise<GeneratedPlaybookDraft> {
+  const currentJson = JSON.stringify({
+    name: current.playbook.name,
+    description: current.playbook.description,
+    category: current.playbook.category,
+    triggerType: current.playbook.triggerType,
+    triggerConditions: current.playbook.triggerConditions ?? null,
+    priority: current.playbook.priority,
+    requiresApproval: current.playbook.requiresApproval,
+    cooldownMinutes: current.playbook.cooldownMinutes,
+    tags: current.playbook.tags ?? [],
+    steps: current.steps.map((s) => ({
+      name: s.name, description: s.description ?? undefined, actionType: s.actionType,
+      actionConfig: s.actionConfig ?? {}, onSuccess: s.onSuccess, onFailure: s.onFailure,
+    })),
+  });
+
+  const response = await aiModelProvider.chat(
+    [
+      { role: "system", content: buildSystemPrompt() },
+      {
+        role: "user",
+        content: `Here is an EXISTING playbook definition:\n\n${currentJson}\n\nApply this change and return the FULL updated playbook JSON (same contract as above — every step, not just the changed ones). Keep everything you were not asked to change:\n\n${instruction}`,
+      },
+    ],
+    {
+      tenantId: opts.tenantId,
+      userId: opts.userId ?? undefined,
+      taskType: "rule_generation",
+      maxTokens: 2500,
+      temperature: 0.2,
+      selfHeal: true,
+    },
+  );
+
+  const content = response?.content;
+  if (!content) throw new Error("The assigned AI model returned no content");
+  let raw: any;
+  try {
+    raw = parseModelJson(content);
+  } catch {
+    throw new Error("The AI model's response was not valid JSON — try rephrasing the change");
+  }
+  return validateDraft(raw, (response as any)?.modelUsed);
+}
+
+// Exported for tests. Tolerant of fenced output.
+export function parseModelJson(content: string): any {
+  const trimmed = String(content).trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(trimmed);
+  if (fenced) {
+    try { return JSON.parse(fenced[1]); } catch { /* fall through */ }
+  }
+  try { return JSON.parse(trimmed); } catch { /* fall through to embedded-object scan */ }
+  // Some models wrap JSON in prose despite instructions — take the outermost {...}.
+  const start = trimmed.indexOf("{");
+  const end = trimmed.lastIndexOf("}");
+  if (start >= 0 && end > start) return JSON.parse(trimmed.slice(start, end + 1));
+  throw new Error("no JSON object found");
+}
+
+// ── Validation ───────────────────────────────────────────────────────────────
+
+const clamp = (v: any, lo: number, hi: number, dflt: number) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : dflt;
+};
+
+export function validateDraft(raw: any, modelUsed?: string): GeneratedPlaybookDraft {
+  const warnings: string[] = [];
+  if (!raw || typeof raw !== "object") throw new Error("AI output was not an object");
+
+  const rawSteps: any[] = Array.isArray(raw.steps) ? raw.steps : [];
+  if (rawSteps.length === 0) throw new Error("AI output contained no steps");
+
+  if (rawSteps.length > 20) warnings.push(`Model produced ${rawSteps.length} steps; truncated to 20.`);
+  const steps: GeneratedStep[] = [];
+  for (const s of rawSteps.slice(0, 20)) {
+    if (!s || typeof s !== "object") continue;
+    let actionType = String(s.actionType ?? s.action ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if (ACTION_ALIASES[actionType]) actionType = ACTION_ALIASES[actionType];
+    if (actionType === "run_script") {
+      warnings.push(`Dropped step "${s.name ?? actionType}": run_script steps are never AI-authored (shell execution requires an admin to write the step by hand).`);
+      continue;
+    }
+    if (!SOAR_ACTION_CATALOG[actionType]) {
+      warnings.push(`Dropped step "${s.name ?? "?"}": unknown action type "${s.actionType}".`);
+      continue;
+    }
+    const actionConfig = (s.actionConfig && typeof s.actionConfig === "object" && !Array.isArray(s.actionConfig))
+      ? s.actionConfig
+      : (s.params && typeof s.params === "object" && !Array.isArray(s.params)) ? s.params : {};
+    // Models must not invent external endpoints: blank any URL that isn't
+    // obviously a placeholder the operator will replace.
+    for (const urlKey of ["webhookUrl", "url", "apiUrl"]) {
+      const u = actionConfig[urlKey];
+      if (typeof u === "string" && u && !/^https?:\/\//i.test(u)) {
+        actionConfig[urlKey] = "";
+        warnings.push(`Cleared non-URL value in "${s.name ?? actionType}".${urlKey} — fill in the real endpoint before enabling.`);
+      } else if (typeof u === "string" && /example\.(com|org|net)|your[-_]?/i.test(u)) {
+        actionConfig[urlKey] = "";
+        warnings.push(`Cleared placeholder endpoint in "${s.name ?? actionType}".${urlKey} — fill in the real endpoint before enabling.`);
+      }
+    }
+    const onSuccess = ON_SUCCESS.has(String(s.onSuccess)) ? String(s.onSuccess) : "continue";
+    const onFailure = ON_FAILURE.has(String(s.onFailure)) ? String(s.onFailure) : "stop";
+    steps.push({
+      name: String(s.name ?? actionType).slice(0, 200),
+      description: s.description ? String(s.description).slice(0, 1000) : undefined,
+      actionType,
+      actionConfig,
+      onSuccess,
+      onFailure,
+      stepOrder: steps.length + 1,
+    });
+  }
+  if (steps.length === 0) throw new Error("No valid steps survived validation — the model used unsupported action types");
+
+  const triggerType = (TRIGGER_TYPES as readonly string[]).includes(String(raw.triggerType))
+    ? String(raw.triggerType) as (typeof TRIGGER_TYPES)[number]
+    : (warnings.push(`Unknown trigger type "${raw.triggerType}" — defaulted to manual.`), "manual" as const);
+
+  const hasContainment = steps.some((s) => CONTAINMENT_ACTIONS.has(s.actionType));
+  let requiresApproval = raw.requiresApproval === true;
+  if (hasContainment && !requiresApproval) {
+    requiresApproval = true;
+    warnings.push("Playbook contains containment/identity actions — approval requirement was forced on (human-in-the-loop). You can relax it after review.");
+  }
+
+  const triggerConditions = (raw.triggerConditions && typeof raw.triggerConditions === "object" && !Array.isArray(raw.triggerConditions))
+    ? raw.triggerConditions : null;
+
+  return {
+    playbook: {
+      name: String(raw.name ?? "AI-generated playbook").slice(0, 200),
+      description: String(raw.description ?? "").slice(0, 2000),
+      category: CATEGORIES.includes(String(raw.category)) ? String(raw.category) : "incident_response",
+      triggerType,
+      triggerConditions,
+      priority: clamp(raw.priority, 1, 10, 5),
+      requiresApproval,
+      cooldownMinutes: clamp(raw.cooldownMinutes, 0, 1440, 5),
+      tags: Array.isArray(raw.tags)
+        ? Array.from(new Set([...raw.tags.map((t: any) => String(t).slice(0, 50)).slice(0, 10), "ai-generated"]))
+        : ["ai-generated"],
+    },
+    steps,
+    explanation: String(raw.explanation ?? "").slice(0, 4000),
+    warnings,
+    modelUsed,
+  };
+}
