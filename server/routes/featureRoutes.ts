@@ -10,7 +10,7 @@ import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
-import { enforceTenantIsolation, apiLimiter, aiSearchLimiter, exqlSearchLimiter, requestTenantId } from "../security";
+import { enforceTenantIsolation, apiLimiter, aiSearchLimiter, exqlSearchLimiter, requestTenantId, auditLog } from "../security";
 import { createChildLogger } from "../logger";
 const featureLog = createChildLogger("features");
 import {
@@ -18,7 +18,7 @@ import {
   uebaUserProfiles, uebaAnomalies, uebaRiskRules,
   credentialMonitoringDomains, credentialBreaches, alerts,
 } from "@shared/schema";
-import { eq, and, desc, sql, inArray } from "drizzle-orm";
+import { eq, and, or, isNull, desc, sql, inArray } from "drizzle-orm";
 import { scanDomainNow } from "../darkWebMonitor";
 import { storage } from "../storage";
 import os from "os";
@@ -223,12 +223,19 @@ router.get("/parsers", isAuthenticated, async (req: Request, res: Response) => {
 // ===== CUSTOM PARSER EDITOR (QRadar DSM Editor equivalent) =====
 
 
-// List all custom parsers for this tenant
+// List custom parsers: the tenant's own rules PLUS the platform-global
+// (NULL-tenant) rules that run against this tenant's stream anyway — showing
+// a rule that already applies to you is transparency, not disclosure (the
+// B47-P2-01 boundary is other TENANTS' rules, which stay invisible). The UI
+// badges global rows and tenant users cannot edit them. Superadmins with no
+// tenant selected see everything.
 router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const q = db.select().from(customParsers);
-    const parsers = await (tenantId ? q.where(eq(customParsers.tenantId, tenantId)) : q)
+    const parsers = await (tenantId
+      ? q.where(or(eq(customParsers.tenantId, tenantId), isNull(customParsers.tenantId)))
+      : q)
       .orderBy(customParsers.priority)
       .limit(1000);
     res.json(parsers);
@@ -268,7 +275,11 @@ router.get("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async
   try {
     const tenantId = (req as any).tenantId;
     const [parser] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id));
-    if (!parser || parser.tenantId !== tenantId) return res.status(404).json({ error: "Parser not found" });
+    // Readable: your own tenant's rule, or a platform-global rule (it already
+    // runs on your stream). Another tenant's rule stays a 404.
+    if (!parser || (parser.tenantId !== null && parser.tenantId !== tenantId && !(req as any).isSuperAdmin)) {
+      return res.status(404).json({ error: "Parser not found" });
+    }
     res.json(parser);
   } catch (error: any) {
     featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -299,6 +310,12 @@ const customParserSchema = z.object({
   timestampField: z.string().optional(),
   timestampFormat: z.string().optional(),
   overridesBuiltIn: z.string().optional(),
+  // B47-P2-02: deliberate global authoring. "global" stores tenant_id NULL —
+  // the engine's intentional every-tenant bucket. Superadmin-only, and it
+  // requires the explicit confirmGlobal acknowledgement below; a client-
+  // supplied tenantId is never accepted as scope authority.
+  scope: z.enum(["tenant", "global"]).optional(),
+  confirmGlobal: z.boolean().optional(),
 });
 
 router.post("/custom-parsers", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -326,11 +343,45 @@ router.post("/custom-parsers", isAuthenticated, requireContentDev, enforceTenant
       }
     }
 
+    // B47-P2-02 — deliberate global scope. The runtime has always supported a
+    // NULL-tenant parser that runs for EVERY tenant's stream, but no supported
+    // control could author one, so it existed only via direct DB manipulation.
+    // The gate here is three-fold and none of it comes from the client's
+    // tenant fields: (1) superadmin only — enforceTenantIsolation derives
+    // isSuperAdmin from the authenticated user, never from headers/body;
+    // (2) an explicit confirmGlobal acknowledgement, so a generic "save"
+    // client can't create one by accident; (3) the creation is audit-logged
+    // with the actor. A non-superadmin asking for global scope is refused
+    // loudly — not silently downgraded to their own tenant, which would store
+    // a different rule than the one they reviewed.
+    const { scope, confirmGlobal, ...parserData } = parsed.data as any;
+    const wantsGlobal = scope === "global";
+    if (wantsGlobal) {
+      if (!(req as any).isSuperAdmin) {
+        return res.status(403).json({ error: "Global parsers apply to every tenant's log stream — only a superadmin may create one" });
+      }
+      if (confirmGlobal !== true) {
+        return res.status(400).json({ error: "Global scope requires confirmGlobal: true — this parser will run against EVERY tenant's logs" });
+      }
+    } else if (!tenantId) {
+      // Superadmin with no tenant selected and no explicit global scope: refuse
+      // rather than guess. NULL tenant_id IS global scope in this engine, so an
+      // implicit NULL here would create a global parser without the
+      // acknowledgement above.
+      return res.status(400).json({ error: "Select a tenant, or set scope: \"global\" (with confirmGlobal) to create a platform-global parser" });
+    }
+
     const [result] = await db.insert(customParsers).values({
-      ...parsed.data,
-      tenantId,
+      ...parserData,
+      tenantId: wantsGlobal ? null : tenantId,
       createdBy: userId,
     } as any).returning();
+
+    if (wantsGlobal) {
+      auditLog("global_custom_parser_created", {
+        userId, parserId: result.id, parserName: result.name, priority: result.priority,
+      }, req);
+    }
 
     // Hot-reload parsers
     await refreshCustomParsers();
@@ -347,7 +398,16 @@ router.patch("/custom-parsers/:id", isAuthenticated, requireContentDev, enforceT
   try {
     const tenantId = (req as any).tenantId;
     const [existing] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id)).limit(1);
-    if (!existing || (existing as any).tenantId !== tenantId) {
+    if (!existing) return res.status(404).json({ error: "Parser not found" });
+    // A global (NULL-tenant) rule runs on every tenant's stream, so editing it
+    // is a platform action: superadmin only, and audit-logged below. Tenant
+    // rules keep the original owner-only check.
+    const isGlobalRow = (existing as any).tenantId == null;
+    if (isGlobalRow) {
+      if (!(req as any).isSuperAdmin) {
+        return res.status(403).json({ error: "This is a platform-global parser — only a superadmin may modify it" });
+      }
+    } else if ((existing as any).tenantId !== tenantId) {
       return res.status(404).json({ error: "Parser not found" });
     }
     const parsed = customParserSchema.partial().safeParse(req.body);
@@ -380,11 +440,23 @@ router.patch("/custom-parsers/:id", isAuthenticated, requireContentDev, enforceT
       }
     }
 
+    // scope/confirmGlobal are create-time controls, not columns — and scope is
+    // deliberately NOT editable here: promoting an existing tenant rule to
+    // global (or demoting one) silently changes whose logs it parses. Create a
+    // new rule with the intended scope instead.
+    const { scope: _scope, confirmGlobal: _confirm, ...updateData } = parsed.data as any;
     const [result] = await db.update(customParsers)
-      .set({ ...parsed.data, updatedAt: new Date() })
+      .set({ ...updateData, updatedAt: new Date() })
       .where(eq(customParsers.id, req.params.id))
       .returning();
     if (!result) return res.status(404).json({ error: "Parser not found" });
+
+    if (isGlobalRow) {
+      auditLog("global_custom_parser_updated", {
+        userId: (req.user as any)?.claims?.sub, parserId: result.id, parserName: result.name,
+        changes: Object.keys(updateData),
+      }, req);
+    }
 
     await refreshCustomParsers();
     res.json(result);
@@ -399,10 +471,25 @@ router.delete("/custom-parsers/:id", isAuthenticated, requireContentDev, enforce
   try {
     const tenantId = (req as any).tenantId;
     const [existing] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id)).limit(1);
-    if (!existing || (existing as any).tenantId !== tenantId) {
-      return res.status(404).json({ error: "Parser not found" });
+    if (!existing) return res.status(404).json({ error: "Parser not found" });
+    const isGlobalRow = (existing as any).tenantId == null;
+    if (isGlobalRow) {
+      if (!(req as any).isSuperAdmin) {
+        return res.status(403).json({ error: "This is a platform-global parser — only a superadmin may delete it" });
+      }
+      // eq(tenantId) with a NULL never matches (SQL `= NULL`), so the old
+      // tenant-scoped delete was a silent no-op for global rows that still
+      // reported deleted:true. Match NULL explicitly.
+      await db.delete(customParsers).where(and(eq(customParsers.id, req.params.id), isNull(customParsers.tenantId)));
+      auditLog("global_custom_parser_deleted", {
+        userId: (req.user as any)?.claims?.sub, parserId: req.params.id, parserName: (existing as any).name,
+      }, req);
+    } else {
+      if ((existing as any).tenantId !== tenantId) {
+        return res.status(404).json({ error: "Parser not found" });
+      }
+      await db.delete(customParsers).where(and(eq(customParsers.id, req.params.id), eq(customParsers.tenantId, tenantId)));
     }
-    await db.delete(customParsers).where(and(eq(customParsers.id, req.params.id), eq(customParsers.tenantId, tenantId)));
     await refreshCustomParsers();
     res.json({ deleted: true });
   } catch (error: any) {

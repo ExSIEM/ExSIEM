@@ -555,6 +555,12 @@ const AZURE_RULES: CloudRule[] = [
     outputCategory: "Privilege Escalation",
     outputSeverity: "critical",
     conditions: [
+      // Global / Company / Privileged Role Administrator moved OUT, to the
+      // specific rule "Azure Global Administrator Role Assigned". Both are
+      // pattern rules and both fired on one Entra role assignment, so a Global
+      // Admin grant raised two alerts saying different things about one event.
+      // The specific rule carries the better title for the worst case; this one
+      // keeps the rest of the privileged set.
       // Azure `source` is a resourceId or "azure" — never "AzureActiveDirectory".
       // Match the operationName via `action` (parser sets action=operationName).
       { field: "action", operator: "contains", value: "Add member to role" },
@@ -564,7 +570,7 @@ const AZURE_RULES: CloudRule[] = [
       // set Entra ID itself treats as privileged; note `Company Administrator`,
       // which is the directory's internal name for Global Administrator and the
       // spelling that actually appears in the audit record.
-      { field: "message", operator: "regex", value: "(?i)((Global|Privileged Role|Privileged Authentication|Security|Exchange|SharePoint|User|Application|Cloud Application|Conditional Access|Intune|Hybrid Identity|Domain Name|Authentication|Billing|Helpdesk)\\s+Administrator|Company Administrator|Global Reader|Directory Writers|Application Developer|Partner Tier[12] Support)" },
+      { field: "message", operator: "regex", value: "(?i)((Privileged Authentication|Security|Exchange|SharePoint|User|Application|Cloud Application|Conditional Access|Intune|Hybrid Identity|Domain Name|Authentication|Billing|Helpdesk)\\s+Administrator|Global Reader|Directory Writers|Application Developer|Partner Tier[12] Support)" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-001", threshold: 1 },
     ruleType: "pattern_match",
