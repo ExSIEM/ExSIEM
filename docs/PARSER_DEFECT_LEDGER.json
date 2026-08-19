@@ -814,6 +814,41 @@
       "status": "fixed",
       "hasRealisticFixture": false,
       "note": "Two more security-regression invariants asserted the exact characters of the Darktrace parser rather than its behaviour, and broke when the destination read was WIDENED to cover Antigena's spelling \u2014 a change that strengthened the rule they protect. Converted to run parseLogLine, like the Duo, endpoint-rule, Tracee and nine-gate invariants before them. That is now five separate occasions this session; the pattern is that a test which pins formatting fails on improvements and passes on regressions it cannot see."
+    },
+    {
+      "id": "symantec-dlp-claimed-by-endpoint-protection",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Symantec DLP is a different product from Symantec Endpoint Protection, and the bare word 'Symantec' claimed it \u2014 so a DLP incident BLOCKING 4,210 credit-card numbers on their way to a personal mailbox was filed as an EDR record with the raw line as its message and no verdict, although the record says Blocked=Yes. Once routed correctly the DLP parser also had to be taught that Blocked=Yes / BlockedStatus=Blocked IS its enforcement (neither is an explicit-verdict key, so the shared reader found nothing), and to name the policy, the rule, the match count and the file."
+    },
+    {
+      "id": "proofpoint-podr-record-flattened-to-its-envelope",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The whole record lives under `filter` and `msg.header` \u2014 the disposition, sender, recipient, subject and the quarantine rule that caught it. The generic summariser printed the envelope instead ('eventType=maillog proofpoint=true guid=\u2026'), so a REJECTED impostor mail read as an unremarkable log entry at info with no verdict and no connecting address."
+    },
+    {
+      "id": "qradar-offense-verdict-derived-from-magnitude",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A QRadar OFFENSE is a correlation result; QRadar enforces nothing at the point the record describes. The parser computed allow/deny from the offense MAGNITUDE and filed every CLOSED offense as 'allow', which reads as 'this was permitted'. A first attempt to carry `status` in `action` instead was worse \u2014 'OPEN' normalises to 'allow' at the choke point \u2014 so the status now goes to a field of its own and the verdict column is left empty."
+    },
+    {
+      "id": "oci-audit-allow-hid-the-operation",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Filing every successful OCI API call as `action: allow` says nothing a rule can use and hides the thing that matters: a DELETE of an IAM user reported 'allow', so a rule looking for user deletion could not see it. The operation is now the action, as in the CloudTrail parser, while a genuine refusal (401/403) keeps its deny. The message also printed `principal=` empty because it read principalId where OCI sends principalName."
+    },
+    {
+      "id": "four-products-have-no-json-parser",
+      "severity": "medium",
+      "status": "open",
+      "hasRealisticFixture": true,
+      "note": "Zscaler ZPA, Cloudflare Access, HashiCorp Consul intentions and Microsoft Defender for Cloud alerts all reach the generic JSON handler unparsed: each product HAS a parser, but every one is syslog-only (guarded by _isJsonDoc). Recorded rather than half-built \u2014 four new JSON parsers plus their dispatch sites is its own change, and the records concerned are a ZPA policy denial to a production database, a refused Cloudflare Access login to an admin host from a contractor abroad, a denied service-mesh intention, and an RDP brute-force alert."
     }
   ]
 }

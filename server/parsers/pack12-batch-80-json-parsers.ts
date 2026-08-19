@@ -1107,8 +1107,22 @@ export function parseIBMQRadarJson(obj: any): NormalizedLog | null {
     // offence used to reach storage with none — invisible to every outcome
     // filter. Match the convention the sibling parseQRadarJson already ships so
     // a rule behaves the same whichever twin claims the record.
-    action: closed ? "allow" : rank >= 7 ? "deny" : "allow",
-    fields: Object.keys(extras).length ? extras : undefined,
+    // NO derived verdict. A QRadar OFFENSE is a correlation result; QRadar
+    // permits and refuses nothing, so computing allow/deny from the offense
+    // magnitude asserted an enforcement that never happened — and filed every
+    // CLOSED offense as "allow", which reads as "this was permitted". The
+    // offense's own status is the fact worth carrying.
+    // NO action at all. `status` normalises to a VERDICT at the choke point —
+    // "OPEN" becomes "allow" — which is worse than the magnitude-derived value
+    // it replaced. The offense's status belongs in a field of its own, not in
+    // the verdict column of a product that enforces nothing.
+    // The offense's own status belongs in a field of its own, never in the
+    // verdict column: `status` normalises to a VERDICT at the choke point —
+    // "OPEN" becomes "allow" — so carrying it as `action` was worse than the
+    // magnitude-derived value it replaced.
+    fields: Object.keys(extras).length || typeof obj.status === "string"
+      ? { ...extras, ...(typeof obj.status === "string" ? { outcome: obj.status.toLowerCase() } : {}) }
+      : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseIBMQRadarJson",
   };
