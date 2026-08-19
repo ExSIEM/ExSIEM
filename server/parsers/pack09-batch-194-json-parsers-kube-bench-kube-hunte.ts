@@ -366,9 +366,21 @@ export function parseBlueCatJson(line: string): NormalizedLog | null {
       source: "BlueCat",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      // A DNS security record is about WHICH name was queried and why it was
+      // refused. The generic summariser dumped the record's keys instead, so a
+      // blocked DGA lookup read the same as any other query.
+      message: obj.query_name || obj.threat_category
+        ? [`BlueCat ${obj.action ?? obj.event_type ?? "dns"}`,
+           obj.query_name ? `query=${obj.query_name}` : "",
+           obj.query_type ? `type=${obj.query_type}` : "",
+           obj.threat_category ? `threat=${obj.threat_category}` : "",
+           obj.policy ? `policy="${obj.policy}"` : "",
+           obj.response_code ? `rcode=${obj.response_code}` : ""].filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
+      sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.client_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      // `action` is the DNS firewall's verdict and was never set as a field.
+      action: typeof obj.action === "string" ? obj.action : undefined,
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,

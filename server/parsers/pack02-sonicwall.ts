@@ -2199,13 +2199,22 @@ export function parseGoogleWorkspace(obj: any): NormalizedLog | null {
 export function parseMeraki(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   // Meraki syslog: requires either Meraki-specific event keywords or meraki hostname + type= KV
-  const hasMerakiKeywords = /\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|\bair_marshal\b/i.test(line);
-  const hasMerakiDevice = /\bmeraki\b|\bMX\d+|\bMS\d+|\bMR\d+/i.test(line);
+  // `ids-alerts` is the Dashboard CATEGORY name; the syslog line carries the
+  // EVENT TYPE, which is `ids_alerted` — underscore, past tense. Neither that
+  // nor a hostname like "mx-branch-01" matched, so an IDS alert for an SMB
+  // remote-code-execution attempt reached no Meraki parser at all.
+  const hasMerakiKeywords = /\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|\bair_marshal\b/i.test(line)
+    || /\btype=(?:ids_alerted|security_filtering_file_scanned|security_filtering_disposition_change|8021x_\w+|vpn_\w+|content_filtering_block)\b/i.test(line);
+  const hasMerakiDevice = /\bmeraki\b|\bMX\d+|\bMS\d+|\bMR\d+|\b(?:mx|ms|mr|mv|mg)-[a-z0-9-]+\b/i.test(line);
   if (!hasMerakiKeywords && !(hasMerakiDevice && /\btype=\w+/.test(line))) return null;
 
   const srcMatch = line.match(/src=(\S+)/);
   const dstMatch = line.match(/dst=(\S+)/);
-  const isIDS = /ids-alerts|security_event|air_marshal/i.test(line);
+  // `ids_alerted` is the event TYPE the syslog line actually carries; only the
+  // dashboard's hyphenated category name was tested, so an IDS alert was filed
+  // as a routine firewall event at level info — with a Snort priority of 1,
+  // the highest the signature set defines.
+  const isIDS = /ids-alerts|ids_alerted|security_event|air_marshal|security_filtering/i.test(line);
   const proto = line.match(/\bprotocol[=:\s]+(\w+)/i)?.[1]?.toLowerCase()
     ?? line.match(/\b(tcp|udp|icmp)\b/i)?.[1]?.toLowerCase();
 
@@ -2220,8 +2229,20 @@ export function parseMeraki(line: string): NormalizedLog | null {
 
   return {
     timestamp: new Date(), source: "meraki",
-    level: isIDS ? "warn" : "info", category: isIDS ? "ids" : "firewall",
-    message: line,
+    // Snort priority 1 is the most severe band the signature set defines.
+    level: isIDS ? (/\bpriority=1\b/.test(line) ? "error" : "warn") : "info",
+    category: isIDS ? "ids" : "firewall",
+    // The signature id and the alert text are what an IDS record is FOR, and
+    // the message was the whole raw line — timestamp, host and all — so the
+    // detection was buried in transport framing.
+    message: (() => {
+      const sig = line.match(/\bsignature=(\S+)/i)?.[1];
+      const text = line.match(/\bmessage:\s*(.+)$/i)?.[1];
+      return text || sig
+        ? [`${line.match(/\btype=(\w+)/i)?.[1] ?? "event"}`,
+           sig ? `signature=${sig}` : "", text ? `— ${text.trim()}` : ""].filter(Boolean).join(" ")
+        : line;
+    })(),
     sourceIp: safeIp(srcMatch?.[1]?.split(":")[0]),
     destinationIp: safeIp(dstMatch?.[1]?.split(":")[0]),
     port: safePort(dstPort ?? srcPort),
@@ -2304,7 +2325,16 @@ export function parseCitrixADC(line: string): NormalizedLog | null {
 export function parseRADIUS(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/radius|RADIUS|Auth-Type|Acct-Status|Access-Accept|Access-Reject|NAS-IP|Calling-Station/i.test(line)) return null;
-  const isReject = /Access-Reject|Login incorrect|Auth-Type.*Reject|failed/i.test(line);
+  // ClearPass IS a RADIUS server, so it trips `NAS-IP` and this generic reader
+  // claimed it — but ClearPass states its verdict as `Auth.Status=Deny`, which
+  // matches none of the rejection spellings below, so a DENIED 802.1X
+  // authentication was filed at level info with the raw line as its message.
+  // Its own parser sits later in the chain and would have read the status, the
+  // client MAC and the failure reason; a vendor's own marker wins.
+  if (/\bclearpass\b/i.test(line)) return null;
+  // Other RADIUS servers word a rejection differently too; `Deny`/`Denied`/
+  // `Rejected` are all standard and none were recognised.
+  const isReject = /Access-Reject|Login incorrect|Auth-Type.*Reject|failed|\bAuth[._-]?Status\s*[=:]\s*(?:Deny|Denied|Reject)/i.test(line);
   const isAccept = /Access-Accept|Login OK|Authentication succeeded|Passed-Authentication/i.test(line);
   return {
     timestamp: new Date(), source: "radius",
@@ -3563,17 +3593,48 @@ export function parseHillstone(line: string): NormalizedLog | null {
 export function parseArubaClearPass(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/aruba|clearpass|ArubaOS|HPE.*NAC|HPE.*ClearPass/i.test(line)) return null;
+  // ClearPass namespaces every field — Common.Username, Auth.Status,
+  // Common.Client-Mac-Address, Common.Error-Description — and `\w+` matches
+  // neither the dot nor the hyphen, so the key captured was the trailing
+  // fragment ("Username", "Status", "Address") or nothing at all. The result:
+  // no user, no verdict, and the raw line as the message on a DENIED 802.1X
+  // authentication. Allow the namespace and the hyphen, and index by the last
+  // segment so both the plain and the namespaced spellings resolve.
   const kv: Record<string, string> = {};
-  const re = /(\w+)=([^\s,;]+)/g;
+  const re = /([\w.-]+)=([^\s,;]+)/g;
   let m;
   while ((m = re.exec(line)) !== null) kv[m[1]] = m[2];
+  {
+    // Index each namespaced key by its last segment too, lower-cased, so
+    // Common.Username and username both reach kv.username.
+    for (const k of Object.keys(kv)) {
+      const tail = k.split(".").pop()!.replace(/-/g, "_").toLowerCase();
+      if (tail && kv[tail] === undefined) kv[tail] = kv[k];
+    }
+    if (kv.status && kv.action === undefined) kv.action = kv.status;
+    if (kv.client_mac_address && kv.mac === undefined) kv.mac = kv.client_mac_address;
+    if (kv.nas_ip_address && kv.src_ip === undefined) kv.src_ip = kv.nas_ip_address;
+    // The failure REASON is a sentence, and the key/value scanner stops at the
+    // first space — "Client did not respond to challenge" became "Client",
+    // which reads as a different fact. Capture it to the next `Key=` boundary.
+    const reason = /\bError-Description=(.+?)(?=,\s*[\w.-]+=|$)/i.exec(line)?.[1]?.trim();
+    if (reason) kv.error_description = reason;
+  }
   const isFailure = /fail|reject|deny|error/i.test(kv.action || line);
   return {
     timestamp: kv.date && kv.time ? new Date(`${kv.date} ${kv.time}`) : new Date(),
     source: "aruba-clearpass",
     level: isFailure ? "warn" : "info",
     category: "authentication",
-    message: kv.action ? `${kv.action} user=${kv.username || kv.user} src=${kv.src_ip || ""}` : line.substring(0, 300),
+    message: kv.action
+      ? [`ClearPass ${kv.action}`,
+         kv.username || kv.user ? `user=${kv.username || kv.user}` : "",
+         kv.service ? `service=${kv.service}` : "",
+         kv.mac ? `mac=${kv.mac}` : "",
+         kv.roles ? `roles=${kv.roles}` : "",
+         kv.error_description ? `reason="${kv.error_description}"` : "",
+         kv.src_ip ? `nas=${kv.src_ip}` : ""].filter(Boolean).join(" ")
+      : line.substring(0, 300),
     sourceIp: safeIp(kv.src_ip || kv.nas_ip || extractIPs(line)[0]),
     protocol: safeProto(kv.request_protocol || "RADIUS"),
     action: isFailure ? "deny" : "allow",
