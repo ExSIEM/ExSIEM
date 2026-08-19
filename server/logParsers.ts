@@ -642,6 +642,50 @@ function _memoHit(fn: _TopParser, parsed: NormalizedLog): NormalizedLog {
 // enveloped no-body-time vendor arrived stamped with ingest time. Prefer the
 // envelope's header time whenever the inner result is ingest-time (within 2s
 // of now); a real event time extracted by the inner parser still wins.
+/** Does a specialist parse actually retain anything from the line it claimed?
+ *
+ *  A parser decides a line is "its" line with an early test, and a surprising
+ *  number of those tests are a bare product token. `cp
+ *  /opt/etl/transforms/msf-mapping.yaml /etc/etl/` matched the Metasploit
+ *  parser's `/metasploit|Metasploit|msf/i`, which then rewrote the message from
+ *  its own template — `[Metasploit] module target= result=` — and two
+ *  exploitation rules fired on a sentence no device wrote. A claim-gate sweep
+ *  found 276 more of the shape: `vmanage`, `slapd`, `vsftpd`, `vedge` and
+ *  friends claiming a neutral line and emitting `event user= status= ip=`,
+ *  `LDAP bind dn= ip= err=0`, `FTP login user= ip=` — every field empty, the
+ *  original content gone.
+ *
+ *  Rather than re-gate 276 parsers, this asks the question that matters at the
+ *  one place the damage happens: the specialist is only allowed to OVERRIDE a
+ *  good generic syslog parse if its output retains something the line actually
+ *  said. Deliberately conservative — it rejects only ZERO retention on a line
+ *  with enough tokens to judge, which is exactly the empty-template shape and
+ *  not a parser that restructures or summarises.
+ */
+function _retainsLineContent(candidate: string, specific: NormalizedLog): boolean {
+  // Split on separators. Including `/`, `.` and `-` in the class collapsed a
+  // whole path into ONE token, so `cp /opt/etl/transforms/bacnet-mapping.yaml
+  // /etc/etl/` counted as two and fell under the "too little to judge" floor —
+  // the guard never engaged on the very lines it was written for.
+  const toks = (x: string) => new Set(String(x).toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
+  const src = toks(candidate);
+  if (src.size < 4) return true;          // too little to judge — do not interfere
+  const out = toks(String((specific as any).message ?? ""));
+  let kept = 0;
+  for (const t of src) if (out.has(t)) kept++;
+  // TWO tokens, not one. The trigger token is in the line by construction — a
+  // filename `bacnet-mapping.yaml` contains "bacnet" and the parser echoes
+  // "BACnet" in its template, so retention is never zero for exactly the shape
+  // this guard exists to catch. One shared token means the parser recognised
+  // its own name and nothing else; two means it read something.
+  if (kept >= 2) return true;
+  // Before rejecting, allow a parse that populated real FIELDS — a parser that
+  // extracted a user, an IP or a path has understood the line even if it
+  // rewrote the text entirely.
+  const sp = specific as any;
+  return Boolean(sp.user || sp.sourceIp || sp.destinationIp || sp.filePath || sp.url);
+}
+
 function _preferEnvelopeTs(specific: NormalizedLog, envTs: Date | string | undefined | null): NormalizedLog {
   if (envTs == null) return specific;
   const t = specific.timestamp instanceof Date ? specific.timestamp.getTime() : Date.parse(String(specific.timestamp));
@@ -4580,7 +4624,8 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
         for (const cand of candidates) {
           if (cand.length <= 8) continue;
           const specific = _parseInner(cand, tenantId);
-          if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog3164") {
+          if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog3164"
+              && _retainsLineContent(cand, specific)) {
             return { ..._preferEnvelopeTs(specific, parsed.timestamp), rawLine: line };
           }
         }
@@ -4593,7 +4638,8 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     // recursively so vendor-specific parsers get a chance.
     if (envelopeStripped && envelopeStripped !== trimmed && envelopeStripped.length > 8) {
       const fallback = _parseInner(envelopeStripped, tenantId);
-      if (fallback && fallback.parserUsed !== "raw" && fallback.parserUsed !== "syslog3164") {
+      if (fallback && fallback.parserUsed !== "raw" && fallback.parserUsed !== "syslog3164"
+          && _retainsLineContent(envelopeStripped, fallback)) {
         const envTs = _parseRfc3164Utc(trimmed.replace(/^<\d{1,3}>/, ""));
         return { ..._preferEnvelopeTs(fallback, envTs), rawLine: line };
       }

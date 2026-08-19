@@ -16782,6 +16782,41 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
       `839: \`${t}\` is anchored on both sides, not just the left`);
 }
 
+// ── 840. A parser may not claim a line it cannot read ────────────────────────
+{
+  // A parser decides a line is "its" line with an early test, and a surprising
+  // number of those are a bare product token. The Metasploit parser's was
+  // `/metasploit|Metasploit|msf/i`, so an ETL config file being copied became a
+  // Metasploit record with a FABRICATED message — `[Metasploit] module target=
+  // result=` — and two exploitation rules fired on a sentence no device wrote.
+  //
+  // A rule cannot defend itself against that: the regexes were correct, and they
+  // matched because a parser had put the word there.
+  const pkg = read("package.json");
+  ok(/"parsers:claims"\s*:/.test(pkg),
+    "840: package.json exposes `parsers:claims`, so the claim-gate audit is part of the release procedure");
+  const tool = read("tools/parser-claim-gate-audit.mjs");
+  ok(/process\.exit\(1\)/.test(tool) && /make a rule fire/.test(tool),
+    "840: the audit fails the build on a mis-claim that makes a RULE fire — an alert about an event that did not happen");
+  ok(/NOT gated/.test(tool),
+    "840: …and does NOT gate on the mis-claim count itself, which would mean re-gating hundreds of parsers to buy nothing");
+
+  // The dispatch-level guard that stopped the whole class at one point rather
+  // than in 276 separate gates.
+  const lp = read("server/logParsers.ts");
+  ok(/_retainsLineContent/.test(lp),
+    "840: a specialist may only OVERRIDE a good generic syslog parse if its output retains something the line said");
+  ok(/kept >= 2/.test(lp),
+    "840: …and TWO shared tokens, because the trigger token is in the line by construction — one means the parser recognised its own name and nothing else");
+  ok(/\[a-z0-9\]\{3,\}/.test(lp),
+    "840: …tokenised on separators, or a whole path collapses to one token and the guard never engages");
+
+  // The Metasploit gate itself.
+  const mp = readParserSource();
+  ok(!/if \(!\/metasploit\|Metasploit\|msf\/i\.test\(line\)\) return null/.test(mp),
+    "840: the Metasploit parser no longer claims any line containing the three letters `msf`");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

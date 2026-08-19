@@ -347,6 +347,22 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects exploitation framework activity (Metasploit, SQLmap, etc.) on systems without authorized pentest change window.",
     ruleType: "pattern_match",
     conditions: [
+      // sqlmap and nikto stayed, scoped. They were briefly moved out entirely
+      // to "Web Application Vulnerability Scanner" as duplicates — but that
+      // rule is a THRESHOLD rule (3 requests in 10 minutes), so the move
+      // converted "alert on sight of a named scanner" into "alert after the
+      // third request" and two scenarios lost single-event coverage. Same trap
+      // invariant 836 exists for, caught the same way: the multiplicity bench
+      // measures its detected count over single-event rules only.
+      //
+      // Both are scoped to the `name/version` form a user-agent carries, because
+      // `\bsqlmap\b` matched sqlmap-report-2026.csv and `\bnikto\b` matched
+      // nikto-mapping.yaml — a leading boundary holds after `/` and a trailing
+      // one before `-`, so anchoring cannot scope a tool name that is also a
+      // legal word in a path. The separator set excludes `-` for that reason.
+      //
+      // Burp, ZAP and wpscan did move out; they were duplicating the scanner
+      // rule with nothing this rule adds.
       // `\bmsf\d?\b` matched "msf" inside the path
       // /opt/etl/transforms/msf-mapping.yaml — both boundaries hold against `/`
       // and `-`, which is exactly how a three-letter token collides. Metasploit
@@ -356,7 +372,7 @@ export const RULES_PACK13: SeedRule[] = [
       // impacket, the C2 framework artefacts. Whether it was authorised is a
       // question for the change record, not for a regex -- and a rule that waits
       // for the answer detects nothing in the meantime.
-      { field: "message", operator: "regex", value: "(?i)((meterpreter|\\bmetasploit|\\bmsfconsole|\\bmsfvenom|\\bmsfdb\\b|\\bmsfcli\\b)|\\bsqlmap|\\bnikto\\b|\\bwpscan\\b|(\\bburp|\\bzap)[\\s_-]?(suite|proxy)?[^\\n]{0,20}(active[\\s_-]?scan|\\bintruder)|(cobaltstrike|beacon\\.dll|artifact\\.exe|\\bteamserver)|\\bempire\\b[^\\n]{0,20}(\\bagent|\\bstager)|\\bsliver\\b[^\\n]{0,20}(\\bimplant|\\bbeacon)|\\bhavoc\\b[^\\n]{0,20}(\\bdemon|\\bteamserver)|(brute\\s?ratel|badger\\.exe)|\\bmimikatz\\b|\\bimpacket\\b|\\bcrackmapexec\\b|\\bnetexec\\b|\\bresponder\\.py\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bsqlmap[\\s/]{0,2}\\d|\\bnikto[\\s/]{0,2}\\d|meterpreter|\\bmetasploit|\\bmsfconsole|\\bmsfvenom|\\bmsfdb\\b|\\bmsfcli\\b|cobaltstrike|beacon\\.dll|artifact\\.exe|\\bteamserver|\\bempire\\b[^\\n]{0,20}(\\bagent|\\bstager)|\\bsliver\\b[^\\n]{0,20}(\\bimplant|\\bbeacon)|\\bhavoc\\b[^\\n]{0,20}(\\bdemon|\\bteamserver)|brute\\s?ratel|badger\\.exe|\\bmimikatz\\b|\\bimpacket\\b|\\bcrackmapexec\\b|\\bnetexec\\b|\\bresponder\\.py\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

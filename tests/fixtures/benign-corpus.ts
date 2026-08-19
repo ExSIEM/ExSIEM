@@ -824,4 +824,17 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<14>Aug 19 11:0{i}:00 web01 nginx: 10.0.0.{i} GET /assets/v2/wmshtabundle.min.js HTTP/1.1 200 41200` },
   { id: "batch-id-zap-prefix", bucket: "clean", why: "A batch job id beginning ZAP. The scanner rule matched it.",
     line: `<14>Aug 19 11:0{i}:00 app01 svc: batch ZAP{i}042 completed, 812 records processed` },
+
+  // ── Decoys for the parser claim-gate pass (2.1040.0) ───────────────────────
+  // A log-processing estate really does contain files named after the products
+  // it parses. These are the lines that exposed parsers claiming on a bare token
+  // and rules keying on a bare tool name.
+  { id: "etl-nikto-mapping-file", bucket: "clean", why: "An ETL mapping file named after the scanner whose logs it parses. `\\bnikto\\b` matched it — the leading boundary holds after / and the trailing one before -, so anchoring cannot help; the rule now needs a user-agent, version or scan verdict.",
+    line: `<85>Aug 19 12:0{i}:00 build01 bash: cp /opt/etl/transforms/nikto-mapping-{i}.yaml /etc/etl/` },
+  { id: "etl-vmanage-mapping-file", bucket: "clean", why: "Same shape for a Cisco SD-WAN mapping file. The cisco-sdwan parser claimed it on the bare token `vmanage` and emitted `event user= status= ip=` — every field empty, the line gone.",
+    line: `<85>Aug 19 12:0{i}:00 build01 bash: cp /opt/etl/transforms/vmanage-mapping-{i}.yaml /etc/etl/` },
+  { id: "export-slapd-report", bucket: "clean", why: "A directory-services report export. The openldap parser claimed it on `slapd` and substituted `LDAP bind dn= ip= err=0`.",
+    line: `<85>Aug 19 12:0{i}:00 lnx01 bash: mv /data/exports/slapd-report-202{i}.csv /archive/` },
+  { id: "ps-scriptblock-benign-module", bucket: "clean", why: "An ordinary PowerShell module load logged as 4104. The generic Windows path used to discard the script body entirely; it now carries the line's tail, so this content has to be measured against the rules.",
+    line: `<13>Aug 19 12:0{i}:00 WS0{i} Microsoft-Windows-PowerShell: EventID=4104 Creating Scriptblock text: Import-Module ActiveDirectory; Get-ADUser -Identity user{i}` },
 ];
