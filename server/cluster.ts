@@ -445,6 +445,19 @@ export function startCluster(startServer: () => Promise<void>): void {
 
     cluster.on("online", (worker) => {
       clusterLog.info(`[Cluster] Worker ${worker.id} is online`);
+      // B48-UI-P1-03: a freshly forked worker (crash respawn or heap-guard
+      // rolling recycle) starts with an EMPTY remoteSubscribedTenants set, so
+      // its ingest short-circuits and never publishes to viewers that connected
+      // before it existed — until one of them happens to reconnect. Push the
+      // current cross-worker subscription union to the new worker immediately so
+      // it delivers to existing subscribers from its first flush. (IPC messages
+      // are buffered until the worker attaches its 'message' listener.)
+      const union = new Set<string>();
+      for (const [wid, tenants] of liveLogSubsByWorker) {
+        if (wid === worker.id) continue;
+        for (const t of tenants) union.add(t);
+      }
+      try { worker.send({ type: "LIVE_LOG_SUBSCRIBERS", tenants: Array.from(union) }); } catch { /* worker dying */ }
     });
 
     // Primary process: just monitor workers, don't start the HTTP server

@@ -248,11 +248,38 @@ export function hasLiveLogSubscribers(tenantId: string): boolean {
 
 /** Attach an SSE response to receive logs for a tenant */
 export function subscribeLiveLogs(
-  tenantId: string,
+  tenantId: string | null,
   res: Response,
   opts: { levelFilter?: string; categoryFilter?: string; searchFilter?: string },
   auth?: SseAuth
 ): () => void {
+  // B48-UI-P1-03: a stream that CANNOT deliver must say so instead of sitting
+  // green-and-silent. Two such configurations exist:
+  //   • the superadmin "all tenants" aggregate view — publishes are keyed by a
+  //     real tenant id, so a null-tenant emitter would never receive anything;
+  //   • SYSLOG_FAST_LANE=true — the batch writer skips live-log publication
+  //     entirely in that mode (its documented 500K-EPS configuration).
+  // Both used to present a connected EventSource that never spoke. Each now
+  // announces itself with an explicit `status` SSE event the page renders.
+  const fastLane = process.env.SYSLOG_FAST_LANE === "true";
+  if (tenantId === null) {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders();
+    try {
+      res.write(`event: status\ndata: ${JSON.stringify({
+        live: false,
+        reason: "all_tenants",
+        message: "Live Logs streams one tenant at a time — select a specific tenant to start the live tail.",
+      })}\n\n`);
+    } catch { /* socket gone */ }
+    const hb = setInterval(() => { try { res.write(": heartbeat\n\n"); } catch { try { res.end(); } catch { /* closing */ } } }, 15_000);
+    let closed = false;
+    return () => { if (!closed) { closed = true; clearInterval(hb); } };
+  }
+
   // Enforce the per-tenant connection cap before committing to an SSE stream.
   const current = sseCountByTenant.get(tenantId) ?? 0;
   if (current >= MAX_SSE_PER_TENANT) {
@@ -268,6 +295,17 @@ export function subscribeLiveLogs(
   res.setHeader("Connection", "keep-alive");
   res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders();
+
+  // Announce whether this stream can actually deliver (see the block above).
+  try {
+    res.write(`event: status\ndata: ${JSON.stringify(fastLane
+      ? {
+          live: false,
+          reason: "fast_lane",
+          message: "SYSLOG_FAST_LANE is enabled on this deployment: the ingest path skips live-log publication, so this stream will not receive events.",
+        }
+      : { live: true })}\n\n`);
+  } catch { /* socket gone — close handlers will fire */ }
 
   // Send a heartbeat every 15s to keep connection alive through proxies. Guard the
   // write — a dead socket surfacing an error here (not a close event) would otherwise

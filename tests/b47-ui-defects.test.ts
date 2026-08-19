@@ -141,8 +141,13 @@ console.log("\n=== B47-UI-P2-01: a created offense appears without a page reload
     "the offense LIST sends no browser max-age — a refetch after a create must reach the server");
   ok(!/max-age=\d+/.test(counts.match(/Cache-Control[^\n]*/g)?.join("\n") ?? ""),
     "…and neither does the COUNTS route that drives the active-offense tile");
-  ok((list.match(/private, no-cache/g) ?? []).length >= 2,
-    "both the cached-hit and freshly-computed list responses revalidate");
+  // Assert the PROPERTY, not one spelling. A concurrent session fixed the same
+  // defect as B48-UI-P2-02 using `no-store`; with no ETag on these routes
+  // `no-cache` and `no-store` are equivalent on the wire, and `no-store` is the
+  // stricter of the two for tenant-scoped incident data. Either satisfies the
+  // contract that matters: the browser must not answer this from its own copy.
+  ok((list.match(/private, no-(cache|store)/g) ?? []).length >= 2,
+    "both the cached-hit and freshly-computed list responses go back to the server");
 
   // The server-side cache must still exist (that is where the DB cost is
   // absorbed) AND still be invalidated on write, or this trade is a regression.

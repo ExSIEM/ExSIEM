@@ -15568,10 +15568,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // could not learn more existed. `total` now comes from countRuns (no slice).
 {
   const pe = stripComments(read("server/purpleTeamEngine.ts"));
-  ok(/export function countRuns\(tenantId: string\): number/.test(pe),
+  // B48-UI-P1-04 moved the counter to the durable store, so it is async now —
+  // the invariant that matters is that it counts WITHOUT the page slice.
+  ok(/export async function countRuns\(tenantId: string\): Promise<number>/.test(pe),
     "purpleTeamEngine: a slice-free run counter exists");
   const pr = stripComments(read("server/purpleTeamRoutes.ts"));
-  ok(/res\.json\(\{ runs: summaries, total: countRuns\(tenantId\) \}\)/.test(pr),
+  ok(/res\.json\(\{ runs: summaries, total: await countRuns\(tenantId\) \}\)/.test(pr),
     "purpleTeamRoutes: the runs list reports the true total, not the page length");
   ok(!/total: summaries\.length/.test(pr),
     "purpleTeamRoutes: the capped page length is no longer used as `total`");

@@ -147,10 +147,15 @@ async function main() {
   console.log("\n=== the flush path actually uses the gates ===");
   const wsrc = readFileSync(join(here, "..", "server", "batchLogWriter.ts"), "utf8");
   const wcode = wsrc.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-  ok(/if \(!FAST_LANE && hasAnyLiveLogSubscribers\(\)\)/.test(wcode),
-    "the per-flush gate wraps the loop — a gate that exists but is not called is not a fix");
+  // The publish is now factored into publishBatchToLiveTail (shared by the flush
+  // AND the spool-replay path — B48-UI-P1-03), but the SAME two gates guard it:
+  // a per-batch global gate and a per-tenant gate.
+  ok(/if \(FAST_LANE \|\| !hasAnyLiveLogSubscribers\(\)\) return;/.test(wcode),
+    "the per-batch gate short-circuits the publish helper — a gate that exists but is not called is not a fix");
   ok(/if \(tenantId && hasLiveLogSubscribers\(tenantId\)\)/.test(wcode),
     "…and the per-tenant gate wraps the build");
+  ok(/publishBatchToLiveTail\(batch\)/.test(wcode),
+    "…and the flush actually calls the gated publish helper");
   // Assert the CORRECTION is present, not that the old phrase is absent: the
   // replacement comment quotes the wording it replaces in order to explain it,
   // so an absence check fails on the very edit that fixes the problem. (Same

@@ -5171,6 +5171,21 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
     }
 
     const formatPipe = parsed.pipes.find(p => p.type === "format");
+    // When the query touched custom fields (np.labels.*), surface a uniform
+    // `customFields` column: ClickHouse-tier rows already carry the map (the
+    // fan-out selects it on demand), but hot-tier PG rows hold the same data
+    // nested in normalizedPayload.labels — so the column existed for some rows
+    // of one result set and not others, and the fields the analyst filtered on
+    // were invisible on the very rows the hot tier served. Projection only, no
+    // filtering: the tiers have already applied the predicates.
+    if (rows.length > 0 && [
+      ...parsed.filters,
+      ...parsed.pipes.filter(p => p.type === "where" || p.type === "where_or").map(p => p.args as any),
+    ].some(f => typeof f?.field === "string" && f.field.startsWith("np.labels."))) {
+      rows = rows.map((r: any) => (r && r.customFields == null && r.normalizedPayload?.labels && typeof r.normalizedPayload.labels === "object")
+        ? { ...r, customFields: r.normalizedPayload.labels }
+        : r);
+    }
     // Union keys from first 50 rows to capture fields added by extract/rex/eval on non-matching rows
     const columns = rows.length > 0
       ? Array.from(new Set(rows.slice(0, 50).flatMap(r => Object.keys(r))))
