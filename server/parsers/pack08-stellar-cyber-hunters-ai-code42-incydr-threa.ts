@@ -2479,9 +2479,20 @@ export function parseGigamonJson(line: string): NormalizedLog | null {
       source: "Gigamon",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "network",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
-      destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      // Gigamon's value is the metadata it extracts: an obsolete TLS version,
+      // an RC4 cipher and the certificate subject the client actually reached.
+      // The generic summariser dumped the record's keys, so a TLS 1.0 / RC4
+      // session to *.evil.example read like any other flow.
+      message: obj.appName || obj.tlsVersion
+        ? [`Gigamon ${obj.appName ?? obj.eventType ?? "flow"}`,
+           obj.tlsVersion ? `tls=${obj.tlsVersion}` : "",
+           obj.tlsCipher ? `cipher=${obj.tlsCipher}` : "",
+           obj.certSubject ? `cert_subject=${obj.certSubject}` : "",
+           obj.certIssuer ? `cert_issuer=${obj.certIssuer}` : "",
+           obj.ja3 ? `ja3=${obj.ja3}` : ""].filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
+      sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.srcIp),
+      destinationIp: safeIp(obj.dst_ip || obj.dest_ip || obj.dstIp),
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,

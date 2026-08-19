@@ -2403,18 +2403,31 @@ export function parseA10NetworksB205Syslog(line: string): NormalizedLog | null {
 export function parseA10NetworksB205Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.ddos_event && !obj.slb_event) return null;
-    if (!obj.a10_device && !obj.acos_version) return null;
+    // Thunder emits `a10` as its marker, `log_type`/`event` for the event, and
+    // `device` for the appliance — none of the four spellings this gate
+    // required. A DDoS zone entering mitigation against a 4.2 Mpps SYN flood
+    // was therefore stored entirely unparsed.
+    const a10Event = obj.ddos_event ?? obj.slb_event ?? obj.event;
+    if (!a10Event && !obj.log_type) return null;
+    if (!obj.a10_device && !obj.acos_version && !obj.a10 && !obj.device) return null;
     return {
       timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
       source: "A10 Networks",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level: mapSeverity(String(obj.severity ?? obj.level ?? "info")),
       category: "security",
-      message: obj.ddos_event || obj.slb_event || obj.message || "",
+      // A mitigation record is about WHICH zone, WHAT attack and at what rate.
+      message: [`A10 ${a10Event ?? obj.log_type}`,
+                obj.zone ? `zone=${obj.zone}` : "",
+                obj.attack_type ? `attack=${obj.attack_type}` : "",
+                obj.pps ? `pps=${obj.pps}` : "",
+                obj.bps ? `bps=${obj.bps}` : "",
+                obj.action ? `action=${obj.action}` : ""].filter(Boolean).join(" ")
+        || String(obj.message ?? ""),
       sourceIp: safeIp(obj.src_ip || obj.source),
       destinationIp: safeIp(obj.dst_ip || obj.dest),
+      action: typeof obj.action === "string" ? obj.action : undefined,
       protocol: safeProto(obj.protocol),
-      hostname: obj.a10_device || obj.hostname,
+      hostname: obj.a10_device || obj.hostname || obj.device,
       rawLine: line,
       parserUsed: "parseA10NetworksB205Json",
     };
