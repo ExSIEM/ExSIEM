@@ -31,6 +31,7 @@ import { batchLogWriter } from "../batchLogWriter";
 import { PARSER_REGISTRY } from "../logParsers";
 import { customParsers } from "@shared/schema";
 import { testParser, getCustomParserStats, refreshCustomParsers, isSafeRegex } from "../customParserEngine";
+import { generateCustomParser } from "../customParserGenerator";
 import { DETECTORS, BLADE_CONFIG } from "../uebaEngine";
 import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
 import { executeExQL, EXQL_SYNTAX_HELP, structuredExQLPreflight } from "../exqlEngine";
@@ -415,6 +416,52 @@ router.post("/custom-parsers/test", apiLimiter, isAuthenticated, requireContentD
   } catch (error: any) {
     featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Test failed" });
+  }
+});
+
+// AI-generate a custom parser from sample log lines (Charlotte-AI-style).
+// Does NOT save — returns a draft config plus measured validation (match
+// coverage per sample line, per-field extraction counts) for the analyst to
+// review, tweak, live-test and then save via POST /custom-parsers, which
+// re-runs the full regex-safety validation on whatever is actually submitted.
+// requireContentDev for the same reason as /test: the draft is compiled and
+// executed synchronously against the samples in this request. aiSearchLimiter:
+// this fans out to a configured AI model (token spend + latency), the same
+// limiter class as the other AI generation endpoints.
+const aiGenerateSchema = z.object({
+  sampleLines: z.array(z.string().min(1).max(2000)).min(1).max(20),
+  hint: z.string().max(1000).optional(),
+  // Iterative refinement: pass the current editor draft and use `hint` as the
+  // change request — the AI revises this parser instead of starting over.
+  // Passthrough by design: the draft is only serialized into the prompt (size-
+  // capped in the generator); whatever comes back is fully re-validated.
+  currentParser: z.object({}).passthrough().optional(),
+});
+
+router.post("/custom-parsers/ai-generate", aiSearchLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const userId = (req.user as any)?.claims?.sub;
+    const parsed = aiGenerateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+    }
+    const result = await generateCustomParser(parsed.data.sampleLines, {
+      tenantId,
+      userId,
+      hint: parsed.data.hint,
+      currentParser: parsed.data.currentParser,
+    });
+    // 200 for a validated draft AND for a draft that failed validation (the
+    // analyst still gets the draft + errors to hand-fix); 502 only when the AI
+    // produced nothing usable at all.
+    if (!result.success && !result.parser) {
+      return res.status(502).json({ error: result.error || "Parser generation failed" });
+    }
+    res.json(result);
+  } catch (error: any) {
+    featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: "Parser generation failed" });
   }
 });
 
