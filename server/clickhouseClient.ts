@@ -305,6 +305,13 @@ export interface CHQueryOptions {
   offset?: number;
   orderBy?: "timestamp" | "ai_threat_score";
   orderDir?: "ASC" | "DESC";
+  // Equality predicates over the custom_fields Map column, ANDed. When present,
+  // the custom_fields column is also SELECTed (rows carry `custom_fields`).
+  // Deliberately NOT selected otherwise: the column is outside _PROJECTION_COLS,
+  // so adding it unconditionally would break projection coverage and regress the
+  // entity-pivot fast path — a query filtering on custom fields cannot use those
+  // projections anyway.
+  customFields?: Record<string, string>;
   // Compute the exact `total` alongside the rows. Default true (back-compat).
   // Set FALSE when the caller will discard it: the count is an UNBOUNDED scan of
   // the whole filtered range — with a `search` term it reads the entire message
@@ -324,6 +331,39 @@ export interface CHCountOptions {
   destIp?: string;
   category?: string;
   search?: string;
+  // Equality predicates over the custom_fields Map column (parser-defined
+  // custom fields), ANDed: custom_fields['key'] = 'value'. Bounded and
+  // key-shape-validated by applyCustomFieldConditions.
+  customFields?: Record<string, string>;
+}
+
+// Custom-field equality pushdown, shared by queryLogs and buildCountWhere.
+// Keys and values go over the wire as BOUND PARAMETERS (never interpolated);
+// the key-shape check mirrors the parser engines' custom-field name rule and
+// the count is bounded so a pathological caller can't build a mile-long WHERE.
+const CH_CUSTOM_FIELD_KEY_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const CH_CUSTOM_FIELD_MAX_PREDICATES = 8;
+function applyCustomFieldConditions(
+  conditions: string[],
+  params: Record<string, any>,
+  customFields: Record<string, string> | undefined,
+): number {
+  if (!customFields) return 0;
+  let i = 0;
+  for (const [k, v] of Object.entries(customFields)) {
+    if (i >= CH_CUSTOM_FIELD_MAX_PREDICATES) break;
+    if (!CH_CUSTOM_FIELD_KEY_RE.test(k)) continue;
+    // Case-INSENSITIVE equality, to match the hot tier: the PG path compares
+    // np.* values with ILIKE (see buildCondition's np. branch in exqlEngine),
+    // and the in-memory residual pass folds case too. A case-sensitive `=`
+    // here would silently drop CH-tier matches the other tiers return. Keys
+    // stay case-sensitive on every tier (PG's #>> path lookup is exact).
+    conditions.push(`lowerUTF8(custom_fields[{cfk${i}:String}]) = {cfv${i}:String}`);
+    params[`cfk${i}`] = k;
+    params[`cfv${i}`] = String(v).toLowerCase();
+    i++;
+  }
+  return i;
 }
 
 export interface CHTimeSeriesPoint {
@@ -549,6 +589,7 @@ class ClickHouseService {
       conditions.push("dest_ip = {destIp:String}");
       params.destIp = opts.destIp;
     }
+    const cfPredicates = applyCustomFieldConditions(conditions, params, opts.customFields);
     if (opts.search) {
       // Substring search: position(message, search) > 0. Do NOT also AND in
       // hasToken(message, tok) per alphanumeric run — hasToken is a ROW-LEVEL
@@ -596,7 +637,7 @@ class ClickHouseService {
                  source, level, category, message,
                  source_ip, dest_ip, port, protocol, action, user, hostname,
                  application, parser_used, ai_threat_score, ai_category,
-                 ai_mitre_technique, ai_confidence, ai_action
+                 ai_mitre_technique, ai_confidence, ai_action${cfPredicates > 0 ? ", custom_fields" : ""}
           FROM security_logs
           WHERE ${where}
           ORDER BY ${orderBy} ${orderDir}
@@ -719,6 +760,7 @@ class ClickHouseService {
     if (opts.destIp)   { conditions.push("dest_ip = {destIp:String}"); params.destIp = opts.destIp; }
     if (opts.category) { conditions.push("category = {category:String}"); params.category = opts.category; }
     if (opts.search)   { const mc = messageContainsPredicate(opts.search); conditions.push(mc.sql); params.search = mc.param; }
+    applyCustomFieldConditions(conditions, params, opts.customFields);
     return { where: conditions.join(" AND "), params };
   }
 
