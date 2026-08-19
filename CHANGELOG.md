@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1038.0] - 2026-08-19
+
+### Parsers
+- **Rubrik** states its own severity and the parser ignored it — level came only from whether the operation *failed*. A CRITICAL security event, the retention lock disabled on an SLA domain, arrived at `info` precisely because it **succeeded**. On an immutability platform a successful retention-lock removal is the alarming case, not the quiet one. The event's own message and the operator who ran it were dropped too.
+- **Veeam** emits PascalCase (`Severity`, `JobResult`, `JobName`, `ErrorMessage`, `InitiatedBy`) and only the lowercase spellings were read, so a job that failed with severity Error arrived at `info` under a raw key dump. The reason was "Repository immutability period modified" — a ransomware-defence control being weakened — and neither it nor the initiator reached any field.
+- Worth noting: both are exactly what gate **3be** scans for, and neither could have been found by it. That scan reads the corpus, and neither product has a corpus record. Scans and probes cover different ground; neither replaces the other.
+- **NetApp ONTAP**'s gate required the audit path to match `^/vol/`, one literal spelling of a junction path. Real records name the volume directly (`/vol_payroll/2026/Q3`), so a DENIED delete on a payroll volume was stored unparsed. An ONTAP-specific companion identifies the record far better than the shape of its path.
+- **JFrog Artifactory** names the artifact `repo_path` and the operation `event_type`; only the `subject`/`action` spellings were read, so a denied anonymous pull against a production Docker repository — a 403 on `docker-prod` — reached no parser. Its risk list also had no word for a refusal.
+- **ForgeRock** nests the request under `http.request` and the outcome under `response`; an UNAUTHORIZED self-service attempt carried no principal, no client address and no verdict, under a message that was the bare event name. (`principal` is an array and was being passed through whole.)
+- **Terraform Cloud** hides the operation in `resource.action` and the human in `auth.description`; a workspace **destroy** on `prod-network` rendered as a dump of envelope keys with no actor, at `info`. Destroying a workspace tears down the infrastructure it manages.
+- **Slack** said `entity=file`. *Which* file is the entire content of a download record — `Q4-financials.xlsx` leaving the workspace read the same as any other download. **Atlassian** dropped both the recipient and the privilege, so granting `jira-admin` to an external contractor read as `user_granted_product_access by admin@acme.com`, and no verb in its risk list matched a grant. **Istio** reads the caller from `downstream_remote_address` ("ip:port") and `x-forwarded-for` (hyphens, not underscores) — neither was read, so an RBAC-denied call to Vault's secrets API had no source address, and in a mesh that address is what identifies the workload that tried.
+
+### Tests
+- Gate **3bk** pins all nine.
+- Defect ledger: 108 fixed, 0 open, 3 dismissed of 111 confirmed.
+
 ## [2.1037.0] - 2026-08-19
 
 ### Performance — machine-ingest auth stopped paying a database round-trip per request
