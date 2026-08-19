@@ -3,6 +3,105 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1039.0] - 2026-08-19
+
+### Fixed — a parser that invented the evidence rules matched on
+
+`cp /opt/etl/transforms/msf-mapping.yaml /etc/etl/` — an ETL config file being
+copied — arrived at the rule engine as **`[Metasploit] module target= result=`**.
+The Metasploit parser gated on a bare `msf` substring, claimed the line, and
+then rewrote the message from its own template. Two exploitation rules fired on
+a sentence no device ever wrote, one of them at CRITICAL.
+
+**No rule can defend itself against that.** The rule regexes were correct; they
+matched the word "Metasploit" because a parser had put it there. The gate now
+requires the product to be named outright, or bare `msf` to be accompanied by
+this parser's actual field syntax — and it declines rather than emitting a
+record whose every field is empty and whose message asserts an intrusion.
+
+Found by sweeping the corpus for records whose parser kept less than a quarter
+of the original line's tokens. The first version of that sweep flagged 47
+records and was wrong about almost all of them: it looked for a product tag the
+line does not mention, which flags `[PostgreSQL]` on a `postgres[1234]:
+checkpoint complete` line — correct labelling, vendor name naturally absent.
+Token *retention* is the signal that separates labelling from substitution.
+
+### Fixed — Windows events that threw away their own evidence
+
+The same sweep found the generic Windows path discarding the payload of every
+event ID without a dedicated field handler. `EventID=4104 Creating Scriptblock
+text: $a='Inv'+'oke-Mimi'+'katz'; IEX ($a)` became `[EventID 4104] PowerShell
+script block logging` — the deobfuscated script gone. Same for the USB device
+string on 2003 and the firewall profile on 2004.
+
+Detection survived, because `compileRule` widens message positives to search the
+raw line as well. **Two things did not.** An analyst reads `message` in the UI
+and in search, and sees a label instead of the script. And rule NEGATIONS read
+the parsed message alone — a `not_contains` guard written against script content
+was inert against a message that never contained any. The message now carries
+the line's own tail when the field whitelist yields nothing, bounded and cut at
+a safe boundary by the same helper the service-image sweep uses.
+
+### Fixed — ten rules that detected a substring, not a technique
+
+`\bESC8` has a leading word boundary and no trailing one, so it matched the
+ticket id **ESC81042**. `\bzmap` matched `zmap1042`. `\bphish` matched
+`phish1042`. `\bavml` matched `avmlist-2026.csv`. `\bBRC4` matched inside an MD5
+hash. `\bmsf\d?\b` matched `msf-mapping.yaml` — both boundaries hold against `/`
+and `-`, which is exactly how a three-letter token collides. A bare `\bSSRF\b`
+matched `/docs/ssrf-training-slides.pdf`, and `securityContext.privileged`
+without the value matched `privileged=false`, the line a hardened pod emits.
+
+Four of the ten alerted at CRITICAL or HIGH. This is the alphanumeric twin of
+the integer collisions `tools/rule-integer-collision-audit.mjs` already catches,
+and nothing checked it.
+
+`tools/rule-substring-collision-audit.mjs` now does, wired as `npm run
+rules:collide`. It takes each rule's own shortest satisfying string, embeds it
+inside a longer word in ordinary log lines, and re-runs the real matcher.
+
+**Three things kept it honest.** A length cap of five: an earlier revision
+allowed eight and reported twenty "collisions" on tokens like `dlpSSN` buried in
+an MD5 field, which proves only that a regex lacks word boundaries — an MD5 is
+hex, and nothing real collides there. A token-removed control and a
+literal-presence control: the DGA rule keys on seven consecutive consonants, so
+splicing any four-consonant token into `srv…node7` manufactures eight. It
+"collided" with SSLv3, then with RBCD, and would have with the next one. **The
+rule's consonant bar was briefly raised to eight to make that go away, then put
+back** — it was chasing the audit's artifact, it costs real coverage
+(Conficker-style labels sit at exactly seven), and there is no token to anchor
+because the rule never mentions one. Asking whether the rule's own pattern
+*contains* the token settles it exactly. And a positive control, because either
+suppression widened slightly turns this gate into an unconditional pass.
+
+### Also
+
+`msftconnecttest.com` — Windows' own connectivity probe, resolved constantly by
+every estate — is exactly 15 characters, and the long-label DGA rule's bar was
+15. Raised to 17, with the long benign labels a real DGA label would also clear
+(`googleusercontent` is 17, `sharepointonline` 16) named outright. The
+consonant-run rule gained an internal-zone negation: a DGA callback resolves a
+public domain by definition, and `wkstnprdsql01` has eleven consecutive
+consonants.
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 443 / 443 | **443 / 443** |
+| false-positive rate | 0.00% | **0.00%** (298 → 307 templates) |
+| substring collisions | *unmeasured* | **0, control flags a planted one** |
+| parser substitution | *unmeasured* | **15 records, none Windows or Metasploit** |
+| alert multiplicity | 1.45 mean / 397 detected | **1.45 mean / 397 detected** |
+| rule reachability | 1,651 / 1,651 | **1,651 / 1,651** |
+| regression invariants | 3,027 | **3,039** |
+
+Read before quoting: a collision hit is a lead. The carriers are plausible, not
+captured — a rule may collide here and never collide in a given estate, and one
+may pass and collide on a shape the five carriers do not cover. The 15 remaining
+parser-substitution records are proxy and AI parsers producing structured
+summaries that keep the fields that matter; they are listed, not fixed.
+
 ## [2.1038.0] - 2026-08-19
 
 ### Parsers
