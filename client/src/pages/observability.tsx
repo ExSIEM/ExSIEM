@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
   Activity,
@@ -171,21 +171,12 @@ export default function ObservabilityPage() {
   });
 
   const setModeMutation = useMutation({
-    // async/await so every failure path — network unreachable (fetch rejects
-    // with a TypeError), non-2xx status, malformed body — resolves to a thrown
-    // standard Error that React Query routes to onError (B38 static review).
-    // statusText is empty under HTTP/2, so prefer the server's JSON message.
+    // Every failure path — network unreachable, non-2xx status, malformed body —
+    // resolves to a thrown standard Error that React Query routes to onError
+    // (B38 static review). apiRequest raises non-2xx with the server's own JSON
+    // message, which matters because statusText is empty under HTTP/2.
     mutationFn: async (mode: string) => {
-      const r = await fetch('/api/enterprise/ai-resource/mode', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ mode }),
-      });
-      if (!r.ok) {
-        const detail = await r.json().then((d: any) => d?.message || d?.error).catch(() => null);
-        throw new Error(detail || `Request failed (HTTP ${r.status})`);
-      }
+      const r = await apiRequest('/api/enterprise/ai-resource/mode', 'POST', { mode });
       return r.json();
     },
     onSuccess: () => {

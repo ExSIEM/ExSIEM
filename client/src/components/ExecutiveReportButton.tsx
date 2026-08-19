@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dialog";
 import { FileText, Loader2, CheckCircle2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { apiRequest } from "@/lib/queryClient";
 
 interface ExecutiveReportButtonProps {
   className?: string;
@@ -24,23 +25,10 @@ export function ExecutiveReportButton({ className }: ExecutiveReportButtonProps)
     mutationFn: async (days: 7 | 30) => {
       const startTime = Date.now();
 
-      const res = await fetch("/api/reports/executive", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ periodDays: days }),
-        credentials: "include",
-      });
-
-      if (!res.ok) {
-        let msg = res.statusText;
-        try {
-          const json = await res.json();
-          msg = json.message || json.error || msg;
-        } catch {
-          /* ignore */
-        }
-        throw new Error(msg);
-      }
+      // apiRequest returns the Response untouched, so the blob read below still
+      // works — and it throws on a non-OK status with the server's own message,
+      // which is what the hand-rolled extraction here was doing.
+      const res = await apiRequest("/api/reports/executive", "POST", { periodDays: days });
 
       const blob = await res.blob();
       const elapsed = Math.round((Date.now() - startTime) / 1000);

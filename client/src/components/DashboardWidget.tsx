@@ -27,6 +27,7 @@ import {
 } from "recharts";
 import { BarChart as RechartsBarChart, Bar } from "recharts";
 import { PieChart as RechartsPieChart, Cell, Pie } from "recharts";
+import { apiRequest, tenantHeaders } from "@/lib/queryClient";
 
 // ─── Shared types ─────────────────────────────────────────────────────────────
 
@@ -501,7 +502,10 @@ function fetchSecurityLogs() {
   return {
     queryKey: ["/api/dashboard-data/security-logs", "shared500"],
     queryFn: ({ signal }: { signal: AbortSignal }) =>
-      fetch("/api/dashboard-data/security-logs?limit=500", { credentials: "include", signal }).then((r) =>
+      // Raw on purpose: a failure degrades to an empty widget rather than an
+      // error state. Tenant-scoped all the same, or every widget fed by this
+      // shared read shows the default tenant's logs.
+      fetch("/api/dashboard-data/security-logs?limit=500", { credentials: "include", signal, headers: tenantHeaders() }).then((r) =>
         r.ok ? r.json() : [],
       ),
     select: (data: any) => (Array.isArray(data) ? data : []),
@@ -956,10 +960,7 @@ export function DashboardWidget({
         params.append("severity", cfg.severity.join(","));
       if (cfg.timeRange) params.append("timeRange", cfg.timeRange);
       const url = `/api/dashboard-data/${widget.dataSource}${params.toString() ? "?" + params.toString() : ""}`;
-      return fetch(url, { credentials: "include" }).then((r) => {
-        if (!r.ok) throw new Error(`API error ${r.status}`);
-        return r.json();
-      });
+      return apiRequest(url, "GET").then((r: Response) => r.json());
     },
     enabled: widget.isVisible && !isNewType,
     refetchInterval:

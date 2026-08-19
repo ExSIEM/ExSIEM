@@ -16,6 +16,7 @@ import {
   TrendingUp,
   Info,
 } from "lucide-react";
+import { apiRequest } from "@/lib/queryClient";
 
 interface EnrichmentStats {
   cacheSize: number;
@@ -72,9 +73,7 @@ export default function IocEnrichmentPage() {
   const { data: stats, isLoading, isError: statsError } = useQuery<EnrichmentStats>({
     queryKey: ["/api/ioc/enrichment-stats"],
     queryFn: () =>
-      fetch("/api/ioc/enrichment-stats", { credentials: "include" }).then(r =>
-        r.ok ? r.json() : Promise.reject(new Error("Failed to load stats"))
-      ),
+      apiRequest("/api/ioc/enrichment-stats", "GET").then((r: Response) => r.json()),
     staleTime: 15_000,
     refetchInterval: 30_000,
   });

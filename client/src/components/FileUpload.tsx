@@ -5,6 +5,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Upload, FileText, AlertCircle, HelpCircle, Info, Download, ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { tenantHeaders } from "@/lib/queryClient";
 
 const SAMPLE_CSV = `timestamp,source_ip,destination_ip,action,severity,message
 2024-01-15T10:30:00Z,192.168.1.100,10.0.0.5,BLOCKED,high,Suspicious outbound connection attempt
@@ -34,10 +35,14 @@ export default function FileUpload() {
       const formData = new FormData();
       formData.append('file', file);
       
+      // Raw on purpose: apiRequest JSON-stringifies its body, which would
+      // destroy the multipart form. The tenant scope still has to travel, or a
+      // superadmin uploading into the selected tenant lands the logs in their own.
       const response = await fetch('/api/files/upload', {
         method: 'POST',
         body: formData,
         credentials: 'include',
+        headers: tenantHeaders(),
       });
       
       if (!response.ok) {

@@ -32,6 +32,21 @@ function withTenantHeader(headers: Record<string, string>): Record<string, strin
   return headers;
 }
 
+/**
+ * Header bag for a call that must stay a raw `fetch` — a FormData upload
+ * (apiRequest JSON-stringifies its body), or a read that deliberately tolerates
+ * a non-OK status (apiRequest throws).
+ *
+ * Everything else should go through `apiRequest`/`apiJson`, which add this plus
+ * a request timeout. Any /api call that carries neither is scoped to whatever
+ * tenant the SESSION belongs to, so while a superadmin has another tenant
+ * selected the page renders the wrong tenant's records under the right tenant's
+ * name — silently, because both requests succeed.
+ */
+export function tenantHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  return withTenantHeader({ "X-Requested-With": "XMLHttpRequest", ...extra });
+}
+
 // Human-readable fallback for failed requests. Raw HTTP statusText ("Not Found",
 // "Forbidden", "Internal Server Error") is terse and occasionally flashes in the
 // UI; map status codes to friendly text instead.

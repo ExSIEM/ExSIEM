@@ -20,7 +20,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
@@ -1699,15 +1699,11 @@ export default function OffenseDetail() {
 
   const exportForensic = useMutation({
     // The server streams the report as raw text/html (not JSON), so apiJson would
-    // short-circuit any non-JSON response to null and discard the whole report. Fetch it
-    // as a blob and open it — Content-Disposition:attachment is inert for fetch().
+    // short-circuit any non-JSON response to null and discard the whole report.
+    // apiRequest hands back the Response itself, so the body can be read as a blob
+    // and opened — Content-Disposition:attachment is inert for fetch().
     mutationFn: async () => {
-      const res = await fetch(`/api/offenses/${id}/export-forensic?format=html`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "X-Requested-With": "XMLHttpRequest" },
-      });
-      if (!res.ok) throw new Error("Failed to export forensic report");
+      const res = await apiRequest(`/api/offenses/${id}/export-forensic?format=html`, "POST");
       const blob = await res.blob();
       return { url: URL.createObjectURL(blob) };
     },
