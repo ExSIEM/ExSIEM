@@ -16877,8 +16877,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // The four whose promises were actually restored.
   ok(/publicAccess|x-ms-blob-public-access/.test(bodyOf("Azure Storage Container Made Public")),
     "841: the Azure container rule tests that the ACL became PUBLIC, not merely that it changed");
-  ok(/Company Administrator/.test(bodyOf("Azure AD Privileged Role Assigned")),
-    "841: the Entra role rule names the privileged roles — including `Company Administrator`, the directory's internal spelling for Global Administrator");
+  // Global / Company / Privileged Role Administrator moved to the SPECIFIC rule
+  // once both were found firing on one Entra role assignment. The assertion is
+  // now about the pair: the roles are named exactly once between them, and the
+  // broad rule still covers the rest of the privileged set.
+  // Read the condition VALUES, not the block: the first draft matched the
+  // explanatory comment on the broad rule, which names the very roles it says
+  // moved out, and reported a fix as unfixed.
+  const valuesOf = (name: string) =>
+    [...bodyOf(name).matchAll(/value: "((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]).join(" ");
+  const broad = valuesOf("Azure AD Privileged Role Assigned");
+  const globalAdmin = valuesOf("Azure Global Administrator Role Assigned");
+  ok(/Company Administrator/.test(globalAdmin),
+    "841: the Global-Admin rule names `Company Administrator`, the directory's internal spelling for Global Administrator and the one in the audit record");
+  ok(!/Company Administrator/.test(broad),
+    "841: …and the broad privileged-role rule does NOT, so one grant raises one alert");
+  ok(/Exchange\|SharePoint/.test(broad) && /Administrator/.test(broad),
+    "841: …while the broad rule still covers the rest of the privileged set");
   ok(/19\|2\[0-3\]/.test(bodyOf("Admin Account Created Outside Business Hours")),
     "841: the out-of-hours rule actually reads a clock");
   ok(/uniqueField: "user"/.test(bodyOf("Phishing Link Clicked - Multiple Users")),

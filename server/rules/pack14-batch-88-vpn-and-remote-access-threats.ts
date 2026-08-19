@@ -788,7 +788,11 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects Azure AD sign-ins flagged as high-risk by Identity Protection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(riskLevelDuringSignIn.*high|riskState.*atRisk|azure.*risky.*sign|SignInLogs.*risk.*high|riskDetail.*risk.*policy|riskState.*confirmedCompromised)" },
+      // `riskState.*atRisk` crossed the whole JSON record, so a sign-in with
+      // `"riskState":"none"` fired on the word "atRisk" appearing in any later
+      // property — the same unbounded-bridge shape, inside one object rather
+      // than across a line. Each key is now bound to its own value position.
+      { field: "message", operator: "regex", value: "(?i)(riskLevelDuringSignIn[\"'\\s:]{0,4}(high|medium)\\b|riskState[\"'\\s:]{0,4}(atRisk|confirmedCompromised)\\b|riskLevelAggregated[\"'\\s:]{0,4}(high|medium)\\b|azure[^\\n]{0,20}risky[^\\n]{0,20}sign|riskDetail[\"'\\s:]{0,4}(adminConfirmedSigninCompromised|userPassedMFADrivenByRiskBasedPolicy))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
