@@ -14,9 +14,9 @@
     "line": "{\"indicator\":\"invoice-payments-secure.example\",\"type\":\"domain\",\"threat_type\":\"Malware\",\"confidence\":90,\"tags\":[\"banking-trojan\",\"qakbot\"],\"last_updated\":\"2026-08-08T14:22:31Z\",\"description\":\"Qakbot C2 domain observed in AP invoice-lure campaign\"}",
     "wantFields": {
       "parserUsed": "cisco-talos",
-      "category": "*",
-      "action": "*"
-    }
+      "category": "*"
+    },
+    "note": "action is deliberately absent: this product reports a finding and enforces nothing. The expectation used to assert a verdict the product never issued."
   },
   {
     "label": "cisco-threat-grid",

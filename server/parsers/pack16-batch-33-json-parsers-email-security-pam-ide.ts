@@ -753,23 +753,39 @@ export function parseMandiantJson(obj: any): NormalizedLog | null {
 //   { "alert_name": "...", "severity": "High", "rule_name": "...", "user_name": "...",
 //     "path": "...", "action_type": "...", "alert_id": "...", "device_name": "..." }
 export function parseVaronisJson(obj: any): NormalizedLog | null {
-  if (!obj?.alert_name && !obj?.rule_name) return null;
-  if (!obj?.user_name && !obj?.by_user) return null;
-  if (!obj?.severity && !obj?.alert_id) return null;
-  const alertName = obj.alert_name ?? obj.rule_name;
-  const severity = obj.severity ?? obj.risk_level ?? "Medium";
-  const user = obj.user_name ?? obj.by_user ?? obj.actor;
-  const path = obj.path ?? obj.resource_path ?? obj.file_path;
-  const action = obj.action_type ?? obj.action ?? obj.event_type;
-  const device = obj.device_name ?? obj.hostname;
-  const srcIp = obj.device_ip ?? obj.src_ip ?? obj.ip_address;
+  // DatAlert emits PascalCase — RuleName, UserName, Severity, AlertId,
+  // DeviceName, IPAddress, EventOperation — and only the snake_case spellings
+  // were read, so every real Varonis alert failed this gate. An insider-threat
+  // model firing on a service account touching 4,210 payroll files reached no
+  // Varonis parser at all.
+  const vRule = obj?.alert_name ?? obj?.rule_name ?? obj?.RuleName ?? obj?.AlertName;
+  const vUser = obj?.user_name ?? obj?.by_user ?? obj?.actor ?? obj?.UserName ?? obj?.ByUser;
+  const vSev = obj?.severity ?? obj?.Severity;
+  const vAlertId = obj?.alert_id ?? obj?.AlertId;
+  if (!vRule) return null;
+  if (!vUser) return null;
+  if (!vSev && !vAlertId) return null;
+  const alertName = vRule;
+  const severity = String(vSev ?? obj.risk_level ?? "Medium");
+  const user = vUser;
+  const path = obj.path ?? obj.resource_path ?? obj.file_path ?? obj.AffectedAssets ?? obj.AffectedAsset;
+  const action = obj.action_type ?? obj.action ?? obj.event_type ?? obj.EventOperation ?? obj.EventType;
+  const device = obj.device_name ?? obj.hostname ?? obj.DeviceName ?? obj.ComputerName;
+  const srcIp = obj.device_ip ?? obj.src_ip ?? obj.ip_address ?? obj.IPAddress ?? obj.IpAddress;
   const level: "error" | "warn" | "info" = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
   return {
     timestamp: obj.timestamp ?? obj.alert_time ? new Date(obj.timestamp ?? obj.alert_time) : new Date(),
     source: "varonis",
     level,
     category: "data_access",
-    message: `Varonis DatAlert: ${alertName} [${severity}] user=${user ?? "?"} action=${action ?? "?"}${path ? ` path=${path}` : ""}`,
+    // The event COUNT is what separates a routine file open from mass access,
+    // and the threat model names what Varonis thinks is happening. Both were
+    // dropped, so 4,210 payroll-file accesses read like one.
+    message: [`Varonis DatAlert: ${alertName}`, `[${severity}]`,
+              `user=${user ?? "?"}`, `action=${action ?? "?"}`,
+              obj.EventCount ?? obj.event_count ? `events=${obj.EventCount ?? obj.event_count}` : "",
+              obj.ThreatModel ?? obj.threat_model ? `model="${obj.ThreatModel ?? obj.threat_model}"` : "",
+              path ? `path=${path}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(srcIp),
     user: safeUser(user),
     hostname: device,
@@ -1799,7 +1815,11 @@ export function parseCrowdStrikeSpotlightJson(obj: any): NormalizedLog | null {
       ` status=${obj.status}`,
     sourceIp: safeIp(obj.host_info.local_ip),
     hostname: obj.host_info.hostname,
-    action: "deny",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "crowdstrike-spotlight-json",
   };
@@ -2120,7 +2140,11 @@ export function parseGrafanaLokiJson(obj: any): NormalizedLog | null {
     category: "application",
     message: `[Loki] job=${stream.job || stream.service_name || ""} level=${level} ${logLine.substring(0, 300)}`,
     hostname: stream.instance || stream.host,
-    action: "allow",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     // Loki labels describe the SHIPPER; the request being logged lives inside
     // the entry text, and that is where an nginx error line names the actual
     // client (`client=203.0.113.77`) and the upstream it failed to reach. Only
@@ -2486,7 +2510,11 @@ export function parseFireMon(obj: any): NormalizedLog | null {
     level: isHigh ? "warn" : "info",
     category: "firewall",
     message: `[FireMon] ruleId=${obj.ruleId} device=${obj.device} risk=${riskLevel} violations=${obj.violations?.length || 0} hitCount=${obj.hitCount || 0}`,
-    action: "allow",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "firemon",
   };
@@ -2758,7 +2786,11 @@ export function parseCensysHost(obj: any): NormalizedLog | null {
     category: "vulnerability",
     message: `[Censys] ip=${obj.ip} services=[${services.slice(0, 8).join(",")}] ports=[${ports.slice(0, 8).join(",")}] country=${obj.location?.country_code || ""}`,
     destinationIp: safeIp(obj.ip),
-    action: "allow",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     // `ports` and `services` are computed above for the message and then set as
     // no field, so the exposed surface — the entire content of a Censys host
     // record — was unqueryable. As with nmap, NormalizedLog.port stays EMPTY on
@@ -3192,16 +3224,27 @@ export function parseQualysJson(obj: any): NormalizedLog | null {
   if (!obj?.QID || !obj?.SEVERITY || !obj?.IP) return null;
   if (typeof obj.SEVERITY !== "number" && isNaN(parseInt(obj.SEVERITY))) return null;
   const sev = typeof obj.SEVERITY === "number" ? obj.SEVERITY : parseInt(obj.SEVERITY);
-  const cves = Array.isArray(obj.CVE_LIST) ? obj.CVE_LIST.join(",") : obj.CVE_LIST || "";
+  // Qualys names a single CVE `CVE_ID`; only the list form was read, so the one
+  // identifier a vulnerability record exists to carry was absent from the
+  // message on every single-CVE finding.
+  const cves = Array.isArray(obj.CVE_LIST) ? obj.CVE_LIST.join(",")
+    : obj.CVE_LIST || obj.CVE_ID || "";
   return {
     timestamp: obj.FIRST_FOUND_DATETIME ? new Date(obj.FIRST_FOUND_DATETIME) : new Date(),
     source: "qualys",
     level: sev >= 4 ? "error" : sev >= 3 ? "warn" : "info",
     category: "vulnerability",
-    message: `[Qualys] QID=${obj.QID} sev=${sev} ${cves} host=${obj.IP} "${(obj.TITLE || "").substring(0, 100)}"`,
+    message: [`[Qualys] QID=${obj.QID}`, `sev=${sev}`, cves,
+              obj.CVSS_BASE !== undefined ? `cvss=${obj.CVSS_BASE}` : "",
+              obj.DNS ? `host=${obj.DNS}` : obj.IP ? `host=${obj.IP}` : "",
+              `"${String(obj.TITLE ?? "").substring(0, 100)}"`].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.IP),
     hostname: obj.DNS || obj.NETBIOS,
-    action: "allow",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "qualys-json",
   };
@@ -3221,7 +3264,11 @@ export function parseCiscoTalos(obj: any): NormalizedLog | null {
     category: "threat-intel",
     message: `[Talos TI] ${obj.type}=${obj.indicator} threat=${obj.threat_type} conf=${conf}`,
     sourceIp: safeIp(obj.type === "ip" ? obj.indicator : undefined),
-    action: "deny",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "cisco-talos",
   };
@@ -3258,7 +3305,11 @@ export function parsePhishTank(obj: any): NormalizedLog | null {
     level: isVerified ? "error" : "warn",
     category: "threat-intel",
     message: `[PhishTank] url=${obj.url} target=${obj.target || obj.tags || ""} verified=${obj.verified || obj.urlStatus || ""}`,
-    action: "deny",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "phishtank",
   };
@@ -3532,7 +3583,11 @@ export function parseBugBounty(obj: any): NormalizedLog | null {
     level: /critical|high/.test(rating) ? "error" : /medium/.test(rating) ? "warn" : "info",
     category: "vulnerability",
     message: `[BugBounty] ${obj.title} sev=${rating} state=${obj.state || ""}`,
-    action: "allow",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "bug-bounty",
   };
@@ -3550,7 +3605,11 @@ export function parseSemgrep(obj: any): NormalizedLog | null {
     level: sev === "ERROR" ? "error" : sev === "WARNING" ? "warn" : "info",
     category: "sast",
     message: `[Semgrep] ${obj.check_id} in ${obj.path}:${obj.start?.line || "?"} — ${(obj.extra?.message || "").substring(0, 200)}`,
-    action: "allow",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "semgrep",
   };
@@ -3570,7 +3629,11 @@ export function parseContainerScan(obj: any): NormalizedLog | null {
     level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
     category: "vulnerability",
     message: `[ContainerScan] ${obj.vulnerability.id} sev=${obj.vulnerability.severity} pkg=${obj.artifact.name}@${obj.artifact.version || "?"} fix=${hasFix ? "available" : "none"}`,
-    action: "allow",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     iocs: _hashIocs(obj),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "container-scan",

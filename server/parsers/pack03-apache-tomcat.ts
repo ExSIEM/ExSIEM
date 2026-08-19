@@ -3531,7 +3531,11 @@ export function parseAcunetix(line: string): NormalizedLog | null {
     category: "vulnerability",
     message: `[Acunetix] severity=${sev || ""} vuln="${vuln || ""}" host=${host || ""} uri=${uri || ""}`,
     hostname: host,
-    action: "deny",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: line,
     parserUsed: "acunetix",
   };
@@ -3649,7 +3653,11 @@ export function parseJFrogXray(line: string): NormalizedLog | null {
     level: isHigh ? "error" : /medium/i.test(severity || "") ? "warn" : "info",
     category: "vulnerability",
     message: `[JFrog Xray] ${cve ? cve + " " : ""}severity=${severity || ""} component=${component || ""}`,
-    action: "deny",
+    // NO action. This product REPORTS; it permits and refuses nothing, so a
+    // hardcoded verdict asserted a fact it never stated. `allow` is the more
+    // dangerous direction — a rule reading "not blocked" would treat every
+    // unpatched critical finding as an allowed event. Same class as the
+    // Inspector/Macie/SCC/Sumo/Panther verdicts removed in 2.1025.0.
     rawLine: line,
     parserUsed: "jfrog-xray",
   };
