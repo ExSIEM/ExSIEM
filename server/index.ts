@@ -1411,6 +1411,14 @@ async function startServer(): Promise<void> {
         batchLogWriter.stop();
       } catch (e: any) { log(`batchLogWriter flush failed: ${e?.message}`); }
 
+      // IOC detection counters are coalesced in memory between flush windows
+      // (see queueIocDetectionBump). A clean stop writes whatever is pending so
+      // a planned restart never costs an operator their hit counts.
+      try {
+        const { flushIocDetectionBumps } = await import("./realtimePipeline");
+        await flushIocDetectionBumps();
+      } catch (e: any) { log(`IOC counter flush failed: ${e?.message}`); }
+
       clearTimeout(shutdownTimer);
       if (ackedEventsLost > 0) {
         log(`SHUTDOWN LOSS: ${ackedEventsLost} acknowledged event(s) could not be persisted or spooled ` +
