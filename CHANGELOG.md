@@ -3,6 +3,89 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1044.0] - 2026-08-19
+
+### Fixed — four rules that never performed the check their own name advertises
+
+This defect class had turned up in every sweep so far and always **by
+accident**: "Windows Event 4625 - Account Lockout Spike" matched 4625, a logon
+failure, not the 4740 lockout its name claims. "Database Schema Modification in
+Production" read no environment. Finding them one at a time was luck, so this
+release checked every rule name against what the rule actually does.
+
+**`Azure Storage Container Made Public`** had one condition — `action contains
+"SetContainerACL"` — and no test that the ACL became public. Setting a container
+to `off` is the **hardening** action, and it raised a CRITICAL. Same inversion
+that made `securityContext.privileged=false` alert last release.
+
+**`Azure AD Privileged Role Assigned`** had one condition — `action contains
+"Add member to role"` — and no test that the role is privileged. Adding somebody
+to Message Center Reader or Reports Reader paged at CRITICAL. It now names the
+roles Entra itself treats as privileged, including `Company Administrator`,
+which is the directory's internal spelling for Global Administrator and the one
+that actually appears in the audit record.
+
+**`Admin Account Created Outside Business Hours`** read no clock. It fired on
+every privileged account creation at any hour. It now uses the same hour range
+its sibling `Sensitive File Access After Business Hours` already proves —
+19:00–06:59 out of the message timestamp. Approximate by nature, and far better
+than a name that promises a check and performs none.
+
+**`Phishing Link Clicked - Multiple Users`** counted three *clicks* on one URL,
+so one person clicking the same link three times satisfied a rule whose name and
+alert title both say "Multiple Users". It counts distinct users now — one person
+clicking three times is one person being careless; three people clicking is a
+campaign landing.
+
+### Added — `npm run rules:promises`, deliberately not a gate
+
+`tools/rule-promise-audit.mjs` checks seven promises a rule name can make — a
+clock, an environment, a count above one, an external scope, the event id in its
+own name, a privileged principal, a distinct-entity count — against the rule's
+conditions, threshold and fields.
+
+**It reports; it does not gate, and that is the honest call.** Name-matching is
+a heuristic and its false positives are structural. The first run flagged 33
+rules. `Sensitive File Access After Business Hours` was one of them — until the
+check learned that an off-hours test is an hour-*range* regex, not the word
+"hour". `GCP Cloud Storage Bucket Made Public` was another — until it learned
+that a cloud rule expresses "public" as `allUsers`, not as the word. A third
+batch disappeared once escaped `\b` was stripped before probing for `admin`,
+because `\badmin` in the JSON puts a literal `b` in front of the word. Teaching
+the check the real forms took the list from 33 to 14, and the remainder still
+contains some. Gating on something that soft would mean contorting good rules or
+switching the check off, so it prints leads and a human decides.
+
+### Also — two audits that came back clean
+
+A **negation efficacy** sweep asked whether each rule's scoping guard actually
+suppresses anything, given that positives search message + raw line while
+negations read the parsed message alone. Ten negations exist across 1,651 rules;
+seven suppress something and **none** is inert. Worth recording that the library
+barely uses scoping guards at all.
+
+An **unbounded-bridge** sweep over 1,332 permuted benign records found **zero**
+rules that fire on a reordered record they do not fire on as written. That class
+is closed.
+
+### Measurements
+
+| gate | before | after |
+|---|---|---|
+| detection efficacy | 443 / 443 | **443 / 443** |
+| false-positive rate | 0.00% | **0.00%** (311 → 314 templates) |
+| rules missing their own check | *unmeasured* | **14**, reported not gated |
+| inert negations | *unmeasured* | **0 of 10** |
+| unbounded bridges | 0 | **0** |
+| alert multiplicity | 1.45 mean / 397 detected | **1.45 mean / 397 detected** |
+| rule reachability | 1,651 / 1,651 | **1,652 / 1,652** |
+| regression invariants | 3,047 | **3,053** |
+
+Read before quoting: the promise audit is name-matching and the 14 remaining
+leads include false positives of exactly the kinds named above. 1,254 rules
+(75.9%) remain UNTESTED — nothing has reached them, which is unexamined, not
+passing.
+
 ## [2.1043.0] - 2026-08-19
 
 ### Fixed — 216 parsers that claim lines they cannot read
