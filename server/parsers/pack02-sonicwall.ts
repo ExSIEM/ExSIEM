@@ -2944,6 +2944,12 @@ export function parseESET(obj: any): NormalizedLog | null {
 export function parseSymantecEP(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/Symantec|sep\b|SEPM|SymantecServer/i.test(line) && !/Risk\s+name|Security Risk Found|Virus Found/i.test(line)) return null;
+  // Symantec DLP is a DIFFERENT product from Symantec Endpoint Protection, and
+  // the bare word "Symantec" claimed it — so a DLP incident blocking 4,210
+  // credit-card numbers on their way to a personal mailbox was filed as an EDR
+  // record, category `edr`, with the raw line as its message and no verdict
+  // even though the record says Blocked=Yes.
+  if (/\bSymantecDLP\b/i.test(line) || (/\bIncident ID=/i.test(line) && /\bMatch Count=/i.test(line))) return null;
   return {
     timestamp: new Date(), source: "symantec-ep",
     // Symantec states the severity in the line (`Severity: High` on SEPM IPS

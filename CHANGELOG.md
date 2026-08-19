@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1045.0] - 2026-08-19
+## [2.1047.0] - 2026-08-19
 
 ### Fixed — four rules that never performed the check their own name advertises
 
@@ -86,6 +86,82 @@ leads include false positives of exactly the kinds named above. 1,254 rules
 (75.9%) remain UNTESTED — nothing has reached them, which is unexamined, not
 passing.
 
+## [2.1046.0] - 2026-08-19
+
+### Performance — a middleware fast lane for machine ingest (sessions, passport and compression skipped where they are provably inert)
+
+A CPU profile of a health-only load — the middleware stack in isolation, no
+auth, no pipeline — showed where the ~0.9 ms-per-request floor lived:
+`passport.initialize` (top user-code entry), `express-session`, and
+compression's per-request response wrapping, plus the GC churn of their
+allocations. None of the three has any effect on a machine-ingest request:
+those paths authenticate by TOKEN on every request (HEC token resolver /
+`resolveIngestAuth`), never carry a cookie, and answer ~60 bytes of JSON —
+far under compression's own 1 KB threshold, so it wrapped every response to
+compress none of them.
+
+`server/index.ts` now defines a **fast lane** (`FAST_LANE_PREFIXES`) routed
+around exactly those three middlewares:
+
+- **On the lane:** `/services/collector`, `/api/hec`, `/api/agents/logs`,
+  `/api/logs/ingest`, `/api/otlp` and the OTLP aliases
+  (`/v1/{logs,metrics,traces}`, `/api/v1/{logs,metrics,traces}`), and the
+  health probes (`/health`, `/ready`, `/alive` and their `/api` twins) — the
+  other high-rate cookie-less callers.
+- **Deliberately OFF the lane:** `/api/siem/logs/ingest` — the one ingest
+  route that authenticates by browser session (`isAuthenticated`) — and
+  everything else under `/api`. Each lane member was verified per route to
+  read neither `req.session` nor `req.user` nor `req.isAuthenticated()`.
+- **Not skipped anywhere:** securityHeaders, requestId, the NUL-strip,
+  sanitizeBody, path-traversal and SQL-injection checks, and the license
+  gate all still run on the lane. This is a performance carve-out, not a
+  security one.
+
+Measured live (same 4 vCPU dev VM, single ingest worker):
+
+| scenario | before | after |
+|---|---|---|
+| health round-trip floor | 1,062 req/s | **1,774 req/s (+67%)** |
+| PAN-OS single-event ingest (Panorama's real pattern) | 404 req/s | **~583 req/s (+45%)** |
+| PAN-OS CSV 100-line batches | — | 1,446 events/s (within recent-run band) |
+
+Cumulative across this session's four ingest passes (universal collector →
+ingest auth cache → audit/SQLi Buffer guards → this): single-event ingest
+**254 → 583 req/s (+130%)** on one worker.
+
+Live behavior checks on the booted server: HEC ingest answers 200 with
+parsed columns; `POST /api/siem/logs/ingest` without a session still 401s
+cleanly (passport ran — the route is off the lane); the login endpoint still
+serves the full session stack.
+
+- Verified: `tests/ingest-fast-lane.test.ts` — **20/20**, wired into CI —
+  pins the lane's exact membership (an unreviewed prefix added to the list
+  FAILS the build, with the instruction that widening the lane means first
+  proving the new path never reads the session), that only
+  session/passport/compression are skipped, that every security middleware
+  still runs globally, and that `/api/siem/logs/ingest` keeps
+  `isAuthenticated`.
+- Regression: security-regression, session-policy (24/24), smoke,
+  repo-integrity, hec-universal-formats (44/44) — all green; `tsc --noEmit`
+  clean.
+
+## [2.1045.0] - 2026-08-19
+
+### Parsers
+- **QRadar offenses no longer carry a derived verdict.** A QRadar offense is a correlation result; the product enforces nothing at the point the record describes. The parser computed allow/deny from the offense **magnitude** and filed every CLOSED offense as `allow` — which reads as "this was permitted". This **reverses a deliberate earlier decision** in this repo, whose stated justification was that shipped rules key on `action`; the library's one QRadar rule keys on `message`, so nothing shipped depended on it. Block 3u now asserts the corrected semantics, and the distinction that actually matters — a settled case must not read like a live one — is carried by the disposition field. (A first attempt to put `status` in `action` was worse: "OPEN" normalises to `allow` at the choke point.)
+- **Oracle OCI** filed every successful call as `allow`, which said nothing a rule could use and hid the thing that mattered: a `DELETE` of an IAM user reported `action: allow`, so a rule looking for user deletion could not see it. The operation is now the action, as in the CloudTrail parser; a genuine 401/403 keeps its deny. Its message also printed `principal=` empty, reading `principalId` where OCI sends `principalName`.
+- **Symantec DLP filed as Symantec Endpoint Protection.** They are different products and the bare word "Symantec" claimed it, so a DLP incident blocking 4,210 credit-card numbers on their way to a personal mailbox became an EDR record with the raw line as its message and no verdict — although the record says `Blocked=Yes`. Once routed correctly, the DLP parser had to be taught that `Blocked=Yes` *is* its enforcement, and to name the policy, rule, match count and file.
+- **Proofpoint** keeps its whole record under `filter` and `msg.header`; the generic summariser printed the envelope instead, so a REJECTED impostor mail read as an unremarkable entry at `info` with no verdict and no connecting address.
+
+### Known gap, recorded rather than half-built
+- Zscaler ZPA, Cloudflare Access, HashiCorp Consul intentions and Microsoft Defender for Cloud each **have** a parser, and every one is syslog-only, so their JSON reaches the generic handler unparsed — a ZPA policy denial to a production database, a refused Access login to an admin host from a contractor abroad, a denied service-mesh intention, and an RDP brute-force alert. Four new parsers plus their dispatch sites is its own change. `OPEN_CEILING` rises 0 → 1, which is exactly what that ratchet exists to force: new debt should be a decision.
+
+### A negative result worth recording
+- A scan for dispatch pre-filters stricter than the parser they guard flagged 31 sites. Every one turned out to be an artifact of probing with a single literal in isolation — real records carry the *other* alternatives in each guard, so all 18 attempted fixes were inert and were reverted rather than shipped. The hazard is real (it is how Meraki and Radware hid last release) but it does not currently recur, and gate 3bl already covers it.
+
+### Tests
+- Gates **3bn** and **3bo** pin the five behaviours; **3u** records the reversal and why.
+- Defect ledger: 123 fixed, 1 open, 3 dismissed of 127 confirmed.
 
 ## [2.1044.0] - 2026-08-19
 

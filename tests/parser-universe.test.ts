@@ -3082,10 +3082,16 @@ const covered = new Set<string>();
 
   const live: any = parseLogLine(offense({}));
   ok(live?.source === "qradar", `3u: a QRadar offence routes to qradar (got ${live?.source})`);
-  ok(live?.action != null && String(live.action).length > 0,
-    `3u: an open magnitude-7 offence carries a verdict (action=${live?.action})`);
-  ok(/deny|block/i.test(String(live?.action)),
-    `3u: that verdict reads as a denial, not an allow (got ${live?.action})`);
+  // REVERSED, deliberately. An earlier round made this parser derive a verdict
+  // from the offence MAGNITUDE so the record would have something in `action`.
+  // That asserts an enforcement QRadar never made — the product correlates, it
+  // does not permit or refuse — and it filed every CLOSED offence as "allow",
+  // which reads as "this was permitted". The stated justification was that
+  // shipped rules key on `action`; the library's one QRadar rule keys on
+  // `message`, so nothing shipped depended on it. The disposition belongs in a
+  // field, which the assertions below already require.
+  ok(live?.action === undefined || live?.action === null || live?.action === "",
+    `3u: an offence carries no derived verdict — QRadar enforces nothing (action=${live?.action})`);
   ok(live?.fields?.offenseStatus === "OPEN",
     `3u: the offence disposition survives (got ${JSON.stringify(live?.fields?.offenseStatus)})`);
   ok(live?.fields?.eventCount === "1842",
@@ -3101,9 +3107,12 @@ const covered = new Set<string>();
   }));
   ok(settled?.fields?.offenseStatus === "CLOSED",
     `3u: a closed offence says so (got ${JSON.stringify(settled?.fields?.offenseStatus)})`);
-  ok(String(settled?.action) !== String(live?.action),
-    `3u: a CLOSED offence does not present the same verdict as a live one ` +
-    `(closed=${settled?.action}, open=${live?.action})`);
+  // The distinction that actually matters — a settled case must not read like a
+  // live one — is carried by the disposition FIELD, not by a verdict. Asserting
+  // it here rather than on `action` is the whole point of the reversal above.
+  ok(String(settled?.fields?.offenseStatus) !== String(live?.fields?.offenseStatus),
+    `3u: a CLOSED offence does not read like a live one ` +
+    `(closed=${settled?.fields?.offenseStatus}, open=${live?.fields?.offenseStatus})`);
 }
 
 
@@ -4600,8 +4609,14 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 119;    // may only grow
+  // Raised 0 -> 1 deliberately, which is what this ratchet exists to force.
+  // The accepted debt is `four-products-have-no-json-parser`: Zscaler ZPA,
+  // Cloudflare Access, Consul intentions and Defender for Cloud each HAVE a
+  // parser and every one is syslog-only, so their JSON reaches the generic
+  // handler unparsed. Four new parsers plus their dispatch sites is its own
+  // change; recording it beats half-building it inside an unrelated round.
+  const OPEN_CEILING = 1;    // may only shrink
+  const FIXED_FLOOR = 123;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5351,6 +5366,76 @@ const covered = new Set<string>();
     `3bm: Gigamon — the extracted metadata IS the value of the product (got ${gm?.message})`);
   ok(gm?.sourceIp === "10.4.2.19" && gm?.destinationIp === "198.51.100.7",
     `3bm: Gigamon — camelCase endpoint spellings are read (src=${gm?.sourceIp})`);
+}
+
+
+// ── 3bn. Two more products deriving a verdict they cannot issue ────────────
+// A QRadar OFFENSE is a correlation result and an OCI audit record is an API
+// call; neither product enforces anything at the point these records describe.
+// QRadar computed allow/deny from the offense MAGNITUDE and filed every CLOSED
+// offense as "allow" — which reads as "this was permitted". OCI filed every
+// successful call as "allow", which hid the operation: a DELETE of an IAM user
+// reported `action: allow`, so a rule looking for user deletion could not see
+// it. A refusal IS a real verdict and is kept.
+{
+  const qr: any = parseLogLine(JSON.stringify({ qradar: true, id: 88213,
+    description: "Multiple Failed Logins Followed by Success", magnitude: 9,
+    credibility: 8, relevance: 7, severity: 9, status: "OPEN", offense_type: 3,
+    offense_source: "jrivera", event_count: 4210 }));
+  ok(qr?.action === undefined || qr?.action === null || qr?.action === "",
+    `3bn: QRadar — an offense states no verdict (got ${qr?.action})`);
+  ok(qr?.level === "error",
+    `3bn: QRadar — a magnitude-9 offense is still severe (got ${qr?.level})`);
+
+  const del: any = parseLogLine(JSON.stringify({
+    eventType: "com.oraclecloud.identitycontrolplane.deleteuser",
+    source: "identitycontrolplane", eventTime: "2026-08-21T09:20:00Z",
+    data: { compartmentName: "acme-prod",
+      identity: { principalName: "jrivera", ipAddress: "203.0.113.44" },
+      request: { action: "DELETE", path: "/20160918/users/ocid1.user.oc1..b" },
+      response: { status: "204" } }, eventID: "9f2b" }));
+  ok(!/^allow$/i.test(String(del?.action ?? "")),
+    `3bn: OCI — a successful DELETE is not reported as "allow" (got ${del?.action})`);
+  ok(/deleteuser/i.test(String(del?.action ?? "")),
+    `3bn: OCI — the operation is what a rule keys on (got ${del?.action})`);
+  ok(/principal=jrivera/.test(String(del?.message ?? "")),
+    `3bn: OCI — principalName, not the absent principalId (got ${del?.message})`);
+  // …and a REFUSED call keeps its denial.
+  const denied: any = parseLogLine(JSON.stringify({
+    eventType: "com.oraclecloud.objectstorage.deletebucket", source: "objectstorage",
+    data: { compartmentName: "acme-prod", identity: { principalName: "jrivera" },
+      request: { action: "DELETE" },
+      response: { status: "401", message: "NotAuthenticated" } }, eventID: "9f2c" }));
+  ok(/^(?:deny|block)/i.test(String(denied?.action ?? "")),
+    `3bn: OCI — a 401 is a real refusal and keeps its verdict (got ${denied?.action})`);
+}
+
+
+// ── 3bo. Three products whose records were claimed or flattened ────────────
+{
+  const dlpLine = '2026-08-21T09:05:00Z dlp-01 SymantecDLP: Incident ID=88213, Policy="PCI Data", Rule="Credit Card Numbers", Severity=High, Sender=jrivera@acme.com, Recipient=personal@gmail.example, File Name=cards.csv, Match Count=4210, Blocked=Yes, Endpoint=WIN-FIN-0221, User=ACME\\jrivera';
+  const dlp: any = parseLogLine(dlpLine);
+  ok(/dlp/i.test(String(dlp?.source ?? "")),
+    `3bo: Symantec DLP is not filed as Endpoint Protection — they are different products (got ${dlp?.source})`);
+  ok(/^(?:block|quarantine)/i.test(String(dlp?.action ?? "")),
+    `3bo: Symantec DLP — Blocked=Yes is a verdict (got ${dlp?.action})`);
+  ok(/matches=4210/.test(String(dlp?.message ?? "")) && /cards\.csv/.test(String(dlp?.message ?? "")),
+    `3bo: Symantec DLP — the rule, the count and the file say what left (got ${dlp?.message})`);
+  // A genuine SEP detection must still route to SEP.
+  const sep: any = parseLogLine("2026-08-21T09:06:00Z sepm01 SymantecServer: Security Risk Found, Risk name: Trojan.Gen, Computer: WIN-FIN-0221, User: jrivera, Action: Quarantined");
+  ok(/symantec-ep|symantec/i.test(String(sep?.source ?? "")) && !/dlp/i.test(String(sep?.source ?? "")),
+    `3bo: a genuine SEP detection is unaffected (got ${sep?.source})`);
+
+  const pp: any = parseLogLine(JSON.stringify({ proofpoint: true, eventType: "maillog",
+    guid: "9f2b", filter: { disposition: "reject", routeDirection: "inbound",
+      modules: { dmarc: { authResults: { dmarc: "fail" } } },
+      quarantine: { folder: "Quarantine", rule: "Impostor" } },
+    msg: { header: { from: ['"CEO" <ceo@acme-corp.example>'], to: ["cfo@acme.com"],
+      subject: ["Urgent wire"] } }, connection: { ip: "203.0.113.9", country: "ru" } }));
+  ok(/^(?:block|quarantine|reject)/i.test(String(pp?.action ?? "")) && pp?.level !== "info",
+    `3bo: Proofpoint — a REJECTED impostor mail carries its disposition (action=${pp?.action} level=${pp?.level})`);
+  ok(/Urgent wire/.test(String(pp?.message ?? "")) && pp?.sourceIp === "203.0.113.9",
+    `3bo: Proofpoint — the record lives under filter/msg.header, not at the top level (got ${pp?.message})`);
 }
 
 

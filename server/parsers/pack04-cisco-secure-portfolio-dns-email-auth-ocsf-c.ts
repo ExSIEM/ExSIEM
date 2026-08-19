@@ -1773,10 +1773,31 @@ export function parseSymantecDlpExtSyslog(line: string): NormalizedLog | null {
     source: "Symantec DLP",
     level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
     category: "security",
-    message: msgMatch?.[1] || _extSyslogBody(line),
+    // The policy, the rule and the match COUNT are what an exfiltration record
+    // is for; the shared body reader returned the raw remainder of the line.
+    message: (() => {
+      const g = (re: RegExp) => re.exec(line)?.[1];
+      const pol = g(/\bPolicy(?:Name)?\s*=\s*"([^"]+)"/i) ?? g(/\bPolicy(?:Name)?\s*=\s*(\S+)/i);
+      const rule = g(/\bRule\s*=\s*"([^"]+)"/i);
+      const cnt = g(/\bMatch\s?Count\s*=\s*(\d+)/i);
+      const file = g(/\bFile\s?Name\s*=\s*"?([^",]+)"?/i);
+      const rcpt = g(/\bRecipients?\s*=\s*([^\s,]+)/i);
+      return pol || rule || cnt
+        ? ["Symantec DLP incident", pol ? `policy="${pol}"` : "", rule ? `rule="${rule}"` : "",
+           cnt ? `matches=${cnt}` : "", file ? `file=${file}` : "",
+           rcpt ? `to=${rcpt}` : ""].filter(Boolean).join(" ")
+        : (msgMatch?.[1] || _extSyslogBody(line));
+    })(),
     hostname: host,
     sourceIp: safeIp(srcMatch?.[1]),
-    action: _extVerdict(line),
+    // Symantec DLP states its enforcement as Blocked=Yes / BlockedStatus=Blocked
+    // — neither is an explicit-verdict key, so the shared reader found nothing
+    // and a DLP incident that BLOCKED 4,210 credit-card numbers on their way to
+    // a personal mailbox carried no verdict at all.
+    action: _extVerdict(line)
+      ?? (/\bBlocked(?:Status)?\s*=\s*(?:Yes|Blocked|True)\b/i.test(line) ? "block"
+        : /\bBlocked(?:Status)?\s*=\s*(?:No|Not\s*Blocked|False)\b/i.test(line) ? "allow"
+        : undefined),
     user: safeUser(_extActor(line)),
     rawLine: line,
     parserUsed: "parseSymantecDlpExtSyslog",
