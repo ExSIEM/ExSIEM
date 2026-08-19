@@ -2960,11 +2960,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 {
   const od = read("client/src/pages/offense-detail.tsx");
   // The server streams text/html; apiJson short-circuits non-JSON to null, so the report
-  // was discarded and nothing was delivered. Must fetch a blob and open it.
-  ok(/export-forensic\?format=html`, \{\s*method: "POST"/.test(od) &&
+  // was discarded and nothing was delivered. What matters is that the request goes out as
+  // a POST and the BODY is read as a blob off a real Response — apiRequest hands the
+  // Response back untouched and adds the tenant scope, so it satisfies this just as a bare
+  // fetch did. Assert the property, not one spelling of the call.
+  ok(/export-forensic\?format=html`,\s*"POST"\)|export-forensic\?format=html`, \{\s*method: "POST"/.test(od) &&
      /const blob = await res\.blob\(\)/.test(od) &&
      /URL\.createObjectURL\(blob\)/.test(od),
-    "offense-detail.tsx: forensic export must fetch the HTML report as a blob (not apiJson JSON, which discards it)");
+    "offense-detail.tsx: forensic export must POST and read the HTML report as a blob (not apiJson JSON, which discards it)");
 }
 
 // ── 208. Go parser must not misroute nftables / non-numeric-severity CEF, and must set port ─

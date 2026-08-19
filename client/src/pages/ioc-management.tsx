@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import { isUnauthorizedError } from "@/lib/authUtils";
 import {
   Target,
@@ -1564,21 +1564,15 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
     
     setIsLoading(true);
     try {
-      const response = await fetch(`/api/misp-configs/${mispConfig.id}/browse-events`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          limit: 50,
-          tags: searchFilters.tags ? searchFilters.tags.split(',').map((t: string) => t.trim()) : undefined,
-          threatLevel: searchFilters.threatLevel ? [searchFilters.threatLevel] : undefined,
-          dateFrom: searchFilters.dateFrom,
-          dateTo: searchFilters.dateTo,
-          last: searchFilters.last
-        })
+      const response = await apiRequest(`/api/misp-configs/${mispConfig.id}/browse-events`, 'POST', {
+        limit: 50,
+        tags: searchFilters.tags ? searchFilters.tags.split(',').map((t: string) => t.trim()) : undefined,
+        threatLevel: searchFilters.threatLevel ? [searchFilters.threatLevel] : undefined,
+        dateFrom: searchFilters.dateFrom,
+        dateTo: searchFilters.dateTo,
+        last: searchFilters.last,
       });
-      
-      if (!response.ok) throw new Error('Failed to fetch events');
-      
+
       const data = await response.json();
       setEvents(data.events || []);
     } catch (error: any) {
@@ -1598,9 +1592,8 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
     
     setIsLoading(true);
     try {
-      const response = await fetch(`/api/misp-configs/${mispConfig.id}/events/${eventId}`);
-      if (!response.ok) throw new Error('Failed to fetch event details');
-      
+      const response = await apiRequest(`/api/misp-configs/${mispConfig.id}/events/${eventId}`, "GET");
+
       const data = await response.json();
       setEventAttributes(data.attributes || []);
     } catch (error: any) {
@@ -1627,17 +1620,11 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
 
     setIsImporting(true);
     try {
-      const response = await fetch(`/api/misp-configs/${mispConfig.id}/import-attributes`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          eventId: selectedEvent.id,
-          attributeIds: Array.from(selectedAttributes)
-        })
+      const response = await apiRequest(`/api/misp-configs/${mispConfig.id}/import-attributes`, 'POST', {
+        eventId: selectedEvent.id,
+        attributeIds: Array.from(selectedAttributes),
       });
-      
-      if (!response.ok) throw new Error('Failed to import attributes');
-      
+
       const data = await response.json();
       toast({ 
         title: "Import successful", 

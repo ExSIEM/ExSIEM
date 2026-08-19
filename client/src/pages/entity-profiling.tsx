@@ -165,8 +165,7 @@ function EntityProfilesTab() {
   const { data: sightingsData = [] } = useQuery<EntitySighting[]>({
     queryKey: ["/api/entity-profiles", expandedId, "sightings"],
     queryFn: async () => {
-      const res = await fetch(`/api/entity-profiles/${expandedId}/sightings`, { credentials: "include" });
-      if (!res.ok) throw new Error(`${res.status}: ${res.statusText}`);
+      const res = await apiRequest(`/api/entity-profiles/${expandedId}/sightings`, "GET");
       return res.json();
     },
     enabled: !!expandedId,

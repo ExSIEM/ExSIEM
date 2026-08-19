@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Progress } from "@/components/ui/progress";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest, tenantHeaders } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
   AreaChart,
@@ -139,8 +139,7 @@ function PeerComparisonWidget({ userId, username }: { userId: string; username: 
   const { data, isLoading } = useQuery<PeerComparisonData>({
     queryKey: ["/api/ueba/peer-comparison", userId],
     queryFn: async () => {
-      const res = await fetch(`/api/ueba/peer-comparison/${encodeURIComponent(userId)}`, { credentials: "include" });
-      if (!res.ok) throw new Error("Failed to fetch peer comparison");
+      const res = await apiRequest(`/api/ueba/peer-comparison/${encodeURIComponent(userId)}`, "GET");
       return res.json();
     },
     enabled: !!userId,
@@ -259,11 +258,10 @@ function EntityTimelineTab() {
   const { data, isLoading, isFetching, isError: timelineError } = useQuery<EntityTimelineData>({
     queryKey: ["/api/ueba/entity-timeline", entityId, days],
     queryFn: async () => {
-      const res = await fetch(
+      const res = await apiRequest(
         `/api/ueba/entity-timeline/${encodeURIComponent(entityId)}?days=${days}`,
-        { credentials: "include" }
+        "GET",
       );
-      if (!res.ok) throw new Error("Failed to fetch entity timeline");
       return res.json();
     },
     enabled: !!entityId,
@@ -541,7 +539,7 @@ export default function UebaPage() {
       const url = riskLevelFilter && riskLevelFilter !== "all"
         ? `/api/ueba/user-profiles?riskLevel=${riskLevelFilter}`
         : "/api/ueba/user-profiles";
-      const res = await fetch(url, { credentials: "include" });
+      const res = await fetch(url, { credentials: "include", headers: tenantHeaders() });
       const data = await res.json();
       return Array.isArray(data) ? data : [];
     },
@@ -578,7 +576,7 @@ export default function UebaPage() {
   const { data: userDetails } = useQuery<UserProfile>({
     queryKey: ["/api/ueba/user-profiles", selectedUser?.id],
     queryFn: async () => {
-      const res = await fetch(`/api/ueba/user-profiles/${selectedUser?.id}`, { credentials: "include" });
+      const res = await fetch(`/api/ueba/user-profiles/${selectedUser?.id}`, { credentials: "include", headers: tenantHeaders() });
       return res.json();
     },
     enabled: !!selectedUser?.id,
@@ -1256,15 +1254,9 @@ function BladeNaturalLanguageSearch() {
     if (!q.trim()) return;
     setIsSearching(true);
     try {
-      const res = await fetch("/api/logs/ai-search", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          query: q.includes("anomal") || q.includes("BLADE") || q.includes("blade") ? q : `${q} BLADE anomalies`,
-        }),
+      const res = await apiRequest("/api/logs/ai-search", "POST", {
+        query: q.includes("anomal") || q.includes("BLADE") || q.includes("blade") ? q : `${q} BLADE anomalies`,
       });
-      if (!res.ok) throw new Error("Search failed");
       const data = await res.json();
       setResults(data);
     } catch (e: any) {

@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, tenantHeaders } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
 import {
@@ -312,7 +312,7 @@ async function subscribeToPush(): Promise<boolean> {
   const reg = await navigator.serviceWorker.ready;
   if (!reg.pushManager) return false;
 
-  const keyRes = await fetch("/api/push/vapid-public-key");
+  const keyRes = await fetch("/api/push/vapid-public-key", { headers: tenantHeaders() });
   const { publicKey } = await keyRes.json();
   if (!publicKey) return false;
 
@@ -326,7 +326,7 @@ async function subscribeToPush(): Promise<boolean> {
 
   await fetch("/api/push/subscribe", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: tenantHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(sub.toJSON()),
     credentials: "include",
   });
@@ -339,7 +339,7 @@ async function unsubscribeFromPush(): Promise<boolean> {
   if (!sub) return true;
   await fetch("/api/push/unsubscribe", {
     method: "DELETE",
-    headers: { "Content-Type": "application/json" },
+    headers: tenantHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ endpoint: sub.endpoint }),
     credentials: "include",
   });

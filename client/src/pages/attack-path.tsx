@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import AttackPathGraph from "@/components/AttackPathGraph";
 import { 
@@ -132,11 +132,10 @@ export default function AttackPathPage() {
       const url = selectedOffense && selectedOffense !== "all"
         ? `/api/attack-paths?offenseId=${selectedOffense}`
         : "/api/attack-paths";
-      // fetch() does NOT throw on HTTP 4xx/5xx — without this check a real server
-      // error was coerced to [] and rendered as the "No attack paths" empty state,
-      // so isError could never fire.
-      const res = await fetch(url, { credentials: "include" });
-      if (!res.ok) throw new Error(`${res.status}: failed to load attack paths`);
+      // apiRequest throws on HTTP 4xx/5xx. A raw fetch does not, and a real
+      // server error was once coerced to [] and rendered as the "No attack
+      // paths" empty state, so isError could never fire.
+      const res = await apiRequest(url, "GET");
       const data = await res.json();
       return Array.isArray(data) ? data : [];
     },
@@ -164,8 +163,7 @@ export default function AttackPathPage() {
   const { data: pathDetails } = useQuery<AttackPath>({
     queryKey: ["/api/attack-paths", selectedPath?.id],
     queryFn: async () => {
-      const res = await fetch(`/api/attack-paths/${selectedPath?.id}`, { credentials: "include" });
-      if (!res.ok) throw new Error(`${res.status}: failed to load attack path`);
+      const res = await apiRequest(`/api/attack-paths/${selectedPath?.id}`, "GET");
       return res.json();
     },
     enabled: !!selectedPath?.id,
