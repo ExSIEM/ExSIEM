@@ -905,6 +905,41 @@
       "status": "fixed",
       "hasRealisticFixture": false,
       "note": "The seventh security-regression invariant this session to assert a parser's exact characters rather than its behaviour, and it broke on a WIDENING that strengthened the rule it protects. Converted to run parseLogLine over three records: a bare rule_name plus an address, a bare device_class, and a genuine NetWitness record that must still be claimed."
+    },
+    {
+      "id": "arista-eos-reported-as-cisco",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Arista EOS emits the same %FACILITY-severity-MNEMONIC syslog shape as Cisco IOS and the Cisco parser runs first, so an Arista switch was reported as Cisco with source 'cisco-mlag'. MLAG is Arista's own terminology \u2014 Cisco's equivalent is vPC \u2014 as are the VXLAN-CONTROLLER and ZTP mnemonics, so those identify the vendor even on a line that never says 'Arista'. Genuine Cisco syslog is unaffected."
+    },
+    {
+      "id": "axonius-claimed-by-qualys-policy-compliance",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`compliance_status` is emitted by every posture, CSPM and asset-inventory product, so on its own it claimed an Axonius asset record \u2014 a production host flagged for a MISSING EDR AGENT \u2014 and reported it as Qualys Policy Compliance."
+    },
+    {
+      "id": "salesforce-export-row-count-never-read",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The row count is the exfiltration signal, and the bulk-export threshold read only the Bulk API's `ROWS_PROCESSED` spelling. A ReportExport carries `NUMBER_OF_ROWS`, so 42,100 contacts leaving in one export never reached the threshold and was filed at info with the number absent from the message \u2014 the single event that test exists to catch. Its action was also `allow` on every successful event, hiding the operation a rule would key on."
+    },
+    {
+      "id": "area1-put-the-attacker-in-the-user-column",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The parser set `user` from the SENDER. On a business email compromise the sender is an attacker address, so every groupBy-user rule counted attackers as principals of the tenant; the recipient is the party inside the organisation. The message was also the same sentence for every detection \u2014 'disposition=MALICIOUS score=? campaign=?' \u2014 with the sender, recipient, subject and policy action all dropped, and question marks printed for fields the payload does not carry."
+    },
+    {
+      "id": "unclaimed-marker-scan-measured-fixture-invented-keys",
+      "severity": "low",
+      "status": "dismissed",
+      "hasRealisticFixture": false,
+      "note": "NOT a defect. A scan for vendor markers whose JSON reaches no parser flagged 516, but inspection showed the markers themselves are fixture-invented \u2014 `nxos_version`, `junos_version`, `eos_version`, `devo_version` and hundreds like them are not fields those products emit; they exist only to satisfy coverage fixtures. The scan was therefore measuring synthetic gate keys rather than real coverage, and nothing was changed on its evidence. Recorded so the same scan is not rebuilt and believed later. The underlying observation \u2014 that many guards key on markers no product sends \u2014 is the previously-recorded fixture-invented-gate class."
     }
   ]
 }

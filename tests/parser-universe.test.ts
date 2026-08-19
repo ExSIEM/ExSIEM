@@ -4624,7 +4624,7 @@ const covered = new Set<string>();
   // was paid in the next one, which is the outcome this ratchet is for — the
   // ceiling made the deferral a visible decision rather than a silent one.
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 132;    // may only grow
+  const FIXED_FLOOR = 136;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5685,6 +5685,61 @@ const covered = new Set<string>();
     ok(String(r?.parserUsed ?? "") !== "json" && String(r?.parserUsed ?? "") !== "raw",
       `3bt: ${what} still claims its own records after the tightening (got ${r?.parserUsed})`);
   }
+}
+
+
+// ── 3bu. Five more from a realistic-record batch ───────────────────────────
+{
+  // Arista EOS emits the SAME %FACILITY-severity-MNEMONIC shape as Cisco IOS,
+  // and the Cisco parser runs first, so an Arista switch was reported as Cisco
+  // with source "cisco-mlag". MLAG is Arista's own terminology — Cisco's
+  // equivalent is vPC — so it identifies the vendor even when the line never
+  // says "Arista".
+  const mlag: any = parseLogLine("2026-08-24T10:10:00Z sw-core-02 Mlag: %MLAG-3-STATUS_CHANGE: MLAG peer link is down, local interface Port-Channel1000");
+  ok(/arista/i.test(String(mlag?.source ?? "")),
+    `3bu: an Arista MLAG event is not reported as Cisco (got ${mlag?.source})`);
+  // …and genuine Cisco syslog must still route to Cisco.
+  const ios: any = parseLogLine("2026-08-24T10:11:00Z rtr-core-01 %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 203.0.113.44]");
+  ok(/cisco/i.test(String(ios?.source ?? "")),
+    `3bu: genuine Cisco syslog is unaffected (got ${ios?.source})`);
+
+  const ax: any = parseLogLine(JSON.stringify({ axonius: true, adapter: "aws_adapter",
+    device_name: "prod-web-01", hostname: "prod-web-01.acme.com",
+    enforcement: "Missing EDR Agent", severity: "high", compliance_status: "fail",
+    tags: ["prod", "internet-facing"] }));
+  ok(!/qualys/i.test(String(ax?.source ?? "")),
+    `3bu: an asset-inventory record is not Qualys Policy Compliance — compliance_status is universal (got ${ax?.source})`);
+
+  // Salesforce Shield: the row count is the exfiltration signal, and the
+  // threshold read only the Bulk API's spelling, so a report export of 42,100
+  // rows never reached it.
+  const sf: any = parseLogLine(JSON.stringify({ salesforce: true, EVENT_TYPE: "ReportExport",
+    TIMESTAMP_DERIVED: "2026-08-24T10:55:00Z", USER_ID: "005x0000001",
+    USER_NAME: "jrivera@acme.com", CLIENT_IP: "203.0.113.44", NUMBER_OF_ROWS: 42100,
+    REPORT_ID: "00Ox0000004", REPORT_DESCRIPTION: "All Contacts Export" }));
+  ok(/rows=42100/.test(String(sf?.message ?? "")),
+    `3bu: Salesforce — a ReportExport carries NUMBER_OF_ROWS, not ROWS_PROCESSED (got ${sf?.message})`);
+  ok(sf?.level === "warn",
+    `3bu: Salesforce — 42,100 rows leaving in one export is not informational (got ${sf?.level})`);
+  ok(!/^allow$/i.test(String(sf?.action ?? "")),
+    `3bu: Salesforce — a successful export is not "allow"; the operation is what a rule keys on (got ${sf?.action})`);
+  // …but for a LOGIN, allow/deny genuinely IS the outcome. An earlier
+  // invariant pins that; asserting it here too keeps the two from drifting.
+  const sfLogin: any = parseLogLine(JSON.stringify({ EVENT_TYPE: "Login",
+    USER_ID: "005x0000001", USER_NAME: "jrivera@acme.com",
+    LOGIN_STATUS: "LOGIN_NO_ERROR", CLIENT_IP: "203.0.113.44" }));
+  ok(sfLogin?.action === "allow",
+    `3bu: Salesforce — a successful LOGIN is still an allow (got ${sfLogin?.action})`);
+
+  // Area 1: the recipient is the party inside the organisation.
+  const a1: any = parseLogLine(JSON.stringify({ area1: true, alert_id: "9f2b",
+    detection: "BEC", disposition: "MALICIOUS", final_disposition: "MALICIOUS",
+    sender: "ceo@acme-corp.example", recipients: ["cfo@acme.com"], subject: "Urgent",
+    policy_action: "QUARANTINE", sender_ip: "203.0.113.9" }));
+  ok(a1?.user === "cfo@acme.com",
+    `3bu: Area 1 — the sender on a BEC is an attacker address, not a principal of the tenant (got ${a1?.user})`);
+  ok(/ceo@acme-corp\.example/.test(String(a1?.message ?? "")) && /Urgent/.test(String(a1?.message ?? "")),
+    `3bu: Area 1 — who sent it and what it claimed to be are the record (got ${a1?.message})`);
 }
 
 
