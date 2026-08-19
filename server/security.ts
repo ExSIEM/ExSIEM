@@ -465,7 +465,23 @@ export function assertTenantAccess(
   resourceTenantId: string | null | undefined,
   resourceLabel = "Resource",
 ): boolean {
-  if (req.isSuperAdmin) return true;
+  // A superadmin's by-id reach follows their WORKSPACE, not their role alone.
+  // enforceTenantIsolation resolves the tenant switcher server-side: a concrete
+  // selection sets req.tenantId to that tenant, and the explicit "All tenants"
+  // entry sets viewAllTenants (tenantId null). The old unconditional
+  // `isSuperAdmin → true` meant a superadmin with Tenant C selected could still
+  // open any Tenant B object by direct URL — the page then showed Tenant C in
+  // the workspace selector while rendering Tenant B's private data (Build 50
+  // audit, B50-UI-003; same surface as the Build 48 finding). The resolved
+  // workspace tenant is the authorization fact: an object outside it is 404,
+  // exactly as it is for a normal user. Cross-tenant access remains available
+  // deliberately through the "All tenants" aggregate view.
+  if (req.isSuperAdmin) {
+    if (req.viewAllTenants || !req.tenantId) return true;   // aggregate view
+    if (resourceTenantId && resourceTenantId === req.tenantId) return true;
+    res.status(404).json({ message: `${resourceLabel} not found` });
+    return false;
+  }
   // A null/empty resource tenant is NOT public: a row that lost its tenant stamp
   // must never become cross-tenant readable/writable. Require an exact match to
   // the caller's (always-concrete for a normal user) session tenant; superadmin

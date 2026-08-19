@@ -168,6 +168,27 @@ console.log("\nassertTenantAccess — per-row check is fail-closed:");
     "a resource in a different tenant → denied as 404, indistinguishable from a nonexistent id");
 }
 
+console.log("\nassertTenantAccess — a superadmin's by-id reach follows the resolved workspace (B50-UI-003):");
+{
+  // The Build 50 audit reproduced a private Tenant B dashboard rendering (with
+  // edit controls) while Tenant C was the server-resolved selected tenant. The
+  // resolved workspace tenant is the authorization fact: with a CONCRETE tenant
+  // selected, an object in another tenant must 404 exactly as it does for a
+  // normal user. Only the explicit "All tenants" aggregate view spans tenants.
+  const sameRes = makeRes();
+  ok(assertTenantAccess({ isSuperAdmin: true, tenantId: "tenant-C" }, sameRes, "tenant-C", "X") === true,
+    "superadmin + workspace tenant-C → a tenant-C resource is allowed");
+
+  const foreignRes = makeRes();
+  const foreignAllowed = assertTenantAccess({ isSuperAdmin: true, tenantId: "tenant-C" }, foreignRes, "tenant-B", "X");
+  ok(foreignAllowed === false && foreignRes.statusCode === 404,
+    "superadmin + workspace tenant-C → a tenant-B resource is denied as 404 (never the editor)");
+
+  const aggRes = makeRes();
+  ok(assertTenantAccess({ isSuperAdmin: true, tenantId: null, viewAllTenants: true }, aggRes, "tenant-B", "X") === true,
+    "superadmin in the explicit 'All tenants' aggregate view retains cross-tenant reach");
+}
+
 console.log("\ngetEffectiveTenantId reflects the resolved request tenant:");
 {
   ok(getEffectiveTenantId({ tenantId: "tenant-A" }) === "tenant-A", "returns the concrete request tenant");

@@ -118,7 +118,11 @@ const sqlOrderBy  = (sqlNoComments.match(/ORDER BY \((tenant_id, timestamp[^)]*)
 ok(!!codeOrderBy && !!sqlOrderBy && norm(codeOrderBy) === norm(sqlOrderBy),
   `security_logs ORDER BY matches in both definitions (code: ${codeOrderBy}, sql: ${sqlOrderBy}) — the sort key is the single most consequential physical property, and a mismatch is decided by boot order`);
 
-const codePartition = (src.match(/PARTITION BY ([^\n]+)/) ?? [])[1];
+// Match against comment-stripped code, exactly as the SQL side already does:
+// a // comment in clickhouseClient.ts that *mentions* "PARTITION BY …" would
+// otherwise be the first match and compare comment prose against the real DDL.
+const srcNoComments = src.replace(/^\s*\/\/.*$/gm, "");
+const codePartition = (srcNoComments.match(/PARTITION BY ([^\n]+)/) ?? [])[1];
 const sqlPartition  = (sqlNoComments.match(/PARTITION BY ([^\n]+)/) ?? [])[1];
 ok(!!codePartition && !!sqlPartition && norm(codePartition) === norm(sqlPartition),
   "…and so does PARTITION BY");
@@ -299,7 +303,10 @@ if (catchAt >= 0) {
 }
 ok(catchBlock.length > 0 && /return result;/.test(catchBlock) && !/stripIfComplete/.test(catchBlock),
   "a FAILED probe returns the partial result with its coverage warning intact — falling back to the configured boundary and stripping the warning would restore exactly the silent double count, only now on the path where we know least");
-ok(/let chUntil[\s\S]{0,1500}?securityLogs\.timestamp[\s\S]{0,800}?clickhouse\.count/.test(fanoutCode),
+// The windows bound how far apart the three anchors may drift, not their
+// exact spacing — the code between the probe and the count legitimately grew
+// past the old 800-char cap while keeping the order this invariant pins.
+ok(/let chUntil[\s\S]{0,1500}?securityLogs\.timestamp[\s\S]{0,2000}?clickhouse\.count/.test(fanoutCode),
   "…and the probe runs BEFORE the ClickHouse count, not after it — an adjustment made after the query has already been issued adjusts nothing");
 
 // ── dest_ip must be queryable, not merely stored ───────────────────────────

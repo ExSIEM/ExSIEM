@@ -814,14 +814,71 @@ export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind:
   // fired alerts forever while their detection_count/last_seen stayed frozen.
   // The exact matched scope (not an OR over both) also means a tenant IOC and
   // a global IOC sharing one value each keep their own honest counter.
-  // Fire-and-forget, active-scoped.
-  db.execute(sql`
-    UPDATE ioc_entries
-    SET detection_count = COALESCE(detection_count, 0) + 1, last_seen = NOW()
-    WHERE ${matchedIoc.tenantId ? sql`tenant_id = ${matchedIoc.tenantId}` : sql`tenant_id IS NULL`}
-      AND lower(value) = ${(matchedIoc.value || "").toLowerCase()} AND is_active = true
-  `).catch((err: any) => plog.debug(`IOC detection_count bump failed: ${err?.message ?? String(err)}`));
+  // Coalesced, not per-hit — see queueIocDetectionBump.
+  queueIocDetectionBump(matchedIoc.tenantId || null, (matchedIoc.value || "").toLowerCase());
 }
+
+// ── IOC detection counters: coalesced writes ─────────────────────────────────
+//
+// This used to fire one UPDATE per IOC hit. The row lookup was never the
+// problem (idx_ioc_entries_tenant_lower_value_active answers it in 0.14 ms) —
+// the problem is that every hit on the same indicator writes the SAME ROW.
+// Indicators are deliberately few and deliberately recurring (that is what
+// makes them useful), so a busy indicator serialises every update behind the
+// last one and leaves a dead tuple per hit for vacuum to collect.
+//
+// Measured by sampling pg_stat_activity during a 2,000 EPS ingest: these
+// updates were 12.3% of all active database time, against an IOC table holding
+// TWO rows.
+//
+// Counters are therefore accumulated in memory and flushed as one UPDATE per
+// indicator per window. The arithmetic is unchanged — detection_count rises by
+// the same total — and last_seen lands within one window of the true value.
+// The alert itself is untouched and still fires immediately; only the counter
+// is deferred. A crash loses at most one window of increments on a UI counter,
+// which is the trade being made deliberately.
+const IOC_BUMP_FLUSH_MS = Math.max(250, parseInt(process.env.IOC_BUMP_FLUSH_MS ?? "2000", 10) || 2000);
+const IOC_BUMP_MAX_PENDING = 5_000;   // distinct indicators held before an early flush
+const _iocBumps = new Map<string, { tenantId: string | null; value: string; hits: number }>();
+let _iocBumpTimer: NodeJS.Timeout | null = null;
+
+function queueIocDetectionBump(tenantId: string | null, loweredValue: string): void {
+  if (!loweredValue) return;
+  const key = `${tenantId ?? ""}\u0000${loweredValue}`;
+  const entry = _iocBumps.get(key);
+  if (entry) entry.hits++;
+  else _iocBumps.set(key, { tenantId, value: loweredValue, hits: 1 });
+
+  // A pathological spread of distinct indicators must not grow unbounded.
+  if (_iocBumps.size >= IOC_BUMP_MAX_PENDING) { void flushIocDetectionBumps(); return; }
+  if (!_iocBumpTimer) {
+    _iocBumpTimer = setTimeout(() => { _iocBumpTimer = null; void flushIocDetectionBumps(); }, IOC_BUMP_FLUSH_MS);
+    _iocBumpTimer.unref?.();
+  }
+}
+
+/** Write the accumulated counters. Exported for tests and for clean shutdown. */
+export async function flushIocDetectionBumps(): Promise<void> {
+  if (_iocBumps.size === 0) return;
+  const pending = [..._iocBumps.values()];
+  _iocBumps.clear();
+  if (_iocBumpTimer) { clearTimeout(_iocBumpTimer); _iocBumpTimer = null; }
+  for (const b of pending) {
+    try {
+      await db.execute(sql`
+        UPDATE ioc_entries
+        SET detection_count = COALESCE(detection_count, 0) + ${b.hits}, last_seen = NOW()
+        WHERE ${b.tenantId ? sql`tenant_id = ${b.tenantId}` : sql`tenant_id IS NULL`}
+          AND lower(value) = ${b.value} AND is_active = true
+      `);
+    } catch (err: any) {
+      plog.debug(`IOC detection_count flush failed (${b.hits} hit(s) on ${b.value.slice(0, 40)}): ${err?.message ?? String(err)}`);
+    }
+  }
+}
+
+/** Pending counter state — exported so tests can assert the coalescing. */
+export function _iocBumpQueueSize(): number { return _iocBumps.size; }
 
 /**
  * Pure: fold IOC rows into the tenant/global lookup maps. Exported for tests

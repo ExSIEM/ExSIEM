@@ -70,8 +70,8 @@ export const SOAR_ACTION_CATALOG: Record<string, { summary: string; config: stri
     config: `{ "condition": "<path> <op> <value>" e.g. "enrichmentResult.found == true" or "triggerData.severity == critical", "trueAction": "continue|skip_next|end|escalate", "falseAction": "continue|skip_next|end", "escalationSeverity": "high", "escalationMessage": "..." }`,
   },
   send_notification: {
-    summary: "Notify the SOC — email to the tenant contact, or webhook/Slack/Teams/Discord when a webhookUrl is configured.",
-    config: `{ "channel": "email|webhook|slack|teams|discord", "subject": "...", "message": "... may use {{triggerData.*}}", "webhookUrl": "https://..." (required for non-email channels; leave empty for the operator to fill in), "severity": "high" }`,
+    summary: "Notify the SOC — target a CONFIGURED channel by name (preferred), or email/webhook directly.",
+    config: `{ "channelName": "<one of the tenant's configured channels, when listed>", "channel": "email|webhook|slack|teams|discord", "subject": "...", "message": "... may use {{triggerData.*}}", "webhookUrl": "https://..." (only when no configured channel fits; leave empty for the operator to fill in), "severity": "high" }`,
   },
   create_ticket: {
     summary: "Open an incident ticket (an ExSIEM offense) for analyst follow-up.",
@@ -225,11 +225,28 @@ export interface OffenseSeed {
 
 // ── Generation ───────────────────────────────────────────────────────────────
 
+// The tenant's configured notification channels, offered to the model so
+// send_notification steps target a real destination by name instead of
+// leaving webhookUrl blank. Best-effort — generation works without them.
+async function configuredChannelsLine(tenantId: string): Promise<string> {
+  try {
+    const { storage } = await import("./storage");
+    const channels = await storage.getNotificationChannels(tenantId);
+    const usable = (channels || []).filter((c: any) => c.isEnabled !== false).slice(0, 20);
+    if (usable.length === 0) return "";
+    return `\n\nCONFIGURED NOTIFICATION CHANNELS for this tenant (use send_notification with "channelName" set to one of these exact names):\n` +
+      usable.map((c: any) => `- "${c.name}" (${c.type})`).join("\n");
+  } catch {
+    return "";
+  }
+}
+
 export async function generatePlaybookDraft(
   description: string,
   opts: { tenantId: string; userId?: string | null; offense?: OffenseSeed | null; category?: string | null },
 ): Promise<GeneratedPlaybookDraft> {
   let userPrompt = `Create a SOAR playbook for the following requirement:\n\n${description}`;
+  userPrompt += await configuredChannelsLine(opts.tenantId);
   if (opts.offense) {
     userPrompt += `\n\nThe playbook should respond to incidents like this live one:\n` +
       `Title: ${opts.offense.title}\nSeverity: ${opts.offense.severity}\nCategory: ${opts.offense.category}\n` +
@@ -298,7 +315,7 @@ export async function refinePlaybookDraft(
       { role: "system", content: buildSystemPrompt() },
       {
         role: "user",
-        content: `Here is an EXISTING playbook definition:\n\n${currentJson}\n\nApply this change and return the FULL updated playbook JSON (same contract as above — every step, not just the changed ones). Keep everything you were not asked to change:\n\n${instruction}`,
+        content: `Here is an EXISTING playbook definition:\n\n${currentJson}\n\nApply this change and return the FULL updated playbook JSON (same contract as above — every step, not just the changed ones). Keep everything you were not asked to change:\n\n${instruction}${await configuredChannelsLine(opts.tenantId)}`,
       },
     ],
     {

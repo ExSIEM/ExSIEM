@@ -3,6 +3,41 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1048.0] - 2026-08-19
+
+### Added — playbook version history with verbatim revert
+
+Every meaningful playbook mutation — create, field edits, step edits, AI
+generation, AI refinement, and revert itself — records a full snapshot
+(playbook fields + steps, with step secrets kept ENCRYPTED inside the
+snapshot), capped at the last 50 per playbook. `GET
+/api/soar/playbooks/:id/versions` lists metadata; `POST /:id/revert`
+restores a chosen snapshot exactly as it was and appends the restored
+state as a NEW version — history is append-only and never rewritten. A
+History dialog on each playbook card lists versions with their change
+source (edited / steps edited / AI generated / AI refined / reverted) and
+a one-click Revert.
+
+### Added — send_notification targets configured channels by name
+
+A `send_notification` step (and therefore an AI-generated draft) can name
+a row in the tenant's notification-channels store via
+`channelName`/`channelId`: the executor resolves the channel's type and
+webhook URL at run time, and an explicitly named channel that cannot be
+resolved FAILS the step — never a silent broadcast to everything. The
+playbook generator's prompt now lists the tenant's configured channels so
+drafted steps target real destinations instead of shipping blank webhook
+URLs for the operator to hunt down.
+
+### Added — on-demand AI summaries of playbook runs
+
+`POST /api/soar/executions/:id/summarize` has the model assigned to the
+incident_response task write a short analyst-facing review of a finished
+run — what executed, what was actually enforced versus merely recorded,
+and recommended follow-up — cached on the execution's outputData so
+repeat views never re-run inference. Surfaced as a button on finished
+rows in Execution History.
+
 ## [2.1047.0] - 2026-08-19
 
 ### Fixed — four rules that never performed the check their own name advertises

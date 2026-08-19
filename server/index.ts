@@ -371,6 +371,19 @@ async function startServer(): Promise<void> {
   // Custom playbook icons (data-URL, validated/size-capped at the routes).
   db.execute(sql.raw("ALTER TABLE soar_playbooks ADD COLUMN IF NOT EXISTS icon TEXT"))
     .catch((e: any) => startLog.warn(`soar_playbooks icon column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  // Playbook version history (snapshots for diff/revert). Fresh installs get it
+  // from shared/schema.ts; this backfills existing DBs.
+  db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS soar_playbook_versions (
+    id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+    playbook_id VARCHAR NOT NULL REFERENCES soar_playbooks(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    change_source TEXT NOT NULL,
+    snapshot JSONB NOT NULL,
+    created_by VARCHAR,
+    created_at TIMESTAMP DEFAULT now()
+  )`)).then(() =>
+    db.execute(sql.raw("CREATE INDEX IF NOT EXISTS idx_soar_pb_versions ON soar_playbook_versions (playbook_id, version)"))
+  ).catch((e: any) => startLog.warn(`soar_playbook_versions table migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
 
   // Purge any plaintext agent API keys left over from before hash-only storage.
   // Agents now authenticate via api_key_hash (see storage.getAgentByApiKey), so
@@ -1410,6 +1423,14 @@ async function startServer(): Promise<void> {
         ackedEventsLost = batchLogWriter.pendingBufferedCount();
         batchLogWriter.stop();
       } catch (e: any) { log(`batchLogWriter flush failed: ${e?.message}`); }
+
+      // IOC detection counters are coalesced in memory between flush windows
+      // (see queueIocDetectionBump). A clean stop writes whatever is pending so
+      // a planned restart never costs an operator their hit counts.
+      try {
+        const { flushIocDetectionBumps } = await import("./realtimePipeline");
+        await flushIocDetectionBumps();
+      } catch (e: any) { log(`IOC counter flush failed: ${e?.message}`); }
 
       clearTimeout(shutdownTimer);
       if (ackedEventsLost > 0) {

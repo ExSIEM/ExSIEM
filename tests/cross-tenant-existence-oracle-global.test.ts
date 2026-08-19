@@ -75,9 +75,14 @@ ok(!/belongs to a different tenant/.test(code),
 ok(/res\.status\(404\)\.json\(\{ message: `\$\{resourceLabel\} not found` \}\)/.test(code),
   "denial is a 404 whose body mirrors the callers' own not-found shape");
 
-// ── 2. The access DECISION is unchanged and still fail-closed ───────────────
-ok(/if \(req\.isSuperAdmin\) return true;/.test(code),
-  "superadmin still bypasses the per-row tenant check");
+// ── 2. The access DECISION is still fail-closed ─────────────────────────────
+// B50-UI-003 update: the superadmin bypass is no longer unconditional — it is
+// scoped to the server-resolved workspace. Only the explicit "All tenants"
+// aggregate view (or a null resolution) spans tenants; under a concrete
+// selected tenant a foreign-tenant object is denied with the same 404, so the
+// no-existence-oracle property this test pins is preserved for superadmins too.
+ok(/if \(req\.isSuperAdmin\) \{\s*\n\s*if \(req\.viewAllTenants \|\| !req\.tenantId\) return true;/m.test(code),
+  "superadmin per-row access follows the resolved workspace (aggregate view spans tenants; a concrete workspace does not)");
 ok(/if \(resourceTenantId && resourceTenantId === req\.tenantId\) return true;/.test(code),
   "an exact tenant match is still required to allow — a null/empty tenant is not public");
 ok(/return false;/.test(code), "denial still returns false so callers bail out");
