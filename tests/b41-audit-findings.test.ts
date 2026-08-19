@@ -58,7 +58,12 @@ console.log("=== P1-01: the AI service extracts, validates, and fails closed ===
 console.log("\n=== P2-01: global IOC telemetry updates by matched scope ===");
 {
   const rp = read("server/realtimePipeline.ts");
-  ok(/matchedIoc\.tenantId \? sql`tenant_id = \$\{matchedIoc\.tenantId\}` : sql`tenant_id IS NULL`/.test(rp),
+  // Since the coalescing refactor the matched row's tenant is captured at
+  // enqueue (queueIocDetectionBump(matchedIoc.tenantId || null, …)) and the
+  // flush scopes its UPDATE by that queued tenant — same matched-row semantics,
+  // carried through the buffer as b.tenantId.
+  ok(/queueIocDetectionBump\(matchedIoc\.tenantId \|\| null/.test(rp)
+     && /b\.tenantId \? sql`tenant_id = \$\{b\.tenantId\}` : sql`tenant_id IS NULL`/.test(rp),
     "the detection_count bump scopes by the MATCHED row (tenant_id IS NULL for global hits)");
   ok(!/SET detection_count[\s\S]{0,120}WHERE tenant_id = \$\{tenantId\}/.test(rp),
     "the old event-tenant predicate (which a NULL-tenant row can never satisfy) is gone");

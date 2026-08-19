@@ -5884,7 +5884,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // FIND (IOC): ioc_entries.detection_count was never incremented on a match, so
   // the IOC UI always showed "Detections: 0" even for indicators that fired alerts.
   const rp = read("server/realtimePipeline.ts");
-  ok(/UPDATE ioc_entries[\s\S]{0,120}detection_count = COALESCE\(detection_count, 0\) \+ 1[\s\S]{0,240}lower\(value\) = \$\{\(matchedIoc\.value \|\| ""\)\.toLowerCase\(\)\} AND is_active = true/.test(rp),
+  // The bump is now COALESCED (queueIocDetectionBump batches hits on the same
+  // indicator and a flush writes `+ ${b.hits}`), so pin the two halves that
+  // together preserve the original invariant: fireIocAlert enqueues keyed on
+  // the MATCHED row (its tenant + stored value, lowercased), and the flush's
+  // UPDATE still increments detection_count scoped by tenant + lower(value) +
+  // is_active — the exact shape the partial index serves.
+  ok(/queueIocDetectionBump\(matchedIoc\.tenantId \|\| null, \(matchedIoc\.value \|\| ""\)\.toLowerCase\(\)\)/.test(rp)
+     && /UPDATE ioc_entries[\s\S]{0,160}detection_count = COALESCE\(detection_count, 0\) \+ \$\{b\.hits\}[\s\S]{0,240}lower\(value\) = \$\{b\.value\} AND is_active = true/.test(rp),
     "realtimePipeline fireIocAlert must increment ioc_entries.detection_count on a match (keyed on the matched IOC's stored value, tenant- + active-scoped)");
   // FIND (TLS): a set-but-missing SSL_CERT_PATH returned status 'ok' (probe skipped),
   // a false-OK that hid a broken TLS config. ENOENT must be critical.
@@ -8507,7 +8514,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline.ts: must not short-circuit the dst-side IOC lookup when the src side matches (dst indicator under-count)");
   ok(!/srcIp === ipIoc\.value \? srcIp : dstIp/.test(rp),
     "realtimePipeline.ts: must not attribute the IOC hit via string-equality against the single stored spelling");
-  ok(/lower\(value\) = \$\{\(matchedIoc\.value \|\| ""\)\.toLowerCase\(\)\}/.test(rp),
+  // Coalesced path: the stored spelling is lowercased at ENQUEUE time from the
+  // matched row, and the flush keys its UPDATE on that queued value — hitValue
+  // (the log's own variant) still never reaches the counter.
+  ok(/queueIocDetectionBump\([^)]*\(matchedIoc\.value \|\| ""\)\.toLowerCase\(\)\)/.test(rp)
+     && /lower\(value\) = \$\{b\.value\}/.test(rp) && !/lower\(value\) = \$\{hitValue/.test(rp),
     "realtimePipeline.ts: detection_count UPDATE must key on matchedIoc.value (the stored spelling), not the log's variant hitValue");
 }
 
