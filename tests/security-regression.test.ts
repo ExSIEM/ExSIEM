@@ -11884,9 +11884,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers elasticsearch: the flat dotted keys the product actually emits are read, not just the nested paths");
   ok(/parser-health counted them as successfully parsed/.test(raw),
     "…so an audit record is no longer an empty event that still counts as parsed");
-  // A bare eventId claims any JSON that carries an event identifier.
-  ok(/\(obj\.eventId != null\s*\n\s*&& \(obj\.eventName \|\| obj\.processId != null \|\| obj\.hostName \|\| obj\.argsNum != null\)\)/.test(lp),
-    "logParsers tracee: a bare eventId no longer claims the record — Oracle OCI reaches its own parser");
+  // A bare eventId claims any JSON that carries an event identifier. Asserted
+  // behaviourally: the source-text form of this check would have REJECTED a
+  // later, stricter version of the same guard, because it pinned the exact
+  // alternatives rather than the rule they enforce.
+  {
+    const oci: any = parseLogLine(JSON.stringify({
+      eventId: "9f2b", eventName: "DeleteBucket", eventType: "com.oraclecloud.objectstorage.deletebucket",
+      cloudEventsVersion: "0.1", source: "objectstorage", eventTime: "2026-08-13T10:00:00Z",
+      data: { compartmentName: "prod", identity: { principalName: "jrivera" },
+        response: { status: "401", message: "NotAuthenticated" } },
+    }));
+    ok(!/tracee/i.test(String(oci?.parserUsed ?? "")),
+      `logParsers tracee: a bare eventId no longer claims the record — an Oracle OCI audit event reaches its own parser (got ${oci?.parserUsed})`);
+  }
   // Alibaba ActionTrail is CloudTrail-shaped but spells the field differently.
   ok(/sourceIp: safeIp\(obj\.sourceIPAddress \?\? obj\.sourceIpAddress\)/.test(lp),
     "logParsers cloudtrail: Alibaba ActionTrail's sourceIpAddress casing is accepted, so the caller IP survives");
@@ -12244,19 +12255,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/attributing another\s*\n\s*\/\/ product's scan result to GitLab/.test(raw),
     "…which is what it did to a Tenable finding");
   // The nine latent gates found by the same measurement.
-  const PAIRS: [string, RegExp][] = [
-    ["nozomi",      /!\(obj\?\.alert_id && \(obj\?\.nozomi \|\| obj\?\.zone_name/],
-    ["armis",       /!\(obj\?\.alert_id && \(obj\?\.armis \|\| obj\?\.activity_uuid/],
-    ["ntopng",      /!\(obj\?\.alert_type && \(obj\?\.ntopng \|\| obj\?\.ifid/],
-    ["scoutsuite",  /!\(obj\?\.rule && \(obj\?\.flagged_items !== undefined/],
-    ["nexpose",     /!\(obj\?\.severity && \(obj\?\.vulnerability \|\| obj\?\.solution/],
-    ["beyondtrust", /!\(\(obj\?\.policy_name \|\| obj\?\.PolicyName\)\s*\n?\s*&& \(obj\?\.session_id/],
-    ["asimily",     /!\(obj\?\.alert_type && \(obj\?\.asimily \|\| obj\?\.device_type/],
-    ["tracee-b285", /!\(\(obj\.eventName \|\| obj\.eventId\) && \(obj\.processName \|\| obj\.hostName/],
-    ["graylog",     /!\(obj\.actor && \(obj\.graylog \|\| obj\.node_id/],
+  //
+  // Asserted by BEHAVIOUR, not by matching each gate's source text. The regex
+  // form broke the first time one of these gates was legitimately WIDENED —
+  // Nozomi's was changed to accept `id` as well as `alert_id`, which preserved
+  // the companion requirement exactly and still failed the pattern. That is the
+  // third source-text invariant this session to fail on an intact behaviour, so
+  // this one now states the actual rule: a record carrying ONLY the widely-read
+  // key, with no vendor-specific companion, must not be claimed by that parser.
+  const BARE: [string, Record<string, unknown>][] = [
+    ["nozomi",      { alert_id: "A-1", id: "A-1", protocol: "tcp" }],
+    ["armis",       { alert_id: "A-1", protocol: "tcp" }],
+    ["ntopng",      { alert_type: "generic", severity: "high" }],
+    ["scoutsuite",  { rule: "some-rule" }],
+    ["nexpose",     { severity: "high" }],
+    ["beyondtrust", { policy_name: "P", PolicyName: "P" }],
+    ["asimily",     { alert_type: "generic", severity: "high" }],
+    ["tracee-b285", { eventName: "execve", eventId: "1" }],
+    ["graylog",     { actor: "someone" }],
   ];
-  for (const [n, re] of PAIRS) {
-    ok(re.test(lp), `logParsers ${n}: its widely-read gate key now requires a vendor-specific companion`);
+  for (const [n, rec] of BARE) {
+    const r: any = parseLogLine(JSON.stringify(rec));
+    const claimed = String(r?.parserUsed ?? "").toLowerCase().includes(n.split("-")[0]);
+    ok(!claimed,
+      `logParsers ${n}: its widely-read gate key alone does not claim a record — a vendor-specific companion is still required (got ${r?.parserUsed})`);
   }
   ok(/Each alternative here is a key many other parsers also read/.test(raw),
     "…with the measurement's reasoning recorded at the call sites");
