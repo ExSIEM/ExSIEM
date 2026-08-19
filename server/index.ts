@@ -14,7 +14,7 @@ if (TZ_WAS_OVERRIDDEN) {
     `compared in UTC so range queries stay correct; the UI renders in the viewer's zone.`,
   );
 }
-import { startCluster, workerId, reportWorkerStats, startRateSync } from "./cluster";
+import { startCluster, workerId, reportWorkerStats, startRateSync, workerRole, shouldBindIngestListeners, shouldServeHttp } from "./cluster";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { requestContext, auditMiddleware, performanceMiddleware } from "./middleware/audit";
@@ -680,7 +680,16 @@ async function startServer(): Promise<void> {
     if (err?.code === "EADDRINUSE" && _bindRetries < 5) {
       _bindRetries++;
       startLog.warn(`[startup] port ${port} busy (EADDRINUSE) — retry ${_bindRetries}/5 in 1s`);
-      setTimeout(() => { try { server.close(); } catch {} server.listen({ port, host: "0.0.0.0", reusePort: true }); }, 1000);
+      // Retry on the SAME address this worker was meant to hold — an ingest
+      // worker must not fall back onto the public port and start taking API
+      // traffic it cannot answer promptly.
+      setTimeout(() => {
+        try { server.close(); } catch {}
+        const r = workerRole();
+        server.listen(r === "ingest"
+          ? { port: 0, host: "127.0.0.1" }
+          : { port, host: "0.0.0.0", reusePort: true });
+      }, 1000);
       return;
     }
     startLog.error(`[startup] HTTP server error: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -703,10 +712,20 @@ async function startServer(): Promise<void> {
   const _reqTimeout = process.env.REQUEST_TIMEOUT_MS !== undefined ? Number(process.env.REQUEST_TIMEOUT_MS) : 300_000;
   if (Number.isFinite(_reqTimeout) && _reqTimeout >= 0) server.requestTimeout = _reqTimeout; // 0 disables
 
-  server.listen({ port, host: "0.0.0.0", reusePort: true }, async () => {
+  // An INGEST worker still listens — every piece of boot initialisation below
+  // hangs off this callback — but on an ephemeral loopback port, so the kernel
+  // never hands it a public connection. It exists to drain the firehose; API
+  // latency on this node no longer depends on which worker answers.
+  const _role = workerRole();
+  const _listenPort = _role === "ingest" ? 0 : port;
+  const _listenHost = _role === "ingest" ? "127.0.0.1" : "0.0.0.0";
+
+  server.listen({ port: _listenPort, host: _listenHost, reusePort: _role !== "ingest" }, async () => {
     const wid = workerId();
     const label = wid ? `Worker ${wid}` : "Server";
-    log(`${label} serving on port ${port}`);
+    log(_role === "ingest"
+      ? `${label} [ingest] — syslog/NetFlow/Beats only, no API traffic`
+      : `${label}${_role === "api" ? " [api]" : ""} serving on port ${port}`);
     // House tag on the boot line, once per node. Log text only — never a wire field.
     if (wid <= 1) log(`${BRAND_PRODUCT} — ${BRAND_VENDOR} ${BRAND_HASHTAG}`);
 
@@ -1151,17 +1170,25 @@ async function startServer(): Promise<void> {
         startAgentIdentitySweeps();
       });
 
-    // Start NetFlow/IPFIX collector (UDP ports 2055 + 4739, all workers bind via SO_REUSEPORT)
-    startNetflowCollector();
+    // The high-volume network listeners bind ONLY on workers that are not
+    // serving the API. Correlation is CPU-bound and single-threaded per worker,
+    // so a worker draining the firehose cannot answer HTTP promptly — measured
+    // at 2,000 EPS, requests landing on the ingesting worker took seconds while
+    // the identical query took 3 ms in Postgres. With CLUSTER_WORKERS=1 (or
+    // INGEST_WORKERS=0) the role is "combined" and behaviour is unchanged.
+    if (shouldBindIngestListeners()) {
+      // NetFlow/IPFIX collector (UDP 2055 + 4739, SO_REUSEPORT across ingest workers)
+      startNetflowCollector();
 
-    // Start syslog receiver (UDP + TCP, SO_REUSEPORT allows all workers to bind)
-    startSyslogServer();
+      // Syslog receiver (UDP + TCP, SO_REUSEPORT allows every ingest worker to bind)
+      startSyslogServer();
+    }
 
     // Elastic Beats / Lumberjack listener (Filebeat, Winlogbeat, …). A network
     // LISTENER, so every worker binds via SO_REUSEPORT exactly like syslog above
     // — the kernel load-balances connections and more workers means more
     // capacity. Off unless BEATS_ENABLED / a port is configured.
-    startBeatsReceiver();
+    if (shouldBindIngestListeners()) startBeatsReceiver();
 
     // Server-side file tailer. Gated to ONE worker per NODE — not leader-gated:
     // the files are host-local, so every node must tail its own, but two workers

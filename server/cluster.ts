@@ -147,6 +147,72 @@ export function workerId(): number {
   return Number.isNaN(idx) ? cluster.worker.id : idx;
 }
 
+// ── Worker roles: ingest off the HTTP workers ────────────────────────────────
+//
+// Every worker used to do both jobs: bind the syslog listener via SO_REUSEPORT
+// AND serve the API. That is fine until the firehose arrives. Measured on a
+// 4-vCPU node carrying 583k events at 2,000 EPS: one worker sat pegged at 100%
+// CPU (the load generator was 5%, Postgres 5%) and API requests routed to THAT
+// worker took seconds — p50 5.5 s, individual requests to 72 s — while the same
+// query answered in 3 ms straight from Postgres and requests landing on the
+// other worker returned in ~20 ms. Latency was bimodal because it depended on
+// which worker the kernel handed the connection to.
+//
+// Correlation is CPU-bound and single-threaded per worker, so no amount of
+// yielding makes a saturated worker serve HTTP promptly. The fix is to stop
+// asking it to: dedicate workers to ingest, and keep the API on workers that
+// never touch the firehose.
+//
+// The split is by stable WORKER_INDEX slot, highest slots first, so the leader
+// (slot 1) — which owns the schedulers and every leader-gated singleton — stays
+// an API worker. INGEST_WORKERS=0 restores the old shared behaviour.
+export type WorkerRole = "combined" | "api" | "ingest";
+
+/**
+ * Pure role resolution (exported for tests).
+ *
+ * @param slot         1-based WORKER_INDEX; 0 = primary/single-process
+ * @param workerCount  total workers in the cluster
+ * @param configured   INGEST_WORKERS override, if the operator set one
+ */
+export function resolveWorkerRole(slot: number, workerCount: number, configured?: number): WorkerRole {
+  // One process can only do both — there is nothing to separate.
+  if (workerCount <= 1 || slot === 0) return "combined";
+  const ingestCount = resolveIngestWorkerCount(workerCount, configured);
+  if (ingestCount <= 0) return "combined";                 // explicitly opted out
+  return slot > workerCount - ingestCount ? "ingest" : "api";
+}
+
+/** How many of the workers are dedicated to ingest. Never all of them. */
+export function resolveIngestWorkerCount(workerCount: number, configured?: number): number {
+  if (workerCount <= 1) return 0;
+  if (configured !== undefined && Number.isFinite(configured)) {
+    // Clamp: at least one worker must remain able to answer the API.
+    return Math.max(0, Math.min(Math.floor(configured), workerCount - 1));
+  }
+  // Half the fleet, rounded up, capped so the API always keeps one.
+  return Math.min(Math.ceil(workerCount / 2), workerCount - 1);
+}
+
+/** This process's role. */
+export function workerRole(): WorkerRole {
+  const raw = process.env.INGEST_WORKERS;
+  const configured = raw === undefined || raw === "" ? undefined : parseInt(raw, 10);
+  return resolveWorkerRole(workerId(), WORKER_COUNT, configured);
+}
+
+/** True when this process should bind the high-volume network listeners. */
+export function shouldBindIngestListeners(): boolean {
+  const role = workerRole();
+  return role === "ingest" || role === "combined";
+}
+
+/** True when this process should accept API traffic on the public port. */
+export function shouldServeHttp(): boolean {
+  const role = workerRole();
+  return role === "api" || role === "combined";
+}
+
 /**
  * Supervision advisory (pure — exported for tests).
  *
