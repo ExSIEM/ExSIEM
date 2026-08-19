@@ -462,21 +462,6 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTechniqueIds: ["T1546.003"],
   },
   {
-    name: "UEFI/BIOS Firmware Implant Detection",
-    description: "Detects indicators of UEFI/BIOS firmware implants or unauthorized firmware modifications.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(UEFI.*implant.*detect|BIOS.*firmware.*modified.*unauthorized|LoJax.*UEFI.*rootkit|MosaicRegressor.*UEFI|UEFI.*module.*unknown.*detect|firmware.*flash.*unauthorized)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "UEFI/BIOS Firmware Implant Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1542.001"],
-  },
-  {
     name: "Port Knocking Sequence Detected",
     description: "Detects port knocking sequences used to covertly activate backdoor services.",
     ruleType: "sequence",

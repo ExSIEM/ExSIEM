@@ -2,7 +2,7 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _aquaFields, _hashIocs, _isJsonDoc, extractTimestamp, normalizeAction, safeIp, safePort, safeProto, safeUser } from "./common";
+import { NormalizedLog, _aquaFields, _hashIocs, _isJsonDoc, extractTimestamp, normalizeAction, safeIp, safePort, safeProto, safeUser, mapSeverity, worstLevel } from "./common";
 
 
 // ── Batch 80 JSON parsers ─────────────────────────────────────────────────────────────────────────
@@ -483,10 +483,28 @@ export function parseCuckooJson(obj: any): NormalizedLog | null {
 // TheHive SOAR case/alert JSON
 //   { "id": "THV-5678", "title": "Phishing Campaign", "severity": 3,
 //     "status": "InProgress", "assignee": "analyst1", "tlp": 2, "type": "case" }
+// A numeric severity scale (TheHive 1-4, XSOAR 0-4) that is handed a WORD.
+// parseInt("high") is NaN, and every comparison against NaN is false, so the
+// level silently lands on the lowest branch — a failure that throws nothing and
+// looks exactly like a genuinely low-severity record.
+function _wordSeverityRank(v: unknown): number {
+  const t = String(v ?? "").toLowerCase().trim();
+  if (/^(?:critical|fatal|emergency|severe)$/.test(t)) return 4;
+  if (/^(?:high|error|major)$/.test(t)) return 3;
+  if (/^(?:medium|moderate|warning|warn)$/.test(t)) return 2;
+  if (/^(?:low|minor|info|informational|notice)$/.test(t)) return 1;
+  return 0;
+}
+
 export function parseTheHiveJson(obj: any): NormalizedLog | null {
   if (!obj?.id?.toString().startsWith("THV-") && !obj?.thehive_id) return null;
   if (!obj?.severity && !obj?.tlp) return null;
-  const sev = typeof obj.severity === "number" ? obj.severity : parseInt(obj.severity || "1");
+  // Same NaN collapse as the XSOAR parser below: TheHive's severity is numeric
+  // 1-4, and a textual "high" became NaN, which compares false against every
+  // threshold and lands on `info`.
+  const sev = typeof obj.severity === "number" ? obj.severity
+    : Number.isFinite(parseInt(obj.severity)) ? parseInt(obj.severity)
+    : _wordSeverityRank(obj.severity);
   return {
     timestamp: obj.createdAt ? new Date(obj.createdAt) : new Date(),
     source: "thehive",
@@ -548,7 +566,13 @@ export function parseHybridAnalysisJson(obj: any): NormalizedLog | null {
 export function parseCortexXSOARJson(obj: any): NormalizedLog | null {
   if (!obj?.id?.toString().startsWith("XSOAR-") && !obj?.xsoar_incident_id) return null;
   if (!obj?.severity && !obj?.playbookId) return null;
-  const sev = typeof obj.severity === "number" ? obj.severity : parseInt(obj.severity || "0");
+  // XSOAR's severity is numeric 0-4, but the field also arrives as a WORD from
+  // integrations that pass a vendor's own scale through. parseInt("high") is
+  // NaN and every NaN comparison is false, so the level silently collapsed to
+  // `info` — the failure was invisible because it threw nothing.
+  const sev = typeof obj.severity === "number" ? obj.severity
+    : Number.isFinite(parseInt(obj.severity)) ? parseInt(obj.severity)
+    : _wordSeverityRank(obj.severity);
   const statusMap: Record<number, string> = { 0: "Pending", 1: "Active", 2: "Done", 3: "Archive" };
   const statusStr = statusMap[obj.status] || obj.status?.toString() || "";
   return {
@@ -1402,7 +1426,7 @@ export function parseClarotyJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "claroty",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "ot_security",
     message: `Claroty: ${alertType}${asset ? ` asset=${asset}` : ""}${dstAsset ? ` target=${dstAsset}` : ""}${zone ? ` zone=${zone}` : ""}${protocol ? ` proto=${protocol}` : ""}${obj.site ? ` site=${obj.site}` : ""}${sessionId ? ` session=${sessionId}` : ""}`,
     sourceIp: safeIp(ip || undefined),
@@ -1429,6 +1453,8 @@ export function parseDragosJson(obj: any): NormalizedLog | null {
   // present (Dragos-specific) rather than the broad obj.group.
   const indicatorType = obj.indicator_type ?? "";
   const asset = obj.asset ?? "";
+  const assetName = typeof (obj.asset ?? obj.asset_hostname ?? obj.asset_name) === "string"
+    ? String(obj.asset ?? obj.asset_hostname ?? obj.asset_name) : "";
   // `src_ip`/`dst_ip` are what Dragos' notification JSON actually emits; only
   // `ip`/`source_ip` were read, so an OT detection naming both ends of a
   // PLC conversation arrived with neither. On an ICS network the asset is the
@@ -1436,7 +1462,11 @@ export function parseDragosJson(obj: any): NormalizedLog | null {
   const ip = obj.ip ?? obj.source_ip ?? obj.src_ip ?? "";
   const confidence = obj.confidence ?? "";
   const severity = obj.severity ?? "";
-  const event = obj.event ?? obj.detection ?? "ICSAlert";
+  // The notification API names the detection `title` and describes what the
+  // adversary did in `threat_behavior`; neither was read, so a Modbus write to
+  // a SAFETY controller rendered as the bare word "ICSAlert" — the same string
+  // every other Dragos detection produces.
+  const event = obj.event ?? obj.detection ?? obj.title ?? obj.detection_name ?? "ICSAlert";
   // Demand at least one Dragos-distinctive field — without this the parser
   // happily claims any '{ip,type}' log (Auth0, generic Node JSON, …).
   if (!obj.activity_group && !indicatorType && !obj.detection_quad && !obj.icsAlert) return null;
@@ -1445,13 +1475,31 @@ export function parseDragosJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "dragos",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    // Dragos grades severity NUMERICALLY (1-5), and (4).toLowerCase() throws a
+    // TypeError. The whole JSON chain sits inside one try/catch, so that threw
+    // the record away AND skipped every parser after this one — a Modbus write
+    // to a safety controller was discarded rather than merely mis-levelled.
+    // The type-fuzz gate could not have found this: it mutates fields the
+    // CORPUS contains, and no corpus record reaches this parser.
+    level: sevMap[String(severity ?? "").toLowerCase()]
+      ?? (Number(severity) >= 4 ? "error" : Number(severity) >= 3 ? "warn"
+        : Number.isFinite(Number(severity)) && String(severity).trim() !== "" ? "info" : "warn"),
     category: "ot_security",
-    message: `Dragos: ${event}${group ? ` group=${group}` : ""}${indicatorType ? ` type=${indicatorType}` : ""}${asset ? ` asset=${asset}` : ""}${confidence ? ` confidence=${confidence}` : ""}`,
+    message: [`Dragos: ${event}`,
+              obj.threat_behavior ? `behavior=${obj.threat_behavior}` : "",
+              group ? `group=${group}` : "",
+              indicatorType ? `type=${indicatorType}` : "",
+              obj.detection_quad ? `quad=${obj.detection_quad}` : "",
+              assetName ? `asset=${assetName}` : "",
+              confidence ? `confidence=${confidence}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(ip || undefined),
-    destinationIp: safeIp(obj.dst_ip ?? obj.destination_ip),
+    // The asset under attack is named `asset_ip`/`asset_hostname` on the
+    // notification API; only the bare `asset` spelling was read, so an OT
+    // detection arrived with no destination and no host. On an ICS network the
+    // asset IS the thing that matters.
+    destinationIp: safeIp(obj.dst_ip ?? obj.destination_ip ?? obj.asset_ip),
     protocol: typeof obj.protocol === "string" ? obj.protocol.toLowerCase() : undefined,
-    hostname: typeof asset === "string" && asset ? asset : undefined,
+    hostname: assetName || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseDragosJson",
   };
@@ -1536,7 +1584,7 @@ export function parseTenableOTJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "tenable-ot",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "info",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "info",
     category: "ot_security",
     message: `Tenable.ot: ${obj.event ?? "Vulnerability"}${asset ? ` asset=${asset}` : ""}${cve ? ` ${cve}` : ""}${vendor ? ` vendor=${vendor}` : ""}${model ? ` model=${model}` : ""}${protocol ? ` proto=${protocol}` : ""}`,
     sourceIp: safeIp(ip || undefined),
@@ -1658,8 +1706,14 @@ export function parseRSANetWitnessJson(obj: any): NormalizedLog | null {
   const srcIp = obj.source_ip ?? obj.src_ip ?? "";
   const dstIp = obj.destination_ip ?? obj.dst_ip ?? "";
   const dstPort = obj.destination_port ?? obj.dst_port ?? 0;
-  const score = Number(obj.score ?? obj.risk_score ?? 0);
-  const lvl: "error" | "warn" | "info" = score >= 75 ? "warn" : "info";
+  const score = Number(obj.score ?? obj.risk_score ?? obj.mds_score ?? 0);
+  // The level came from the numeric score ALONE, and the medical-device
+  // feed spells that score `mds_score`, so a HIGH-severity anomaly on an
+  // infusion pump scored 78 fell through both tests and arrived as `info`.
+  // Take the worse of the score band and the severity the record states.
+  const lvl: "error" | "warn" | "info" = worstLevel(
+    score >= 75 ? "warn" : "info",
+    mapSeverity(String(obj.severity ?? "info"))) as "error" | "warn" | "info";
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "rsa-netwitness",
@@ -2371,12 +2425,27 @@ export function parseDatabricksJson(obj: any): NormalizedLog | null {
   const clusterId = obj.requestParams?.clusterId ?? obj.cluster_id ?? "";
   const srcIp = obj.requestParams?.remoteAddress ?? obj.sourceIPAddress ?? "";
   const lvl: "error" | "warn" | "info" = /delete|fail|denied|admin/i.test(String(actionName)) ? "warn" : "info";
+  // WHICH data object. A Unity Catalog audit record exists to say which table
+  // a credential was minted for; `generateTemporaryTableCredential` on
+  // prod.finance.cardholder and on a scratch table produced identical lines,
+  // and the message printed an empty `cluster=` where the answer should have
+  // been. A fixed key list of NAME-bearing fields, never a broad dump of
+  // requestParams, so no parameter VALUE can ride along.
+  const rp = obj.requestParams ?? {};
+  const dataObject = rp.table_full_name ?? rp.securable_full_name ?? rp.full_name_arg
+    ?? rp.catalog_name ?? rp.schema_name ?? rp.notebook_path ?? rp.path ?? rp.name;
+  const grant = typeof rp.operation === "string" ? rp.operation : undefined;
   return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    timestamp: obj.timestamp ?? obj.eventTime ? new Date(obj.timestamp ?? obj.eventTime) : new Date(),
     source: "databricks",
     level: lvl,
     category: "cloud",
-    message: `Databricks ${serviceName}/${actionName} workspace=${workspaceId} cluster=${clusterId} user=${user} src=${srcIp}`,
+    message: [`Databricks ${serviceName}/${actionName}`,
+              `workspace=${workspaceId}`,
+              clusterId ? `cluster=${clusterId}` : "",
+              typeof dataObject === "string" && dataObject ? `object=${dataObject.slice(0, 120)}` : "",
+              grant ? `grant=${grant}` : "",
+              `user=${user}`, `src=${srcIp}`].filter(Boolean).join(" "),
     user: safeUser(user),
     sourceIp: safeIp(srcIp),
     action: actionName,

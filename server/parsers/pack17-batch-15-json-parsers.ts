@@ -4,7 +4,7 @@
 // until the barrel's dispatch chain calls it.
 import {
   NormalizedLog, _flexibleEventTime, _isJsonDoc, _mispIndicators, _twistlockAudit, _twistlockCommand, _twistlockPeerIp, extractHashIocs,
-  extractIPs, normalizeLevel, safeIp, safePort, safeProto, safeUser,
+  extractIPs, normalizeLevel, safeIp, safePort, safeProto, safeUser, mapSeverity, worstLevel,
 } from "./common";
 
 
@@ -1964,9 +1964,28 @@ export function parseNetskope(obj: any): NormalizedLog | null {
   return {
     timestamp: typeof obj.timestamp === "number" ? new Date(obj.timestamp * 1000) : new Date(),
     source: "netskope",
-    level: isBlocked || obj.risk_level_id >= 3 ? "warn" : "info",
+    // Netskope states `severity` (low | medium | high | critical) on alert
+    // events and it was ignored entirely — level came only from whether the
+    // action was a block and from risk_level_id, which alert records do not
+    // carry. So a CRITICAL malware detection on a downloaded executable
+    // arrived as `info`, because Netskope had merely alerted rather than
+    // blocked it.
+    level: worstLevel(isBlocked || obj.risk_level_id >= 3 ? "warn" : "info",
+      mapSeverity(String(obj.severity ?? obj.alert_severity ?? "info"))),
     category: "casb",
-    message: `${obj.action || "access"} ${obj.app} by ${obj.user || ""} via ${obj.url || ""} policy=${obj.policy || ""}`,
+    // A DLP block names three things the message dropped: the ACTIVITY
+    // (Upload vs Download vs Share — the difference between data leaving and
+    // data arriving), the OBJECT that was moved, and the DLP RULE that fired.
+    // Without them a blocked upload of customer_list.csv under a PII-SSN rule
+    // read as "block Dropbox by jrivera via  policy=…", which says only that
+    // something involving Dropbox was stopped.
+    message: [`${obj.action || "access"}`, obj.activity || "", obj.app,
+              `by ${obj.user || ""}`,
+              obj.object ? `object=${obj.object}` : "",
+              obj.url ? `via ${obj.url}` : "",
+              obj.dlp_rule || obj.dlp_profile ? `dlp=${obj.dlp_rule || obj.dlp_profile}` : "",
+              obj.malware_name ? `malware=${obj.malware_name}` : "",
+              obj.policy ? `policy=${obj.policy}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.srcip),
     destinationIp: safeIp(obj.dstip),
     user: safeUser(obj.user),
@@ -2279,10 +2298,23 @@ export function parseGitHubAudit(obj: any): NormalizedLog | null {
   return {
     timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
     source: "github-enterprise",
+    // Dismissing a secret-scanning or code-scanning alert, and disabling a
+    // branch protection or a security feature, are the actions taken to make a
+    // finding go away rather than to fix it. None matched the verb list above,
+    // so `secret_scanning_alert.resolve` — a leaked credential marked
+    // "false_positive" — sat at `info` alongside routine repository traffic.
     level: /fail|error|deny|block|suspended|remove|delete|destroy|transfer/i.test(obj.action)
+      || /(?:secret_scanning|code_scanning|dependabot)_alert\.(?:resolve|dismiss|close)/i.test(String(obj.action))
+      || /\b(?:protection|security|2fa|sso|audit_log)\b.*\b(?:disable|destroy|off)\b/i.test(String(obj.action))
       || /^remove$/i.test(String(obj.operation_type ?? "")) ? "warn" : "info",
     category: "devops",
-    message: `${obj.action} by ${obj.actor} on ${obj.repo || obj.org || ""}`,
+    // How an alert was dismissed is the whole content of a dismissal record,
+    // and the runner group tells a self-hosted job apart from a GitHub-hosted
+    // one. Both were dropped.
+    message: [`${obj.action} by ${obj.actor} on ${obj.repo || obj.org || ""}`,
+              obj.resolution ? `resolution=${obj.resolution}` : "",
+              obj.runner_group_name ? `runner_group=${obj.runner_group_name}` : "",
+              obj.branch ? `branch=${obj.branch}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.actor_ip || obj.user_agent),
     user: safeUser(obj.actor),
     action: obj.action,

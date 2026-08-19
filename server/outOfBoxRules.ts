@@ -525,6 +525,44 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "Rogue Access Point on Corporate Network": "Rogue Wireless Access Point Detected",
   "Evil Twin Wi-Fi Attack": "Rogue Wireless Access Point Detected",
   "Antivirus Real-Time Protection Disabled": "Windows Defender Real-Time Protection Disabled",
+
+  // ── Sixteen duplicate families, found by a library-wide multiplicity sweep ──
+  // The alert-multiplicity bench measures how many rules fire on one event over
+  // the 403 SCENARIOS that exist, which left 1,298 rules whose duplication
+  // nothing could see. Duplication is exactly the defect that hides in an
+  // unexercised rule: two rules for one signal cost nothing until the signal
+  // arrives, and then they cost double.
+  //
+  // The reachability audit already builds a record satisfying each rule, so
+  // feeding those back through the matcher measures duplication across the WHOLE
+  // library. Four rules fired on one timestomping record, four on one SSTI
+  // probe, four on one UEFI implant, four on one deserialization payload.
+  "QR Code Phishing (Quishing) Attack": "QR Code Phishing (Quishing) Detected",
+  "Quishing - QR Code Phishing Email": "QR Code Phishing (Quishing) Detected",
+  "Brute Ratel C4 Red Team Activity": "Brute Ratel C4 Activity",
+  "Brute Ratel C4 Post-Exploitation Activity": "Brute Ratel C4 Activity",
+  "SS7 Protocol Attack": "SS7 Protocol Attack Detected",
+  "Threat Intelligence Feed Hit": "Threat Intelligence Feed IOC Match",
+  "BGP Hijacking/Route Injection": "BGP Route Hijacking Detected",
+  "SAML Assertion Manipulation (Golden SAML)": "Golden SAML Attack Detected",
+  "Process Doppelgänging Attack": "Process Doppelgänging Detected",
+  "Docker Socket Abuse Detected": "Docker Socket Exposed or Mounted in Container",
+  "Exploit Framework Traffic Detected": "Metasploit Framework Activity",
+  "Timestamp Forgery Detected": "Timestomping Detected",
+  "Timestomping / File Attribute Manipulation": "Timestomping Detected",
+  "Timestomping File Metadata Modification": "Timestomping Detected",
+  "Server-Side Template Injection Attack": "Server-Side Template Injection (SSTI)",
+  "Server-Side Template Injection Detected": "Server-Side Template Injection (SSTI)",
+  "Template Injection (SSTI) Detected": "Server-Side Template Injection (SSTI)",
+  "UEFI Firmware Modification Detected": "UEFI/BIOS Firmware Modification Detected",
+  "UEFI/BIOS Firmware Implant Detected": "UEFI/BIOS Firmware Modification Detected",
+  "UEFI/BIOS Firmware Implant Detection": "UEFI/BIOS Firmware Modification Detected",
+  "Deserialization Attack Detected": "Insecure Deserialization Exploitation",
+  "Insecure Deserialization Attack": "Insecure Deserialization Exploitation",
+  "Deserialization Attack in Java Application": "Insecure Deserialization Exploitation",
+  "DNS Fast-Flux Infrastructure": "Fast Flux DNS Detected",
+  "Print Spooler Exploitation (PrintNightmare)": "PrintNightmare Exploitation",
+  "Cobalt Strike C2 Beacon Detected": "Cobalt Strike Beacon Indicator",
 };
 
 /**

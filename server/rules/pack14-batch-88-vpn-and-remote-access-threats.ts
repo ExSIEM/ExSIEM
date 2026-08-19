@@ -95,7 +95,12 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects Metasploit framework exploitation or post-exploitation activity",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bmetasploit|meterpreter|msf.*payload|msf.*exploit|reverse_tcp.*meterpreter|\\bmsfconsole|\\bmsfvenom|metasploit.*stager|Metasploit.*lhost|msf.*shellcode)" },
+      // Survivor of 2 rules that all fired on each other's records.
+      // A library-wide multiplicity sweep found them: the alert-multiplicity
+      // bench only sees rules a SCENARIO reaches, and none of these had one, so
+      // 2 rules for one signal cost nothing until the signal arrived. This is
+      // the union of the family, at the highest severity any member carried.
+      { field: "message", operator: "regex", value: "(?i)(?:(\\bmetasploit|meterpreter|msf.*payload|msf.*exploit|reverse_tcp.*meterpreter|\\bmsfconsole|\\bmsfvenom|metasploit.*stager|Metasploit.*lhost|msf.*shellcode))|(?:(\\bmetasploit|meterpreter|cobalt.*strike|beacon.*staging|sliver.*implant|msf.*payload|\\bmsfvenom|shellcode.*detected))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -169,36 +174,6 @@ export const RULES_PACK14: SeedRule[] = [
   },
 
   // ── Batch 92: Application Layer Attacks ───────────────────────────────────────
-  {
-    name: "Deserialization Attack Detected",
-    description: "Detects insecure deserialization exploitation",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(deserializ.*attack|java.*deserializ.*exploit|\\bysoserial|CommonsCollections.*payload|deserializ.*remote.*code|pickle.*deserializ.*exploit|php.*unserializ.*exploit|ruby.*marshal.*exploit|deserializ.*rce)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "Insecure Deserialization RCE Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
-    name: "Template Injection (SSTI) Detected",
-    description: "Detects server-side template injection attacks",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ssti.*detect|template.*inject|jinja2.*inject|twig.*inject|smarty.*inject|freemarker.*inject|velocity.*inject|\\{\\{.*7\\*7\\}\\}|\\$\\{7\\*7\\}|template.*rce.*detect|server.*side.*template)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "Server-Side Template Injection (SSTI) Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
   {
     name: "CORS Misconfiguration Exploitation",
     description: "Detects exploitation of CORS misconfiguration to steal data",
@@ -436,21 +411,6 @@ export const RULES_PACK14: SeedRule[] = [
   },
 
   // ── Batch 98: Telecommunications Threats ──────────────────────────────────────
-  {
-    name: "SS7 Protocol Attack",
-    description: "Detects SS7 signaling protocol attacks for call interception",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ss7.*attack|sigtran.*attack|SS7.*intercept|sendRoutingInfo.*attack|ss7.*location.*track|MAP.*updateLocation.*fraud|ss7.*call.*forward.*attack|ss7.*sms.*intercept|telecom.*ss7.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Collection",
-    alertTitle: "SS7 Signaling Protocol Attack Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1040"],
-  },
   {
     name: "SIM Swapping Attack",
     description: "Detects SIM swap fraud enabling account takeover",
@@ -1147,21 +1107,6 @@ export const RULES_PACK14: SeedRule[] = [
     alertTitle: "SIEM High-Priority Alert",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1110"],
-  },
-  {
-    name: "Threat Intelligence Feed Hit",
-    description: "Detects matches against threat intelligence IOCs (IP, domain, hash) from threat feeds.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(threat.*intel.*hit|IOC.*match|indicator.*of.*compromise.*match|cobalt.*strike.*IOC|threat.*feed.*hit|threat.*intelligence.*feed|malware.*families.*IOC)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Threat Intelligence",
-    alertTitle: "Threat Intelligence IOC Match",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1590"],
   },
 
   // ── Batch 114 – Containers & Kubernetes ──────────────────────────────────
@@ -1968,21 +1913,6 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTechniqueIds: ["T1566.001"],
   },
   {
-    name: "Cobalt Strike C2 Beacon Detected",
-    description: "Detects Cobalt Strike malware beacon signatures from Suricata/Snort IDS.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CobaltStrike.*Beacon|ET.*MALWARE.*CobaltStrike|cobalt.*strike.*beacon.*detected|suricata.*cobalt.*strike|ET.*CobaltStrike)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Cobalt Strike C2 Beacon Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071.001"],
-  },
-  {
     name: "Tor Network Usage Detected",
     description: "Detects traffic to known Tor relay nodes indicating anonymization attempts.",
     ruleType: "pattern_match",
@@ -2073,21 +2003,6 @@ export const RULES_PACK14: SeedRule[] = [
     outputSeverity: "high",
     outputCategory: "Web Attack",
     alertTitle: "XXE Injection Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
-    name: "Server-Side Template Injection Detected",
-    description: "Detects SSTI payloads such as {{7*7}} or ${7*7} in web request parameters.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\{\\{.*\\}\\}|SSTI.*template|server.*side.*template.*inject|\\$\\{7\\*7\\}|template.*inject.*detect|jinja2.*template.*inject|twig.*template.*inject)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Web Attack",
-    alertTitle: "Server-Side Template Injection",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },

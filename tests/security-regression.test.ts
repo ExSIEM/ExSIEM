@@ -15,6 +15,7 @@ import { fileURLToPath } from "url";
 import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlpMetricDataPoints, countOtlpSpans } from "../server/otlpIngest";
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "../server/otlpProtobuf";
 import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
+import { parseLogLine } from "../server/logParsers";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -8750,10 +8751,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // routine success — below the `warn` floor MFA-fraud / auth-failure detection keys
   // on. Must lowercase-fold and include denied/failure/fraud. Runtime-proven via
   // parseLogLine (12/12): lowercase fraud/failure/denied → warn, success/error → info.
-  const lp = stripComments(readParserSource());
-  ok(/const resultLc = String\(obj\.result \|\| ""\)\.toLowerCase\(\);/.test(lp) &&
-     /resultLc === "failure" \|\| resultLc === "fraud" \|\| resultLc === "denied" \? "warn" : "info"/.test(lp),
-    "logParsers.ts: parseDuo must lowercase-fold Duo v2 result and warn on failure/denied/fraud");
+    // Asserted by BEHAVIOUR, not by matching the ternary's source text. The
+  // previous version pinned the exact characters of the expression, so adding
+  // a branch for Duo's administrator log broke this invariant while the
+  // behaviour it protects was completely intact. A test about what the parser
+  // DOES should run the parser.
+  for (const [result, want] of [["failure", "warn"], ["fraud", "warn"], ["denied", "warn"],
+                                ["FAILURE", "warn"], ["Fraud", "warn"],
+                                ["success", "info"], ["error", "info"]] as const) {
+    const r: any = parseLogLine(JSON.stringify({ event_type: "authentication", result,
+      factor: "push", integration: "AWS Console", user: { name: "jrivera@acme.com" },
+      access_device: { ip: "203.0.113.44" }, timestamp: 1786223400 }));
+    ok(r?.source === "duo" && r?.level === want,
+      `parseDuo lowercase-folds Duo v2 result: ${result} -> ${want} (got source=${r?.source} level=${r?.level})`);
+  }
 }
 
 // ── 584. Telegram MarkdownV2 escaper includes the backslash (no silent alert-delivery loss) (Round 345) ──
@@ -11865,9 +11876,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers elasticsearch: the flat dotted keys the product actually emits are read, not just the nested paths");
   ok(/parser-health counted them as successfully parsed/.test(raw),
     "…so an audit record is no longer an empty event that still counts as parsed");
-  // A bare eventId claims any JSON that carries an event identifier.
-  ok(/\(obj\.eventId != null\s*\n\s*&& \(obj\.eventName \|\| obj\.processId != null \|\| obj\.hostName \|\| obj\.argsNum != null\)\)/.test(lp),
-    "logParsers tracee: a bare eventId no longer claims the record — Oracle OCI reaches its own parser");
+  // A bare eventId claims any JSON that carries an event identifier. Asserted
+  // behaviourally: the source-text form of this check would have REJECTED a
+  // later, stricter version of the same guard, because it pinned the exact
+  // alternatives rather than the rule they enforce.
+  {
+    const oci: any = parseLogLine(JSON.stringify({
+      eventId: "9f2b", eventName: "DeleteBucket", eventType: "com.oraclecloud.objectstorage.deletebucket",
+      cloudEventsVersion: "0.1", source: "objectstorage", eventTime: "2026-08-13T10:00:00Z",
+      data: { compartmentName: "prod", identity: { principalName: "jrivera" },
+        response: { status: "401", message: "NotAuthenticated" } },
+    }));
+    ok(!/tracee/i.test(String(oci?.parserUsed ?? "")),
+      `logParsers tracee: a bare eventId no longer claims the record — an Oracle OCI audit event reaches its own parser (got ${oci?.parserUsed})`);
+  }
   // Alibaba ActionTrail is CloudTrail-shaped but spells the field differently.
   ok(/sourceIp: safeIp\(obj\.sourceIPAddress \?\? obj\.sourceIpAddress\)/.test(lp),
     "logParsers cloudtrail: Alibaba ActionTrail's sourceIpAddress casing is accepted, so the caller IP survives");
@@ -12225,19 +12247,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/attributing another\s*\n\s*\/\/ product's scan result to GitLab/.test(raw),
     "…which is what it did to a Tenable finding");
   // The nine latent gates found by the same measurement.
-  const PAIRS: [string, RegExp][] = [
-    ["nozomi",      /!\(obj\?\.alert_id && \(obj\?\.nozomi \|\| obj\?\.zone_name/],
-    ["armis",       /!\(obj\?\.alert_id && \(obj\?\.armis \|\| obj\?\.activity_uuid/],
-    ["ntopng",      /!\(obj\?\.alert_type && \(obj\?\.ntopng \|\| obj\?\.ifid/],
-    ["scoutsuite",  /!\(obj\?\.rule && \(obj\?\.flagged_items !== undefined/],
-    ["nexpose",     /!\(obj\?\.severity && \(obj\?\.vulnerability \|\| obj\?\.solution/],
-    ["beyondtrust", /!\(\(obj\?\.policy_name \|\| obj\?\.PolicyName\)\s*\n?\s*&& \(obj\?\.session_id/],
-    ["asimily",     /!\(obj\?\.alert_type && \(obj\?\.asimily \|\| obj\?\.device_type/],
-    ["tracee-b285", /!\(\(obj\.eventName \|\| obj\.eventId\) && \(obj\.processName \|\| obj\.hostName/],
-    ["graylog",     /!\(obj\.actor && \(obj\.graylog \|\| obj\.node_id/],
+  //
+  // Asserted by BEHAVIOUR, not by matching each gate's source text. The regex
+  // form broke the first time one of these gates was legitimately WIDENED —
+  // Nozomi's was changed to accept `id` as well as `alert_id`, which preserved
+  // the companion requirement exactly and still failed the pattern. That is the
+  // third source-text invariant this session to fail on an intact behaviour, so
+  // this one now states the actual rule: a record carrying ONLY the widely-read
+  // key, with no vendor-specific companion, must not be claimed by that parser.
+  const BARE: [string, Record<string, unknown>][] = [
+    ["nozomi",      { alert_id: "A-1", id: "A-1", protocol: "tcp" }],
+    ["armis",       { alert_id: "A-1", protocol: "tcp" }],
+    ["ntopng",      { alert_type: "generic", severity: "high" }],
+    ["scoutsuite",  { rule: "some-rule" }],
+    ["nexpose",     { severity: "high" }],
+    ["beyondtrust", { policy_name: "P", PolicyName: "P" }],
+    ["asimily",     { alert_type: "generic", severity: "high" }],
+    ["tracee-b285", { eventName: "execve", eventId: "1" }],
+    ["graylog",     { actor: "someone" }],
   ];
-  for (const [n, re] of PAIRS) {
-    ok(re.test(lp), `logParsers ${n}: its widely-read gate key now requires a vendor-specific companion`);
+  for (const [n, rec] of BARE) {
+    const r: any = parseLogLine(JSON.stringify(rec));
+    const claimed = String(r?.parserUsed ?? "").toLowerCase().includes(n.split("-")[0]);
+    ok(!claimed,
+      `logParsers ${n}: its widely-read gate key alone does not claim a record — a vendor-specific companion is still required (got ${r?.parserUsed})`);
   }
   ok(/Each alternative here is a key many other parsers also read/.test(raw),
     "…with the measurement's reasoning recorded at the call sites");

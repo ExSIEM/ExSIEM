@@ -379,7 +379,11 @@ export function parseCarbonBlack(obj: any): NormalizedLog | null {
     timestamp: obj.create_time ? new Date(obj.create_time)
              : obj.timestamp ? new Date(typeof obj.timestamp === "number" && obj.timestamp < 1e12 ? obj.timestamp * 1000 : obj.timestamp)
              : new Date(),
-    source: "carbonblack", level: normalizeLevel(obj.severity?.toString() || "medium"),
+    // CB Response grades a watchlist hit with `sensor_criticality`, not
+    // `severity`, so a hit on a Credential Theft watchlist — procdump against
+    // lsass.exe — defaulted to "medium" and arrived at `info`.
+    source: "carbonblack",
+    level: normalizeLevel(String(obj.severity ?? obj.sensor_criticality ?? "medium")),
     // Endpoint-event records (endpoint.event.procstart / .netconn / .filemod, the
     // bulk of CB Cloud's volume) carry neither `reason` nor `alert_type`, so the
     // message fell through to a raw JSON dump — the process, its command line and
@@ -407,7 +411,14 @@ export function parseCarbonBlack(obj: any): NormalizedLog | null {
       obj.process_name || obj.process_path || "",
       obj.ioc_hit ? String(obj.ioc_hit).slice(0, 400) : "",
       obj.severity !== undefined && obj.severity !== null ? `severity=${obj.severity}` : "",
-      obj.process_cmdline ? String(obj.process_cmdline).slice(0, 400) : "",
+      // CB RESPONSE spells the command line `cmdline`, and the watchlist that
+      // fired `watchlist_name`. The docs[] branch above already reads both
+      // spellings; this flat branch read only the CB Cloud ones, so a
+      // watchlist hit rendered as "watchlist.hit.process procdump64.exe" —
+      // with `-ma lsass.exe`, the entire evidence of a credential dump, and
+      // the name of the watchlist that caught it, both absent.
+      obj.watchlist_name ? `watchlist=${obj.watchlist_name}` : "",
+      obj.process_cmdline || obj.cmdline ? String(obj.process_cmdline || obj.cmdline).slice(0, 400) : "",
       obj.parent_name || obj.parent_path ? `parent=${obj.parent_name || obj.parent_path}` : "",
       obj.netconn_domain ? `domain=${obj.netconn_domain}` : "",
       obj.threat_cause_actor_name && obj.threat_cause_actor_name !== obj.process_name
@@ -418,7 +429,11 @@ export function parseCarbonBlack(obj: any): NormalizedLog | null {
     sourceIp: safeIp(obj.device_internal_ip || obj.device_external_ip || obj.sensor_ip
                      || obj.netconn_local_ipv4),
     user: safeUser(obj.device_username || obj.username || obj.process_username),
-    hostname: obj.device_name || obj.computer_name,
+    // …and it spells the endpoint `hostname`, which was not among the read
+    // spellings, so the machine a credential dump ran on was dropped — the one
+    // field an analyst needs to act on the detection, and the entity a
+    // threshold rule groups on.
+    hostname: obj.device_name || obj.computer_name || obj.hostname,
     // sensor_action is the CB Cloud enforcement verdict (TERMINATE / DENY /
     // ALLOW); run_state/threat_cause_vector never carry a verb.
     action: obj.sensor_action?.toLowerCase?.() || obj.sensor_action || obj.workflow?.state,
@@ -430,6 +445,12 @@ export function parseCarbonBlack(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 // 40-41. Okta / Cisco Duo (JSON)
 // ══════════════════════════════════════════════════════════════════════════════
+
+// Okta System Log severity is its own four-value scale, not syslog PRI.
+function _oktaSeverity(v: unknown): "error" | "warn" | "info" | "debug" {
+  const t = String(v ?? "").toUpperCase();
+  return t === "ERROR" ? "error" : t === "WARN" ? "warn" : t === "DEBUG" ? "debug" : "info";
+}
 
 export function parseOkta(obj: any): NormalizedLog | null {
   // Bare eventType matches Argo workflows, Stripe events, GitHub webhooks,
@@ -473,7 +494,15 @@ export function parseOkta(obj: any): NormalizedLog | null {
   ].filter(Boolean).join(" ");
   return {
     timestamp: obj.published ? new Date(obj.published) : new Date(),
-    source: "okta", level: isFailure ? "warn" : "info",
+    // Okta STATES its own severity (DEBUG | INFO | WARN | ERROR) on every
+    // System Log event, and it was ignored entirely: level came from whether
+    // the outcome failed. So `user.account.lock` — a lockout after repeated
+    // failed sign-ins, which Okta itself marks WARN — arrived as `info`,
+    // because the lock SUCCEEDED. Take the worse of the vendor's rating and
+    // the outcome; a failure is still at least a warning even when Okta files
+    // it as INFO.
+    source: "okta",
+    level: worstLevel(isFailure ? "warn" : "info", _oktaSeverity(obj.severity)),
     category: "authentication",
     message: `${obj.eventType || "okta event"}${detail ? " " + detail : ""}`,
     sourceIp: safeIp(obj.client?.ipAddress),
@@ -512,7 +541,14 @@ export function parseDuo(obj: any): NormalizedLog | null {
   const duoEventType = typeof obj.event_type === "string"
     && /^(?:authentication|enrollment|administrator|telephony|offline_enrollment|activity|policy|trust_monitor)$/i.test(obj.event_type);
   if (!hasDuoFactor && !obj.integration && !obj.access_device && !obj.auth_device && !duoEventType) return null;
-  if (!obj.result && !obj.factor && !obj.integration) return null;
+  // Duo's ADMINISTRATOR log has none of result/factor/integration — it carries
+  // action + object + username — so the whole administrator stream failed this
+  // guard and fell through to the generic JSON handler. That stream is where an
+  // admin puts a user into MFA BYPASS, which turns second-factor enforcement
+  // off for that account; it was being stored entirely unparsed.
+  const duoAdmin = /^administrator$/i.test(String(obj.event_type ?? ""))
+    && typeof obj.action === "string" && !!(obj.object || obj.username);
+  if (!obj.result && !obj.factor && !obj.integration && !duoAdmin) return null;
   // Duo Admin API v2 emits `result` LOWERCASE (success/failure/denied/fraud/error)
   // — see the sibling v2 poller in edrCollectors.ts. The old uppercase compare
   // ("FAILURE"/"FRAUD") never matched real v2 input AND omitted `denied`, so every
@@ -521,14 +557,30 @@ export function parseDuo(obj: any): NormalizedLog | null {
   // detection and dashboards key on. Lowercase-fold (robust to either casing) and
   // include `denied`.
   const resultLc = String(obj.result || "").toLowerCase();
+  // The admin log's `description` is the change itself, as a small JSON blob
+  // ({"status": "bypass"}). Bounded and only for administrator records.
+  const _duoDesc = duoAdmin && typeof obj.description === "string"
+    ? obj.description.slice(0, 120) : "";
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp * 1000) : new Date(),
-    source: "duo", level: resultLc === "failure" || resultLc === "fraud" || resultLc === "denied" ? "warn" : "info",
-    category: "authentication", message: `Duo ${obj.result || ""}: ${obj.reason || ""} via ${obj.factor || ""}`,
-    sourceIp: safeIp(obj.access_device?.ip), user: safeUser(obj.user?.name || obj.email),
+    source: "duo",
+    // An administrator action that weakens authentication — granting bypass,
+    // deleting a user's factors, disabling an integration's 2FA — is at least
+    // a warning even though nothing "failed".
+    level: resultLc === "failure" || resultLc === "fraud" || resultLc === "denied" ? "warn"
+      : duoAdmin && /bypass|delete|disable|deactivate|remove|reset/i.test(`${obj.action ?? ""} ${_duoDesc}`) ? "warn"
+      : "info",
+    category: "authentication",
+    message: duoAdmin
+      ? `Duo admin ${obj.action}${obj.object ? ` target=${obj.object}` : ""}${_duoDesc ? ` ${_duoDesc}` : ""}`
+      : `Duo ${obj.result || ""}: ${obj.reason || ""} via ${obj.factor || ""}`,
+    sourceIp: safeIp(obj.access_device?.ip),
+    // On an administrator record `username` is the ADMIN who made the change;
+    // the account it was made TO is `object` and belongs in the message.
+    user: safeUser(obj.user?.name || obj.email || (duoAdmin ? obj.username : undefined)),
     // result is Duo's auth verdict (success/denied/fraud); event_type
     // (authentication/enrollment) is the fallback for non-auth records.
-    action: obj.result || obj.event_type,
+    action: obj.result || (duoAdmin ? obj.action : undefined) || obj.event_type,
     rawLine: JSON.stringify(obj), parserUsed: "duo",
   };
 }
@@ -3028,6 +3080,17 @@ export function parseMimecast(obj: any): NormalizedLog | null {
       && !(obj.senderAddress && obj.recipientAddress && (obj.subject || obj.attachments || obj.spamScore))) {
     return null;
   }
+  // `act` (lowercase) is the spelling Mimecast's SIEM feed uses; only the
+  // capitalised forms were read, so on those records the verdict was absent
+  // altogether.
+  const _mcActRaw = String(obj.Act ?? obj.Action ?? obj.act ?? obj.action ?? "").trim();
+  const _mcCode: Record<string, "block" | "allow"> = {
+    hld: "block", rej: "block", bnc: "block", def: "block",
+    acc: "allow", del: "allow", none: "allow",
+  };
+  const _mcMapped = _mcCode[_mcActRaw.toLowerCase()];
+  const _mcVerdict = _mcMapped ?? (_mcActRaw || undefined);
+  const _mcBlocked = _mcMapped === "block";
   return {
     timestamp: obj.datetime || obj.received ? new Date(obj.datetime || obj.received) : new Date(),
     // `route` is inbound/outbound — a DIRECTION, not a verdict — and it was tested
@@ -3035,18 +3098,30 @@ export function parseMimecast(obj: any): NormalizedLog | null {
     // present (always, on real records) a policy-HELD or REJECTED message was
     // byte-identical to a delivered one: same level, no action, and the status
     // absent from the message entirely.
+    // Mimecast states the verdict as a THREE-LETTER CODE, and only `status`
+    // drove the level — so a message HELD by Impersonation Protect (act=hld)
+    // was byte-identical to a delivered one: level info, and a verdict of the
+    // literal string "hld", which matches no rule in the library. The codes are
+    // Mimecast's own documented vocabulary: acc/del accepted or delivered,
+    // hld held, rej rejected, bnc bounced, def deferred.
     source: "mimecast",
-    level: /reject|held|bounce|block|quarantin/i.test(String(obj.status ?? "")) ? "warn"
+    level: _mcBlocked ? "warn"
+      : /reject|held|bounce|block|quarantin/i.test(String(obj.status ?? "")) ? "warn"
       : /reject|held|bounce|block/i.test(String(obj.route ?? "")) ? "warn" : "info",
     category: "email",
     message: [obj.route || "", obj.status ? `status=${obj.status}` : "",
+              // The verdict itself was missing from the message whenever it came
+              // from `act` rather than `status` — so the line read as an
+              // ordinary delivery even to someone looking straight at it.
+              !obj.status && _mcVerdict ? `verdict=${_mcVerdict}` : "",
               `${obj.senderAddress || ""} → ${obj.recipientAddress || ""}`,
               `subj: "${obj.subject || ""}"`,
+              obj.attachmentName || obj.attachments ? `attachment=${obj.attachmentName || obj.attachments}` : "",
               obj.policy ? `policy=${obj.policy}` : ""].filter(Boolean).join(" "),
     // SIEM-feed records use the bare "IP" key for the connecting host and
     // carry the verdict in Act (receipt logs) or Action (policy logs).
     sourceIp: safeIp(obj.senderIP || obj.sourceIP || obj.IP), user: safeUser(obj.senderAddress),
-    action: obj.Act || obj.Action || obj.action
+    action: _mcVerdict
       || (/reject|held|bounce|block|quarantin/i.test(String(obj.status ?? "")) ? "block"
           : obj.status ? "allow" : undefined),
     rawLine: JSON.stringify(obj), parserUsed: "mimecast",

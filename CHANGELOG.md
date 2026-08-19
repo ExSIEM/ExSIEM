@@ -3,6 +3,104 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1028.0] - 2026-08-19
+
+### Parsers
+- **A numeric severity threw, and a throw discards the record.** Dragos grades severity 1-5 and the parser called `.toLowerCase()` on it. Because the whole JSON chain sits inside one try/catch, the TypeError discarded the record *and* skipped every parser after it — a Modbus write to a safety controller was thrown away rather than mis-levelled. Gate **3bg** now forbids the shape in source, and once it existed it enumerated the rest of the class in batches as each was cleared: **36 sites across seven files** calling a string method on a vendor-supplied scalar with no `String()` coercion.
+- Worth stating plainly: the type-fuzz gate could not have found any of them. It mutates fields the **corpus** contains, and no corpus record reaches those parsers. A fuzz is bounded by the coverage it runs over — which is the argument for a source-level scan alongside it.
+- **Nozomi Guardian** and **Claroty CTD** grade severity 0-10 and tested a *regex* against the number. That never throws and never matches, so the worst alerts either appliance can raise landed silently on `info`. Both also dropped the alert name, the zone and the destination: an unauthorized PLC program download rendered as `alert=? protocol=s7comm node=?`.
+- **Two records claimed by parsers with nothing to do with them.** Wiz gated on `id` + `severity` + `type` — the three most universal keys in security JSON — and `type: "alert"` satisfied the third, so a Nozomi OT alert became a "Wiz issue" at `info` (Wiz severities are words; `9` matched neither CRITICAL nor HIGH). AWS SSM gated on `target` + `eventType`, so a SailPoint access request **approving membership of AD Domain Admins** was filed as an SSM session with the approver, requester and decision all dropped.
+- **Imperva Cloud WAF** names its verdict `action: REQ_BLOCKED` and its severity `threatSeverity`; neither spelling was read, so a blocked SQL injection from a `sqlmap` client arrived at `info` with no verdict and no attacker address.
+- **Carbon Black Response** spells the endpoint `hostname`, the command line `cmdline` and the grade `sensor_criticality`. The `docs[]` branch of the same function already knew those spellings; the flat branch did not — so a Credential Theft watchlist hit running procdump against `lsass.exe` arrived at `info`, with no host and without `-ma lsass.exe`, which is the entire evidence.
+- **Forcepoint DLP** states enforcement in `action` and names the offender `source_user`; neither was read, so a blocked exfiltration of 4,210 credit-card numbers to a personal mailbox carried no verdict and no subject.
+
+### Tests
+- Eleven security-regression invariants asserted the exact **characters** of a parser guard rather than the rule it enforces, and two failed this round on changes that *preserved or strengthened* that rule. They now build a record carrying only the widely-read key and assert it is not claimed. Converting them immediately exposed a defect no source pattern could see: **two parsers for Tracee disagreed about what a Tracee record looks like**, and the looser one ran first.
+- Fixing the shadowing made four previously-unreachable parsers run, whose own canonical-slot gaps then became visible. Three are filled and the ratchet drops **16 → 15**; the fourth turned out to be a deliberate filter (`username` is the literal "N/A" on SRX flow events), not a gap.
+- Defect ledger: 93 fixed, 0 open, 3 dismissed of 96 confirmed.
+
+## [2.1027.0] - 2026-08-12
+
+### Fixed — sixteen duplicate families the scenario bench could not see
+
+The alert-multiplicity bench measures how many rules fire on one event **over
+the 403 scenarios that exist**. That left 1,265 rules whose duplication nothing
+could observe — and duplication is exactly the defect that hides in an
+unexercised rule: two rules for one signal cost nothing until the signal
+arrives, and then they cost double, at 02:00, to whoever is on call.
+
+The reachability audit already builds a record that satisfies each rule. Feeding
+those **back through the matcher** measures duplication across the whole library
+without needing a scenario per rule. It found sixteen families:
+
+| one signal | was |
+|---|---|
+| timestomping | **4 rules** |
+| server-side template injection | **4 rules** |
+| UEFI/BIOS firmware implant | **4 rules** |
+| insecure deserialization | **4 rules** |
+| QR-code phishing, Brute Ratel | 3 rules each |
+| Cobalt Strike, PrintNightmare, Metasploit, fast flux, Golden SAML, Docker socket, SS7, BGP hijack, threat-intel feed hit, process doppelgänging | 2 rules each |
+
+Nine folded cleanly by unioning their patterns. **Seven overflowed the 500-char
+shape ceiling** — precisely because near-duplicates repeat each other's
+alternatives — so those were written out by hand, and with the shared evidence
+collapsed each survivor is both **shorter and better** than any single member
+was. `\$STANDARD_INFORMATION` versus `\$FILE_NAME` for timestomping; the
+`\\.\pipe\msagent_` named pipe and the malleable-C2 default URIs for Cobalt
+Strike; `flashrom -w` and Secure Boot being disabled for UEFI; `ysoserial`, the
+`AC ED 00 05` stream header and the gadget-chain names for deserialization.
+
+Library-wide multiplicity fell **1.30 → 1.26** alerts per constructed record.
+Shipped rules **1,693 → 1,667**.
+
+### Fixed — three defects the fold itself introduced, caught by three different gates
+
+Folding by machine is fast and it is not safe on its own. Each of these was
+caught by a gate rather than by reading:
+
+- **The false-positive bench.** The consolidated PrintNightmare rule matched any
+  DLL under `spool\drivers`, and an ordinary printer-driver install writes one
+  there. The corpus decoy `printer-driver-install` had been written for exactly
+  this defect *before* the fold reintroduced it. The remote driver load and the
+  `spoolsv.exe` shell spawn are what separate the two.
+- **The efficacy suite.** Folding two SS7 rules produced a machine union of two
+  **verdict-vocabulary** rules, so every branch still waited for "attack",
+  "intercept" or "fraud" — words an STP never writes. **A union of two bad
+  patterns is still a bad pattern.** Rewritten on the MAP operations that have
+  no business arriving from an untrusted peer: `AnyTimeInterrogation`,
+  `SendRoutingInfoForSM`, `ProvideSubscriberLocation`, plus the SS7 firewall's
+  own screening verdict.
+- **A regression invariant.** The consolidated Cobalt Strike rule dropped two
+  indicators its retired twins carried (`msf…beacon`, `malleable…c2`). A fold
+  that quietly loses an IOC is strictly worse than the duplication it was meant
+  to fix. Both restored.
+
+### Measured
+
+Detection efficacy **421/421** scenarios (floor raised 403 → 421; eighteen new
+scenarios, one per folded family); false positives **0.00%** against a
+283-template benign corpus; single-event alert multiplicity **1.49** mean over
+**380** detected techniques — up from 362, at a lower mean; rule reachability
+**1,667/1,667**, still 100%. PROVEN **400**, DEAD **0**, NOISY **0**; UNTESTED
+1,298 → **1,265**. Security-regression gate **3,016** invariants, 0 failed;
+repo-integrity 11/11; `tsc` clean.
+
+## [2.1026.0] - 2026-08-18
+
+### Parsers
+- **Nine parsers ignored the severity the record stated.** Okta states DEBUG/INFO/WARN/ERROR on every System Log event; the parser computed level from whether the outcome failed, so `user.account.lock` — a lockout Okta itself marks WARN — arrived as `info` because the lock *succeeded*. Netskope states low/medium/high/critical on alerts; level came only from whether the action was a block, so a CRITICAL malware detection on a downloaded executable arrived as `info`.
+- A corpus scan for that shape found **seven more**, each with a different cause worth naming: RSA NetWitness read a numeric score but not the `mds_score` spelling its medical-device feed uses; Cortex XSOAR and TheHive ran `parseInt` on a *word*, and since every comparison against `NaN` is false the level collapsed to the lowest branch **without throwing anything**; ntopng's and Semgrep's severity maps covered one of the two scales those products emit; Prowler and Checkov treated any status they did not recognise as a pass, discarding the severity; KubeArmor compared `action === "Block"` case-sensitively, so an enforced pod-security violation spelled `blocked` matched neither branch. Ships as gate **3be**, with a vacuity guard.
+- **Mimecast** states its verdict as a three-letter code in a lowercase `act` key. Only the capitalised spellings were read and the codes were never mapped, so a message HELD by Impersonation Protect arrived at `info` with a verdict of the literal string `hld`, which matches no rule in the library.
+- **Duo's administrator log** carries `action` + `object` + `username` and none of `result`/`factor`/`integration`, so the whole stream failed the guard and fell through to the generic JSON handler. That stream is where an admin puts a user into **MFA bypass**, turning second-factor enforcement off for that account.
+- **Jamf** discarded the device security posture on inventory events: a MacBook reporting FileVault off, Gatekeeper disabled and SIP disabled produced the same line as a fully hardened one, at `info`. A hardened machine still stays at `info`, so the signal means something.
+- A denied **HashiCorp Vault** read reached the right action and level but the *message* was byte-identical to the successful read of the same path. **GitHub** filed `secret_scanning_alert.resolve` — a leaked credential marked "false_positive" — alongside routine repository traffic, and dropped the resolution, runner group and branch. **Databricks Unity Catalog** never named the table a credential was minted for, printing an empty `cluster=` where the answer belonged. **Netskope**'s DLP records dropped the activity, the object moved and the rule that fired.
+
+### Tests
+- Gate **3be** scans the corpus for any parser filing a stated high/critical severity as `info`; **3bf** pins all fifteen behaviours, including that a Mimecast `acc` does *not* become a block and that a hardened Mac stays quiet.
+- The Duo security-regression invariant matched the exact characters of a ternary, so adding a branch broke it while the behaviour it protects was intact — the same defect class as the endpoint-rule test fixed two releases ago. It now runs `parseLogLine` over seven result values. A test about what a parser *does* should run the parser.
+- Defect ledger: 83 fixed, 0 open, 3 dismissed of 86 confirmed.
+
 ## [2.1025.0] - 2026-08-18
 
 ### Parsers

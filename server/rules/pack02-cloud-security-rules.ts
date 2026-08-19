@@ -534,21 +534,6 @@ export const RULES_PACK02: SeedRule[] = [
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1505.003"],
   },
-  {
-    name: "Exploit Framework Traffic Detected",
-    description: "Detects network signatures associated with common exploit frameworks including Metasploit, Cobalt Strike, and Sliver.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bmetasploit|meterpreter|cobalt.*strike|beacon.*staging|sliver.*implant|msf.*payload|\\bmsfvenom|shellcode.*detected)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Exploit Framework Activity Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059"],
-  },
 
   // ── Endpoint Security Rules ────────────────────────────────────────────────
   {
@@ -846,7 +831,12 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects emails containing QR codes that resolve to known phishing domains or suspicious URLs, bypassing traditional link scanning.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(qr.*code.*phish|qrcode.*malicious|\\bquishing|qr.*scan.*suspicious|qr.*url.*blocked|qr.*threat.*detected)" },
+      // Survivor of 3 rules that all fired on each other's records.
+      // A library-wide multiplicity sweep found them: the alert-multiplicity
+      // bench only sees rules a SCENARIO reaches, and none of these had one, so
+      // 3 rules for one signal cost nothing until the signal arrived. This is
+      // the union of the family, at the highest severity any member carried.
+      { field: "message", operator: "regex", value: "(?i)(?:(qr.*code.*phish|qrcode.*malicious|\\bquishing|qr.*scan.*suspicious|qr.*url.*blocked|qr.*threat.*detected))|(?:(QR.*code.*phishing|quishing.*attack.*email|QR.*phish.*email.*detect|QR.*code.*malicious.*email|quishing.*MFA.*bypass|QR.*code.*credential.*harvest.*email))|(?:(QR.*code.*phishing|quishing.*email.*detect|qr.*redirect.*phish|email.*QR.*malicious.*link|qr.*code.*credential.*harvest))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -854,7 +844,7 @@ export const RULES_PACK02: SeedRule[] = [
     outputCategory: "Phishing",
     alertTitle: "QR Code Phishing (Quishing) Detected",
     mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.001"],
+    mitreTechniqueIds: ["T1566.001","T1566","T1566.002"],
   },
 
   // ── Supply Chain & Third-Party Risk ──────────────────────────────────────
@@ -1090,15 +1080,20 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects any network or endpoint activity matching indicators from subscribed threat intelligence feeds.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TI.*feed.*match|threat.*intel.*hit|IOC.*match|indicator.*match.*malicious|reputation.*score.*critical|blacklist.*match)" },
+      // Survivor of 2 rules that all fired on each other's records.
+      // A library-wide multiplicity sweep found them: the alert-multiplicity
+      // bench only sees rules a SCENARIO reaches, and none of these had one, so
+      // 2 rules for one signal cost nothing until the signal arrived. This is
+      // the union of the family, at the highest severity any member carried.
+      { field: "message", operator: "regex", value: "(?i)(?:(TI.*feed.*match|threat.*intel.*hit|IOC.*match|indicator.*match.*malicious|reputation.*score.*critical|blacklist.*match))|(?:(threat.*intel.*hit|IOC.*match|indicator.*of.*compromise.*match|cobalt.*strike.*IOC|threat.*feed.*hit|threat.*intelligence.*feed|malware.*families.*IOC))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "high",
+    outputSeverity: "critical",
     outputCategory: "Intrusion",
     alertTitle: "Threat Intelligence IOC Match",
-    mitreTactics: ["TA0043"],
-    mitreTechniqueIds: ["T1592"],
+    mitreTactics: ["TA0043","TA0001"],
+    mitreTechniqueIds: ["T1592","T1590"],
   },
 
   // ── Authentication Advanced Attacks ──────────────────────────────────────
@@ -1116,21 +1111,6 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     alertTitle: "OAuth Token Theft and Replay Detected",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1528"],
-  },
-  {
-    name: "SAML Assertion Manipulation (Golden SAML)",
-    description: "Detects Golden SAML attacks where forged SAML assertions are used to authenticate as any user without password knowledge.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(saml.*assertion.*invalid.*signature|golden.*saml|saml.*forged|\\bADFSDump|AADInternals.*saml|saml.*from.*unexpected.*issuer)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Golden SAML Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1606.002"],
   },
   {
     name: "Certificate-Based Authentication Anomaly",
@@ -1240,13 +1220,12 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects suspicious BGP route announcements that may indicate BGP hijacking, which can redirect internet traffic through adversary infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(BGP.*hijack|route.*leak|unexpected.*ASN.*announcement|prefix.*hijack|BGP.*anomal|MOAS.*conflict|route.*origin.*unauthorized))|(?:(BGP.*prefix.*hijack|route.*announcement.*unexpected.*ASN|BGP.*route.*leak.*detected|unexpected.*BGP.*origin.*AS|BGP.*hijack.*alert))" },
+      // Survivor of 2 rules that all fired on each other's records.
+      // A library-wide multiplicity sweep found them: the alert-multiplicity
+      // bench only sees rules a SCENARIO reaches, and none of these had one, so
+      // 2 rules for one signal cost nothing until the signal arrived. This is
+      // the union of the family, at the highest severity any member carried.
+      { field: "message", operator: "regex", value: "(?i)(?:(?:(BGP.*hijack|route.*leak|unexpected.*ASN.*announcement|prefix.*hijack|BGP.*anomal|MOAS.*conflict|route.*origin.*unauthorized))|(?:(BGP.*prefix.*hijack|route.*announcement.*unexpected.*ASN|BGP.*route.*leak.*detected|unexpected.*BGP.*origin.*AS|BGP.*hijack.*alert)))|(?:(BGP.*route.*inject|BGP.*hijack|BGP.*prefix.*hijack|BGP.*unauthorized.*AS.*path|BGP.*route.*leak.*anomaly|BGP.*session.*tamper|RPKI.*invalid.*route.*accepted))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1254,7 +1233,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     outputCategory: "Intrusion",
     alertTitle: "BGP Route Hijacking Detected",
     mitreTactics: ["TA0006","TA0040"],
-    mitreTechniqueIds: ["T1557","T1498"],
+    mitreTechniqueIds: ["T1557","T1498","T1565"],
   },
   {
     name: "DNS Cache Poisoning Attack",
@@ -1488,7 +1467,15 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects file timestamp modification (timestomping) used to hide malware implantation time and confuse forensic timelines.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\btimestomp|NtSetInformationFile.*BasicInformation|touchd.*date.*modified|SetFileTime.*suspicious|file.*creation.*time.*modified)" },
+      // Survivor of 4 rules that all fired on each other's constructed
+      // records. A library-wide multiplicity sweep found them: the alert bench
+      // only measures rules a SCENARIO reaches, and none of these had one, so
+      // the duplication cost nothing until the signal arrived. The naive union
+      // of their patterns overflowed the 500-char shape ceiling -- because
+      // near-duplicates repeat each other -- so this is written out by hand,
+      // and the shared evidence collapsing makes it shorter AND better than any
+      // single member was.
+      { field: "message", operator: "regex", value: "(?i)(timestomp|File creation time changed|Creation\\w{0,6}Time[^\\n]{0,30}(altered|backdated|chang|modif|set to)|(SetFileTime|NtSetInformationFile|utimes|touch)\\s{0,3}[^\\n]{0,40}(-[rtdam]\\b|--reference|FileTime)|(creation|modif\\w{0,6}|access)[\\s_-]{0,3}(time|timestamp)[^\\n]{0,40}(altered|backdated|forged|manipulat)|\\$STANDARD_INFORMATION[^\\n]{0,40}\\$FILE_NAME|Set-ItemProperty[^\\n]{0,40}(CreationTime|LastWriteTime|LastAccessTime))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

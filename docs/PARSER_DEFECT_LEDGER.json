@@ -492,6 +492,146 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "The gate accepted senderAddress/recipientAddress but not Abnormal's own documented fromAddress/toAddresses/recipients, so a Business Email Compromise threat in the vendor's real shape failed the gate and fell through to the generic JSON handler \u2014 an auto-remediated wire-transfer impersonation stored with no sender, recipient, attack type or severity. The attack strategy and subject line now reach the message; they are what separate one BEC from another."
+    },
+    {
+      "id": "okta-ignored-its-own-stated-severity",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Okta states a severity (DEBUG|INFO|WARN|ERROR) on every System Log event and the parser ignored it entirely, computing level from whether the outcome failed. user.account.lock \u2014 a lockout after repeated failed sign-ins, which Okta itself marks WARN \u2014 arrived as info because the lock SUCCEEDED. Now takes the worse of the vendor's rating and the outcome."
+    },
+    {
+      "id": "netskope-ignored-its-own-stated-severity",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Netskope states severity (low|medium|high|critical) on alert events; level came only from whether the action was a block and from risk_level_id, which alert records do not carry. A CRITICAL malware detection on a downloaded executable arrived as info because Netskope had merely alerted rather than blocked. The DLP records also dropped the activity (Upload vs Download \u2014 the difference between data leaving and arriving), the object moved, the DLP rule that fired and the malware name."
+    },
+    {
+      "id": "seven-parsers-under-read-a-stated-high-severity",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A corpus scan for parsers that file a stated high/critical severity as info found seven more, each with a different cause: RSA NetWitness read only a numeric score and not the mds_score spelling the medical-device feed uses; Cortex XSOAR and TheHive ran parseInt on a WORD, and since every comparison against NaN is false the level silently collapsed to the lowest branch; ntopng's and Semgrep's severity maps covered only one of the two scales those products emit; Prowler and Checkov treated any status they did not recognise as a pass, discarding the severity; KubeArmor compared action === \"Block\" case-sensitively, so an enforced pod-security violation spelled \"blocked\" matched neither branch. The scan ships as gate 3be."
+    },
+    {
+      "id": "mimecast-verdict-code-unread",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Mimecast states its verdict as a three-letter code in a LOWERCASE `act` key; only the capitalised spellings were read, and the codes were never mapped, so a message HELD by Impersonation Protect arrived at info with a verdict of the literal string 'hld', which matches no rule in the library. acc/del map to allow, hld/rej/bnc/def to block. The verdict and the attachment name now reach the message too \u2014 previously a held message read as an ordinary delivery even to someone looking straight at it."
+    },
+    {
+      "id": "duo-administrator-log-unparsed",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Duo's administrator log carries action + object + username and none of result/factor/integration, so the whole stream failed the guard and fell through to the generic JSON handler. That stream is where an admin puts a user into MFA BYPASS, turning second-factor enforcement off for that account. The admin is now the actor, the affected account is named in the message, and an action that weakens authentication is at least a warning."
+    },
+    {
+      "id": "jamf-dropped-the-device-security-posture",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A Jamf inventory event carries the device's security posture and every one of those fields was discarded: a MacBook reporting FileVault off, Gatekeeper disabled and System Integrity Protection disabled produced the same line as a fully hardened one, at level info. A hardened machine still stays at info, so the signal means something."
+    },
+    {
+      "id": "vault-denial-invisible-in-the-message",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A denied Vault read reached the correct action and level but the MESSAGE was byte-identical to the successful read of the same path, so anyone reading it \u2014 an analyst triaging, a rule keying on text \u2014 could not tell the two apart. The refusal and the token's policies now appear."
+    },
+    {
+      "id": "github-alert-dismissal-filed-as-routine",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Dismissing a secret-scanning, code-scanning or Dependabot alert, and disabling branch protection or a security feature, are the actions taken to make a finding go away rather than fix it. None matched the parser's verb list, so secret_scanning_alert.resolve on a leaked credential marked 'false_positive' sat at info alongside routine repository traffic. The resolution, the runner group and the branch also never reached the message."
+    },
+    {
+      "id": "databricks-unity-catalog-object-dropped",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "A Unity Catalog audit record exists to say which table a credential was minted for; generateTemporaryTableCredential on prod.finance.cardholder and on a scratch table produced identical lines, with an empty cluster= printed where the answer should have been. A fixed key list of name-bearing fields, never a broad dump of requestParams, so no parameter value can ride along."
+    },
+    {
+      "id": "duo-invariant-pinned-source-text-not-behaviour",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false,
+      "note": "The security-regression invariant protecting Duo's lowercase result-folding matched the exact characters of the ternary expression, so adding a branch for the administrator log broke the invariant while the behaviour it protects was completely intact \u2014 the same defect class as the endpoint-rule test that read its predicate out of the rules file. It now runs parseLogLine over seven result values. A test about what a parser DOES should run the parser."
+    },
+    {
+      "id": "dragos-numeric-severity-threw-and-discarded",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Dragos grades severity NUMERICALLY (1-5) and the parser called .toLowerCase() on it, throwing a TypeError. The whole JSON chain sits inside one try/catch, so the throw discarded the record AND skipped every parser after it \u2014 a Modbus write to a safety controller was thrown away, not merely mis-levelled. Three more unguarded sites had the same shape (Opsgenie, xMatters, AWS Detective) and were coerced too. The type-fuzz gate could not have found any of them: it mutates fields the CORPUS contains, and no corpus record reaches these parsers \u2014 a fuzz is bounded by the coverage it runs over. Gate 3bg now forbids the shape in source."
+    },
+    {
+      "id": "ot-numeric-severity-read-as-info",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Nozomi Guardian and Claroty CTD grade severity 0-10, and both parsers tested a REGEX against the number. A regex against a number never throws and never matches, so the worst alerts either appliance can raise landed silently on info. Both also dropped the alert NAME, the zone, and the destination \u2014 an unauthorized PLC program download rendered as 'alert=? protocol=s7comm node=?'."
+    },
+    {
+      "id": "nozomi-alert-claimed-by-wiz",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "parseWizJson gated on id + severity + type, the three most universal keys in security JSON, and type:'alert' satisfied the third \u2014 so a Nozomi OT alert was relabelled a Wiz cloud issue and rendered 'Wiz issue \u2026 resource=: cloud=' at info, because Wiz severities are WORDS and 9 matched neither CRITICAL nor HIGH. Now requires a field Wiz actually emits, and declines a numeric severity outright: a product that grades 1-10 is announcing it is a different product."
+    },
+    {
+      "id": "sailpoint-request-claimed-by-aws-ssm",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "parseAWSSSMJson gated on (sessionId||target) && (eventType||initiator); target and eventType are universal, so a SailPoint access request APPROVING membership of AD Domain Admins was filed as an AWS SSM session with the approver, the requester and the decision all dropped. Session Manager's own identifier now identifies an SSM record; a bare target does not."
+    },
+    {
+      "id": "imperva-cloud-waf-block-had-no-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Cloud WAF names its severity threatSeverity and its verdict action (REQ_BLOCKED/REQ_PASSED); only the generic spellings were read, so a BLOCKED SQL injection from a sqlmap client arrived at info with no verdict and no attacker address \u2014 a WAF record carrying neither the fact that it blocked nor how bad it was."
+    },
+    {
+      "id": "carbonblack-response-field-spellings-dropped",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "CB Response spells the endpoint `hostname`, the command line `cmdline` and the alert's grade `sensor_criticality`; the flat branch read only the CB Cloud spellings, although the docs[] branch in the same function already knew the others. A Credential Theft watchlist hit running procdump against lsass.exe arrived at info, with no host and with '-ma lsass.exe' \u2014 the entire evidence \u2014 absent from the message."
+    },
+    {
+      "id": "forcepoint-dlp-exfiltration-had-no-verdict-or-user",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Forcepoint states enforcement in `action` and names the offender `source_user`; neither spelling was read, so a BLOCKED exfiltration of 4,210 credit-card numbers to a personal mailbox carried no verdict and no subject \u2014 nothing for a rule to group on and nothing saying it had been stopped. The message was a raw key dump rather than a sentence naming the policy, rule, channel and file."
+    },
+    {
+      "id": "tracee-siblings-disagreed-about-their-own-product",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false,
+      "note": "Two parsers for Tracee disagreed about what a Tracee record looks like: B285 declines a bare eventName+eventId pair, B167 accepted it, and B167 runs first \u2014 so the looser one won. eventName+eventId is what EVERY audit record carries (CloudTrail, OCI, generic webhooks) and pairing them proves nothing. Found only because the source-text invariant guarding these gates was converted to a behavioural one; the text form could not see a sibling parser at all."
+    },
+    {
+      "id": "gate-invariants-pinned-source-text-not-behaviour",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false,
+      "note": "Eleven security-regression invariants asserted the exact characters of a parser guard rather than the rule it enforces. Two of them failed this round on changes that PRESERVED or STRENGTHENED the rule \u2014 one widened Nozomi's id spelling while keeping the companion requirement, the other made Tracee's guard strictly stricter. They now construct a record carrying only the widely-read key and assert it is not claimed. Converting them immediately exposed the sibling-Tracee defect above, which no source-text pattern could have found."
+    },
+    {
+      "id": "thirty-two-more-uncoerced-string-method-sites",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": false,
+      "note": "Once gate 3bg existed it enumerated the rest of the class: 32 further sites across four pack files calling toLowerCase/toUpperCase/trim/split/replace on a vendor-supplied scalar with no String() coercion. Each is a record-DISCARDING defect rather than a degrading one, because the whole JSON chain sits inside a single try/catch \u2014 a numeric severity from any of those vendors throws, the record is thrown away, and every parser after it is skipped. The gate found them in batches as each was cleared, which is itself the argument for a source-level scan over a per-parser fix."
     }
   ]
 }

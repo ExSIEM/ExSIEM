@@ -1281,13 +1281,32 @@ export function parseForcepointDlpJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Forcepoint DLP",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level: mapSeverity(String(obj.severity ?? obj.level ?? "info")),
       category: "security",
-      message: _msgOrSummary(obj),
+      // The generic summariser dumped the record's keys, so an incident
+      // reporting 4,210 credit-card matches leaving for a personal mailbox
+      // read as a wall of key=value with no sentence in it. The policy, the
+      // rule that matched, the destination and the file are what an
+      // exfiltration record is FOR.
+      message: obj.policy || obj.matched_rule || obj.incident_id
+        ? [`Forcepoint DLP ${obj.action ?? "incident"}`,
+           obj.policy ? `policy="${obj.policy}"` : "",
+           obj.matched_rule ? `rule="${obj.matched_rule}"` : "",
+           obj.match_count !== undefined ? `matches=${obj.match_count}` : "",
+           obj.channel ? `channel=${obj.channel}` : "",
+           obj.file_name ? `file=${obj.file_name}` : "",
+           obj.destination ? `dest=${obj.destination}` : ""].filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
+      // Forcepoint states its enforcement in `action` (Blocked / Permitted /
+      // Quarantined) and names the offender `source_user`. Neither spelling was
+      // read, so a BLOCKED exfiltration of cardholder data carried no verdict
+      // and no subject — nothing for a rule to group on and nothing to say it
+      // had been stopped.
+      action: typeof obj.action === "string" ? obj.action : undefined,
+      user: safeUser(obj.user || obj.username || obj.source_user || obj.sourceUser),
+      hostname: obj.hostname || obj.host || obj.source_host,
       rawLine: line,
       parserUsed: "parseForcepointDlpJson",
     };
@@ -1707,11 +1726,25 @@ export function parseImpervaCdnJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Imperva CDN",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      // Cloud WAF names its severity `threatSeverity` and its verdict
+      // `action` ("REQ_BLOCKED" / "REQ_PASSED" / "REQ_CHALLENGE_CAPTCHA").
+      // Only the generic spellings were read, so a BLOCKED SQL injection from
+      // a sqlmap client arrived at `info` with no verdict at all — a WAF
+      // record with neither the fact that it blocked nor how bad it was.
+      level: mapSeverity(String(obj.severity ?? obj.threatSeverity ?? obj.level ?? "info")),
       category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      message: obj.ruleName || obj.action
+        ? [`Imperva ${obj.action ?? ""}`.trim(), obj.ruleName ? `rule="${obj.ruleName}"` : "",
+           obj.url ? `url=${obj.url}` : "", obj.clientApplication ? `client=${obj.clientApplication}` : "",
+           obj.clientType ? `client_type=${obj.clientType}` : "",
+           obj.country ? `country=${obj.country}` : ""].filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
+      sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.sourceIp || obj.clientIp),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
+      // REQ_BLOCKED is Cloud WAF's enforcement verdict; without it a rule
+      // keying on `block` could not see an Imperva block at all.
+      action: typeof obj.action === "string"
+        ? obj.action.replace(/^REQ_/i, "").toLowerCase() : undefined,
       user: safeUser(obj.user || obj.username),
       hostname: obj.hostname || obj.host,
       rawLine: line,
@@ -2177,8 +2210,15 @@ export function parseTraceeB167Json(line: string): NormalizedLog | null {
       || (obj.processName && (obj.eventName || obj.processId != null || obj.hostName
                               || obj.argsNum != null || obj.returnValue !== undefined))
       || (obj.containerName && (obj.eventName || obj.processId != null || obj.argsNum != null))
+      // `eventId` + `eventName` is what EVERY audit record carries — CloudTrail,
+      // OCI, generic webhooks — and pairing those two proves nothing. The
+      // sibling B285 parser already declines that pair; this one accepted it
+      // and, running first, took the record. Two parsers for one product must
+      // not disagree about what the product's records look like. Require a
+      // field Tracee actually emits.
       || (obj.eventId != null
-          && (obj.eventName || obj.processId != null || obj.hostName || obj.argsNum != null))
+          && (obj.processId != null || obj.hostName || obj.argsNum != null
+              || obj.returnValue !== undefined || obj.processName || obj.containerName))
       || (typeof obj.kubernetes === "object" && obj.processName);
     if (!looksTracee) return null;
     return {

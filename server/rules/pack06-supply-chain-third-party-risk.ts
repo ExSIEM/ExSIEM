@@ -338,21 +338,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTechniqueIds: ["T1566"],
   },
   {
-    name: "Quishing - QR Code Phishing Email",
-    description: "Detects emails containing QR codes that lead to phishing pages (quishing attacks).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(QR.*code.*phishing|quishing.*email.*detect|qr.*redirect.*phish|email.*QR.*malicious.*link|qr.*code.*credential.*harvest)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "QR Code Phishing (Quishing) Email Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.002"],
-  },
-  {
     name: "SMS Smishing Attack Detected",
     description: "Detects SMS-based phishing campaigns targeting corporate mobile devices.",
     ruleType: "pattern_match",
@@ -751,7 +736,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects Golden SAML attacks forging SAML tokens using stolen ADFS signing certificates.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(golden.?saml|\\badfsdump\\b|aadinternals|Set-\\w*DomainAuthentication|Update-MgDomain|token.?signing.?cert|Export-\\w*Certificate)" },
+      // Survivor of 2 rules that all fired on each other's records.
+      // A library-wide multiplicity sweep found them: the alert-multiplicity
+      // bench only sees rules a SCENARIO reaches, and none of these had one, so
+      // 2 rules for one signal cost nothing until the signal arrived. This is
+      // the union of the family, at the highest severity any member carried.
+      { field: "message", operator: "regex", value: "(?i)(?:(golden.?saml|\\badfsdump\\b|aadinternals|Set-\\w*DomainAuthentication|Update-MgDomain|token.?signing.?cert|Export-\\w*Certificate))|(?:(saml.*assertion.*invalid.*signature|golden.*saml|saml.*forged|\\bADFSDump|AADInternals.*saml|saml.*from.*unexpected.*issuer))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1077,21 +1067,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "Process Hollowing Code Injection Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1055.012"],
-  },
-  {
-    name: "Process Doppelgänging Attack",
-    description: "Detects process doppelgänging technique using NTFS transactions to evade AV scanning.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(process.*doppelgang|NtCreateTransaction.*malicious|NTFS.*transaction.*hollow|doppelgang.*TxF.*inject|process.*doppel.*evade)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Process Doppelgänging Evasion Technique",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1055.013"],
   },
   {
     name: "Reflective DLL Injection",
@@ -1894,21 +1869,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "BloodHound/SharpHound AD Reconnaissance",
     mitreTactics: ["TA0007"],
     mitreTechniqueIds: ["T1087.002"],
-  },
-  {
-    name: "Brute Ratel C4 Red Team Activity",
-    description: "Detects Brute Ratel C4 badger implants and C2 communication.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BruteRatel.*C4.*detect|brute.*ratel.*badger|Brute.*Ratel.*implant|BRC4.*C2.*communication|brute-ratel.*payload)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Brute Ratel C4 Red Team Implant Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
   },
   {
     name: "Havoc C2 Framework Demon Agent",

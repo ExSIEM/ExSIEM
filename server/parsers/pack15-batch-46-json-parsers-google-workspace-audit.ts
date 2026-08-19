@@ -258,7 +258,8 @@ export function parseAWSDetectiveJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj?.updatedAt ?? obj?.createdAt ? new Date(obj?.updatedAt ?? obj?.createdAt) : new Date(),
     source: "aws-detective",
-    level: sevMap[(severity ?? "").toUpperCase()] ?? "warn",
+    // A numeric severity throws TypeError here and discards the record.
+    level: sevMap[String(severity ?? "").toUpperCase()] ?? "warn",
     category: "cloud_security",
     message: `AWS Detective: ${findingType ?? "finding"} [${severity ?? "?"}] ${description ? String(description).slice(0, 80) : ""} account=${accountId ?? "?"}${entityValue ? ` entity=${entityValue}` : ""}`,
     user: safeUser(/user|principal|role|account/i.test(entityType) ? entityValue : undefined),
@@ -299,8 +300,14 @@ export function parseAWSSSMJson(obj: any): NormalizedLog | null {
   const target = obj?.target ?? obj?.Target;
   const initiator = obj?.initiatorId ?? obj?.initiator_id ?? obj?.principalId;
   const status = obj?.status ?? obj?.Status;
-  if (!sessionId && !target) return null;
-  if (!eventType && !initiator) return null;
+  // `target` and `eventType` are universal, so this pair claimed anything with
+  // both — a SailPoint access request APPROVING membership of AD Domain Admins
+  // was filed as an AWS SSM session, with the approver, the requester and the
+  // decision all dropped. Session Manager's own identifier is what identifies
+  // an SSM record; a bare target is not.
+  if (!sessionId && !obj?.documentName && !obj?.document_name
+      && !/ssm/i.test(String(obj?.eventSource ?? obj?.source ?? ""))) return null;
+  if (!eventType && !initiator && !sessionId) return null;
   return {
     timestamp: obj?.startDate ?? obj?.timestamp ? new Date(obj?.startDate ?? obj?.timestamp) : new Date(),
     source: "aws-ssm",
@@ -573,8 +580,8 @@ export function parseAzureADRiskEventJson(obj: any): NormalizedLog | null {
   //   4. atRisk + riskLevel=medium → warn
   //   5. atRisk (no level) → warn
   //   6. otherwise fall back to numeric riskLevel
-  const stateLc = (riskState ?? "").toLowerCase();
-  const lvlLc   = (riskLevel ?? "").toLowerCase();
+  const stateLc = String(riskState ?? "").toLowerCase();
+  const lvlLc   = String(riskLevel ?? "").toLowerCase();
   let level: "error" | "warn" | "info";
   if (stateLc === "confirmedcompromised") {
     level = "error";
@@ -1188,7 +1195,7 @@ export function parseCrowdStrikeOverWatchJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "crowdstrike-overwatch",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "endpoint",
     message: `CrowdStrike OverWatch: ${activity ?? "threat"} adversary="${threat ?? "unknown"}" host=${hostname ?? "?"} tactic=${tactic ?? "?"} technique=${technique ?? "?"}`,
     hostname: hostname,
@@ -1303,7 +1310,7 @@ export function parseTrellixDLPJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "trellix-dlp",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "endpoint",
     message: `Trellix DLP: ${evtType ?? "incident"} policy="${policyName ?? "?"}" rule="${ruleName ?? "?"}" user=${user ?? "?"} action=${action ?? "?"}${fileName ? " file=" + fileName : ""}`,
     user: safeUser(user),
@@ -1413,7 +1420,7 @@ export function parseMSDefenderEndpointRich(obj: any): NormalizedLog | null {
       ? new Date(obj.AlertTime ?? obj.alertTime ?? obj.createdDateTime)
       : new Date(),
     source: "ms-defender-endpoint",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "endpoint",
     message: `Defender MDE: [${severity}] "${title}" cat=${category ?? "?"} host=${computer ?? "?"} user=${account ?? "?"} family=${threatFamily ?? "?"}${mitreStr ? " MITRE=" + mitreStr : ""}`,
     user: safeUser(account),
@@ -1508,7 +1515,7 @@ export function parseCortexXDREnrichedJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj?.detection_timestamp ? new Date(obj.detection_timestamp) : obj?.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "cortex-xdr",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "endpoint",
     message: `Cortex XDR: [${severity}] "${name}" cat=${category ?? "?"} actor=${actor ?? "?"} user=${user ?? "?"} ip=${localIp ?? "?"}${mitreStr ? " MITRE=" + mitreStr.slice(0, 60) : ""}`,
     user: safeUser(user),
@@ -1762,7 +1769,7 @@ export function parseSkyhighSecurityJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "skyhigh-security",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "cloud_security",
     message: `Skyhigh: ${evtType} on ${service} user=${user ?? "?"} policy="${policyName ?? "?"}" action=${action ?? "?"}`,
     user: safeUser(user),
@@ -2073,7 +2080,7 @@ export function parseInvictiJson(obj: any): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "invicti",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "vulnerability",
     message: `Invicti: ${name ?? "finding"} at ${url ?? target ?? "unknown"} (CVSS: ${cvss ?? "N/A"}) — ${vulns.length} total`,
     rawLine: JSON.stringify(obj),
@@ -2095,7 +2102,7 @@ export function parseNucleiJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "nuclei",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "vulnerability",
     message: `Nuclei: ${obj?.info?.name ?? templateId} [${severity ?? "?"}] matched ${matched ?? host ?? "target"}`,
     // `host` is the NAME and `ip`/`port` are the address it resolved to —
@@ -2105,6 +2112,9 @@ export function parseNucleiJson(obj: any): NormalizedLog | null {
     hostname: host,
     destinationIp: safeIp(obj?.ip),
     port: safePort(obj?.port),
+    // The scanned host's address sits in `ip`; without it a finding cannot be
+    // correlated to the asset it is about.
+    sourceIp: safeIp(obj.ip ?? obj.host_ip),
     rawLine: JSON.stringify(obj),
     parserUsed: "parseNucleiJson",
   };
@@ -2216,7 +2226,7 @@ export function parseNetScoutArborJson(obj: any): NormalizedLog | null {
   return {
     timestamp: alert?.start ? new Date(alert.start) : new Date(),
     source: "netscout-arbor",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "network",
     message: `NetScout: ${alertType ?? "DDoS alert"} id=${alertId} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}${bw ? " bw=" + bw : ""}`,
     sourceIp: safeIp(srcIp),
@@ -2240,7 +2250,7 @@ export function parseAcronisJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "acronis",
-    level: sevMap[(status ?? "").toLowerCase()] ?? "info",
+    level: sevMap[String(status ?? "").toLowerCase()] ?? "info",
     category: "system",
     message: `Acronis: ${eventType} status=${status ?? "?"} machine=${machine ?? "?"} plan=${obj?.plan_name ?? obj?.planName ?? "?"}`,
     hostname: machine,
@@ -2276,7 +2286,7 @@ export function parseDattoJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "datto",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "system",
     message: `Datto: ${alertType ?? "alert"} device=${device ?? "?"} site=${site ?? "?"}${desc ? " — " + desc : ""}`,
     hostname: device,
@@ -2490,8 +2500,13 @@ export function parseNtopngJson(obj: any): NormalizedLog | null {
   const dstIp = String(obj.dst_ip ?? obj.srv_ip ?? "");
   const proto = String(obj.proto ?? obj.l4_proto ?? "");
   const info = String(obj.info ?? obj.msg ?? "");
+  // The map covered only ntopng's syslog-style words. Records also state the
+  // critical/high/medium/low scale, and every one of those fell to the `??
+  // "info"` default — a HIGH remote-to-local insecure-protocol alert arrived
+  // as informational.
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     error: "error", warning: "warn", notice: "info",
+    critical: "error", high: "error", medium: "warn", low: "info", info: "info", debug: "info",
   };
   return {
     timestamp: new Date(obj.tstamp ?? obj.timestamp ?? Date.now()),
@@ -2564,8 +2579,12 @@ export function parseSemgrepJson(obj: any): NormalizedLog | null {
   const path = String(obj.path ?? obj.location?.path ?? "");
   const message = String(obj.extra?.message ?? obj.message ?? "");
   const cwe = String(obj.extra?.metadata?.cwe ?? "");
+  // Semgrep's OSS scale is ERROR/WARNING/INFO, but its supply-chain and cloud
+  // findings state CRITICAL/HIGH/MEDIUM/LOW, and those hit the `?? "info"`
+  // default — a HIGH severity code finding arrived as informational.
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     ERROR: "error", WARNING: "warn", INFO: "info",
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
   };
   return {
     timestamp: new Date(obj.timestamp ?? Date.now()),
@@ -2948,7 +2967,11 @@ export function parseProwlerJson(obj: any): NormalizedLog | null {
   return {
     timestamp: new Date(obj.Timestamp ?? obj.timestamp ?? Date.now()),
     source: "prowler",
-    level: isFail ? (sevMap[severity] ?? "warn") : "info",
+    // A PASSing check is genuinely informational, but the old test treated
+    // anything that did not literally say "fail" as a pass — so a status the
+    // parser did not recognise silently discarded a HIGH severity and filed
+    // the finding at `info`. Only an explicit pass may do that.
+    level: /pass|ok|success/i.test(status) ? "info" : (sevMap[severity] ?? (isFail ? "warn" : "info")),
     category: "cloud_security",
     message: `Prowler: [${severity.toUpperCase()}] ${status} — ${checkId}${service ? ` (${service})` : ""}${region ? ` in ${region}` : ""}${account ? ` account ${account}` : ""}`,
     rawLine: JSON.stringify(obj),
@@ -3016,7 +3039,11 @@ export function parseCheckovJson(obj: any): NormalizedLog | null {
   return {
     timestamp: new Date(obj.timestamp ?? Date.now()),
     source: "checkov",
-    level: isFail ? (sevMap[severity] ?? "warn") : "info",
+    // A PASSing check is genuinely informational, but the old test treated
+    // anything that did not literally say "fail" as a pass — so a status the
+    // parser did not recognise silently discarded a HIGH severity and filed
+    // the finding at `info`. Only an explicit pass may do that.
+    level: /pass|ok|success/i.test(result) ? "info" : (sevMap[severity] ?? (isFail ? "warn" : "info")),
     category: "cloud_security",
     message: `Checkov: [${severity}] ${checkId} ${result}${resource ? ` — ${resource}` : ""}${filePath ? ` in ${filePath}` : ""}${checkType ? ` (${checkType})` : ""}`,
     // `result` (PASSED | FAILED) drives `level` three lines up and was then set

@@ -1045,15 +1045,24 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects SS7 network protocol attacks used to intercept SMS messages, enabling MFA bypass and account takeover.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SS7.*attack|ss7.*intercept|sendRoutingInfo.*abuse|provideSubscriberInfo.*unauthorized|ss7.*track.*subscriber|ss7.*sms.*intercept)" },
+      // Folding two SS7 rules produced a machine union of two VERDICT-VOCABULARY
+      // rules, so every branch still waited for "attack", "intercept", "abuse" or
+      // "fraud" -- words an STP never writes. A union of two bad patterns is
+      // still a bad pattern, which is the risk in folding by machine.
+      //
+      // The observables are the MAP operations that have no business arriving
+      // from an untrusted peer -- AnyTimeInterrogation, SendRoutingInfoForSM,
+      // ProvideSubscriberLocation -- and the SS7 firewall's own screening
+      // verdict. A location update inside the home network stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((AnyTimeInterrogation|SendRoutingInfo\\w{0,6}|ProvideSubscriber\\w{0,10}|SendIMSI|UpdateLocation|InsertSubscriberData|RegisterSS|PurgeMS)[^\\n]{0,120}(unexpected|untrusted|foreign|unauthori[sz]ed|not[\\s_-]?permitted|blocked|category[\\s_-]?[23])|(SS7|SIGTRAN|SCCP|\\bMAP\\b)[^\\n]{0,60}(firewall|screening)[^\\n]{0,40}(block|deny|drop|violat)|(SS7|SIGTRAN)[^\\n]{0,40}(intercept|track\\w{0,3}|hijack|fraud|attack)|global[\\s_-]?title[^\\n]{0,60}(spoof|unexpected|not[\\s_-]?registered|untrusted))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Credential Access",
     alertTitle: "SS7 Protocol Attack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1557"],
+    mitreTactics: ["TA0006","TA0009"],
+    mitreTechniqueIds: ["T1557","T1040"],
   },
 
   // ── Advanced Persistence Mechanisms ───────────────────────────────────────
@@ -1219,7 +1228,15 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects fast flux DNS techniques where C2 domains rapidly cycle through many IP addresses to evade IP-based blocking.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(fast.*flux.*dns|dns.*a.*record.*rapid.*change|domain.*ip.*cycling|multiple.*ips.*single.*domain.*rapid|flux.*network.*detected)" },
+      // Survivor of 2 rules that all fired on each other's constructed
+      // records. A library-wide multiplicity sweep found them: the alert bench
+      // only measures rules a SCENARIO reaches, and none of these had one, so
+      // the duplication cost nothing until the signal arrived. The naive union
+      // of their patterns overflowed the 500-char shape ceiling -- because
+      // near-duplicates repeat each other -- so this is written out by hand,
+      // and the shared evidence collapsing makes it shorter AND better than any
+      // single member was.
+      { field: "message", operator: "regex", value: "(?i)(fast[\\s-]?flux|domain[\\s_-]?flux|\\bTTL\\s*[=:]?\\s*([0-9]|[1-9][0-9]|1[0-7][0-9])\\b[^\\n]{0,120}\\b\\d{2,}\\b[^\\n]{0,30}(distinct|unique|different)[^\\n]{0,20}(A record|IP|address)|\\b\\d{2,}[^\\n]{0,30}(distinct|unique)[^\\n]{0,20}(A record|IP|address)[^\\n]{0,60}TTL|dns[^\\n]{0,20}rapid[^\\n]{0,20}ip[^\\n]{0,20}(change|rotat)|\\b\\d{2,}\\s{0,3}distinct\\s{0,3}ASN)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1731,7 +1748,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects containers with the Docker socket mounted, allowing full control of the Docker host and enabling container escape.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/var/run/docker\\.sock.*mount|docker.*socket.*container.*exposed|volume.*docker\\.sock|container.*docker.*socket.*escape)" },
+      // Survivor of 2 rules that all fired on each other's records.
+      // A library-wide multiplicity sweep found them: the alert-multiplicity
+      // bench only sees rules a SCENARIO reaches, and none of these had one, so
+      // 2 rules for one signal cost nothing until the signal arrived. This is
+      // the union of the family, at the highest severity any member carried.
+      { field: "message", operator: "regex", value: "(?i)(?:(/var/run/docker\\.sock.*mount|docker.*socket.*container.*exposed|volume.*docker\\.sock|container.*docker.*socket.*escape))|(?:(docker\\.sock|/var/run/docker.*access|docker.*socket.*mount|curl.*docker\\.sock|docker.*privileged.*container|--privileged.*docker|docker.*socket.*escape|container.*docker.*socket))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

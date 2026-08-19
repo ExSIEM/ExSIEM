@@ -666,4 +666,25 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1565.001", desc: "Trading kill-switch disabled", line: '<14>Aug  3 12:00:00 trade01 app: risk limit kill-switch disabled by user contractor_x' },
   { technique: "T1606", desc: "Adversarial perturbation against a production classifier", line: '<14>Aug  3 12:00:00 ml01 svc: adversarial perturbation detected on classifier fraud-v3, confidence dropped 0.98 -> 0.12, principal=svc-partner' },
   { technique: "T1530", desc: "Sensitive file opened at 02:41", line: '<85>Aug  3 02:41:00 fs01 smbd: user alice opened /finance/confidential/forecast-2026.xlsx from 10.0.0.44' },
+  // ── Twenty-first pass: one scenario per folded duplicate family ────────────
+  // Sixteen families were firing 2-4 rules on one signal. Each survivor now
+  // carries the union; these pin that the fold did not narrow coverage.
+  { technique: "T1070.006", desc: "Timestomping — creation time backdated after a drop", line: '<13>Aug  3 12:00:00 WS01 Sysmon: EventID=2 File creation time changed: TargetFilename: C:\\Users\\Public\\svc.exe CreationUtcTime altered to 2019-01-01 Image: C:\\Users\\Public\\svc.exe' },
+  { technique: "T1070.006", desc: "touch -r copying timestamps from a system binary", line: '<85>Aug  3 12:00:00 lnx01 bash: touch -r /bin/ls /tmp/.hidden/payload' },
+  { technique: "T1190", desc: "Server-side template injection — the Jinja arithmetic probe", line: '<14>Aug  3 12:00:00 web01 nginx: 203.0.113.9 - - "GET /page?name={{7*7}} HTTP/1.1" 200 812 "-" "curl/8.5.0"' },
+  { technique: "T1190", desc: "Spring EL template injection reaching Runtime.exec", line: '<14>Aug  3 12:00:00 web01 nginx: 203.0.113.9 "POST /search HTTP/1.1" 200 41 body=${T(java.lang.Runtime).getRuntime().exec(\'id\')}' },
+  { technique: "T1542.001", desc: "UEFI implant — LoJax", line: '<13>Aug  3 12:00:00 WS01 EDR: LoJax UEFI implant detected in SPI flash, firmware write by unsigned tool' },
+  { technique: "T1542.001", desc: "flashrom writing the SPI chip directly", line: '<85>Aug  3 12:00:00 lnx01 bash: flashrom -p internal -w /tmp/bios.bin' },
+  { technique: "T1190", desc: "Insecure deserialization — ysoserial gadget chain", line: '<14>Aug  3 12:00:00 web01 waf: ysoserial CommonsCollections6 payload blocked from 203.0.113.9 on /api/import' },
+  { technique: "T1190", desc: "Java serialized object stream from an untrusted peer", line: '<14>Aug  3 12:00:00 app01 svc: received object stream beginning AC ED 00 05 from 203.0.113.9, readObject on untrusted payload' },
+  { technique: "T1566.002", desc: "Quishing — QR code phishing email", line: '<14>Aug  3 12:00:00 mail01 proofpoint: QR code phishing detected in message from billing@corp-invoices.tld to alice@corp.com, decoded URL https://corp-sso.attacker.tld' },
+  { technique: "T1059.001", desc: "Brute Ratel C4 badger implant", line: '<13>Aug  3 12:00:00 WS01 EDR: Brute Ratel C4 badger.exe detected in process 4412 on WS01' },
+  { technique: "T1071.001", desc: "Cobalt Strike named pipe", line: '<13>Aug  3 12:00:00 WS01 Sysmon: EventID=17 Pipe Created: PipeName: \\\\.\\pipe\\msagent_4f Image: C:\\Users\\Public\\a.exe User: CORP\\attacker' },
+  { technique: "T1068", desc: "PrintNightmare — spoolsv spawning a shell", line: '<13>Aug  3 12:00:00 WS01 Sysmon: EventID=1 Process Create: Image: C:\\Windows\\System32\\cmd.exe CommandLine: cmd.exe /c whoami ParentImage: C:\\Windows\\System32\\spoolsv.exe User: NT AUTHORITY\\SYSTEM' },
+  { technique: "T1568.001", desc: "Fast-flux infrastructure — low TTL, many A records", line: '<14>Aug  3 12:00:00 dns01 named[912]: client 10.0.0.5#51234: query: cdn-update.top IN A — 41 distinct A records in 300s, TTL=60, 9 distinct ASNs' },
+  { technique: "T1606.002", desc: "Golden SAML — assertion signed by a stolen token-signing key", line: '<14>Aug  3 12:00:00 adfs01 AD FS: SAML assertion issued for admin@corp.com signed by token-signing certificate thumbprint 4f1a…, golden SAML indicators present' },
+  { technique: "T1610", desc: "Docker socket mounted into a container", line: '{"kind":"Event","verb":"create","objectRef":{"resource":"pods","namespace":"production"},"user":{"username":"attacker"},"requestObject":{"spec":{"volumes":[{"hostPath":{"path":"/var/run/docker.sock"}}]}}}' },
+  { technique: "T1210", desc: "Metasploit framework traffic", line: '<13>Aug  3 12:00:00 WS01 EDR: meterpreter reverse_tcp stager detected in process 4412, msfconsole session established to 203.0.113.9:4444' },
+  { technique: "T1557", desc: "SS7 protocol attack against the mobile network", line: '<14>Aug  3 12:00:00 ss7gw01 stp: SS7 SendRoutingInfoForSM from unexpected global title 79999999999 for MSISDN 447700900000, category 3 message on an untrusted link' },
+  { technique: "T1071.004", desc: "BGP route hijack — a more-specific prefix from an unexpected ASN", line: '<14>Aug  3 12:00:00 rtr01 bgpd: prefix 203.0.113.0/24 announced by AS64512, more specific than the registered 203.0.113.0/22 held by AS64500 — route hijack suspected' },
 ];
