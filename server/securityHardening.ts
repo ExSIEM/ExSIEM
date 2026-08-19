@@ -164,8 +164,16 @@ export function detectSQLInjection(req: Request, res: Response, next: NextFuncti
     }
   }
 
-  // Check body string values (top level only, deep scan too expensive)
-  if (req.body && typeof req.body === "object") {
+  // Check body string values (top level only, deep scan too expensive).
+  // Skip Buffer bodies (express.raw routes — the HEC receiver): same guard
+  // sanitizeBody carries above, for the same two reasons — Object.entries()
+  // on a Buffer materializes one [index, byte] pair PER BYTE (a 5 MB body is
+  // ~5.2 million entries: measured 11 SECONDS of event-loop stall, reachable
+  // UNAUTHENTICATED since this runs before any credential check), and every
+  // entry is a number, which checkValue ignores anyway — all cost, no check.
+  // The raw bytes are scanned only after the handler parses them, where the
+  // parsed-object path here applies to structured ingest exactly as before.
+  if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
     for (const [key, val] of Object.entries(req.body)) {
       if (checkValue(val, `body.${key}`)) {
         return res.status(400).json({ error: "Potentially malicious input detected" }) as any;
