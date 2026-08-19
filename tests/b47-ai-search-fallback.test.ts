@@ -15,9 +15,11 @@
  * AND. A superset is an answer an analyst can narrow. A false "no results" ends
  * the investigation.
  *
+ * Needs no database and no session secret: the function under test is pure.
+ *
  * Run: npx tsx tests/b47-ai-search-fallback.test.ts
  */
-import { keywordFromProse } from "../server/routes";
+import { keywordFromProse } from "../server/aiLogSearchFallback";
 
 let passed = 0, failed = 0;
 const fails: string[] = [];

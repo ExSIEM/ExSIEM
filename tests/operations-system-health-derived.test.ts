@@ -61,8 +61,8 @@ ok(/status: aggregateStatus/.test(serverCode),
 // ── 2. Components that were constants now have conditions ───────────────────
 ok(!/log_ingestion: \{ status: 'healthy'/.test(serverCode),
   "log_ingestion is no longer unconditionally healthy");
-ok(/status: dropped > 0 \? 'degraded' : 'healthy'/.test(serverCode),
-  "log_ingestion degrades when the batch writer has dropped events");
+ok(/status: \(dropped > 0 \|\| spoolEvicted > 0 \|\| spoolBacklogBytes > 0\) \? 'degraded' : 'healthy'/.test(serverCode),
+  "log_ingestion degrades on drops OR queue back-pressure (spool backlog / disk-full evictions)");
 ok(!/correlation_engine: \{ status: 'healthy'/.test(serverCode),
   "correlation_engine is no longer unconditionally healthy");
 ok(/status: correlationRuleCount > 0 \? 'healthy' : 'inactive'/.test(serverCode),
@@ -75,6 +75,21 @@ ok(/diskUsagePercent === null \? 'unknown'/.test(serverCode),
   "storage is 'unknown' — not healthy — when disk usage cannot be measured");
 ok(/diskUsagePercent >= 90 \? 'degraded'/.test(serverCode),
   "a nearly-full disk degrades storage");
+
+// ── 2b. B48 EXSIEM-B48-UI-006: measured pressure feeds the aggregate ─────────
+// The Build 48 audit page showed 96% memory beside a green "All Systems
+// Operational" banner: memory (and queue back-pressure) were measured and
+// rendered but excluded from the aggregate. Both must gate it now.
+ok(/memory: \{\s*status: memoryUsagePercent >= 90 \? 'degraded' : 'healthy'/.test(serverCode),
+  "memory pressure is a component with the production 90% degraded threshold");
+ok(/usagePercent: memoryUsagePercent/.test(serverCode),
+  "…and it carries the same measured value the metrics panel displays");
+ok(/spoolBacklogBytes = batchStats\?\.spoolBytes \|\| 0/.test(serverCode),
+  "queue back-pressure reads the writer's durable-spool backlog");
+ok(/spoolEvicted = batchStats\?\.spoolDroppedDiskFull \|\| 0/.test(serverCode),
+  "…and the spool's disk-full evictions (the one sanctioned loss)");
+ok(/scope: "database"/.test(serverCode),
+  "dashboard/summary labels its health as a database probe, not an all-systems claim");
 
 // ── 3. Fabricated performance figures are gone ──────────────────────────────
 ok(!/requestsPerMinute: 0/.test(serverCode), "the literal requestsPerMinute: 0 is gone");

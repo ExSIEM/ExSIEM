@@ -69,7 +69,10 @@ for (const { name, body, nonSecret } of cases) {
 
 console.log("\nSource-invariant:");
 const src = readFileSync(join(ROOT, "server", "middleware", "audit.ts"), "utf8");
-ok(/export function sanitizeRequestBody[\s\S]{0,700}return sanitizeObject\(body\);/.test(src),
+// Window widened 700 → 1600: the function gained Buffer/oversize-string
+// guards ahead of the delegation (tests/audit-firehose-exemption.test.ts) —
+// the delegation this pin protects is unchanged and still asserted here.
+ok(/export function sanitizeRequestBody[\s\S]{0,1600}return sanitizeObject\(body\);/.test(src),
   "sanitizeRequestBody delegates to the recursive sanitizeObject");
 ok(/lowerKey\.includes\('connectionstring'\)/.test(src)
   && /lowerKey\.includes\('serviceaccount'\)/.test(src)

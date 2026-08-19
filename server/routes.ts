@@ -118,6 +118,7 @@ import { detectAndNormalize, autoNormalizeMany } from "./autoLogNormalizer";
 import entityProfilingRoutes from "./entityProfilingRoutes";
 import featureRoutes from "./routes/featureRoutes";
 import missingRoutes from "./routes/missingRoutes";
+import { keywordFromProse } from "./aiLogSearchFallback";
 import socOperations from "./routes/socOperations";
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
@@ -825,93 +826,6 @@ async function performAiLogSearch(query: string, filters: {
   };
 }
 
-
-// Turn a natural-language sentence into a keyword expression an ExQL keyword
-// search can actually match.
-//
-// This used to strip a handful of time and severity words and hand the ENTIRE
-// remaining sentence over as one literal keyword. So when no AI model was
-// configured — precisely when the UI tells the analyst it has fallen back to
-// keyword search — asking for
-//   "Find the event labeled AUDIT-B47-LIVE-STREAM in the current tenant only."
-// ran a keyword search for that whole sentence and returned zero results, while
-// searching `AUDIT-B47-LIVE-STREAM` alone returned the event in 14 ms. The page
-// reported "no such event" about an event it could retrieve: a false negative
-// delivered at the exact moment the operator has been told the safety fallback
-// is in play, which is the worst time to be quietly wrong.
-//
-// The terms are joined with OR, never AND. A superset of results is a usable
-// answer an analyst can narrow; a false "no results" ends the investigation.
-// Prose words are dropped in favour of high-value literals when any are present,
-// because "AUDIT-B47-LIVE-STREAM" is evidence and "find the event" is grammar.
-const PROSE_STOPWORDS = new Set([
-  "find", "show", "me", "get", "list", "search", "for", "all", "any", "the", "a", "an",
-  "in", "on", "at", "of", "to", "from", "with", "and", "or", "not", "is", "are", "was",
-  "were", "be", "been", "that", "this", "these", "those", "there", "where", "when",
-  "which", "who", "what", "how", "why", "please", "give", "display", "return", "only",
-  "current", "tenant", "event", "events", "log", "logs", "entry", "entries", "record",
-  "records", "recent", "last", "today", "yesterday", "week", "month", "year", "day",
-  "hour", "hours", "days", "critical", "error", "warning", "warn", "info", "debug",
-  "labeled", "labelled", "named", "called", "tagged", "about", "related", "involving",
-  "it", "its", "my", "our", "us", "we", "you",
-  // Ordinary question verbs and fillers. Without these a sentence with no
-  // literal in it ("anything about mimikatz") kept its grammar alongside the one
-  // word worth searching for, widening the OR for no benefit.
-  "anything", "something", "everything", "happened", "happen", "ever", "did",
-  "do", "does", "see", "saw", "seen", "know", "should", "could", "would", "can",
-  "may", "might", "want", "need", "look", "looking", "check", "tell", "talking",
-  "talked", "involving", "related", "regarding", "concerning", "some", "much",
-]);
-
-// A token worth searching for on its own: an identifier, address, path or other
-// literal a human would have copied out of a log rather than typed as prose.
-function isHighValueLiteral(tok: string): boolean {
-  if (tok.length < 4) return false;
-  if (/^[\d.]+$/.test(tok) && !/\d+\.\d+\.\d+\.\d+/.test(tok)) return false; // bare numbers
-  return (
-    /\d{1,3}(?:\.\d{1,3}){3}/.test(tok) ||             // IPv4 (incl. CIDR text)
-    /^CVE-\d{4}-\d{4,7}$/i.test(tok) ||                 // CVE
-    /^[a-f0-9]{32,64}$/i.test(tok) ||                    // md5 / sha1 / sha256
-    /@/.test(tok) ||                                     // email / UPN
-    /[\\/]/.test(tok) ||                                 // file path / UNC
-    /^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(tok) ||         // domain / FQDN (any depth)
-    (/[-_]/.test(tok) && /\d/.test(tok)) ||              // AUDIT-B47-LIVE-STREAM, host-01
-    (/^[A-Z0-9][A-Z0-9-]{5,}$/.test(tok))                // ALLCAPS identifier
-  );
-}
-
-export function keywordFromProse(query: string): string {
-  // Quoted spans are the operator saying "this exact phrase" — honour them first.
-  const quoted = Array.from(query.matchAll(/"([^"]{2,})"|'([^']{2,})'/g))
-    .map((m) => (m[1] ?? m[2]).trim())
-    .filter(Boolean);
-  if (quoted.length) return quoted.length === 1 ? quoted[0] : quoted.map((q) => `"${q}"`).join(" OR ");
-
-  // Strip the time phrases the caller has already turned into a range, then
-  // tokenise on whitespace and sentence punctuation (but NOT on the characters
-  // that hold identifiers together: - _ . / \ @ :).
-  const stripped = query
-    .replace(/\blast\s*\d*\s*\w+/gi, " ")
-    .replace(/\b(today|yesterday|this\s*week|this\s*month|this\s*year|last\s*week|last\s*month|last\s*year)\b/gi, " ");
-  const tokens = stripped
-    .split(/[\s,;!?()\[\]{}<>]+/)
-    .map((t) => t.replace(/^[."']+|[."']+$/g, ""))   // trailing sentence punctuation only
-    .filter(Boolean);
-
-  const literals = tokens.filter(isHighValueLiteral);
-  const chosen = literals.length
-    ? literals
-    : tokens.filter((t) => t.length > 2 && !PROSE_STOPWORDS.has(t.toLowerCase()));
-
-  // Nothing but grammar. Returning "" leaves the caller's time-bounded base
-  // query, which is honest: we could not tell what to look for. Inventing a
-  // match-everything keyword would be the same false confidence in the other
-  // direction.
-  if (!chosen.length) return "";
-
-  const unique = Array.from(new Set(chosen)).slice(0, 6);
-  return unique.length === 1 ? unique[0] : unique.join(" OR ");
-}
 
 // Translate natural language to ExQL
 function translateNaturalLanguageToExQL(query: string, filters: any): string {
@@ -7050,7 +6964,9 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   // GET /api/logs/live — Server-Sent Events real-time log stream
   app.get("/api/logs/live", isAuthenticated, apiLimiter, enforceTenantIsolation, (req: any, res) => {
-    const tenantId = req.tenantId as string;
+    // null = superadmin "all tenants" view. The bus answers that with an
+    // explicit not-live status event rather than a silent stream (B48-UI-P1-03).
+    const tenantId = (req.tenantId ?? null) as string | null;
     const levelFilter    = (req.query.level    as string) || undefined;
     const categoryFilter = (req.query.category as string) || undefined;
     const searchFilter   = (req.query.search   as string) || undefined;
@@ -7065,7 +6981,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Re-derive active-status + tenant each heartbeat so a suspended / re-tenanted
       // user is dropped instead of streaming the OLD tenant's live log tail (a tenant
       // change does not revoke sessions). Mirrors the WS revalidateSession DB re-check.
-      tenantId,
+      // undefined (not null) for the aggregate view — subscribeLiveLogs returns
+      // before touching auth in that case, and SseAuth.tenantId is string|undefined.
+      tenantId: tenantId ?? undefined,
       defaultTenantId: DEFAULT_TENANT_ID,
       getUser: (id: string) => storage.getUser(id) as any,
     };
@@ -10594,7 +10512,12 @@ Be specific, actionable, and concise. Use security terminology.`;
           db.select({ n: sql<number>`count(*)::int` }).from(offensesTable).where(whereExpr),
         ]);
         const total = Number((totalRows as any)[0]?.n ?? items.length);
-        res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+        // no-store, not max-age: the page refetches this URL right after
+        // creating an offense, and a browser-cached copy made the new offense
+        // (and its counters) invisible until a manual reload (B48-UI-P2-02).
+        // Load protection lives in the in-process CacheService, which the POST
+        // handler invalidates — an invalidation the browser cache can't see.
+        res.set("Cache-Control", "private, no-store");
         res.setHeader("X-Total-Count", String(total));
         return res.json(items);
       }
@@ -10611,7 +10534,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           // Cached body already includes the count value from the original
           // computation; we still need to set X-Total-Count on every response.
           const total = (cached as any)._total ?? cached.length;
-          res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+          res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
           res.setHeader("X-Total-Count", String(total));
           return res.json((cached as any)._items ?? cached);
         }
@@ -10624,7 +10547,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       ]);
       const total = Number((totalRows as any)[0]?.n ?? items.length);
       if (isDefaultPage) cache.set('query', cacheKey, { _items: items, _total: total } as any);
-      res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+      res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
       res.setHeader("X-Total-Count", String(total));
       res.json(items);
     } catch (error: any) {
@@ -10648,7 +10571,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const cacheKey = `offenses:counts:${tenantId}`;
       const cached = cache.get<any>('query', cacheKey);
       if (cached) {
-        res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+        res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
         return res.json(cached);
       }
       // Superadmin (tenantId null) aggregates across all tenants — drop the
@@ -10684,7 +10607,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       const payload = { total, open, resolved, activeCritical, totalArtifacts, bySeverity, activeBySeverity, byStatus };
       cache.set('query', cacheKey, payload, 15_000);
-      res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+      res.set("Cache-Control", "private, no-store"); // B48-UI-P2-02: browser cache hid the just-created offense
       res.json(payload);
     } catch (error: any) {
       routeLog.error(`Error fetching offense counts: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -15298,9 +15221,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(404).json({ message: "Dashboard not found" });
       }
 
-      // Check permissions (owner or shared with edit access)
+      // Cross-tenant: indistinguishable 404, not 403 — a real foreign-tenant id
+      // must look exactly like a nonexistent one, or the status code becomes an
+      // object-enumeration oracle (B48-UI-P1-02).
       if (existingDashboard.tenantId !== req.tenantId) {
-        return res.status(403).json({ message: "Access denied" });
+        return res.status(404).json({ message: "Dashboard not found" });
       }
       // Object-level edit check: only the owner or an edit/admin share may modify.
       // A tenant-wide *shared* board is read-only to non-owners (isShared alone
@@ -15350,8 +15275,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(404).json({ message: "Dashboard not found" });
       }
 
+      // Cross-tenant: indistinguishable 404 (enumeration oracle otherwise).
+      if (existingDashboard.tenantId !== req.tenantId) {
+        return res.status(404).json({ message: "Dashboard not found" });
+      }
       // Check permissions (only owner can delete)
-      if (existingDashboard.tenantId !== req.tenantId || existingDashboard.createdBy !== userId) {
+      if (existingDashboard.createdBy !== userId) {
         return res.status(403).json({ message: "Access denied" });
       }
 
@@ -15779,7 +15708,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Verify dashboard access
       const dashboard = await storage.getCustomDashboard(dashboardId);
       if (!dashboard || dashboard.tenantId !== req.tenantId) {
-        return res.status(403).json({ message: "Access denied" });
+        // Missing and foreign-tenant are indistinguishable on purpose (B48-UI-P1-02).
+        return res.status(404).json({ message: "Dashboard not found" });
       }
       // Object-level edit check: only owner / edit-share may add widgets.
       if (!(await dashboardAccessAllowed(dashboard, userId, req, "edit"))) {
@@ -15845,7 +15775,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Verify dashboard access
       const dashboard = await storage.getCustomDashboard(existingWidget.dashboardId);
       if (!dashboard || dashboard.tenantId !== req.tenantId) {
-        return res.status(403).json({ message: "Access denied" });
+        // Missing and foreign-tenant are indistinguishable on purpose (B48-UI-P1-02).
+        return res.status(404).json({ message: "Dashboard not found" });
       }
       // Object-level edit check: only owner / edit-share may modify a widget.
       if (!(await dashboardAccessAllowed(dashboard, userId, req, "edit"))) {
@@ -15894,7 +15825,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Verify dashboard access
       const dashboard = await storage.getCustomDashboard(existingWidget.dashboardId);
       if (!dashboard || dashboard.tenantId !== req.tenantId) {
-        return res.status(403).json({ message: "Access denied" });
+        // Missing and foreign-tenant are indistinguishable on purpose (B48-UI-P1-02).
+        return res.status(404).json({ message: "Dashboard not found" });
       }
       // Object-level edit check: only owner / edit-share may delete a widget.
       if (!(await dashboardAccessAllowed(dashboard, userId, req, "edit"))) {
@@ -15927,7 +15859,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       
       // Verify dashboard access
       const dashboard = await storage.getCustomDashboard(dashboardId);
-      if (!dashboard || dashboard.tenantId !== req.tenantId || dashboard.createdBy !== grantedBy) {
+      if (!dashboard || dashboard.tenantId !== req.tenantId) {
+        // Missing and foreign-tenant are indistinguishable on purpose (B48-UI-P1-02).
+        return res.status(404).json({ message: "Dashboard not found" });
+      }
+      if (dashboard.createdBy !== grantedBy) {
         return res.status(403).json({ message: "Access denied" });
       }
 
@@ -15974,7 +15910,17 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Verify dashboard access
       const dashboard = await storage.getCustomDashboard(dashboardId);
       if (!dashboard || dashboard.tenantId !== req.tenantId) {
-        return res.status(403).json({ message: "Access denied" });
+        // Missing and foreign-tenant are indistinguishable on purpose (B48-UI-P1-02).
+        return res.status(404).json({ message: "Dashboard not found" });
+      }
+
+      // The ACL (who can see this board, at what level) is itself sensitive:
+      // without an object-level gate any same-tenant analyst could enumerate a
+      // colleague's private-dashboard shares. Editing rights are what the ACL
+      // administers, so editing rights are what reading it requires.
+      const requesterId = req.user?.claims?.sub;
+      if (!(await dashboardAccessAllowed(dashboard, requesterId, req, "edit"))) {
+        return res.status(404).json({ message: "Dashboard not found" });
       }
 
       const shares = await storage.getDashboardShares(dashboardId);

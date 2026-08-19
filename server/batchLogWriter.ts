@@ -63,6 +63,39 @@ const MAX_WAIT_MS    = parseInt(process.env.BATCH_MAX_WAIT_MS ?? "200",  10);
 // AI enrichment are deferred until the operator re-enables them.
 const FAST_LANE = process.env.SYSLOG_FAST_LANE === "true";
 
+/**
+ * Fan a persisted batch out to the live-log SSE tail.
+ *
+ * Two cheap gates keep this off the hot path when nobody is watching: a single
+ * map-size check per batch, then publishLog's own exact per-tenant predicate.
+ * Neither can drop a publish that would otherwise happen.
+ *
+ * B48-UI-P1-03: this is called from the normal flush AND from spool replay.
+ * Events that spilled to the durable spool during a back-pressure episode were
+ * accepted, persisted, and then replayed with NO publish call — every one of
+ * them was invisible to the live tail. The live tail is lossy by design, so a
+ * best-effort publish on replay (occasionally a few seconds late, never a
+ * duplicate of a publish that already happened — spilled events skip the flush
+ * publish) is the correct treatment.
+ */
+function publishBatchToLiveTail(batch: BatchLogEntry[]): void {
+  if (FAST_LANE || !hasAnyLiveLogSubscribers()) return;
+  for (const log of batch) {
+    const tenantId = (log as any).tenantId;
+    if (tenantId && hasLiveLogSubscribers(tenantId)) {
+      publishLog(tenantId, {
+        timestamp: (log.timestamp ?? new Date()).toISOString(),
+        level: log.level ?? "info",
+        category: log.category ?? "general",
+        source: log.source ?? "unknown",
+        message: log.message ?? "",
+        sourceIp: (log as any).sourceIp ?? undefined,
+        tenantId,
+      });
+    }
+  }
+}
+
 // Source-health write coalescing. sourceHealthMonitor runs every 5 minutes and
 // its thresholds are in minutes, so lastEventAt needs minute granularity at
 // worst; writing it per 50 ms flush was pure row churn on a small hot table.
@@ -651,22 +684,7 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
       // publishLog's own condition, and the global gate is an over-approximation.
       //
       // Still skipped entirely in FAST_LANE mode.
-      if (!FAST_LANE && hasAnyLiveLogSubscribers()) {
-        for (const log of batch) {
-          const tenantId = (log as any).tenantId;
-          if (tenantId && hasLiveLogSubscribers(tenantId)) {
-            publishLog(tenantId, {
-              timestamp: (log.timestamp ?? new Date()).toISOString(),
-              level: log.level ?? "info",
-              category: log.category ?? "general",
-              source: log.source ?? "unknown",
-              message: log.message ?? "",
-              sourceIp: (log as any).sourceIp ?? undefined,
-              tenantId,
-            });
-          }
-        }
-      }
+      publishBatchToLiveTail(batch);
 
       // Source health tracking: update lastEventAt + eventsReceived for the sources
       // that contributed logs in this batch. Deferred via setImmediate — never blocks flush.
@@ -1092,6 +1110,11 @@ await clickhouse.insertLogs(freshEntries.map(log => toClickHouseRow(log)));
       // retried next call. No loss.
       await writeBatch(b.events);
       b.ack();
+      // Replayed events never went through the flush publish (they spilled to
+      // the spool instead), so publish them to the live tail here — otherwise
+      // every event accepted during a back-pressure episode is silently absent
+      // from Live Logs (B48-UI-P1-03).
+      publishBatchToLiveTail(b.events);
       replayed += b.events.length;
       batches++;
     }

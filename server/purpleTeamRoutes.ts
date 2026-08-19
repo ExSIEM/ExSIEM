@@ -29,6 +29,9 @@ import {
   getScenariosByTactic,
   runSimulation,
   isSimulationRunning,
+  hasActiveSimulation,
+  createRunRecord,
+  markRunFailed,
   getSimulationRun,
   getRecentRuns,
   countRuns,
@@ -311,6 +314,12 @@ export function registerPurpleTeamRoutes(
         if (isSimulationRunning(tenantId)) {
           return res.status(409).json({ error: "A purple-team simulation is already running for this tenant; wait for it to finish" });
         }
+        // The check above only sees THIS worker's runs; in cluster mode the
+        // active run usually lives on another worker. Consult the durable store
+        // too (B48-UI-P1-04) so N workers can't run N overlapping simulations.
+        if (await hasActiveSimulation(tenantId)) {
+          return res.status(409).json({ error: "A purple-team simulation is already running for this tenant; wait for it to finish" });
+        }
 
         log.info("Purple team run requested", {
           tenantId,
@@ -325,6 +334,10 @@ export function registerPurpleTeamRoutes(
         // the id the client needs to poll, which previously existed only inside
         // the promise and surfaced after the response had already been sent.
         const runId = randomUUID();
+        // Insert the durable `running` row BEFORE the 202 leaves this worker:
+        // the very first poll can land on a sibling worker, and it must find
+        // the run rather than 404 (B48-UI-P1-04).
+        await createRunRecord(runId, tenantId, resolvedIds);
         const simulationPromise = runSimulation(tenantId, resolvedIds, { dryRun, delayMs, runId });
 
         // Return 202 Accepted with the preliminary run object.
@@ -342,6 +355,11 @@ export function registerPurpleTeamRoutes(
               tenantId,
               error: err.message,
             });
+            // The engine persists failures for runs it actually started; this
+            // covers a launch it refused AFTER the row above was inserted
+            // (e.g. a lost overlapping-run race), so the orphaned `running`
+            // row doesn't wedge the tenant's cluster-wide run gate.
+            void markRunFailed(runId, String(err?.message ?? "Simulation failed to start"));
           });
 
         // Give the promise 200 ms to settle — for small/dry runs it will resolve quickly
@@ -381,13 +399,13 @@ export function registerPurpleTeamRoutes(
     apiLimiter,
     isAuthenticated,
     enforceTenantIsolation,
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       try {
         const tenantId = getTenantId(req);
         const rawLimit = parseInt(req.query.limit as string ?? "20", 10);
         const limit = isNaN(rawLimit) ? 20 : Math.min(Math.max(rawLimit, 1), 50); // lower-bound: ?limit=-5 must not slice(0,-5) → all-but-5
 
-        const runs = getRecentRuns(tenantId, limit);
+        const runs = await getRecentRuns(tenantId, limit);
 
         // Return a summary for list view (omit per-scenario result details to keep it compact)
         const summaries = runs.map((run) => ({
@@ -407,7 +425,7 @@ export function registerPurpleTeamRoutes(
         // getRecentRuns caps at `limit` (max 50), so `summaries.length` could
         // never exceed the page size and a tenant with 200 runs would always see
         // total ≤ 50, unable to learn more exist.
-        res.json({ runs: summaries, total: countRuns(tenantId) });
+        res.json({ runs: summaries, total: await countRuns(tenantId) });
       } catch (err: any) {
         log.error(`GET /api/purple-team/runs failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(500).json({ error: "Failed to retrieve simulation runs" });
@@ -462,13 +480,13 @@ export function registerPurpleTeamRoutes(
     apiLimiter,
     isAuthenticated,
     enforceTenantIsolation,
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       try {
         const tenantId = getTenantId(req);
         const rawLimit = parseInt(req.query.historyLimit as string ?? "10", 10);
         const historyLimit = isNaN(rawLimit) ? 10 : Math.min(Math.max(rawLimit, 1), 50); // lower-bound guard
 
-        const recentRuns = getRecentRuns(tenantId, historyLimit);
+        const recentRuns = await getRecentRuns(tenantId, historyLimit);
         const matrix = buildCoverageMatrix(tenantId, recentRuns);
 
         const allScenarios = getAllScenarios();
