@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1028.0] - 2026-08-19
+
+### Parsers
+- **A numeric severity threw, and a throw discards the record.** Dragos grades severity 1-5 and the parser called `.toLowerCase()` on it. Because the whole JSON chain sits inside one try/catch, the TypeError discarded the record *and* skipped every parser after it — a Modbus write to a safety controller was thrown away rather than mis-levelled. Gate **3bg** now forbids the shape in source, and once it existed it enumerated the rest of the class in batches as each was cleared: **36 sites across seven files** calling a string method on a vendor-supplied scalar with no `String()` coercion.
+- Worth stating plainly: the type-fuzz gate could not have found any of them. It mutates fields the **corpus** contains, and no corpus record reaches those parsers. A fuzz is bounded by the coverage it runs over — which is the argument for a source-level scan alongside it.
+- **Nozomi Guardian** and **Claroty CTD** grade severity 0-10 and tested a *regex* against the number. That never throws and never matches, so the worst alerts either appliance can raise landed silently on `info`. Both also dropped the alert name, the zone and the destination: an unauthorized PLC program download rendered as `alert=? protocol=s7comm node=?`.
+- **Two records claimed by parsers with nothing to do with them.** Wiz gated on `id` + `severity` + `type` — the three most universal keys in security JSON — and `type: "alert"` satisfied the third, so a Nozomi OT alert became a "Wiz issue" at `info` (Wiz severities are words; `9` matched neither CRITICAL nor HIGH). AWS SSM gated on `target` + `eventType`, so a SailPoint access request **approving membership of AD Domain Admins** was filed as an SSM session with the approver, requester and decision all dropped.
+- **Imperva Cloud WAF** names its verdict `action: REQ_BLOCKED` and its severity `threatSeverity`; neither spelling was read, so a blocked SQL injection from a `sqlmap` client arrived at `info` with no verdict and no attacker address.
+- **Carbon Black Response** spells the endpoint `hostname`, the command line `cmdline` and the grade `sensor_criticality`. The `docs[]` branch of the same function already knew those spellings; the flat branch did not — so a Credential Theft watchlist hit running procdump against `lsass.exe` arrived at `info`, with no host and without `-ma lsass.exe`, which is the entire evidence.
+- **Forcepoint DLP** states enforcement in `action` and names the offender `source_user`; neither was read, so a blocked exfiltration of 4,210 credit-card numbers to a personal mailbox carried no verdict and no subject.
+
+### Tests
+- Eleven security-regression invariants asserted the exact **characters** of a parser guard rather than the rule it enforces, and two failed this round on changes that *preserved or strengthened* that rule. They now build a record carrying only the widely-read key and assert it is not claimed. Converting them immediately exposed a defect no source pattern could see: **two parsers for Tracee disagreed about what a Tracee record looks like**, and the looser one ran first.
+- Fixing the shadowing made four previously-unreachable parsers run, whose own canonical-slot gaps then became visible. Three are filled and the ratchet drops **16 → 15**; the fourth turned out to be a deliberate filter (`username` is the literal "N/A" on SRX flow events), not a gap.
+- Defect ledger: 93 fixed, 0 open, 3 dismissed of 96 confirmed.
+
 ## [2.1027.0] - 2026-08-12
 
 ### Fixed — sixteen duplicate families the scenario bench could not see
