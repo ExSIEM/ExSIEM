@@ -363,7 +363,18 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects techniques used to bypass application whitelisting controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AppLocker.*bypass.*detect|WDAC.*policy.*bypass|application.*whitelist.*bypass|applocker.*regsvr32.*bypass|rundll32.*applocker.*bypass)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(8003|8004|8006|8007|3076|3077)\\b[^\\n]{0,120}(AppLocker|Code\\s?Integrity|policy)|AppLocker[^\\n]{0,40}(was (not )?allowed to run|prevented from running|bypass)|Code Integrity determined[^\\n]{0,60}(not meet|blocked)|WDAC[^\\n]{0,24}(policy[^\\n]{0,20}bypass|blocked)|(application[\\s_-]?(whitelist|control)|allow[\\s_-]?list)[^\\n]{0,20}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

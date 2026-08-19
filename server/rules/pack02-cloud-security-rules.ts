@@ -906,7 +906,18 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects anomalous usage of industrial control system protocols (Modbus, DNP3, IEC 61850, EtherNet/IP) from unexpected sources.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(modbus.*unauthorized|dnp3.*anomaly|iec61850.*violation|ethernet.ip.*unexpected|profinet.*unauthorized|s7comm.*anomaly|bacnet.*unexpected)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)(modbus[^\\n]{0,30}(unauthoriz|func(tion)?[\\s_-]?code[\\s\"':=]{0,3}(0x)?(05|06|15|16|08|43)\\b|write[\\s_-]?(single|multiple)?[\\s_-]?(coil|register|holding))|dnp3[^\\n]{0,30}(anomal|0x0[56]\\b|direct[\\s_-]?operate|cold[\\s_-]?restart)|iec[\\s_-]?61850[^\\n]{0,20}(violation|\\bGOOSE\\b[^\\n]{0,20}(stNum|inject))|s7comm[^\\n]{0,24}(anomal|write[\\s_-]?var|\\bplc[\\s_-]?stop)|profinet[^\\n]{0,20}unauthoriz|\\bIEC[\\s_-]?104\\b[^\\n]{0,20}(C_SC|C_DC|C_RC)_NA)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

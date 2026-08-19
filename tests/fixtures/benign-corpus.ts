@@ -845,4 +845,33 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `{"activityDisplayName":"Add member to role","targetResources":[{"displayName":"Reports Reader","userPrincipalName":"analyst{i}@corp.com"}],"initiatedBy":"admin@corp.com"}` },
   { id: "admin-account-created-workday", bucket: "policy", why: "A privileged account created at 10:15 on a Tuesday. POLICY, not clean: `Windows Event 4720 - User Account Created` fires here and is right to — an account creation is exactly what it detects, and whether that should page is a tuning choice. It is a decoy for the OUT-OF-HOURS rule specifically: `Admin Account Created Outside Business Hours` read no clock at all, so it fired on every privileged account creation at any hour, and this line proves the clock it now reads works.",
     line: `<13>Aug 19 10:1{i}:42 DC01 Microsoft-Windows-Security-Auditing: 4720 A user account was created. New Account Name: svc_admin{i} Creator: helpdesk` },
+
+  // ── Decoys for the dead-branch pass (2.1050.0) ─────────────────────────────
+  // The routine form of each newly-live rule. A rule rewritten from a verdict to
+  // real protocol evidence has to be measured against that protocol's NORMAL
+  // traffic, which is what these are.
+  { id: "modbus-read-poll", bucket: "clean", why: "A routine Modbus read poll. The OT rule now keys on the WRITE function codes (5/6/15/16); reads are the overwhelming majority of plant traffic.",
+    line: `<134>Aug 19 13:0{i}:00 ot-fw01 ids: modbus function code 0x03 read holding registers unit=3 addr=4000{i} count=10 from historian` },
+  { id: "cip-read-tag-poll", bucket: "clean", why: "A historian reading tags over EtherNet/IP. The rule keys on write service 0x4D, not read 0x4C.",
+    line: `<134>Aug 19 13:0{i}:00 ot-ids01 enip: CIP read tag service 0x4C from historian to plc0{i} tag=Pump_Speed_PV` },
+  { id: "bacnet-readproperty-trend", bucket: "clean", why: "A trend logger reading a BACnet point. The rule keys on WriteProperty / ReinitializeDevice / DeviceCommunicationControl.",
+    line: `<134>Aug 19 13:0{i}:00 bms-ids01 bacnet: ReadProperty of analog-input {i} from the trend logger to device 1200{i}` },
+  { id: "opcua-signed-read", bucket: "clean", why: "A historian reading OPC-UA nodes over a signed and encrypted channel. The rule needs the anonymous/None combination or a write.",
+    line: `<134>Aug 19 13:0{i}:00 ot-ids01 opcua: ReadRequest from historian to node ns=2;i=100{i}, Basic256Sha256, user certificate` },
+  { id: "applocker-allowed", bucket: "clean", why: "AppLocker allowing a signed application — EventID 8002. The rule keys on the audit and block events (8003/8004) and on Code Integrity 3076/3077.",
+    line: `<13>Aug 19 13:0{i}:00 WS0{i} Microsoft-Windows-AppLocker: EventID=8002 %PROGRAMFILES%\\corp\\app.exe was allowed to run` },
+  { id: "icmpv6-neighbor-advert", bucket: "clean", why: "An ordinary IPv6 neighbour advertisement, ICMPv6 type 136. The rogue-RA rule keys on type 134 and on RA-Guard drops.",
+    line: `<134>Aug 19 13:0{i}:00 sw01 nd: ICMPv6 type 136 neighbor advertisement from fe80::{i} on GigabitEthernet1/0/{i}` },
+  { id: "vxlan-tunnel-healthy", bucket: "clean", why: "A healthy overlay tunnel. An earlier draft of the VXLAN rule matched `vxlan … VNI <digit>`, which describes every healthy fabric log line.",
+    line: `<134>Aug 19 13:0{i}:00 leaf{i} fabric: VXLAN tunnel to leaf2 established, VNI 1010{i} configured and up` },
+  { id: "sap-journal-posted-batch", bucket: "clean", why: "A journal entry posted by the nightly batch and approved. The SOX rule needs a direct table update, a delete, or a segregation-of-duties conflict.",
+    line: `<14>Aug 19 13:0{i}:00 sap01 audit: journal entry 412{i} posted by the nightly batch program RFBIBL00, approved by the controller` },
+  { id: "sis-teacher-own-gradebook", bucket: "clean", why: "A teacher opening her own gradebook. An earlier draft matched product plus object, which is a teacher doing her job; the rule now needs bulk, export, or an unauthorized qualifier.",
+    line: `<14>Aug 19 13:0{i}:00 sis01 powerschool: gradebook opened by teacher t.jones for section MATH-10{i}` },
+  { id: "pi-archive-shift", bucket: "clean", why: "The PI Data Archive doing its own housekeeping. The historian rule needs a denial, a bulk export, or an unexpected client.",
+    line: `<14>Aug 19 13:0{i}:00 pi01 osisoft: PI Data Archive archive shift completed, 8.2M events, next primary archive ready` },
+  { id: "dicom-known-modality", bucket: "clean", why: "A CT scanner sending studies to PACS under a known AE title. The medical-device rule needs an unknown peer or a rejection.",
+    line: `<14>Aug 19 13:0{i}:00 pacs01 dicom: C-STORE from AE title CT-SCANNER-{i} accepted, 412 images, study complete` },
+  { id: "aad-consent-internal-app", bucket: "clean", why: "Consent granted to an internal single-tenant app. The cross-tenant rule needs a multi-tenant or foreign-tenant qualifier.",
+    line: `{"activityDisplayName":"Consent to application","targetResources":[{"displayName":"Corp Internal Timesheets {i}","type":"ServicePrincipal"}]}` },
 ];

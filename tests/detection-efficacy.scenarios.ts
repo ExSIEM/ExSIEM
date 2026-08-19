@@ -716,4 +716,33 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1611", desc: "nsenter into the host namespaces from a container", line: "<85>Aug 19 10:05:00 node01 audit: nsenter --target 1 --mount --uts --ipc --net --pid /bin/bash by uid=0 in container 4f1a" },
   { technique: "T1486", desc: "Ransom note dropped on a file share", line: "<13>Aug 19 10:06:00 FS01 Sysmon: File created: TargetFilename: C:\\Share\\Finance\\HOW_TO_DECRYPT.txt Image: C:\\Users\\Public\\enc.exe" },
   { technique: "T1621", desc: "MFA push fatigue — repeated prompts declined", line: "<14>Aug 19 10:07:00 duo01 duo: authentication denied for jdoe — user declined MFA push (14 consecutive prompts from 203.0.113.7)" },
+
+  // ── Batch: rules that could not fire without a verdict word (2.1050.0) ─────
+  // Every one of these rules had EVERY branch waiting for a product to state a
+  // conclusion. These are the lines the protocol or the system actually emits.
+  { technique: "T0855", desc: "Modbus write single register to a PLC holding register", line: "<134>Aug 19 13:00:00 ot-fw01 ids: modbus function code 0x06 write single register unit=3 addr=40001 value=0 from 10.0.0.9 to plc01" },
+  { technique: "T0855", desc: "DNP3 direct operate to an outstation", line: "<134>Aug 19 13:01:00 ot-ids01 dnp3: direct operate 0x05 to outstation 12 point 4 from the engineering VLAN" },
+  { technique: "T0855", desc: "CIP write tag service against a Logix controller", line: "<134>Aug 19 13:02:00 ot-ids01 enip: CIP write tag service 0x4D to Logix controller 10.10.0.7 tag=Pump_Speed_SP" },
+  { technique: "T0855", desc: "BACnet WriteProperty to a building controller", line: "<134>Aug 19 13:03:00 bms-ids01 bacnet: WriteProperty to device 12001 object analog-output 3 present-value 0 from 10.0.0.9" },
+  { technique: "T0855", desc: "OPC-UA session activated with an anonymous identity", line: "<134>Aug 19 13:04:00 ot-ids01 opcua: opc.tcp://10.10.0.5:4840 ActivateSession with Anonymous identity, SecurityPolicy None" },
+  { technique: "T1562.001", desc: "AppLocker blocked an executable from a public path", line: "<13>Aug 19 13:05:00 WS01 Microsoft-Windows-AppLocker: EventID=8004 %OSDRIVE%\\USERS\\PUBLIC\\A.EXE was prevented from running due to policy" },
+  { technique: "T1562.001", desc: "Code Integrity blocked an unsigned image", line: "<13>Aug 19 13:06:00 WS01 Microsoft-Windows-CodeIntegrity: EventID=3077 Code Integrity determined that a process did not meet the Enterprise signing level requirement" },
+  { technique: "T1557.003", desc: "Rogue IPv6 router advertisement dropped by RA Guard", line: "<134>Aug 19 13:07:00 sw01 %IPV6_SNOOPING: RA Guard violation on GigabitEthernet1/0/12, dropped router advertisement from fe80::dead" },
+  { technique: "T1203", desc: "Heap use-after-free reported by the sanitizer", line: "<14>Aug 19 13:08:00 build01 asan: ERROR: AddressSanitizer: heap-use-after-free on address 0x60300000eff0 at pc 0x0000004a1b2c" },
+  { technique: "T1203", desc: "Browser faulted with STATUS_HEAP_CORRUPTION", line: "<13>Aug 19 13:09:00 WS01 Windows Error Reporting: chrome.exe faulted with exception 0xc0000374 STATUS_HEAP_CORRUPTION in ntdll.dll" },
+  { technique: "T1485", desc: "KillDisk component found on an HMI", line: "<13>Aug 19 13:10:00 SCADA-HMI-02 EDR: KillDisk component detected, disk wiper staged in C:\\Windows\\Temp" },
+  { technique: "T0831", desc: "Industroyer2 sample matched on a substation host", line: "<13>Aug 19 13:11:00 SUB12-RTU EDR: Industroyer2 sample matched on 10.10.0.7, IEC-104 payload present" },
+  { technique: "T1451", desc: "Carrier HSS records an IMSI change against one MSISDN", line: "<14>Aug 19 13:12:00 hss01 subscriber: MSISDN 447700900000 IMSI changed from 234159876543210 to 234209876543210" },
+  { technique: "T1046", desc: "VXLAN VNI seen on a leaf where it is not configured", line: "<134>Aug 19 13:13:00 leaf3 fabric: VNI 50210 not configured on this leaf, unexpected encapsulated frames from 10.0.0.9" },
+  { technique: "T1557", desc: "V2X basic safety message with an invalid 1609.2 signature", line: "<14>Aug 19 13:14:00 rsu01 v2x: BSM invalid signature from OBU 0x4f1a, 1609.2 verification failed, misbehaviour report raised" },
+  { technique: "T1190", desc: "DICOM C-STORE from an unknown AE title", line: "<14>Aug 19 13:15:00 pacs01 dicom: C-STORE from unknown AE title WORKSTATION9 at 10.0.0.9 rejected" },
+  { technique: "T1078.004", desc: "Entra consent granted to a multi-tenant application", line: '{"activityDisplayName":"Consent to application","targetResources":[{"displayName":"multi-tenant app Contoso Sync","type":"ServicePrincipal"}],"initiatedBy":{"user":{"userPrincipalName":"jdoe@corp.com"}}}' },
+  { technique: "T1565.001", desc: "Direct update to the SAP financial document header table", line: "<14>Aug 19 13:16:00 sap01 audit: direct update to BKPF by user svc_etl outside the posting program, 412 rows" },
+  { technique: "T1530", desc: "PI Web API bulk tag export by an unexpected client", line: "<14>Aug 19 13:17:00 pi01 osisoft: PI Web API bulk export of 41200 tags by an unexpected client 10.0.0.9" },
+  { technique: "T1565.002", desc: "Satellite telecommand frame rejected as unauthorized", line: "<14>Aug 19 13:18:00 gs01 ccsds: TC frame APID 0x3F rejected, unauthorized command to spacecraft 42, invalid authentication" },
+
+  { technique: "T1550.001", desc: "Illicit consent grant — mailbox scopes to a third-party app", line: '{"activityDisplayName":"Consent to application","initiatedBy":{"user":{"userPrincipalName":"jdoe@corp.com"}},"targetResources":[{"displayName":"Contoso Mail Sync","type":"ServicePrincipal","modifiedProperties":[{"displayName":"ConsentAction.Permissions","newValue":"Scope: Mail.ReadWrite Mail.Send offline_access"}]}]}' },
+  { technique: "T1550.001", desc: "Admin consent granted for all users to an unverified publisher", line: '<14>Aug 19 13:20:00 aad01 audit: admin consent granted for all users to application Contoso Sync from an unverified publisher, scope Files.ReadWrite.All' },
+
+  { technique: "T1195.002", desc: "FOGGYWEB backdoor on an AD FS server — Midnight Blizzard tooling", line: "<13>Aug 19 13:22:00 adfs01 EDR: FOGGYWEB backdoor detected in the AD FS process, GoldMax loader staged in C:\\Windows\\ADFS" },
 ];

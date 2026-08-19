@@ -1591,7 +1591,13 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects OAuth application consent grants that may enable persistent access to user data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Consent.*to.*application|Mail\\.ReadWrite.*consent|Files\\.ReadWrite.*consent|azure.*app.*consent.*grant|operationName.*Consent.*application|Contacts\\.ReadWrite.*consent)" },
+      // `Consent.*to.*application` fired on EVERY consent grant. Consenting to an
+      // application is routine — a SaaS rollout is a stream of them — so a HIGH
+      // on each one is noise that trains people to close the alert. The risk is
+      // the SCOPE granted (Mail.ReadWrite, Files.ReadWrite, offline_access,
+      // full_access_as_app), admin consent for all users, or an unverified or
+      // foreign publisher. Those are what it keys on now.
+      { field: "message", operator: "regex", value: "(?i)((Mail\\.(Read|ReadWrite|Send)|Files\\.ReadWrite|Contacts\\.ReadWrite|Directory\\.(Read|ReadWrite)|User\\.ReadWrite|offline_access|full_access_as_app|Application\\.ReadWrite)[^\\n]{0,60}consent|consent[^\\n]{0,140}(Mail\\.(Read|ReadWrite|Send)|Files\\.ReadWrite|Directory\\.ReadWrite|full_access_as_app|offline_access)|(admin|tenant)[\\s_-]?consent[^\\n]{0,40}(grant|all[\\s_-]?users)|consent[^\\n]{0,50}(unverified|multi[\\s_-]?tenant|foreign|external)[\\s_-]?(publisher|app|tenant))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

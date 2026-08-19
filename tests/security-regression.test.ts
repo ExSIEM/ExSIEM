@@ -16900,6 +16900,51 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "841: the multiple-users rule counts DISTINCT users, not repeated clicks by one");
 }
 
+// ── 842. Every rule must have a branch that fires on a DESCRIPTION ───────────
+{
+  // A verdict-vocabulary sweep already existed and asked whether EVERY branch of
+  // a rule needs the log to state a conclusion. It reported 2 rules library-wide
+  // and that reading was too coarse: the common shape is one real branch
+  // (`\bPPLdump`, `mimidrv.sys`, `CVE-2023-34362`) beside five that each wait for
+  // a product to say "detect", "unauthorized" or "anomaly" about itself.
+  //
+  // Counted per BRANCH instead, "2 rules" became 2,411 dead branches across 963
+  // rules — 40% of the alternations in them — and 21 rules where every branch was
+  // dead, fourteen of them CRITICAL. Those cannot fire on any log that merely
+  // describes what happened.
+  //
+  // Reachability does not catch this: it builds a record from the rule's own
+  // conditions, so for a verdict-dependent rule it builds one CONTAINING the
+  // verdict word. The rule is reachable — just not by anything a device emits.
+  const pkg = read("package.json");
+  ok(/"rules:deadbranch"\s*:/.test(pkg),
+    "842: package.json exposes `rules:deadbranch`, so the per-branch question is asked every release");
+  const tool = read("tools/rule-dead-branch-audit.mjs");
+  ok(/process\.exit\(1\)/.test(tool) && /EVERY branch/.test(tool),
+    "842: the audit fails the build on a rule with no live branch");
+  ok(/NOT gated/.test(tool) && /would lose detections/.test(tool),
+    "842: …and does NOT gate the partial count — a verdict branch beside working ones is real evidence when a product does emit it, and deleting those would lose detections to improve a number");
+  ok(/reachability/i.test(tool) && /verdict word/i.test(tool),
+    "842: …and records why reachability passes these rules, so the two audits are not mistaken for one");
+
+  // The protocol evidence that replaced the verdicts, spot-checked where a
+  // wrong constant would be silent: these are the write/command service codes.
+  const src = readRuleSource();
+  const bodyOf = (name: string) => {
+    const i = src.indexOf(`name: "${name}"`);
+    return i < 0 ? "" : src.slice(i, src.indexOf("\n  },", i));
+  };
+  ok(/0x\)\?\(05\|06\|15\|16/.test(bodyOf("OT Protocol Anomaly Detected")) ||
+     /05\|06\|15\|16/.test(bodyOf("OT Protocol Anomaly Detected")),
+    "842: the OT rule reads the Modbus WRITE function codes (5/6/15/16), not the word `unauthorized`");
+  ok(/4d\|53/.test(bodyOf("EtherNet\/IP Unauthorized Tag Write")),
+    "842: the EtherNet/IP rule reads CIP write services 0x4D / 0x53");
+  ok(/8003\|8004/.test(bodyOf("AppLocker\/WDAC Policy Bypass")) && /3076\|3077/.test(bodyOf("AppLocker\/WDAC Policy Bypass")),
+    "842: the AppLocker rule reads the AppLocker (8003/8004) and Code Integrity (3076/3077) event ids");
+  ok(/134/.test(bodyOf("IPv6 Rogue Router Advertisement")),
+    "842: the rogue-RA rule reads ICMPv6 type 134, the router advertisement itself");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

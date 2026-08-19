@@ -546,7 +546,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects tampering with precision agriculture IoT sensors controlling irrigation, fertilization, or crop monitoring.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(agricultural.*sensor.*tamper|irrigation.*control.*unauthorized|precision.*farm.*IoT.*anomaly|crop.*monitoring.*system.*intrusion|soil.*sensor.*data.*tamper|livestock.*monitoring.*unauthorized|farm.*automation.*unauthorized)" },
+      // Every branch needed the log to state a CONCLUSION, so the rule could not
+      // fire on a real estate however the attack went. The verdict branches stay
+      // — a product that genuinely says this is real evidence — and what the
+      // system actually records is added alongside.
+      { field: "message", operator: "regex", value: "(?i)((tamper[\\s_-]?(switch|alarm|detect|flag)|enclosure[\\s_-]?(open|breach)|case[\\s_-]?intrusion|calibration[^\\n]{0,20}(chang|overrid|reset))[^\\n]{0,60}(sensor|node|gateway|probe|irriga|soil|silo|livestock|greenhouse)|(soil|moisture|silo|irrigation|livestock|greenhouse|grain)[^\\n]{0,30}sensor[^\\n]{0,40}(tamper|spoof|unauthoriz|implausible|out[\\s_-]?of[\\s_-]?range))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 15,
@@ -555,21 +559,6 @@ export const RULES_PACK10: SeedRule[] = [
     alertTitle: "Agricultural IoT Sensor Tampering",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1565"],
-  },
-  {
-    name: "Food Safety SCADA System Intrusion",
-    description: "Detects intrusion into food production SCADA systems controlling pasteurization, temperature monitoring, or processing.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(food.*safety.*SCADA.*intrusion|pasteurization.*control.*unauthorized|food.*processing.*PLC.*tamper|temperature.*monitoring.*SCADA.*anomaly|HACCP.*system.*unauthorized|food.*production.*control.*intrusion)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "ICS/OT",
-    alertTitle: "Food Safety SCADA Intrusion Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1489"],
   },
   {
     name: "Water Treatment SCADA Chemical Dosing Manipulation",
@@ -593,7 +582,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized command sequences sent to satellite ground stations or mission control systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(satellite.*ground.*station.*unauthorized|mission.*control.*command.*anomaly|satellite.*command.*uplink.*unauthorized|ground.*segment.*intrusion|spacecraft.*command.*unauthorized|TT&C.*unauthorized.*access|satellite.*ops.*unauthorized)" },
+      // Every branch needed the log to state a CONCLUSION, so the rule could not
+      // fire on a real estate however the attack went. The verdict branches stay
+      // — a product that genuinely says this is real evidence — and what the
+      // system actually records is added alongside.
+      { field: "message", operator: "regex", value: "(?i)((telecommand|\\bTC\\b[\\s_-]?(frame|packet)|\\bCCSDS\\b|\\bAPID\\b|uplink)[^\\n]{0,50}(unauthoriz|unexpected|reject|invalid|spoof|replay|denied)|ground[\\s_-]?station[^\\n]{0,40}(unauthoriz|unexpected[\\s_-]?command|rogue)|(spacecraft|satellite)[^\\n]{0,30}command[^\\n]{0,30}(unauthoriz|reject|invalid|out[\\s_-]?of[\\s_-]?sequence))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1127,7 +1120,18 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects abuse of VXLAN encapsulation to bypass network segmentation controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VXLAN.*segment.*bypass|VXLAN.*unauthorized.*encap|virtual.*extensible.*lan.*anomaly|VXLAN.*flood.*suspicious|VXLAN.*MAC.*spoof|VTEP.*unauthorized.*tunnel)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)(vxlan[^\\n]{0,30}(abuse|unauthoriz|unexpected|inject|spoof|hop)|\\b4789\\b[^\\n]{0,40}(vxlan|encap|tunnel)|VNI[\\s\"':=]{0,3}\\d{1,8}[^\\n]{0,30}(mismatch|unexpected|unknown|not[\\s_-]?configured)|(overlay|tunnel)[^\\n]{0,20}(hop|pivot)[^\\n]{0,20}(segment|vlan|vni))" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 10,
@@ -1590,7 +1594,18 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized write operations to EtherNet/IP tags, which could manipulate industrial process parameters.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EtherNet/IP.*tag.*write.*unauthorized|ENIP.*write.*tag.*anomaly|Allen.*Bradley.*tag.*write.*unauthorized|CIP.*write.*service.*anomaly|Rockwell.*PLC.*tag.*write.*unauthorized|ethernet-ip.*write.*suspicious)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)(ethernet[\\s/_-]?ip[^\\n]{0,30}(unauthoriz|tag[\\s_-]?write|service[\\s\"':=]{0,3}(0x)?(4d|53|10)\\b)|\\bCIP\\b[^\\n]{0,30}(write[\\s_-]?tag|Set_Attribute_Single|service[\\s\"':=]{0,3}0x(4d|53))|\\b44818\\b[^\\n]{0,40}(write|forward_open)|(Allen[\\s_-]?Bradley|Rockwell|Logix)[^\\n]{0,30}(tag[\\s_-]?write|unauthoriz|program[\\s_-]?mode))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1620,7 +1635,18 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized BACnet commands that could manipulate building automation systems including HVAC and access control.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BACnet.*unauthorized.*command|BACnet.*write.*property.*anomaly|building.*automation.*BACnet.*intrusion|BACnet.*who-is.*scan.*anomaly|HVAC.*BACnet.*tamper|BACnet.*broadcast.*spoof)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)(bacnet[^\\n]{0,30}(unauthoriz|unexpected|WriteProperty|ReinitializeDevice|DeviceCommunicationControl|service[\\s\"':=]{0,3}(12|17|20)\\b)|\\b47808\\b[^\\n]{0,40}(write|reinit|command)|(WriteProperty|ReinitializeDevice|DeviceCommunicationControl)[^\\n]{0,40}(object|device|instance)|BBMD[^\\n]{0,20}(foreign[\\s_-]?device|registration))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1885,7 +1911,18 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects use-after-free memory exploitation attempts against browsers, document readers, or system software.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(use-after-free.*exploit|UAF.*vulnerability.*exploit|dangling.*pointer.*exploit|freed.*memory.*access.*exploit|UAF.*browser.*exploit|use.*after.*free.*crash.*suspicious)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)(heap[\\s_-]use[\\s_-]after[\\s_-]free|use[\\s_-]?after[\\s_-]?free|\\bUAF\\b[^\\n]{0,24}(exploit|vulnerab|crash)|0xc0000374\\b|STATUS_HEAP_CORRUPTION|dangling[\\s_-]?pointer|freed[\\s_-]?memory[^\\n]{0,20}(access|read|writ)|(AddressSanitizer|ASAN)[^\\n]{0,30}free|__asan_report)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

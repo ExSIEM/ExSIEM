@@ -78,7 +78,12 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects Midnight Blizzard (NOBELIUM/APT29) credential spray and OAuth abuse patterns.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(midnight.*blizzard.*detect|nobelium.*credential.*spray|APT29.*OAuth.*abuse|midnight.*blizzard.*Teams.*phish|nobelium.*MFA.*bypass|midnight.*blizzard.*OAuth.*token|add.*service.*principal.*credential|consent.*to.*application)" },
+      // This CRITICAL carried `consent.*to.*application` and `add.*service
+      // .*principal.*credential` — techniques every OAuth-abusing actor uses,
+      // and both routine operations besides. A rule named for ONE actor cannot
+      // key on a technique shared by all of them: it fired on an internal
+      // single-tenant app consent. What is left identifies the actor.
+      { field: "message", operator: "regex", value: "(?i)(midnight[\\s_-]?blizzard|\\bnobelium\\b|\\bAPT29\\b|cozy[\\s_-]?bear|\\bUNC2452\\b|\\bDark[\\s_-]?Halo\\b|SolarWinds[^\\n]{0,20}(SUNBURST|TEARDROP|SUNSPOT)|\\bSUNBURST\\b|\\bTEARDROP\\b|\\bMagicWeb\\b|\\bFOGGYWEB\\b|\\bGoldMax\\b|\\bGoldFinder\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -675,7 +680,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects anomalous network communications from medical devices that could indicate compromise or tampering.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(medical.*device.*network.*anomaly|infusion.*pump.*network.*anomaly|ventilator.*network.*unauthorized|medical.*IoT.*communication.*anomaly|imaging.*device.*network.*anomaly|medical.*device.*unexpected.*connection)" },
+      // Every branch needed the log to state a CONCLUSION, so the rule could not
+      // fire on a real estate however the attack went. The verdict branches stay
+      // — a product that genuinely says this is real evidence — and what the
+      // system actually records is added alongside.
+      { field: "message", operator: "regex", value: "(?i)(\\bDICOM\\b|\\bC-?STORE\\b|\\bC-?FIND\\b|AE[\\s_-]?title|\\bHL7\\b|\\bMLLP\\b|\\bADT\\^A\\d\\d)[^\\n]{0,60}(anomal|unauthoriz|unexpected|reject|unknown[\\s_-]?(peer|AE)|denied)|\\b(104|11112|2575)\\b[^\\n]{0,40}(dicom|hl7|mllp)[^\\n]{0,30}(unknown|unexpected|reject)|medical[\\s_-]?device[^\\n]{0,30}(network|comm)[^\\n]{0,20}(anomal|unexpected)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -939,7 +948,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects multi-tenant OAuth/SAML application abuse for credential bypass or unauthorized cross-tenant access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cross.*tenant.*OAuth.*abuse|multi.*tenant.*app.*unauthorized.*access|tenant.*confusion.*attack|cross.*tenant.*SAML.*bypass|tenant.*isolation.*bypass.*app|cross.*org.*OAuth.*token.*abuse)" },
+      // Every branch needed the log to state a CONCLUSION, so the rule could not
+      // fire on a real estate however the attack went. The verdict branches stay
+      // — a product that genuinely says this is real evidence — and what the
+      // system actually records is added alongside.
+      { field: "message", operator: "regex", value: "(?i)(cross[\\s_-]?tenant[^\\n]{0,40}(abuse|unauthoriz|bypass|access[\\s_-]?settings?|inbound|outbound)|homeTenantId[^\\n]{0,80}resourceTenantId|(Consent to application|Add service principal|Add delegated permission grant)[^\\n]{0,80}(multi[\\s_-]?tenant|foreign|external[\\s_-]?tenant)|tenant[\\s_-]?(confusion|isolation)[^\\n]{0,20}(attack|bypass)|multi[\\s_-]?tenant[^\\n]{0,30}app[^\\n]{0,30}(unauthoriz|consent))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1916,7 +1929,18 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects exploitation of OPC-UA (Unified Architecture) protocol vulnerabilities in industrial environments.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OPC-UA.*exploit|OPC.*UA.*unauthorized.*browse|OPC-UA.*session.*hijack|OPC.*unified.*architecture.*attack|OPC-UA.*subscription.*abuse|opcua.*unauthorized.*write|OPC-UA.*discovery.*anomaly)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)(opc[\\s_-]?ua[^\\n]{0,40}(exploit|unauthoriz|anonymous|WriteRequest|CreateSession|ActivateSession|SecurityPolicy[^\\n]{0,10}None)|opc\\.tcp://|\\b4840\\b[^\\n]{0,40}(opc|session|write)|(ActivateSession|CreateSession)[^\\n]{0,40}(Anonymous|None\\b)|OPCUA[^\\n]{0,30}(certificate[^\\n]{0,20}(reject|invalid)|BadUserAccessDenied))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

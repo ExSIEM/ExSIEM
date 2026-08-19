@@ -947,7 +947,11 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects anomalous Vehicle-to-Everything (V2X) communication patterns.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(V2X.*communication.*anomaly|Vehicle.*to.*infrastructure.*attack|DSRC.*message.*spoof|V2X.*replay.*attack|connected.*vehicle.*V2X.*tamper)" },
+      // Every branch needed the log to state a CONCLUSION, so the rule could not
+      // fire on a real estate however the attack went. The verdict branches stay
+      // — a product that genuinely says this is real evidence — and what the
+      // system actually records is added alongside.
+      { field: "message", operator: "regex", value: "(?i)(\\bV2X\\b|\\bDSRC\\b|\\bC-?V2X\\b|\\bBSM\\b|\\bSPaT\\b|\\bRSU\\b)[^\\n]{0,40}(anomal|spoof|replay|tamper|attack|invalid[\\s_-]?signature|cert(ificate)?[\\s_-]?(fail|revok|invalid)|misbehav)|(1609\\.2|J2735)[^\\n]{0,40}(verif|signature|reject)|misbehaviou?r[\\s_-]?report[^\\n]{0,30}(V2X|BSM|RSU)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

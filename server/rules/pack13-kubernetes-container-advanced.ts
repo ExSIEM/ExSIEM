@@ -891,7 +891,18 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects rogue IPv6 router advertisements used for MITM attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rogue.*RA.*detect|IPv6.*router.*advertisement.*attack|RA.*flood.*detect|IPv6.*SLAAC.*attack|rogue.*router.*advertisement.*IPv6|THC.*IPv6.*attack|RA.*guard.*bypass)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)(RA[\\s_-]?guard[^\\n]{0,24}(violation|drop|block|bypass)|(icmpv6|icmp6)[^\\n]{0,24}type[\\s\"':=]{0,3}134\\b|router[\\s_-]?advertisement[^\\n]{0,30}(rogue|unexpected|drop|guard|flood)|rogue[^\\n]{0,20}(RA\\b|router[\\s_-]?advertisement)|IPv6[^\\n]{0,20}(SLAAC[^\\n]{0,20}(attack|rogue)|default[\\s_-]?router[^\\n]{0,20}chang)|\\bTHC[\\s_-]?IPv6|\\bfake_router6\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1168,7 +1179,18 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects Sandworm Team indicators associated with destructive attacks on critical infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Sandworm.*detect|BlackEnergy.*detect|Industroyer.*detect|NotPetya.*detect|VPNFilter.*detect|Cyclops.*Blink.*detect|Sandworm.*ICS.*attack|CRASHOVERRIDE.*detect)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)(\\bSandworm\\b|BlackEnergy|Industroyer|CRASHOVERRIDE|\\bKillDisk\\b|Cyclops[\\s_-]?Blink|VPNFilter|\\bTelebots\\b|\\bGreyEnergy\\b|NotPetya|\\bExPetr\\b|\\bOlympic[\\s_-]?Destroyer|haslo\\.(dat|exe)|\\bTANDIS\\b|Prestige[\\s_-]?ransom)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

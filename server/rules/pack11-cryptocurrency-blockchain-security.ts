@@ -1468,7 +1468,11 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects unauthorized access to financial systems or data regulated by the Sarbanes-Oxley Act (SOX).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SOX.*financial.*unauthorized.*access|sarbanes.*oxley.*data.*breach|financial.*ledger.*unauthorized.*access|GL.*system.*unauthorized.*access|SOX.*control.*bypass|financial.*reporting.*system.*unauthorized)" },
+      // Every branch needed the log to state a CONCLUSION, so the rule could not
+      // fire on a real estate however the attack went. The verdict branches stay
+      // — a product that genuinely says this is real evidence — and what the
+      // system actually records is added alongside.
+      { field: "message", operator: "regex", value: "(?i)((general[\\s_-]?ledger|journal[\\s_-]?entr|\\bBKPF\\b|\\bBSEG\\b|GL_JE_(HEADERS|LINES)|trial[\\s_-]?balance|financial[\\s_-]?statement)[^\\n]{0,60}(unauthoriz|direct[\\s_-]?(update|delete)|\\bDML\\b|modif|deleted|export|bypass)|(direct[\\s_-]?(update|delete)|\\bDML\\b|unauthoriz)[^\\n]{0,40}(BKPF|BSEG|GL_JE_|general[\\s_-]?ledger|journal[\\s_-]?entr)|(SOX|financial)[^\\n]{0,30}(data|record)[^\\n]{0,30}unauthoriz|segregation[\\s_-]?of[\\s_-]?duties[^\\n]{0,24}(violat|conflict))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1483,7 +1487,11 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects unauthorized access to student education records protected by FERPA.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FERPA.*student.*record.*unauthorized|student.*education.*record.*breach|SIS.*student.*data.*unauthorized.*access|FERPA.*violation.*access|student.*transcript.*unauthorized|education.*record.*FERPA.*breach)" },
+      // Every branch needed the log to state a CONCLUSION, so the rule could not
+      // fire on a real estate however the attack went. The verdict branches stay
+      // — a product that genuinely says this is real evidence — and what the
+      // system actually records is added alongside.
+      { field: "message", operator: "regex", value: "(?i)((PowerSchool|Ellucian|Blackbaud|Infinite[\\s_-]?Campus|Skyward|Canvas|Blackboard)[^\\n]{0,40}(transcript|gradebook|student[\\s_-]?record)[^\\n]{0,40}(unauthoriz|bulk|export|\\d{3,}|without)|(transcript|gradebook|student[\\s_-]?record|education[\\s_-]?record)[^\\n]{0,50}(unauthoriz|bulk[\\s_-]?export|without[\\s_-]?consent|FERPA)|FERPA[^\\n]{0,30}(violat|breach|unauthoriz))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1498,7 +1506,11 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects violations of NERC CIP requirements for bulk electric system cybersecurity.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(NERC.*CIP.*violation|bulk.*electric.*system.*unauthorized|NERC.*CIP.*control.*bypass|electric.*utility.*SCADA.*unauthorized|BES.*cyber.*asset.*access.*violation|NERC.*CIP.*compliance.*breach)" },
+      // Every branch needed the log to state a CONCLUSION, so the rule could not
+      // fire on a real estate however the attack went. The verdict branches stay
+      // — a product that genuinely says this is real evidence — and what the
+      // system actually records is added alongside.
+      { field: "message", operator: "regex", value: "(?i)(CIP-0*(00[2-9]|01[0-4])\\b[^\\n]{0,60}(violat|non-?compliance|fail)|(electronic[\\s_-]?security[\\s_-]?perimeter|\\bESP\\b|BES[\\s_-]?Cyber[\\s_-]?(System|Asset)|\\bEACMS\\b|\\bPACS\\b)[^\\n]{0,50}(violat|unauthoriz|breach|bypass|undocumented)|NERC[\\s_-]?CIP[^\\n]{0,40}(violat|non-?compliance))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

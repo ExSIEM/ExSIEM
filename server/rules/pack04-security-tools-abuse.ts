@@ -1027,7 +1027,18 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects SIM swap fraud attempts where attackers transfer a victim's phone number to an attacker-controlled SIM.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SIM.*swap.*detected|SIM.*port.*out.*unauthorized|mobile.*number.*transfer.*suspicious|SIM.*clone.*detected|phone.*number.*hijack)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)((SIM|IMSI|MSISDN)[^\\n]{0,30}(swap|clone|chang|re-?assign|re-?issue|port[\\s_-]?out)|UpdateLocation[^\\n]{0,40}(new|unexpected|foreign)[^\\n]{0,20}(VLR|MSC|IMSI)|(HLR|HSS)[^\\n]{0,30}(subscriber[^\\n]{0,20}(updat|chang)|IMSI[^\\n]{0,20}chang)|number[\\s_-]?port(ing|-?out)[^\\n]{0,30}(request|complete)|eSIM[^\\n]{0,20}(profile[^\\n]{0,20}(download|swap)|re-?provision))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

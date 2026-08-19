@@ -710,7 +710,11 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects unauthorized access to industrial data historians (OSIsoft PI, GE Historian, Wonderware) which store operational data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(osisoft.*pi.*unauthorized|GE.*historian.*anomaly|wonderware.*historian.*unauthorized|industrial.*database.*unexpected.*access)" },
+      // Every branch needed the log to state a CONCLUSION, so the rule could not
+      // fire on a real estate however the attack went. The verdict branches stay
+      // — a product that genuinely says this is real evidence — and what the
+      // system actually records is added alongside.
+      { field: "message", operator: "regex", value: "(?i)((OSIsoft|\\bPI[\\s_-]?(Data[\\s_-]?Archive|Web[\\s_-]?API|Vision|AF)\\b|Wonderware|AVEVA[\\s_-]?Historian|Canary[\\s_-]?Historian|GE[\\s_-]?(Proficy|Historian)|\\bPHD\\b)[^\\n]{0,60}(unauthoriz|denied|anomal|unexpected|bulk[\\s_-]?export|PIWorld)|\\b5450\\b[^\\n]{0,40}(pi|historian)|historian[^\\n]{0,40}(unauthoriz|unexpected[\\s_-]?access|bulk[\\s_-]?(read|export)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

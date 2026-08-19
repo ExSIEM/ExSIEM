@@ -80,21 +80,6 @@ export const RULES_PACK05: SeedRule[] = [
 
   // ── Vulnerability Scanning & Patching ─────────────────────────────────────
   {
-    name: "Unpatched Critical Vulnerability Exploited",
-    description: "Correlates exploitation attempts with vulnerability scan data confirming the target is unpatched for the attempted CVE.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(exploit.*confirmed.*unpatched|CVE.*exploit.*target.*vulnerable.*confirmed|vuln.*scan.*unpatched.*exploit.*attempt|patch.*missing.*exploit.*match)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Exploitation of Confirmed Unpatched Vulnerability",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Vulnerability Scanner Running from Production Host",
     description: "Detects vulnerability scanning tools executing from production servers, which is abnormal and may indicate attacker reconnaissance.",
     ruleType: "pattern_match",

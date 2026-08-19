@@ -129,6 +129,18 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1050.0 — two rules a rewrite could not honestly save ───────────────
+  // Both had every branch waiting on a verdict word, and neither has evidence
+  // to key on instead. "Food Safety SCADA System Intrusion" was OT with a
+  // vertical label on it — pasteurisation runs on the same Modbus and
+  // EtherNet/IP that "OT Protocol Anomaly Detected" now reads properly, and
+  // inventing food-specific evidence would have been speculation dressed as
+  // detection. "Unpatched Critical Vulnerability Exploited" is a CORRELATION
+  // — a vulnerability finding joined to an exploit attempt — with no single
+  // line to match; the exploit-attempt rules already cover the half that has
+  // one.
+  "Food Safety SCADA System Intrusion": "OT Protocol Anomaly Detected",
+  "Unpatched Critical Vulnerability Exploited": null,
   // ── 2.1033.0 — the second duplicate-cluster pass ─────────────────────────
   // Six more rules that fired on the survivor's records and it on theirs. The
   // withdrawn side was in every case the weaker pattern: unbounded `.*`
