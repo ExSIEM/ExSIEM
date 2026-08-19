@@ -194,8 +194,13 @@ console.log("\n=== the converted call sites kept their response shape ===");
   ok(/if \(!res\.ok\) return "";/.test(upd),
     "a missing update history is still an empty panel, not an error state");
 
-  // FormData uploads must stay raw — apiRequest JSON-stringifies its body, which
-  // would destroy the multipart encoding.
+  // FormData uploads must not go through apiRequest — it JSON-stringifies its
+  // body, which would destroy the multipart encoding — and the tenant must
+  // still travel. These used to be hand-rolled raw fetches carrying
+  // tenantHeaders() explicitly; they now go through apiUpload, which preserves
+  // the multipart framing AND attaches the tenant from ONE place. Same two
+  // invariants, one mechanism instead of three copies (Build 50 continued
+  // audit: the copies are exactly what drifted, per B50-UI-006/013).
   for (const f of [
     "client/src/components/FileUpload.tsx",
     "client/src/pages/network-hierarchy.tsx",
@@ -203,8 +208,8 @@ console.log("\n=== the converted call sites kept their response shape ===");
   ]) {
     const src = read(f);
     const hasForm = /new FormData\(\)/.test(src);
-    ok(hasForm && /body: formData/.test(src) && /tenantHeaders\(\)/.test(src),
-      `${f}: the multipart upload stayed a raw fetch and gained the tenant header`);
+    ok(hasForm && /apiUpload[<(]/.test(src) && !/apiRequest\([^)]*formData/.test(src),
+      `${f}: the multipart upload goes through apiUpload (tenant-aware, multipart preserved)`);
   }
 }
 

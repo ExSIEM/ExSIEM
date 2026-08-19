@@ -11659,7 +11659,23 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       res.status(201).json(attachment);
     } catch (error: any) {
-      routeLog.error(`Error uploading note attachment: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      // A clean self-hosted install has no PRIVATE_OBJECT_DIR, so
+      // getPrivateObjectDir() throws and this used to collapse into a generic
+      // 400 "Failed to upload attachment" — indistinguishable from a rejected
+      // file, so the operator had no way to learn the feature needs storage
+      // configured (Build 50 audit, B50-UI-007). Same treatment the
+      // upload-URL route already gives it: a 503 with a structured code the UI
+      // can act on. The raw exception can carry internal paths, so it stays in
+      // the server log and never reaches the client.
+      const msg = error?.message ?? String(error);
+      if (/PRIVATE_OBJECT_DIR|Object Storage|bucket/i.test(msg)) {
+        routeLog.warn(`Note-attachment upload unavailable (config): ${msg}`);
+        return res.status(503).json({
+          code: "EVIDENCE_STORAGE_NOT_CONFIGURED",
+          message: "Evidence attachment storage is not configured on this deployment. An administrator must set PRIVATE_OBJECT_DIR before attachments can be uploaded.",
+        });
+      }
+      routeLog.error(`Error uploading note attachment: ${msg}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to upload attachment" });
     }
   });

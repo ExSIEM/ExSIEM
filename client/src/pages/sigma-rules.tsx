@@ -239,7 +239,13 @@ export default function SigmaRulesPage() {
             <CardContent className="space-y-4">
               <Textarea
                 className="font-mono text-xs bg-[#060e1a] border-white/20 text-gray-200 min-h-[280px] resize-y"
-                placeholder={EXAMPLE_SIGMA}
+                // A SHORT hint, not the whole example. Rendering the full 22-line
+                // EXAMPLE_SIGMA as placeholder made an empty editor look
+                // pre-populated: the ghost text read as a loaded rule while
+                // Preview/Import stayed correctly disabled on the empty controlled
+                // value, so the sample workflow looked broken (Build 50 audit,
+                // B50-UI-008). Load Example fills the real value.
+                placeholder={'Paste one or more Sigma rules in YAML (--- separated), or choose "Load Example" below.'}
                 value={yamlInput}
                 onChange={(e) => {
                   setYamlInput(e.target.value);

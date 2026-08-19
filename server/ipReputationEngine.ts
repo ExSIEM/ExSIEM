@@ -19,6 +19,13 @@ export interface IpReputationScore {
   classification: 'clean' | 'suspicious' | 'malicious' | 'unknown';
   sources: IpReputationSource[];
   geolocation: GeoData | null;
+  /**
+   * True when geolocation enrichment was deferred (a public GeoIP lookup is
+   * warming in the background and its answer is not in this response). Lets a
+   * consumer tell "no geo data exists" apart from "geo has not landed yet"
+   * rather than reading the gap as a clean verdict.
+   */
+  geolocationPending?: boolean;
   iocMatches: IocMatch[];
   internalActivity: InternalActivity;
   lastUpdated: string;
@@ -98,15 +105,60 @@ function isValidIpForGeo(ip: string): boolean {
   return IPV4_RE.test(ip) || IPV6_RE.test(ip);
 }
 
-async function fetchGeoIp(ip: string): Promise<GeoData | null> {
-  if (!isValidIpForGeo(ip) || isPrivateIp(ip)) return null;
-  const cached = geoCache.get(ip);
-  if (cached && Date.now() - cached.ts < GEO_CACHE_TTL_MS) return cached.data;
+// ── Public GeoIP fallback controls (Build 50 audit, B50-UI-017) ──────────────
+//
+// The public ip-api.com fallback used to be awaited inline on the reputation
+// response path with a 3s timeout and NOTHING else: no coalescing, no global
+// concurrency bound, no breaker, no off switch. A page rendering one badge per
+// IP therefore paid up to 3s per previously-unseen public IP, N concurrent
+// lookups for the SAME cold IP each issued their own request, and a down or
+// rate-limiting provider cost the full timeout every time. Measured in the
+// audit: a single request at 3,020 ms, a ten-IP burst at 3,058 ms.
+//
+// Controls below, in the order they take effect:
+//   GEOIP_PUBLIC_FALLBACK=off  — never call the public provider at all
+//                                (air-gapped / privacy-sensitive deployments;
+//                                local MaxMind then answers or geo is absent).
+//   GEOIP_FALLBACK_TIMEOUT_MS  — per-request abort budget (default 1500ms).
+//   in-flight coalescing       — one outbound request per IP, ever concurrent.
+//   bounded concurrency        — at most GEOIP_MAX_CONCURRENCY outbound at once.
+//   circuit breaker            — after repeated failures, stop calling for a
+//                                cooldown instead of paying the timeout per IP.
+const GEO_PUBLIC_FALLBACK_ENABLED = !/^(0|off|false|no)$/i.test(process.env.GEOIP_PUBLIC_FALLBACK ?? "on");
+const GEO_FALLBACK_TIMEOUT_MS = Math.max(250, parseInt(process.env.GEOIP_FALLBACK_TIMEOUT_MS ?? "1500", 10) || 1500);
+const GEO_MAX_CONCURRENCY = Math.max(1, parseInt(process.env.GEOIP_MAX_CONCURRENCY ?? "4", 10) || 4);
+const GEO_BREAKER_THRESHOLD = 5;      // consecutive failures before opening
+const GEO_BREAKER_COOLDOWN_MS = 60_000;
 
-  // Evict oldest entry if at capacity
+let geoInflightCount = 0;
+let geoConsecutiveFailures = 0;
+let geoBreakerOpenUntil = 0;
+
+/** One shared promise per IP, so concurrent callers never duplicate a lookup. */
+const geoInflight = new Map<string, Promise<GeoData | null>>();
+
+function geoBreakerOpen(): boolean {
+  return Date.now() < geoBreakerOpenUntil;
+}
+
+function noteGeoFailure(): void {
+  if (++geoConsecutiveFailures >= GEO_BREAKER_THRESHOLD && !geoBreakerOpen()) {
+    geoBreakerOpenUntil = Date.now() + GEO_BREAKER_COOLDOWN_MS;
+    log.warn(`Public GeoIP provider failing — breaker open for ${GEO_BREAKER_COOLDOWN_MS / 1000}s (set GEOIP_PUBLIC_FALLBACK=off to disable it entirely, or sync a local MaxMind database)`);
+  }
+}
+
+function cacheGeo(ip: string, data: GeoData | null): void {
   if (geoCache.size >= GEO_CACHE_MAX) {
     geoCache.delete(geoCache.keys().next().value!);
   }
+  geoCache.set(ip, { data, ts: Date.now() });
+}
+
+/** Cache/MaxMind only — never touches the network. Used by the non-blocking path. */
+async function geoFromLocalTiers(ip: string): Promise<{ hit: true; data: GeoData | null } | { hit: false }> {
+  const cached = geoCache.get(ip);
+  if (cached && Date.now() - cached.ts < GEO_CACHE_TTL_MS) return { hit: true, data: cached.data };
 
   // Prefer the locally-synced MaxMind database when it's enabled + populated:
   // no per-lookup network call, no ip-api.com rate limit, and it works offline.
@@ -120,18 +172,25 @@ async function fetchGeoIp(ip: string): Promise<GeoData | null> {
         lat: m.latitude ?? undefined,
         lon: m.longitude ?? undefined,
       };
-      geoCache.set(ip, { data: geo, ts: Date.now() });
-      return geo;
+      cacheGeo(ip, geo);
+      return { hit: true, data: geo };
     }
   }
+  return { hit: false };
+}
 
+async function fetchGeoFromProvider(ip: string): Promise<GeoData | null> {
   try {
     const resp = await fetch(`http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,country,countryCode,regionName,city,isp,org,lat,lon,timezone`, {
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(GEO_FALLBACK_TIMEOUT_MS),
     });
-    if (!resp.ok) { geoCache.set(ip, { data: null, ts: Date.now() }); return null; }
+    if (!resp.ok) { noteGeoFailure(); cacheGeo(ip, null); return null; }
     const d = await resp.json() as Record<string, unknown>;
-    if (d['status'] !== 'success') { geoCache.set(ip, { data: null, ts: Date.now() }); return null; }
+    // A well-formed "this IP has no data" answer is a SUCCESS for breaker
+    // purposes — the provider is up, it just has nothing. Only transport
+    // failures and non-OK statuses count against it.
+    geoConsecutiveFailures = 0;
+    if (d['status'] !== 'success') { cacheGeo(ip, null); return null; }
     const geo: GeoData = {
       country: d['country'] as string,
       countryCode: d['countryCode'] as string,
@@ -143,12 +202,62 @@ async function fetchGeoIp(ip: string): Promise<GeoData | null> {
       lon: d['lon'] as number | undefined,
       timezone: d['timezone'] as string | undefined,
     };
-    geoCache.set(ip, { data: geo, ts: Date.now() });
+    cacheGeo(ip, geo);
     return geo;
   } catch {
-    geoCache.set(ip, { data: null, ts: Date.now() });
+    noteGeoFailure();
+    cacheGeo(ip, null);
     return null;
   }
+}
+
+/**
+ * Full lookup: local tiers, then the public provider when permitted. Callers
+ * that genuinely need coordinates (the threat map) await this; the reputation
+ * response path does NOT — see geoIpNonBlocking.
+ */
+async function fetchGeoIp(ip: string): Promise<GeoData | null> {
+  if (!isValidIpForGeo(ip) || isPrivateIp(ip)) return null;
+
+  const local = await geoFromLocalTiers(ip);
+  if (local.hit) return local.data;
+
+  if (!GEO_PUBLIC_FALLBACK_ENABLED || geoBreakerOpen()) return null;
+
+  // Coalesce: one outbound request per IP no matter how many badges ask.
+  const existing = geoInflight.get(ip);
+  if (existing) return existing;
+
+  if (geoInflightCount >= GEO_MAX_CONCURRENCY) {
+    // Over budget — answer "unknown" now rather than queueing behind a burst.
+    // The IP stays uncached, so a later request retries it.
+    return null;
+  }
+
+  geoInflightCount++;
+  const p = fetchGeoFromProvider(ip).finally(() => {
+    geoInflightCount--;
+    geoInflight.delete(ip);
+  });
+  geoInflight.set(ip, p);
+  return p;
+}
+
+/**
+ * Geo for the REPUTATION path: returns whatever is available without ever
+ * waiting on the network, and warms the cache in the background so the next
+ * request for this IP has it. `deferred` is true when a lookup was started but
+ * its answer is not in this response — the caller surfaces that rather than
+ * letting a missing geo signal read as a confirmed clean verdict.
+ */
+async function geoIpNonBlocking(ip: string): Promise<{ geo: GeoData | null; deferred: boolean }> {
+  if (!isValidIpForGeo(ip) || isPrivateIp(ip)) return { geo: null, deferred: false };
+  const local = await geoFromLocalTiers(ip);
+  if (local.hit) return { geo: local.data, deferred: false };
+  if (!GEO_PUBLIC_FALLBACK_ENABLED || geoBreakerOpen()) return { geo: null, deferred: false };
+  // Fire and forget: warm the cache without holding this response.
+  void fetchGeoIp(ip).catch(() => {});
+  return { geo: null, deferred: true };
 }
 
 function isPrivateIp(ipRaw: string): boolean {
@@ -169,6 +278,11 @@ export async function getIpReputation(ip: string, tenantId: string): Promise<IpR
   const sources: IpReputationSource[] = [];
   let totalScore = 0;
   let totalWeight = 0;
+  // Resolved once, below, from the non-blocking geo path and reused for both the
+  // heuristic and the response body — the old code awaited a full GeoIP lookup
+  // TWICE per call (once for scoring, once to populate `geolocation`).
+  let geoData: GeoData | null = null;
+  let geoDeferred = false;
 
   // 1. Check internal IOC database
   const iocMatches: IocMatch[] = [];
@@ -222,7 +336,17 @@ export async function getIpReputation(ip: string, tenantId: string): Promise<IpR
     // Geo risk scoring (a disclosed, confidence-0.5 geopolitical heuristic — NOT
     // fabricated intel like the removed prefix list). This is the only remaining
     // heuristic signal; the prefix guess that used to sit here is gone.
-    const geo = await fetchGeoIp(ip);
+    //
+    // Non-blocking (B50-UI-017): the reputation verdict is built from this
+    // tenant's OWN IOC/alert/log evidence, which is all local. Holding that
+    // whole response for up to 3s of public GeoIP per unseen IP made
+    // badge-dense timeline and table views stall. Local tiers (cache/MaxMind)
+    // still answer inline; a cold public lookup is warmed in the background and
+    // lands on the next request.
+    const geoResult = await geoIpNonBlocking(ip);
+    const geo = geoResult.geo;
+    geoData = geo;
+    geoDeferred = geoResult.deferred;
     if (geo && GEO_HIGH_RISK_COUNTRIES.has(geo.countryCode)) {
       heuristicScore += 15;
       heuristicCategories.push('high-risk-country');
@@ -325,7 +449,13 @@ export async function getIpReputation(ip: string, tenantId: string): Promise<IpR
     overallScore,
     classification,
     sources,
-    geolocation: await fetchGeoIp(ip).catch(() => null),
+    geolocation: geoData,
+    // True when a public GeoIP lookup was started but is not reflected here.
+    // Stated rather than silent: without it, a missing geo signal is
+    // indistinguishable from "this IP has no geolocation", and the
+    // high-risk-country heuristic being absent would read as a confirmed clean
+    // verdict instead of an enrichment that has not landed yet (B50-UI-017).
+    geolocationPending: geoDeferred,
     iocMatches,
     internalActivity,
     lastUpdated: new Date().toISOString(),
@@ -350,11 +480,25 @@ export async function batchIpReputation(
   const uniqueIps = [...new Set(ips)].filter(Boolean).slice(0, 50);
   const results = new Map<string, IpReputationScore>();
 
-  await Promise.allSettled(
-    uniqueIps.map(async ip => {
-      const score = await getIpReputation(ip, tenantId);
-      results.set(ip, score);
-    })
+  // Bounded worker pool rather than Promise.allSettled over the whole slice:
+  // each getIpReputation runs ~4 tenant-scoped DB round-trips, so an unbounded
+  // fan-out of 50 put 200 concurrent queries on the shared pool from a single
+  // enrichment call (B50-UI-017 flagged the same fan-out for its outbound
+  // lookups; those are now separately capped by GEO_MAX_CONCURRENCY).
+  const BATCH_CONCURRENCY = 8;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < uniqueIps.length) {
+      const ip = uniqueIps[cursor++];
+      try {
+        results.set(ip, await getIpReputation(ip, tenantId));
+      } catch {
+        // One bad IP must not drop the rest of the batch.
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(BATCH_CONCURRENCY, uniqueIps.length) }, worker),
   );
 
   return results;

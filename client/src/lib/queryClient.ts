@@ -213,6 +213,82 @@ export async function apiJson<T = unknown>(
   }
 }
 
+/**
+ * Tenant-aware multipart upload (B50 audit: raw `fetch(url, { body: formData })`
+ * calls carried no X-Selected-Tenant, so a superadmin's upload/import performed
+ * in Tenant B was silently persisted and processed under the default tenant —
+ * CSV imports, security-log uploads, attachments). Content-Type is deliberately
+ * NOT set: the browser must generate the multipart boundary itself.
+ * Every FormData request to a tenant-scoped endpoint must go through this.
+ */
+export async function apiUpload<T = unknown>(
+  url: string,
+  formData: FormData,
+  method: string = "POST",
+): Promise<T> {
+  const res = await fetchWithTimeout(url, {
+    method,
+    headers: tenantHeaders(),
+    body: formData,
+    credentials: "include",
+  }, MUTATION_TIMEOUT_MS);
+  if (!res.ok) throw new Error(await extractMessage(res));
+  if (res.status === 204) return null as T;
+  const contentType = res.headers.get("content-type");
+  if (!contentType || !contentType.includes("application/json")) return null as T;
+  try {
+    const text = await res.text();
+    return text && text.trim() !== "" ? (JSON.parse(text) as T) : (null as T);
+  } catch (e) {
+    throw new Error(`Failed to parse response: ${e instanceof Error ? e.message : "Unknown error"}`);
+  }
+}
+
+/**
+ * Tenant-aware file download (B50 audit: `window.location.href = url` and raw
+ * export fetches cannot carry X-Selected-Tenant, so a Tenant B operator
+ * downloaded DEFAULT-tenant MITRE coverage, executive reports and forensic
+ * exports — wrong-tenant artifacts presented as successes). Fetches through the
+ * tenant-aware transport, then hands the Blob to the browser as a local
+ * download. Every tenant-scoped export/download must go through this.
+ *
+ * `filename` is the fallback name; a server Content-Disposition filename wins.
+ */
+export async function apiDownload(
+  url: string,
+  filename: string,
+  method: string = "GET",
+  data?: unknown,
+): Promise<void> {
+  const headers = tenantHeaders();
+  if (data) headers["Content-Type"] = "application/json";
+  const res = await fetchWithTimeout(url, {
+    method,
+    headers,
+    body: data ? JSON.stringify(data) : undefined,
+    credentials: "include",
+  }, MUTATION_TIMEOUT_MS);
+  if (!res.ok) throw new Error(await extractMessage(res));
+
+  const disposition = res.headers.get("content-disposition") || "";
+  const m = /filename\*?=(?:UTF-8''|")?([^";]+)"?/i.exec(disposition);
+  const name = m?.[1] ? decodeURIComponent(m[1]) : filename;
+
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = objectUrl;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    // Defer revocation a tick so the click's navigation grabs the blob first.
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+  }
+}
+
 type UnauthorizedBehavior = "returnNull" | "throw";
 export const getQueryFn: <T>(options: {
   on401: UnauthorizedBehavior;

@@ -12,7 +12,7 @@ import { Slider } from "@/components/ui/slider";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
-import { apiJson, apiRequest, tenantHeaders } from "@/lib/queryClient";
+import { apiJson, apiRequest, apiUpload } from "@/lib/queryClient";
 import { coalesce } from "@/lib/coalesce";
 import { 
   AlertTriangle, 
@@ -825,19 +825,10 @@ export default function OffensesPage() {
         formData.append('file', file);
         formData.append('description', '');
         
-        // Raw on purpose: multipart attachment upload. Tenant-scoped so the
-        // evidence lands on the note in the tenant the analyst is looking at.
-        const response = await fetch(`/api/offense-notes/${noteId}/attachments`, {
-          method: 'POST',
-          body: formData,
-          credentials: 'include',
-          headers: tenantHeaders(),
-        });
-        
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}));
-          throw new Error((errorData as any).message || 'Upload failed');
-        }
+        // apiUpload preserves the multipart framing while attaching the selected
+        // tenant centrally, so the evidence lands on the note in the workspace
+        // the analyst is actually looking at.
+        await apiUpload(`/api/offense-notes/${noteId}/attachments`, formData);
       }
       
       queryClient.invalidateQueries({ queryKey: ["/api/offenses", selectedOffense.id, "attachments"] });

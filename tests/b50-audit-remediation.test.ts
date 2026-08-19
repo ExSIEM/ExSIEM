@@ -105,6 +105,55 @@ console.log("\nB50-UI-003 — a superadmin's by-id reach follows the server-reso
     "a foreign-tenant object under a concrete workspace is denied as 404 (no existence oracle, no editor)");
 }
 
+console.log("\nB50-UI-007 — unconfigured evidence storage is an actionable error, not a generic 400:");
+{
+  const routes = read("server/routes.ts");
+  const i = routes.indexOf('app.post("/api/offense-notes/:noteId/attachments"');
+  ok(i > 0, "the note-attachment upload route is present");
+  const handler = routes.slice(i, i + 9000);
+  ok(/EVIDENCE_STORAGE_NOT_CONFIGURED/.test(handler),
+    "a missing PRIVATE_OBJECT_DIR returns a structured configuration code");
+  ok(/status\(503\)/.test(handler),
+    "it answers 503 (feature unavailable), not a 400 indistinguishable from a rejected file");
+  // The raw exception can carry internal paths/config; it must stay server-side.
+  ok(!/message:\s*msg\b/.test(handler),
+    "the raw exception text is not returned to the client");
+}
+
+console.log("\nB50-UI-008 — an empty Sigma editor does not look pre-populated:");
+{
+  const sigma = read("client/src/pages/sigma-rules.tsx");
+  ok(/setYamlInput\(EXAMPLE_SIGMA\)/.test(sigma),
+    "Load Example sets the controlled textarea value (so Preview/Import enable)");
+  ok(!/placeholder=\{EXAMPLE_SIGMA\}/.test(sigma),
+    "the full example is no longer the placeholder — empty state cannot mimic loaded content");
+}
+
+console.log("\nB50-UI-017 — public GeoIP never blocks the reputation response:");
+{
+  const rep = read("server/ipReputationEngine.ts");
+  ok(/GEOIP_PUBLIC_FALLBACK/.test(rep),
+    "an explicit switch disables the public fallback (air-gapped / privacy deployments)");
+  ok(/GEOIP_MAX_CONCURRENCY/.test(rep) && /geoInflightCount/.test(rep),
+    "outbound lookups are globally concurrency-bounded");
+  ok(/geoInflight\b/.test(rep) && /geoInflight\.set\(/.test(rep),
+    "concurrent lookups for the same IP are coalesced into one request");
+  ok(/geoBreakerOpen/.test(rep) && /GEO_BREAKER_COOLDOWN_MS/.test(rep),
+    "a failing provider trips a breaker instead of costing a timeout per IP");
+  ok(/function geoIpNonBlocking/.test(rep),
+    "a non-blocking geo path exists for the reputation response");
+  // The reputation path must use the non-blocking path — and must not await a
+  // full lookup a second time to populate the response body.
+  const gi = rep.indexOf("export async function getIpReputation");
+  const body = rep.slice(gi, rep.indexOf("export async function lookupGeo"));
+  ok(/geoIpNonBlocking\(ip\)/.test(body),
+    "getIpReputation resolves geo through the non-blocking path");
+  ok(!/await fetchGeoIp\(/.test(body),
+    "getIpReputation never awaits a full GeoIP lookup (it did so twice per call)");
+  ok(/geolocationPending/.test(rep),
+    "a deferred geo enrichment is surfaced, so a missing signal cannot read as a clean verdict");
+}
+
 // Functional checks on the pure helpers (no DB needed).
 const { extractHighValueTerms, probeWindowMs } = await import("../server/searchConsistency");
 console.log("\nsearchConsistency helpers:");
