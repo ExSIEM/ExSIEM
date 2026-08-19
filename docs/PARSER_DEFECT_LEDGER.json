@@ -846,9 +846,16 @@
     {
       "id": "four-products-have-no-json-parser",
       "severity": "medium",
-      "status": "open",
+      "status": "fixed",
       "hasRealisticFixture": true,
-      "note": "Zscaler ZPA, Cloudflare Access, HashiCorp Consul intentions and Microsoft Defender for Cloud alerts all reach the generic JSON handler unparsed: each product HAS a parser, but every one is syslog-only (guarded by _isJsonDoc). Recorded rather than half-built \u2014 four new JSON parsers plus their dispatch sites is its own change, and the records concerned are a ZPA policy denial to a production database, a refused Cloudflare Access login to an admin host from a contractor abroad, a denied service-mesh intention, and an RDP brute-force alert."
+      "note": "Zscaler ZPA, Cloudflare Access, HashiCorp Consul intentions and Microsoft Defender for Cloud alerts all reach the generic JSON handler unparsed: each product HAS a parser, but every one is syslog-only (guarded by _isJsonDoc). Recorded rather than half-built \u2014 four new JSON parsers plus their dispatch sites is its own change, and the records concerned are a ZPA policy denial to a production database, a refused Cloudflare Access login to an admin host from a contractor abroad, a denied service-mesh intention, and an RDP brute-force alert. FIXED: three were a casing or dataset mismatch inside an EXISTING JSON parser rather than a missing one \u2014 Defender for Cloud reads the PascalCase schema Azure actually emits, Cloudflare Access is a snake_case dataset distinct from HTTP Logpush, and ZPA is a different product from the ZIA web proxy with its own field names. The fourth needed a new reader for HashiCorp's hclog JSON envelope (@level/@message/@timestamp), which Consul, Nomad, Vault and Boundary all share, so one handler covered the family."
+    },
+    {
+      "id": "mdfc-alert-status-fabricated-as-a-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Found while fixing the casing: Defender for Cloud mapped an Active alert to `deny` and a Dismissed one to `allow`. It DETECTS and enforces nothing, so both assert an outcome the product never issued \u2014 and `allow` on a dismissed alert reads as 'this activity was permitted', the more dangerous direction. Same class as the Inspector, Macie, SCC, Sumo, Panther, Qualys, QRadar and OCI verdicts removed before it; the alert's status is a disposition and now goes to a field. ExtendedProperties, where Defender puts the attacker address and the attempt count, was also never read."
     }
   ]
 }

@@ -136,6 +136,8 @@ export function parseAppDynamics(obj: any): NormalizedLog | null {
     level: /critical|high/.test(sev) ? "error" : /warn|medium/i.test(sev) ? "warn" : "info",
     category: "application",
     message: `[${sev}] ${obj.eventType}: ${obj.summary || ""} app=${obj.application} tier=${obj.tier || ""}`,
+    // `accountName` is the only principal an AppDynamics event carries.
+    user: safeUser(obj.accountName ?? obj.account_name ?? obj.userName),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "appdynamics",
   };

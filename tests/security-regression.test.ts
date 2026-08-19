@@ -15879,8 +15879,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // depended on whether a VM happened to be called "vm-high-01".
 {
   const lp = stripComments(readParserSource());
-  ok(/const alertType = obj\.alertType \?\? obj\.properties\?\.alertType \?\? obj\.name/.test(lp),
-    "logParsers mdfc: the alert TYPE is read before the alert number");
+  // Asserted behaviourally. The source-text form broke the sixth time a read
+  // was WIDENED — here to admit the PascalCase spelling the Azure alert schema
+  // actually uses — even though the ordering rule it protects was untouched.
+  {
+    const arm: any = parseLogLine(JSON.stringify({
+      name: "2517",                       // the alert NUMBER, not its identity
+      properties: { alertType: "SCUBA_RULE_RDP_BRUTE_FORCE",
+        alertDisplayName: "Suspicious authentication activity",
+        productName: "Azure Defender", severity: "High", status: "Active",
+        compromisedEntity: "vm-high-01", description: "RDP brute force" },
+    }));
+    ok(/Suspicious authentication activity|SCUBA_RULE_RDP_BRUTE_FORCE/.test(String(arm?.message ?? ""))
+       && !/\bMDFC 2517\b/.test(String(arm?.message ?? "")),
+      `logParsers mdfc: the alert TYPE is read before the alert number (got ${arm?.message})`);
+    // …and the severity comes from `severity`, not from a resource that happens
+    // to be called "vm-high-01".
+    ok(arm?.level === "error",
+      `logParsers mdfc: the level follows the stated severity, not the resource name (got ${arm?.level})`);
+  }
   ok(!/obj\.properties\?\.severity \?\? obj\.properties\?\.compromisedEntity/.test(lp),
     "logParsers mdfc: a resource name is no longer the severity default");
   ok(/const entities: any\[\] = Array\.isArray\(obj\.properties\?\.entities\)/.test(lp),

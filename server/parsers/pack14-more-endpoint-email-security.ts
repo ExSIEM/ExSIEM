@@ -3366,16 +3366,29 @@ export function parseMSDefenderForCloudJson(obj: any): NormalizedLog | null {
   // of properties.alertType made every message read "MDFC 2517" — the alert's
   // identity replaced by its serial number, and the same string then written into
   // `action` as the verdict.
-  const alertType = obj.alertType ?? obj.properties?.alertType ?? obj.name ?? "";
-  const prodName = obj.productName ?? obj.properties?.productName ?? "";
+  // The Azure Security alert schema is PascalCase — AlertType, ProductName,
+  // AlertDisplayName, Severity, CompromisedEntity — and only the camelCase
+  // spellings were read, so every Defender for Cloud alert in the shape the
+  // product actually emits failed this gate and reached the generic JSON
+  // handler unparsed. An RDP brute force followed by a successful login was
+  // stored as an anonymous blob at level info.
+  const alertType = obj.alertType ?? obj.AlertType ?? obj.properties?.alertType ?? obj.name ?? "";
+  const prodName = obj.productName ?? obj.ProductName ?? obj.properties?.productName ?? "";
   if (!/Defender.*Cloud|Security.*Center|ASC|MDFC|Azure.*Defender/i.test(prodName + alertType)) return null;
   if (!alertType) return null;
   // …and `compromisedEntity` is a RESOURCE NAME, not a severity. As the default
   // it made the level depend on whether a VM happened to be called "vm-high-01".
-  const severity = String(obj.severity ?? obj.properties?.severity ?? "Medium");
-  const resource = obj.compromisedEntity ?? obj.properties?.compromisedEntity ?? obj.resourceId ?? "";
-  const display = obj.alertDisplayName ?? obj.properties?.alertDisplayName ?? "";
-  const desc = obj.description ?? obj.properties?.description ?? display ?? alertType;
+  const severity = String(obj.severity ?? obj.Severity ?? obj.properties?.severity ?? "Medium");
+  const resource = obj.compromisedEntity ?? obj.CompromisedEntity ?? obj.properties?.compromisedEntity
+    ?? obj.resourceId ?? "";
+  const display = obj.alertDisplayName ?? obj.AlertDisplayName ?? obj.properties?.alertDisplayName ?? "";
+  const desc = obj.description ?? obj.Description ?? obj.properties?.description ?? display ?? alertType;
+  // ExtendedProperties is where Defender puts the evidence — the attacker
+  // address and the attempt count on a brute force. It was never read, so the
+  // alert named a victim and nothing about the attack.
+  const ext = (obj.ExtendedProperties ?? obj.extendedProperties ?? obj.properties?.extendedProperties);
+  const attacker = ext && typeof ext === "object"
+    ? (ext["Attacker IP"] ?? ext["attacker IP"] ?? ext.attackerIp ?? ext["Client IP"]) : undefined;
   const lvl = /High|Critical/i.test(severity) ? "error" : /Medium/i.test(severity) ? "warn" : "info";
   // Every party to the alert is in properties.entities — the host it happened on,
   // the account that did it, the address it talked to. None of them was read, so
@@ -3384,7 +3397,7 @@ export function parseMSDefenderForCloudJson(obj: any): NormalizedLog | null {
     : Array.isArray(obj.entities) ? obj.entities : [];
   const ent = (t: string) => entities.find(e => String(e?.type ?? "").toLowerCase() === t);
   const hostEnt = ent("host"), acctEnt = ent("account"), ipEnt = ent("ip");
-  const status = String(obj.properties?.status ?? obj.status ?? "");
+  const status = String(obj.properties?.status ?? obj.status ?? obj.Status ?? "");
   const intent = String(obj.properties?.intent ?? obj.intent ?? "");
   const extras: Record<string, string> = {};
   if (status) extras.alertStatus = status;
@@ -3396,14 +3409,26 @@ export function parseMSDefenderForCloudJson(obj: any): NormalizedLog | null {
     source: "microsoft-defender-cloud",
     level: lvl,
     category: "threat",
-    message: `MDFC ${display || alertType} severity=${severity}${intent ? ` intent=${intent}` : ""} resource=${resource}${status ? ` status=${status}` : ""}: ${String(desc).slice(0, 120)}`,
-    sourceIp: safeIp(ipEnt?.address ?? obj.properties?.sourceAddress),
+    message: [`MDFC ${display || alertType}`, `severity=${severity}`,
+              intent ? `intent=${intent}` : "", `resource=${resource}`,
+              status ? `status=${status}` : "",
+              attacker ? `attacker=${attacker}` : "",
+              `: ${String(desc).slice(0, 120)}`].filter(Boolean).join(" "),
+    sourceIp: safeIp(ipEnt?.address ?? obj.properties?.sourceAddress ?? attacker),
     hostname: (typeof hostEnt?.hostName === "string" && hostEnt.hostName) || (typeof resource === "string" ? resource : undefined) || undefined,
     user: safeUser(acctEnt?.name ?? obj.properties?.userName),
     // A dismissed alert is not a live one. `action` is the verdict field, and it
     // used to hold the alert type — a label, not an outcome.
-    action: /dismissed|resolved/i.test(status) ? "allow" : "deny",
-    fields: Object.keys(extras).length ? extras : undefined,
+    // NO derived verdict. Defender for Cloud DETECTS; it permits and refuses
+    // nothing, so mapping an Active alert to "deny" and a Dismissed one to
+    // "allow" asserted an enforcement that never happened — and "allow" on a
+    // dismissed alert reads as "this activity was permitted", which is the
+    // more dangerous direction. Same class as the Inspector, Macie, SCC, Sumo,
+    // Panther, Qualys, QRadar and OCI verdicts removed before it. The alert's
+    // own status is a disposition and belongs in a field.
+    fields: Object.keys(extras).length || status
+      ? { ...extras, ...(status ? { outcome: status.toLowerCase() } : {}) }
+      : undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseMSDefenderForCloudJson",
   };
