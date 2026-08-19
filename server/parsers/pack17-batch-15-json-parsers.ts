@@ -1635,6 +1635,11 @@ export function parseGELF(obj: any): NormalizedLog | null {
 //    { "timestamp": "...", "action": "BLOCKED", "domain": "...", "internalIp": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseCiscoUmbrella(obj: any): NormalizedLog | null {
+  // A domain plus a blocked/allowed verdict is what EVERY DNS-security product
+  // emits, so this claimed an Akamai ETP record — a blocked Emotet C2 lookup —
+  // and reported it as Cisco Umbrella. A competing vendor's own marker wins.
+  if (obj?.akamai_etp || obj?.akamai || obj?.bluecat || obj?.infoblox
+      || /^(?:akamai|bluecat|infoblox|quad9|cloudflare)$/i.test(String(obj?.vendor ?? ""))) return null;
   if ((!obj?.domain && !obj?.identities) || obj?.action === undefined) return null;
   if (!["BLOCKED", "ALLOWED", "PROXIED"].includes(String(obj.action).toUpperCase())) return null;
   const isBlocked = /block/i.test(obj.action);
@@ -3342,6 +3347,8 @@ export function parseHuntress(obj: any): NormalizedLog | null {
     level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
     category: "endpoint",
     message: `[${sev}] ${obj.headline} account=${obj.account_name}`,
+    // `account_name` is the principal a Huntress detection names.
+    user: safeUser(obj.account_name ?? obj.accountName ?? obj.user),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "huntress",
   };

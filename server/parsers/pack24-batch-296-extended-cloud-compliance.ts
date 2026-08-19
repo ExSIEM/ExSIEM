@@ -1246,7 +1246,12 @@ export function parseGitLabCIAuditSyslog(line: string): NormalizedLog | null {
 export function parseGitLabCIAuditJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.gitlab_ci_audit && obj.product !== "gitlab-ci" && !obj.pipeline_id) return null;
+    // `pipeline_id` is CI vocabulary shared by every CD platform, so it claimed a
+    // Harness deployment — a FAILED production pipeline whose approval step was
+    // rejected — and reported it as GitLab CI.
+    if (!obj.gitlab_ci_audit && obj.product !== "gitlab-ci"
+        && !(obj.pipeline_id && (obj.gitlab || obj.project_path || obj.ref
+             || /^gitlab/i.test(String(obj.vendor ?? ""))))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "GitLab CI Audit",

@@ -1737,9 +1737,14 @@ export function parseRSANetWitnessJson(obj: any): NormalizedLog | null {
   // claimed Palo Alto Panorama, Check Point Infinity, ntopng and Varonis records
   // and rendered each as `NetWitness action=… src=… alert="…"`. Require RSA's own
   // key, or an alert name alongside a NetWitness marker.
-  if (!deviceClass
-      && !(alertName && (obj.session_id || obj.nwe_callback_id || obj.netwitness
-                         || obj.meta || obj.decoder_source))) return null;
+  // …and `device_class` on its own is not RSA's key either: it is the standard
+  // asset field for every IoT/medical-device platform — Asimily, Armis, Ordr,
+  // Medigate — so an infusion pump alert with an mds_score was rendered as a
+  // NetWitness NETWORK event, losing the device, the manufacturer and the CVE
+  // count that make it a medical-device finding. Pair it, as alertName already is.
+  const nwMarker = obj.session_id || obj.nwe_callback_id || obj.netwitness
+    || obj.meta || obj.decoder_source;
+  if (!(deviceClass && nwMarker) && !(alertName && nwMarker)) return null;
   if (!obj.source_ip && !obj.src_ip && !obj.session_id) return null;
   const action = obj.action ?? obj.verdict ?? "";
   const srcIp = obj.source_ip ?? obj.src_ip ?? "";

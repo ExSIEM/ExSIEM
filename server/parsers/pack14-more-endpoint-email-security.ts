@@ -1604,7 +1604,12 @@ export function parseGoogleCloudIDSJson(obj: any): NormalizedLog | null {
   // it in this list let a Kaspersky endpoint detection be reported as a Google
   // Cloud IDS network intrusion, inventing both a vendor and a kill-chain stage.
   // A Cloud IDS record always carries the network 5-tuple or a threat id.
-  if (!finding?.networkInfo && !finding?.clientIp && !finding?.serverIp
+  // …and a bare `clientIp` is not a Cloud IDS signal either — every proxy, DNS
+  // and web product reports one. On its own it claimed an Akamai ETP record (a
+  // blocked Emotet C2 lookup) once the Umbrella gate released it. Cloud IDS
+  // always carries the network pair or its own threat id.
+  if (!finding?.networkInfo
+      && !(finding?.clientIp && finding?.serverIp)
       && finding?.threatId === undefined) return null;
   const category = String(finding.category ?? finding.threatName ?? "");
   const severity = String(finding.severity ?? finding.Severity ?? "").toUpperCase();

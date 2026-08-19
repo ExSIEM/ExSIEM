@@ -884,6 +884,27 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "A policy name plus a file name is the shape of EVERY DLP and CASB product. Trellix DLP claimed a Symantec CASB incident and rendered it 'rule=? user=? action=?' \u2014 every Trellix field absent because the record is not Trellix's; tightening that moved it to McAfee MVISION CASB, one layer down. Both now defer on a competing vendor's own marker. Mis-attributed telemetry is worse than unparsed telemetry: it looks like trustworthy data about a product the customer may not run."
+    },
+    {
+      "id": "generic-id-fields-used-as-vendor-identity",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Found by a scan rather than by hand: a record carrying only parser X's own vendor marker plus neutral fields must not be claimed by parser Y. 1,544 markers probed, 20 flagged, five confirmed against realistic records \u2014 every one a gate keyed on a field the whole industry emits. An Asimily medical-device alert was filed as RSA NetWitness on a bare `device_class`; a Wandera mobile-threat record as Palo Alto on `threat_category`; a Harness deployment as GitLab CI on `pipeline_id`; a Gigamon detection as ExtraHop on `detection_id`; and an Akamai ETP lookup as Cisco Umbrella on a domain plus a verdict. Note the scan alone was not enough \u2014 the pre-filter scan two releases ago produced only artifacts \u2014 so every candidate was re-checked against a record the product actually emits before anything was changed."
+    },
+    {
+      "id": "tightening-a-gate-peels-to-the-next-one",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Each tightening moved the record to the NEXT parser gating on a generic field: Asimily went NetWitness -> Datto -> Flashpoint, and Akamai ETP went Umbrella -> Cloud IDS -> IriusRisk. Stopping wrong answers is only half a fix, so both chains were followed to their endpoint. Asimily's own parser claimed it once the others released it. Akamai ETP turned out to have no JSON parser at all \u2014 only syslog \u2014 so one was written and wired into the JSON chain. Datto's gate was then loosened rather than tightened: its own alerts carry no vendor marker (an 'Agent Offline' record is alertType + deviceName + siteName and nothing more), so requiring one broke real records; it now defers on a COMPETING vendor's marker instead."
+    },
+    {
+      "id": "netwitness-invariant-pinned-source-text",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false,
+      "note": "The seventh security-regression invariant this session to assert a parser's exact characters rather than its behaviour, and it broke on a WIDENING that strengthened the rule it protects. Converted to run parseLogLine over three records: a bare rule_name plus an address, a bare device_class, and a genuine NetWitness record that must still be claimed."
     }
   ]
 }

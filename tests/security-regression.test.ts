@@ -13050,8 +13050,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers duo: a record merely CARRYING an event_type is no longer claimed as Duo");
   ok(/Rapid7 InsightIDR, Jamf and KnowBe4 records were all claimed/.test(raw),
     "…which is what it did, emitting them as \"Duo blocked:  via \" with every Duo field empty");
-  ok(/!\(alertName && \(obj\.session_id \|\| obj\.nwe_callback_id \|\| obj\.netwitness/.test(lp),
-    "logParsers netwitness: rule_name plus an address no longer claims the record");
+  // Behavioural — the seventh source-text invariant to break on a WIDENING that
+  // strengthened the very rule it protects. `device_class` was added to the
+  // paired requirement (it is the standard asset field for every medical-device
+  // platform, so on its own it claimed an Asimily infusion-pump alert).
+  {
+    const bare: any = parseLogLine(JSON.stringify({
+      rule_name: "Some Detection", src_ip: "10.0.0.1", dst_ip: "10.0.0.2", severity: "high",
+    }));
+    ok(!/netwitness/i.test(String(bare?.parserUsed ?? "")),
+      `logParsers netwitness: rule_name plus an address no longer claims the record (got ${bare?.parserUsed})`);
+    const medical: any = parseLogLine(JSON.stringify({
+      asimily: true, device_class: "Infusion Pump", device_name: "BD-Alaris-8015",
+      alert_type: "Anomalous Behaviour", severity: "high", mds_score: 78,
+      src_ip: "10.30.4.11", dst_ip: "198.51.100.7",
+    }));
+    ok(!/netwitness/i.test(String(medical?.parserUsed ?? "")),
+      `logParsers netwitness: …nor does a bare device_class, which every medical-device platform emits (got ${medical?.parserUsed})`);
+    // A genuine NetWitness record must still route to NetWitness.
+    const real: any = parseLogLine(JSON.stringify({
+      netwitness: true, alert_name: "Suspicious DNS", session_id: "9f2b",
+      device_class: "Firewall", source_ip: "10.0.0.1", destination_ip: "10.0.0.2",
+      score: 80, decoder_source: "decoder-01",
+    }));
+    ok(/netwitness/i.test(String(real?.parserUsed ?? "") + String(real?.source ?? "")),
+      `logParsers netwitness: a genuine NetWitness record is unaffected (got ${real?.parserUsed})`);
+  }
   ok(/claimed Palo Alto Panorama, Check Point Infinity, ntopng and Varonis records/.test(raw),
     "…which is what it did to four other vendors' records");
   ok(/duo \/ netwitness correct in both directions/.test(uni),

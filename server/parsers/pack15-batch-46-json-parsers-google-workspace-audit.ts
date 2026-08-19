@@ -2310,8 +2310,20 @@ export function parseDattoJson(obj: any): NormalizedLog | null {
   // most OT/ICS platforms name a site and an alert type too. A Claroty
   // unauthorized-PLC-configuration-change alert was filed as Datto, an MSP backup
   // product. Require Datto's own asset namespace (deviceName), not the site alone.
+  // `deviceName` + `alertType` is the shape of every device-monitoring product,
+  // so this claimed an Asimily medical-device alert once the NetWitness gate
+  // stopped taking it — the same record, one parser further down. Datto RMM
+  // identifies itself; require that.
   if (!device) return null;
   if (!alertType) return null;
+  // Requiring a Datto marker was too strict: the product's own alerts carry
+  // none (an "Agent Offline" record is alertType + deviceName + siteName and
+  // nothing else). Defer on a COMPETING vendor's marker instead — that stops an
+  // Asimily medical-device alert from landing here without breaking the records
+  // Datto actually sends.
+  if (obj?.asimily || obj?.armis || obj?.ordr || obj?.medigate || obj?.claroty
+      || obj?.nozomi || obj?.mds_score !== undefined
+      || /^(?:asimily|armis|ordr|medigate|claroty|nozomi)$/i.test(String(obj?.vendor ?? ""))) return null;
   if (!severity && !desc) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     critical: "error", high: "error", medium: "warn", low: "info", informational: "info", info: "info",

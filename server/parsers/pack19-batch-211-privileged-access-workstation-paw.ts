@@ -2840,7 +2840,13 @@ export function parsePaloAltoAnalyticsSyslog(line: string): NormalizedLog | null
 export function parsePaloAltoAnalyticsJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.panw_event_id && !obj.threat_category && !obj.analytics_event) return null;
+    // `threat_category` is emitted by every threat product on the market, so on
+    // its own it claimed a Wandera mobile-threat record — a blocked phishing URL
+    // on an iPhone — and filed it as Palo Alto Networks. Require Palo Alto's own
+    // key alongside it.
+    if (!obj.panw_event_id && !obj.analytics_event
+        && !(obj.threat_category && (obj.panw || obj.pan_os || obj.serial
+             || /^palo/i.test(String(obj.vendor ?? ""))))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Palo Alto Networks",
@@ -3544,7 +3550,12 @@ export function parseExtraHopB226Syslog(line: string): NormalizedLog | null {
 export function parseExtraHopB226Json(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.extrahop_id && !obj.detection_id && !obj.appliance_id) return null;
+    // `detection_id` belongs to every NDR product, so it claimed a Gigamon
+    // ThreatINSIGHT detection — a Cobalt Strike beacon — and filed it as
+    // ExtraHop Reveal(x).
+    if (!obj.extrahop_id && !obj.appliance_id
+        && !(obj.detection_id && (obj.extrahop || obj.risk_score !== undefined
+             || /^extrahop/i.test(String(obj.vendor ?? ""))))) return null;
     return {
       timestamp: obj.start_time || obj.timestamp || new Date().toISOString(),
       source: "ExtraHop Reveal(x)",
