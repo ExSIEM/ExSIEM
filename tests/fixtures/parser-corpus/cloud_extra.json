@@ -11,9 +11,9 @@
     "label": "aws-macie-syslog",
     "line": "2026-07-20T14:03:11Z macie-scanner AWSMacie: type=SensitiveData:S3Object/CredentialsData severity=HIGH bucket=corp-secrets-bkt accountId=123456789012 region=us-west-2 classificationJobId=abc123",
     "wantFields": {
-      "category": "cloud",
-      "action": "block"
-    }
+      "category": "cloud"
+    },
+    "note": "action is deliberately absent: this product reports a finding and enforces nothing. The expectation used to assert a verdict the product never issued."
   },
   {
     "label": "aws-inspector-json",
@@ -27,9 +27,9 @@
     "label": "aws-inspector-syslog",
     "line": "2026-07-19T09:12:00Z inspector AWSInspector: findingArn=arn:aws:inspector2:us-east-1:123456789012:finding/xyz severity=CRITICAL cvssScore=9.8 CVE-2024-3094 resourceId=i-0abcd1234ef56789 packageVulnerabilityDetails=openssl",
     "wantFields": {
-      "category": "vulnerability",
-      "action": "block"
-    }
+      "category": "vulnerability"
+    },
+    "note": "action is deliberately absent: this product reports a finding and enforces nothing. The expectation used to assert a verdict the product never issued."
   },
   {
     "label": "aws-network-firewall-json",

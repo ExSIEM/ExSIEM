@@ -92,13 +92,28 @@ export function parseCyberArkEPMB211Json(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "CyberArk EPM",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      level: mapSeverity(String(obj.severity ?? obj.level ?? "info")),
       category: "security",
-      message: _msgOrSummary(obj),
+      // The generic summariser dumped the record's keys. EPM exists to say
+      // which BINARY was blocked on which WORKSTATION under which POLICY;
+      // none of those reached a sentence.
+      message: obj.policyName || obj.fileName
+        ? [`CyberArk EPM ${obj.threatProtectionAction ?? obj.action ?? obj.eventType ?? "event"}`,
+           obj.fileName ? `file=${obj.fileName}` : "",
+           obj.policyName ? `policy="${obj.policyName}"` : "",
+           obj.publisher ? `publisher=${obj.publisher}` : "",
+           obj.filePath ? `path=${obj.filePath}` : ""].filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
-      hostname: obj.hostname || obj.host,
+      // EPM spells the verdict `action`/`threatProtectionAction`, the actor
+      // `userName` and the endpoint `computerName`. None were read, so a BLOCK
+      // of mimikatz.exe carried no verdict, no user and no host — nothing a
+      // rule could fire on and nothing an analyst could act on.
+      action: typeof (obj.threatProtectionAction ?? obj.action) === "string"
+        ? String(obj.threatProtectionAction ?? obj.action) : undefined,
+      user: safeUser(obj.user || obj.username || obj.userName),
+      hostname: obj.hostname || obj.host || obj.computerName,
       rawLine: line,
       parserUsed: "parseCyberArkEPMB211Json",
     };

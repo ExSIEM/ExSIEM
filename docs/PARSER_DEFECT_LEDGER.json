@@ -632,6 +632,48 @@
       "status": "fixed",
       "hasRealisticFixture": false,
       "note": "Once gate 3bg existed it enumerated the rest of the class: 32 further sites across four pack files calling toLowerCase/toUpperCase/trim/split/replace on a vendor-supplied scalar with no String() coercion. Each is a record-DISCARDING defect rather than a degrading one, because the whole JSON chain sits inside a single try/catch \u2014 a numeric severity from any of those vendors throws, the record is thrown away, and every parser after it is skipped. The gate found them in batches as each was cleared, which is itself the argument for a source-level scan over a per-parser fix."
+    },
+    {
+      "id": "twenty-two-hardcoded-verdicts-on-report-only-products",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Twenty-two parsers hardcoded `action: allow` or `action: deny`. Vulnerability scanners (Qualys, Nessus, InsightVM, InsightAppSec, Burp, Acunetix, Semgrep, JFrog Xray, CrowdStrike Spotlight, Inspector and Macie syslog, container-scan), threat-intel feeds (Talos, PhishTank), attack-surface discovery (Censys), bug-bounty reports, a LOG AGGREGATOR (Grafana Loki) and a firewall-policy analyser (FireMon) have no enforcement path at all, so the field asserted a fact the product never stated. `allow` is the more dangerous direction: a rule reading 'not blocked' treats every unpatched critical CVE as an event that was let through. Four corpus fixtures asserted the fabrication as their EXPECTATION and were corrected. Products with a genuine enforcement path (Sysdig runtime policy, Stamus/Suricata, ISE TACACS authorization, AnyConnect) were examined and deliberately left alone."
+    },
+    {
+      "id": "varonis-claimed-by-microsoft-defender",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Defender's guard accepted a bare `AlertId` \u2014 the most generic alert identifier in the industry \u2014 so a Varonis DatAlert record was reported as a Microsoft Defender alert with its message left as a raw JSON dump. The same guard already pairs DeviceId and IncidentId for exactly this reason. Separately, the Varonis parser read only snake_case while DatAlert emits PascalCase (RuleName/UserName/Severity/AlertId/DeviceName/IPAddress), so even after the shadowing was fixed no Varonis parser would claim a real record. The event COUNT and the threat model now reach the message: 4,210 payroll-file accesses used to read like one."
+    },
+    {
+      "id": "cyberark-epm-claimed-by-jamf",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`computerName` had been added to Jamf's 'distinctive marker' list, which is the exact mistake the two comments directly above it warn against \u2014 it is the most common field name on Windows telemetry, and Jamf manages Apple estates. A CyberArk EPM record BLOCKING mimikatz.exe on a Windows workstation was rendered as a Jamf MDM event with an empty user, no verdict and level info. EPM's own parser then also had to be taught its field spellings (userName/computerName/threatProtectionAction) and to name the binary, the policy and the publisher."
+    },
+    {
+      "id": "trendmicro-apex-dropped-endpoint-and-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Apex One names the endpoint EndpointHostName/EndpointIP and states its enforcement in `Action` (Terminated/Blocked/Quarantined). None were read, so a CRITICAL process-injection detection arrived with no host, no address and no verdict \u2014 a TERMINATED injection into lsass.exe was indistinguishable from one merely observed, and the message was the event name alone, identical for every instance of that detection."
+    },
+    {
+      "id": "thousandeyes-bgp-alert-unparsed",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The alert API names the rule `ruleName` and the kind `alertType`; only alertName/type were accepted, so a BGP route-leak alert \u2014 another AS originating the company's own prefix \u2014 failed the gate and was stored unparsed. The prefix and the two origin ASNs are the entire content of such an alert and none of them reached the message."
+    },
+    {
+      "id": "hashicorp-boundary-session-unparsed",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Boundary nests everything under `data` \u2014 the principal in data.auth.user_email, the target in data.request.details.target_id \u2014 and announces itself with a `boundary` marker rather than `product`. None were accepted, so a session broker authorizing access to a production database target fell through to the generic KV handler at level info with no user and no target."
     }
   ]
 }

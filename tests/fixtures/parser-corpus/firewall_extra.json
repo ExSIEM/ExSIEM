@@ -336,9 +336,9 @@
     "label": "firemon-highrisk-rule",
     "line": "{\"ruleId\":\"rule-4471\",\"device\":\"Perimeter-FW\",\"risk\":{\"level\":\"High\"},\"violations\":[\"overly-permissive\"],\"hitCount\":0,\"lastModified\":\"2026-07-22T10:33:00Z\"}",
     "wantFields": {
-      "action": "*",
       "category": "firewall"
-    }
+    },
+    "note": "action is deliberately absent: this product reports a finding and enforces nothing. The expectation used to assert a verdict the product never issued."
   },
   {
     "label": "aws-network-firewall-json-alert",

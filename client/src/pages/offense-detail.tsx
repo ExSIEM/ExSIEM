@@ -1,6 +1,7 @@
 import { useState, useCallback, useMemo, useEffect } from "react";
 import { EnrichmentBadge } from "@/components/EnrichmentBadge";
 import { RoleGuard } from "@/components/RoleGuard";
+import { AiPlaybookGenerateDialog } from "@/components/AiPlaybookGenerateDialog";
 import { AiInvestigationPanel } from "@/components/AiInvestigationPanel";
 import { SoarActionsPanel } from "@/components/SoarActionsPanel";
 import { useParams, useLocation } from "wouter";
@@ -1785,6 +1786,17 @@ export default function OffenseDetail() {
                 <SLACountdown offense={offense} />
 
                 <div className="flex gap-2">
+                  {/* AI response playbook, seeded from this offense — content-dev+
+                      (the generate route requires playbooks:create; the server
+                      403s below that, so hide it from plain analysts/viewers). */}
+                  <RoleGuard minimum="content_developer" fallback={null}>
+                    <AiPlaybookGenerateDialog
+                      offenseId={offense.id}
+                      offenseTitle={offense.title}
+                      buttonLabel="Response Playbook"
+                      buttonSize="sm"
+                    />
+                  </RoleGuard>
                   <Button
                     size="sm"
                     onClick={() => exportForensic.mutate()}
