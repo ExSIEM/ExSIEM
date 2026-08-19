@@ -536,16 +536,49 @@ export function requireScope(required: string) {
 }
 
 // ── Usage telemetry ─────────────────────────────────────────────────────────
-/** Fire-and-forget: record that a key was used (count, time, source IP, agent). */
-export function recordApiKeyUsage(id: string, ip?: string, userAgent?: string): void {
+// Coalesced: machine-ingest senders that POST one event per request (a
+// PAN-OS/Panorama HTTP server profile is the canonical case) were issuing one
+// usage UPDATE per request — at hundreds of requests/second that is hundreds
+// of row-lock acquisitions/second on the same api_keys row, all to say "used
+// again". Usage is telemetry, not policy (the per-key rate limit is enforced
+// in-memory by apiKeyRateExceeded), so aggregate per key and flush one UPDATE
+// per key per window. last_used_at/ip/agent carry the LATEST use in the
+// window, usage_count the sum, so the observable telemetry is identical minus
+// sub-window latency. API_KEY_USAGE_FLUSH_MS=0 restores per-use writes.
+const USAGE_FLUSH_MS = parseInt(process.env.API_KEY_USAGE_FLUSH_MS ?? "5000", 10);
+const pendingUsage = new Map<string, { count: number; at: Date; ip: string | null; ua: string | null }>();
+let usageFlushTimer: NodeJS.Timeout | null = null;
+
+function writeUsage(id: string, count: number, at: Date, ip: string | null, ua: string | null): void {
   db.execute(sql`
     UPDATE api_keys
-    SET usage_count = COALESCE(usage_count, 0) + 1,
-        last_used_at = NOW(),
-        last_used_ip = ${ip ?? null},
-        last_used_user_agent = ${userAgent ? userAgent.slice(0, 256) : null}
+    SET usage_count = COALESCE(usage_count, 0) + ${count},
+        last_used_at = ${at},
+        last_used_ip = ${ip},
+        last_used_user_agent = ${ua}
     WHERE id = ${id}
   `).catch((e: any) => log.warn(`recordApiKeyUsage failed: ${e?.message ?? String(e)}`));
+}
+
+/** Exported for tests; drains the pending window immediately. */
+export function flushApiKeyUsage(): void {
+  if (usageFlushTimer) { clearTimeout(usageFlushTimer); usageFlushTimer = null; }
+  for (const [id, u] of pendingUsage) writeUsage(id, u.count, u.at, u.ip, u.ua);
+  pendingUsage.clear();
+}
+
+/** Fire-and-forget: record that a key was used (count, time, source IP, agent). */
+export function recordApiKeyUsage(id: string, ip?: string, userAgent?: string): void {
+  const ua = userAgent ? userAgent.slice(0, 256) : null;
+  if (USAGE_FLUSH_MS <= 0) { writeUsage(id, 1, new Date(), ip ?? null, ua); return; }
+  const u = pendingUsage.get(id);
+  if (u) { u.count++; u.at = new Date(); u.ip = ip ?? u.ip; u.ua = ua ?? u.ua; }
+  else pendingUsage.set(id, { count: 1, at: new Date(), ip: ip ?? null, ua });
+  if (!usageFlushTimer) {
+    usageFlushTimer = setTimeout(flushApiKeyUsage, USAGE_FLUSH_MS);
+    // A pending telemetry write must never hold the process open.
+    (usageFlushTimer as any).unref?.();
+  }
 }
 
 // ── Schema bootstrap ────────────────────────────────────────────────────────

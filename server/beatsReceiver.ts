@@ -81,6 +81,7 @@ import { readFileSync } from "fs";
 import { createHash, randomUUID, timingSafeEqual } from "crypto";
 import { createChildLogger } from "./logger";
 import { storage } from "./storage";
+import { cachedIngestLookup } from "./ingestAuthCache";
 import { batchLogWriter } from "./batchLogWriter";
 import { lookupSourceConfig, startSourceConfigCache } from "./sourceConfigCache";
 import { resolveCertPaths } from "./tlsCert";
@@ -687,7 +688,9 @@ async function resolveIdentity(peerIp: string, firstDoc: Record<string, unknown>
     // for Lumberjack exactly as they are for HTTP ingest — one policy, not two.
     const pseudoReq = { ip: peerIp, socket: { remoteAddress: peerIp }, headers: {} };
     try {
-      const key = await (storage as any).getApiKeyByHash?.(hash);
+      // Rides the ingest auth cache (server/ingestAuthCache.ts) like the HTTP
+      // ingest paths — policy still runs per-batch in authorizeIngestApiKey.
+      const key = await cachedIngestLookup("apiKey", hash, () => (storage as any).getApiKeyByHash?.(hash));
       if (key) {
         const verdict = authorizeIngestApiKey(key, pseudoReq);
         if ("tenantId" in verdict) return { tenantId: verdict.tenantId, via: "api_key" };
@@ -698,7 +701,7 @@ async function resolveIdentity(peerIp: string, firstDoc: Record<string, unknown>
       /* fall through to the next credential type */
     }
     try {
-      const agentCfg = await storage.getAgentByTokenHash?.(hash);
+      const agentCfg = await cachedIngestLookup("agentToken", hash, () => storage.getAgentByTokenHash?.(hash));
       if (agentCfg?.tenantId) return { tenantId: agentCfg.tenantId, via: "agent_token" };
     } catch {
       /* fall through */

@@ -146,6 +146,7 @@ import { aiClassifier } from './aiStreamClassifier';
 import { aiLoadBalancer, invalidateAiModelCache } from './aiLoadBalancer';
 import { shouldForwardLogs, forwardLogsToManager } from './ingestForwarder';
 import { ingestQueueEnabled, enqueueToIngestQueue } from './ingestQueue';
+import { cachedIngestLookup } from './ingestAuthCache';
 import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from './ocsf';
 import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlpMetricDataPoints, otlpTracesToEntries, countOtlpSpans, detectCollectorDistro, attrsToObject } from './otlpIngest';
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from './otlpProtobuf';
@@ -1884,14 +1885,17 @@ async function resolveIngestAuth(req: any): Promise<IngestAuthVerdict> {
       // getLogAgentConfigsByTokenHash array method this used to call — that name
       // does not exist, so the optional-chain silently returned undefined and
       // Bearer-token machine ingest never resolved a tenant (silent 401).
-      const agentCfg = await storage.getAgentByTokenHash?.(hash);
+      // Rides the ingest auth cache (see server/ingestAuthCache.ts) so
+      // per-request senders don't pay a SELECT per event; a fetch throw still
+      // surfaces here as the 503, uncached.
+      const agentCfg = await cachedIngestLookup("agentToken", hash, () => storage.getAgentByTokenHash?.(hash));
       if (agentCfg?.tenantId) return { tenantId: agentCfg.tenantId };
     } catch { return unavailable; }
   }
   if (apiKeyHeader) {
     const hash = createHash("sha256").update(apiKeyHeader).digest("hex");
     let key: any;
-    try { key = await (storage as any).getApiKeyByHash?.(hash); } catch { return unavailable; }
+    try { key = await cachedIngestLookup("apiKey", hash, () => (storage as any).getApiKeyByHash?.(hash)); } catch { return unavailable; }
     if (key) return authorizeIngestApiKey(key, req);
   }
   return null;

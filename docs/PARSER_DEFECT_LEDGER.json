@@ -674,6 +674,69 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "Boundary nests everything under `data` \u2014 the principal in data.auth.user_email, the target in data.request.details.target_id \u2014 and announces itself with a `boundary` marker rather than `product`. None were accepted, so a session broker authorizing access to a production database target fell through to the generic KV handler at level info with no user and no target."
+    },
+    {
+      "id": "rubrik-critical-retention-lock-removal-read-as-info",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Rubrik states its own severity and the parser ignored it: level came only from whether the operation FAILED. So a CRITICAL security event \u2014 the retention lock disabled on an SLA domain, which is the control that makes backups ransomware-proof \u2014 arrived at info precisely BECAUSE it succeeded. On an immutability platform a successful retention-lock removal is the alarming case, not the quiet one. The event's own message and the operator who ran it were also dropped."
+    },
+    {
+      "id": "veeam-pascalcase-severity-and-failure-reason-unread",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Veeam emits PascalCase (Severity, JobResult, JobName, ErrorMessage, InitiatedBy) and only the lowercase spellings were read, so a job that FAILED with severity Error arrived at info with a raw key dump for a message. The failure reason here was 'Repository immutability period modified' \u2014 a ransomware-defence control being weakened \u2014 and neither it nor the initiator reached any field."
+    },
+    {
+      "id": "netapp-ontap-path-gate-too-literal",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The gate required the audit path to match ^/vol/ \u2014 one literal spelling of an ONTAP junction path. Real records name the volume directly (/vol_payroll/2026/Q3), so a DENIED delete on a payroll volume failed the test and was stored unparsed. An ONTAP-specific companion (vserver/volume/node/ontap_version) identifies the record far better than the shape of its path. The storage VM and volume \u2014 how one filer's many tenants are told apart \u2014 now reach the message, and a denial is a verdict."
+    },
+    {
+      "id": "artifactory-access-log-spelling-unread",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Artifactory's access log names the artifact repo_path and the operation event_type/event_name; only the subject/action spellings were read, so a DENIED anonymous pull against a production Docker repository (403 on docker-prod) failed the gate and was stored unparsed. The risk list also had no word for a refusal, so even once parsed a 403 would have been filed as routine."
+    },
+    {
+      "id": "forgerock-nested-request-and-outcome-unread",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "ForgeRock nests the request under http.request and the outcome under response; only the flat spellings were read, so an UNAUTHORIZED self-service attempt carried no principal, no client address and no verdict, under a message that was the bare event name \u2014 identical for every one of them. `principal` is an ARRAY and was being passed through whole."
+    },
+    {
+      "id": "terraform-cloud-workspace-destroy-unnamed",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "resource.action is the operation and auth.description is the human who ran it; both are nested and neither was read, so a workspace DESTROY on prod-network rendered as a dump of the envelope keys with no actor and at level info. Destroying a workspace tears down the infrastructure it manages \u2014 the highest-consequence operation the product has."
+    },
+    {
+      "id": "slack-download-did-not-name-the-file",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The message said 'entity=file'. WHICH file is the entire content of a download record: Q4-financials.xlsx leaving the workspace read the same as any other download, and the workspace it came from was absent too."
+    },
+    {
+      "id": "atlassian-grant-did-not-name-recipient-or-privilege",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "An access grant is about the person who received it and the product they got. context[] names the target and changedValues[] names what changed; both were dropped, so granting jira-admin to an external contractor read as 'user_granted_product_access by admin@acme.com' \u2014 identical to granting it to anyone else. The risk list also had no verb for granting, so it was filed at info."
+    },
+    {
+      "id": "istio-caller-address-unread",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Istio's access log names the caller downstream_remote_address as 'ip:port' and forwards the original client in x-forwarded-for (hyphens, not underscores). Neither spelling was read, so an RBAC-denied call to Vault's secrets API arrived with no source address \u2014 and in a service mesh the calling address is what identifies the workload that tried."
     }
   ]
 }

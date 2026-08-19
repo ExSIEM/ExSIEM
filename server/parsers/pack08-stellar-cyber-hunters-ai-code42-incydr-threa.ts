@@ -3255,12 +3255,25 @@ export function parseTerraformCloudJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "TerraformCloud",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      // `resource.action` is the operation and `auth.description` is the human
+      // who ran it; both are nested and neither was read, so a workspace
+      // DESTROY on prod-network rendered as a dump of the envelope keys with
+      // no actor. Destroying a workspace tears down the infrastructure it
+      // manages — it is the highest-consequence operation the product has.
+      level: /destroy|delete|remove/i.test(String(obj.resource?.action ?? "")) ? "warn"
+        : mapSeverity(String(obj.severity ?? obj.level ?? "info")),
       category: "security",
-      message: _msgOrSummary(obj),
+      message: obj.resource?.action || obj.resource?.type
+        ? [`Terraform Cloud ${obj.resource?.action ?? "change"}`,
+           obj.resource?.type ? `resource=${obj.resource.type}` : "",
+           obj.resource?.meta?.workspace_name ? `workspace=${obj.resource.meta.workspace_name}` : "",
+           obj.resource?.meta?.organization_name ? `org=${obj.resource.meta.organization_name}` : "",
+           obj.auth?.description ? `by=${obj.auth.description}` : ""].filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
       sourceIp: safeIp(obj.src_ip || obj.source_ip),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
+      action: typeof obj.resource?.action === "string" ? obj.resource.action : undefined,
+      user: safeUser(obj.user || obj.username || obj.auth?.description),
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseTerraformCloudJson",

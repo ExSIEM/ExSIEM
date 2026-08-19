@@ -38,6 +38,7 @@
  * #StumpIndustriesLLC;)
  */
 
+import { createHash } from "crypto";
 import { db } from "./db";
 import { customParsers } from "@shared/schema";
 import { eq, and, desc, sql, asc } from "drizzle-orm";
@@ -647,6 +648,13 @@ async function _refreshCustomParsersOnce(): Promise<number> {
       log.info(`Loaded ${compiled.length} custom parsers (${overrides.size} built-in overrides)`);
     }
 
+    // Best-effort control-plane publish for the Go processor lane: the RAW
+    // (uncompiled) definitions of every parser that compiled here, so the Go
+    // side can run tenant custom parsers at its own throughput. Publishes on
+    // change (or a 10-minute heartbeat) — never blocks or fails the refresh.
+    publishParserSetForGoLane(rows.filter((r: any) => compiled.some(c => c.id === r.id)))
+      .catch((e: any) => log.debug(`Custom-parser Kafka publish failed (non-fatal): ${e?.message ?? String(e)}`));
+
     return compiled.length;
   } catch (err: any) {
     _refreshFailures++;
@@ -661,6 +669,43 @@ async function _refreshCustomParsersOnce(): Promise<number> {
     }
     return 0;
   }
+}
+
+// ── Go-lane control-plane publication ────────────────────────────────────────
+// The Go processor (go-processor/) executes custom parsers in its high-
+// throughput lane, compiled with Go's RE2 engine. It learns the active set from
+// the compacted `exsiem.custom-parsers` topic; this publishes the raw parser
+// definitions there after each successful refresh. Deduped by content hash with
+// a 10-minute heartbeat so a idle system still re-asserts state periodically.
+let _lastPublishedHash = "";
+let _lastPublishedAt = 0;
+const PUBLISH_HEARTBEAT_MS = 10 * 60 * 1000;
+
+async function publishParserSetForGoLane(rows: any[]): Promise<void> {
+  const { kafka } = await import("./kafkaClient");
+  if (!kafka.isEnabled) return;
+  const parsers = rows.map(r => ({
+    id: r.id,
+    tenantId: r.tenantId ?? null,
+    name: r.name,
+    priority: r.priority ?? 100,
+    detectRegex: r.detectRegex,
+    detectContains: r.detectContains ?? undefined,
+    fieldRules: typeof r.fieldRules === "string" ? JSON.parse(r.fieldRules) : r.fieldRules,
+    defaultSource: r.defaultSource ?? undefined,
+    defaultCategory: r.defaultCategory ?? undefined,
+    defaultLevel: r.defaultLevel ?? undefined,
+    timestampField: r.timestampField ?? undefined,
+    timestampFormat: r.timestampFormat ?? undefined,
+  }));
+  const body = JSON.stringify(parsers);
+  const hash = createHash("sha256").update(body).digest("hex");
+  const now = Date.now();
+  if (hash === _lastPublishedHash && now - _lastPublishedAt < PUBLISH_HEARTBEAT_MS) return;
+  await kafka.publishCustomParsers({ version: now, count: parsers.length, parsers });
+  _lastPublishedHash = hash;
+  _lastPublishedAt = now;
+  log.debug(`Published ${parsers.length} custom parsers to the Go-lane control topic`);
 }
 
 // ── Timestamp-format parsing ─────────────────────────────────────────────────
