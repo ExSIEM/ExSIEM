@@ -113,6 +113,27 @@ export async function buildLedger() {
 
   const rules = rp._compiledRulesSnapshot().filter((r) => (r.tenantId || "") === TENANT);
 
+  // Rules seeded but SWITCHED OFF. The compiled snapshot only carries enabled
+  // rules, so every count in this ledger — and the "1,673 detection rules" on
+  // the README — silently excluded them, and nothing anywhere said a number of
+  // shipped rules never run. Each of the current ones is disabled for a reason
+  // recorded next to it (Azure Activity Logs are immutable, so there is no
+  // clear-log operation to detect; a role name lives in a nested property the
+  // compact message drops), which is exactly why they should be VISIBLE rather
+  // than quietly absent: a reason that stops being true is only revisited if
+  // somebody can see the rule is off.
+  let disabled = [];
+  try {
+    const pg = (await import("pg")).default;
+    const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await c.connect();
+    const q = await c.query(
+      `SELECT name, output_severity FROM correlation_rules
+        WHERE tenant_id = $1 AND is_enabled = false ORDER BY output_severity, name`, [TENANT]);
+    disabled = q.rows;
+    await c.end();
+  } catch { /* the ledger still reports without it */ }
+
   // Events built exactly as ingest builds them, so a rule reading `source` or
   // `action` sees what it would see in production rather than a tidy stub.
   const mkEvent = (raw) => {
@@ -202,6 +223,7 @@ export async function buildLedger() {
     dead: count("DEAD"), untested: count("UNTESTED"),
     accumulatesOnBenign: rows.filter((r) => r.accumulatesOnBenign).length,
     attackLines: attack.length, benignEvents: benign.length,
+    disabled,
   };
   return { summary, rows };
 }
@@ -239,6 +261,18 @@ async function main() {
   console.log(`  DEAD      ${String(summary.dead).padStart(5)}  ${pct(summary.dead).padStart(6)}  cannot fire: a regex does not compile`);
   console.log(`  UNTESTED  ${String(summary.untested).padStart(5)}  ${pct(summary.untested).padStart(6)}  nothing has ever reached it — UNEXAMINED, not passing`);
   console.log("───────────────────────────────────────────────────────────────");
+  const disabled = summary.disabled ?? [];
+  if (disabled.length) {
+    const crit = disabled.filter((r) => r.output_severity === "critical").length;
+    console.log(`  SWITCHED OFF: ${disabled.length} rule(s) are seeded but DISABLED and never run` +
+      (crit ? ` — ${crit} of them CRITICAL.` : "."));
+    console.log("  Each is disabled for a reason recorded beside it in source. They are");
+    console.log("  listed because a reason that stops being true is only revisited if");
+    console.log("  somebody can see the rule is off — and because a shipped-rule count");
+    console.log("  that includes them overstates what is running.");
+    for (const r of disabled) console.log(`     [${r.output_severity}] ${r.name}`);
+    console.log("───────────────────────────────────────────────────────────────");
+  }
   console.log(`  FLAG: ${summary.accumulatesOnBenign} threshold rule(s) count BENIGN traffic toward their window.`);
   console.log("  Not defects — the threshold is what demands volume — but this is");
   console.log("  where a slow false positive comes from, and it is the only place");
