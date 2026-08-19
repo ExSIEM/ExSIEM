@@ -648,6 +648,36 @@ export function parseVersaNetworksSyslog(line: string): NormalizedLog | null {
 
 // Akamai Enterprise Threat Protector (ETP) syslog
 //   akamai-etp: user=eve@corp.com src_ip=10.0.0.50 domain=malware.badactor.com threat_id=AKM-threat001 threat_type=botnet action=blocked confidence=high etp_version=24.1 akamai_etp_alert=1
+// Akamai ETP has only ever had a SYSLOG parser, so the JSON its Security Events
+// API returns reached the generic handler unparsed — and then, once the
+// over-broad gates ahead of it were tightened, bounced between Cisco Umbrella,
+// Google Cloud IDS and IriusRisk, each of which claimed it on a single generic
+// field. A blocked Emotet C2 lookup is a DNS-security record and should be read
+// by the product that produced it.
+export function parseAkamaiEtpJson(obj: any): NormalizedLog | null {
+  if (!obj || typeof obj !== "object") return null;
+  if (!obj.akamai_etp && !obj.akamai_etp_alert && !obj.etp_version
+      && !/^akamai(?:[-_ ]etp)?$/i.test(String(obj.vendor ?? obj.source ?? ""))) return null;
+  const blocked = /block|deny|drop/i.test(String(obj.action ?? ""));
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "akamai-etp",
+    level: blocked ? "warn" : "info",
+    category: "dns",
+    message: [`Akamai ETP ${obj.action ?? obj.eventType ?? "event"}`,
+              obj.domain ? `domain=${obj.domain}` : "",
+              (obj.threatName ?? obj.threat_type) ? `threat=${obj.threatName ?? obj.threat_type}` : "",
+              obj.listName ? `list=${obj.listName}` : "",
+              obj.confidence ? `confidence=${obj.confidence}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.clientIp ?? obj.src_ip ?? obj.client_ip),
+    user: safeUser(obj.deviceOwner ?? obj.user ?? obj.username),
+    hostname: typeof obj.domain === "string" ? obj.domain : undefined,
+    action: typeof obj.action === "string" ? obj.action : undefined,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "akamai-etp-json",
+  };
+}
+
 export function parseAkamaiETPSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\b(?:akamai[.\-]etp|akamai[.\-]enterprise|akamai[.\-]threat[.\-]protector|etp[.\-]gateway)\b/i.test(line)) return null;

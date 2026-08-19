@@ -354,7 +354,13 @@ export function parseIBMResilientJson(obj: any): NormalizedLog | null {
 //     "highlight_text": "...", "severity": "high", "created_at": "..." }
 export function parseFlashpointJson(obj: any): NormalizedLog | null {
   if (!obj?.alert_type && !obj?.indicator_type) return null;
-  if (!obj?.sources && !obj?.community && !obj?.site) return null;
+  // `site` is a generic field — every asset, OT and medical-device platform
+  // names one — so with a bare `alert_type` this claimed an Asimily
+  // medical-device alert once the parsers ahead of it stopped taking it. A
+  // threat-intelligence record identifies itself by its sources.
+  if (!obj?.sources && !obj?.community
+      && !(obj?.site && (obj?.flashpoint || obj?.indicator_type || obj?.highlight_text
+           || /^flashpoint$/i.test(String(obj?.vendor ?? ""))))) return null;
   if (!obj?.severity && !obj?.confidence && !obj?.created_at) return null;
   const alertType = obj.alert_type ?? obj.type;
   const severity = obj.severity ?? obj.criticality ?? "medium";
@@ -566,7 +572,10 @@ export function parseAsimilyJson(obj: any): NormalizedLog | null {
     level,
     category: "asset_management",
     message: `Asimily Medical IoT: ${alertType ?? "alert"} device="${device}" [${severity}]${department ? ` dept=${department}` : ""}${cveId ? ` ${cveId}` : ""}`,
-    sourceIp: safeIp(ipAddr),
+    // The device's own address; without it a medical-device alert cannot be
+    // correlated to the asset it is about, and `src_ip` is the spelling the
+    // product uses.
+    sourceIp: safeIp(ipAddr ?? obj.src_ip ?? obj.source_ip ?? obj.ip),
     hostname: device,
     rawLine: JSON.stringify(obj),
     parserUsed: "asimily-json",

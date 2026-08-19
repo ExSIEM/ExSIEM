@@ -884,6 +884,62 @@
       "status": "fixed",
       "hasRealisticFixture": true,
       "note": "A policy name plus a file name is the shape of EVERY DLP and CASB product. Trellix DLP claimed a Symantec CASB incident and rendered it 'rule=? user=? action=?' \u2014 every Trellix field absent because the record is not Trellix's; tightening that moved it to McAfee MVISION CASB, one layer down. Both now defer on a competing vendor's own marker. Mis-attributed telemetry is worse than unparsed telemetry: it looks like trustworthy data about a product the customer may not run."
+    },
+    {
+      "id": "generic-id-fields-used-as-vendor-identity",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Found by a scan rather than by hand: a record carrying only parser X's own vendor marker plus neutral fields must not be claimed by parser Y. 1,544 markers probed, 20 flagged, five confirmed against realistic records \u2014 every one a gate keyed on a field the whole industry emits. An Asimily medical-device alert was filed as RSA NetWitness on a bare `device_class`; a Wandera mobile-threat record as Palo Alto on `threat_category`; a Harness deployment as GitLab CI on `pipeline_id`; a Gigamon detection as ExtraHop on `detection_id`; and an Akamai ETP lookup as Cisco Umbrella on a domain plus a verdict. Note the scan alone was not enough \u2014 the pre-filter scan two releases ago produced only artifacts \u2014 so every candidate was re-checked against a record the product actually emits before anything was changed."
+    },
+    {
+      "id": "tightening-a-gate-peels-to-the-next-one",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Each tightening moved the record to the NEXT parser gating on a generic field: Asimily went NetWitness -> Datto -> Flashpoint, and Akamai ETP went Umbrella -> Cloud IDS -> IriusRisk. Stopping wrong answers is only half a fix, so both chains were followed to their endpoint. Asimily's own parser claimed it once the others released it. Akamai ETP turned out to have no JSON parser at all \u2014 only syslog \u2014 so one was written and wired into the JSON chain. Datto's gate was then loosened rather than tightened: its own alerts carry no vendor marker (an 'Agent Offline' record is alertType + deviceName + siteName and nothing more), so requiring one broke real records; it now defers on a COMPETING vendor's marker instead."
+    },
+    {
+      "id": "netwitness-invariant-pinned-source-text",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false,
+      "note": "The seventh security-regression invariant this session to assert a parser's exact characters rather than its behaviour, and it broke on a WIDENING that strengthened the rule it protects. Converted to run parseLogLine over three records: a bare rule_name plus an address, a bare device_class, and a genuine NetWitness record that must still be claimed."
+    },
+    {
+      "id": "arista-eos-reported-as-cisco",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "Arista EOS emits the same %FACILITY-severity-MNEMONIC syslog shape as Cisco IOS and the Cisco parser runs first, so an Arista switch was reported as Cisco with source 'cisco-mlag'. MLAG is Arista's own terminology \u2014 Cisco's equivalent is vPC \u2014 as are the VXLAN-CONTROLLER and ZTP mnemonics, so those identify the vendor even on a line that never says 'Arista'. Genuine Cisco syslog is unaffected."
+    },
+    {
+      "id": "axonius-claimed-by-qualys-policy-compliance",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "`compliance_status` is emitted by every posture, CSPM and asset-inventory product, so on its own it claimed an Axonius asset record \u2014 a production host flagged for a MISSING EDR AGENT \u2014 and reported it as Qualys Policy Compliance."
+    },
+    {
+      "id": "salesforce-export-row-count-never-read",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The row count is the exfiltration signal, and the bulk-export threshold read only the Bulk API's `ROWS_PROCESSED` spelling. A ReportExport carries `NUMBER_OF_ROWS`, so 42,100 contacts leaving in one export never reached the threshold and was filed at info with the number absent from the message \u2014 the single event that test exists to catch. Its action was also `allow` on every successful event, hiding the operation a rule would key on."
+    },
+    {
+      "id": "area1-put-the-attacker-in-the-user-column",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true,
+      "note": "The parser set `user` from the SENDER. On a business email compromise the sender is an attacker address, so every groupBy-user rule counted attackers as principals of the tenant; the recipient is the party inside the organisation. The message was also the same sentence for every detection \u2014 'disposition=MALICIOUS score=? campaign=?' \u2014 with the sender, recipient, subject and policy action all dropped, and question marks printed for fields the payload does not carry."
+    },
+    {
+      "id": "unclaimed-marker-scan-measured-fixture-invented-keys",
+      "severity": "low",
+      "status": "dismissed",
+      "hasRealisticFixture": false,
+      "note": "NOT a defect. A scan for vendor markers whose JSON reaches no parser flagged 516, but inspection showed the markers themselves are fixture-invented \u2014 `nxos_version`, `junos_version`, `eos_version`, `devo_version` and hundreds like them are not fields those products emit; they exist only to satisfy coverage fixtures. The scan was therefore measuring synthetic gate keys rather than real coverage, and nothing was changed on its evidence. Recorded so the same scan is not rebuilt and believed later. The underlying observation \u2014 that many guards key on markers no product sends \u2014 is the previously-recorded fixture-invented-gate class."
     }
   ]
 }

@@ -130,7 +130,7 @@ import {
   parsecentreonSyslog,
 } from "./parsers/pack06-pam-secrets-extended";
 import {
-  parseAWSAPIGatewaySyslog, parseAWSBedrockSyslog, parseAirflowSyslog, parseAkamaiETPSyslog, parseAkamaiKonaSyslog, parseAnyRunSyslog, parseApacheNiFiSyslog, parseApigeeGatewaySyslog,
+  parseAWSAPIGatewaySyslog, parseAWSBedrockSyslog, parseAirflowSyslog, parseAkamaiEtpJson, parseAkamaiETPSyslog, parseAkamaiKonaSyslog, parseAnyRunSyslog, parseApacheNiFiSyslog, parseApigeeGatewaySyslog,
   parseAppgateSyslog, parseArcserveSyslog, parseArgoRolloutsSyslog, parseAvananSyslog, parseAzureAPIManagementSyslog, parseAzureOpenAISyslog, parseBackupExecSyslog, parseBarracudaWAFSyslog,
   parseBetterUptimeSyslog, parseBlueVoyantSyslog, parseBrakemanSyslog, parseBroadcomEmailSyslog, parseChainguardEnforceSyslog, parseCheckPointVPNSyslog, parseChecklySyslog, parseCiscoAnyConnectSyslog,
   parseCiscoSecureEmailSyslog, parseCitrixGatewaySyslog, parseCloudCustodianSyslog, parseCockroachDBSyslog, parseCodeQLSyslog, parseCohereSyslog, parseConnectWiseSIEMSyslog, parseCortexXSOARSyslog,
@@ -951,6 +951,12 @@ function parseJSON(line: string): NormalizedLog | null {
     // ExtraHop — needs risk_score + categories + title
     const extrahop = parseExtraHop(obj);
     if (extrahop) return extrahop;
+
+    // Akamai ETP JSON — the product had a syslog parser only, so its Security
+    // Events API output was unparsed and then mis-claimed by three unrelated
+    // parsers in turn as each generic gate ahead of it was tightened.
+    const etpJson = parseAkamaiEtpJson(obj);
+    if (etpJson) return etpJson;
 
     // HashiCorp hclog JSON (@level/@message/@timestamp) — Consul, Nomad, Vault
     // and Boundary all emit it, and every one of those parsers reads the TEXT

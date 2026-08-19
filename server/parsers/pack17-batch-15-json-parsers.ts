@@ -1635,6 +1635,11 @@ export function parseGELF(obj: any): NormalizedLog | null {
 //    { "timestamp": "...", "action": "BLOCKED", "domain": "...", "internalIp": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseCiscoUmbrella(obj: any): NormalizedLog | null {
+  // A domain plus a blocked/allowed verdict is what EVERY DNS-security product
+  // emits, so this claimed an Akamai ETP record — a blocked Emotet C2 lookup —
+  // and reported it as Cisco Umbrella. A competing vendor's own marker wins.
+  if (obj?.akamai_etp || obj?.akamai || obj?.bluecat || obj?.infoblox
+      || /^(?:akamai|bluecat|infoblox|quad9|cloudflare)$/i.test(String(obj?.vendor ?? ""))) return null;
   if ((!obj?.domain && !obj?.identities) || obj?.action === undefined) return null;
   if (!["BLOCKED", "ALLOWED", "PROXIED"].includes(String(obj.action).toUpperCase())) return null;
   const isBlocked = /block/i.test(obj.action);
@@ -3015,8 +3020,13 @@ export function parseSalesforce(obj: any): NormalizedLog | null {
   const isFailure = !isSuccess && /fail|error|denied|invalid|lock/i.test(sfStatus);
   // A ReportExport/DataExport pulling six figures of rows is the Salesforce
   // exfil shape; it carried no status and filed at info.
+  // `ROWS_PROCESSED` is the Bulk API's spelling; a ReportExport carries
+  // `NUMBER_OF_ROWS`. Reading only the first meant the row threshold never
+  // fired on report exports at all, so 42,100 contacts leaving in one export
+  // was filed at `info` — the single event this test exists to catch.
+  const bulkRows = Number(obj.NUMBER_OF_ROWS ?? obj.ROWS_PROCESSED ?? 0);
   const isBulkExport = /^(ReportExport|DataExport|BulkApiRequest)$/i.test(String(obj.EVENT_TYPE))
-    && Number(obj.ROWS_PROCESSED ?? 0) >= 10000;
+    && bulkRows >= 10000;
   return {
     // TIMESTAMP_DERIVED is the ISO form and TIMESTAMP the compact
     // yyyyMMddHHmmss.SSS one; an EventLogFile export carries either, and only
@@ -3026,10 +3036,29 @@ export function parseSalesforce(obj: any): NormalizedLog | null {
     source: "salesforce",
     level: isFailure || isBulkExport ? "warn" : "info",
     category: "application",
-    message: `${obj.EVENT_TYPE} user=${obj.USER_NAME || obj.USER_ID} status=${obj.LOGIN_STATUS || obj.STATUS || "ok"}${isBulkExport ? ` rows=${obj.ROWS_PROCESSED}${obj.REPORT_NAME ? ` report="${obj.REPORT_NAME}"` : ""}` : ""}`,
+    // The ROW COUNT is the exfiltration signal — 42,100 contacts leaving is a
+    // different event from one — and it was printed only when `isBulkExport`
+    // matched, on the `ROWS_PROCESSED` spelling alone. A ReportExport carries
+    // `NUMBER_OF_ROWS`, so the number that matters was absent from exactly the
+    // event where it matters most.
+    message: [`${obj.EVENT_TYPE}`,
+              `user=${obj.USER_NAME || obj.USER_ID}`,
+              `status=${obj.LOGIN_STATUS || obj.STATUS || "ok"}`,
+              (obj.NUMBER_OF_ROWS ?? obj.ROWS_PROCESSED) !== undefined
+                ? `rows=${obj.NUMBER_OF_ROWS ?? obj.ROWS_PROCESSED}` : "",
+              obj.REPORT_NAME || obj.REPORT_DESCRIPTION
+                ? `report="${obj.REPORT_NAME ?? obj.REPORT_DESCRIPTION}"` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.CLIENT_IP || obj.SOURCE_IP),
     user: safeUser(obj.USER_NAME || obj.USER_ID),
-    action: isFailure ? "deny" : "allow",
+    // Event-type aware. For a LOGIN, allow/deny genuinely IS the outcome — the
+    // attempt either authenticated or it did not — and an earlier invariant
+    // rightly pins that. For everything else "allow" says nothing a rule can
+    // use and hides the operation: a ReportExport of 42,100 rows reported
+    // `action: allow`, so a rule looking for a bulk export could not see it.
+    action: isFailure ? "deny"
+      : /^(?:Login|LoginAs|Logout)$/i.test(String(obj.EVENT_TYPE ?? "")) ? "allow"
+      : (typeof obj.EVENT_TYPE === "string" ? obj.EVENT_TYPE
+         : typeof obj.eventType === "string" ? obj.eventType : undefined),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "salesforce",
   };
@@ -3342,6 +3371,8 @@ export function parseHuntress(obj: any): NormalizedLog | null {
     level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
     category: "endpoint",
     message: `[${sev}] ${obj.headline} account=${obj.account_name}`,
+    // `account_name` is the principal a Huntress detection names.
+    user: safeUser(obj.account_name ?? obj.accountName ?? obj.user),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "huntress",
   };

@@ -3,6 +3,41 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1055.0] - 2026-08-19
+
+### Parsers
+- **The attacker in the user column.** Area 1 set `user` from the SENDER. On a business email compromise the sender is an attacker address, so every groupBy-user rule counted attackers as principals of the tenant; the recipient is the party inside the organisation. Its message was also the same sentence for every detection — `disposition=MALICIOUS score=? campaign=?` — with sender, recipient, subject and policy action dropped, and question marks printed for fields the payload does not carry.
+- **Salesforce Shield: a row count never read.** The bulk-export threshold read only the Bulk API's `ROWS_PROCESSED` spelling, but a ReportExport carries `NUMBER_OF_ROWS` — so 42,100 contacts leaving in one export never reached the threshold and was filed at `info` with the number absent from the message. That is the single event the test exists to catch.
+- **…and a verdict fix that had to be narrowed.** Its `action` was `allow` on every successful event, hiding the operation a rule would key on. Removing that broke an earlier invariant asserting a successful **login** reads `allow` — and that invariant is right: for an authentication event allow/deny genuinely *is* the outcome. The verdict is now event-type aware, and gate 3bu pins both senses so they cannot drift apart.
+- **Axonius filed as Qualys Policy Compliance.** `compliance_status` is emitted by every posture, CSPM and asset-inventory product, so on its own it claimed a production host flagged for a MISSING EDR AGENT.
+- **Arista EOS reported as Cisco.** Both emit the same `%FACILITY-severity-MNEMONIC` syslog shape and the Cisco parser runs first. MLAG is Arista's own terminology — Cisco's equivalent is vPC — as are the VXLAN-CONTROLLER and ZTP mnemonics, so they identify the vendor even on a line that never says "Arista". Genuine Cisco syslog is unaffected.
+
+### A scan recorded as dismissed, not acted on
+- A scan for vendor markers whose JSON reaches no parser flagged **516**. Inspection showed the markers themselves are fixture-invented: `nxos_version`, `junos_version`, `eos_version`, `devo_version` and hundreds like them are not fields those products emit — they exist only to satisfy coverage fixtures. The scan was measuring synthetic gate keys rather than real coverage, so **nothing was changed on its evidence**, and it is recorded in the ledger so the same scan is not rebuilt and believed later.
+
+### Tests
+- Gate **3bu** pins all five, including that genuine Cisco syslog still routes to Cisco and that a successful Salesforce login is still an allow.
+- Defect ledger: 136 fixed, 0 open, 4 dismissed of 140 confirmed.
+
+## [2.1054.0] - 2026-08-19
+
+### Parsers
+- **A generic id is not a vendor marker.** A scan asked, for every parser, whether a record carrying only that parser's own vendor marker plus neutral fields could be claimed by a *different* vendor. 1,544 markers probed, 20 flagged, **five confirmed** — every one a gate keyed on a field the whole industry emits:
+  - `device_class` — an **Asimily** infusion-pump alert filed as an RSA NetWitness network event, losing the device, manufacturer and CVE count that make it a medical-device finding.
+  - `threat_category` — a **Wandera** mobile-threat record filed as Palo Alto.
+  - `pipeline_id` — a **Harness** production deployment filed as GitLab CI.
+  - `detection_id` — a **Gigamon** Cobalt Strike detection filed as ExtraHop.
+  - a domain plus a verdict — an **Akamai ETP** C2 block filed as Cisco Umbrella.
+- **The scan alone was not enough.** A similar scan two releases ago produced nothing but artifacts, so every candidate here was re-checked against a record the product actually emits before anything changed. That is what reduced twenty flags to five.
+- **Tightening peels.** Each record then moved to the *next* parser gating on a generic field: Asimily went NetWitness → Datto → Flashpoint, Akamai ETP went Umbrella → Cloud IDS → IriusRisk. Stopping the wrong answers is only half a fix, so both chains were followed to an endpoint — Asimily's own parser claimed it once the others let go, and **Akamai ETP turned out to have no JSON parser at all**, only syslog, so one was written and wired into the JSON chain.
+- **Datto's gate had to be loosened, not tightened.** Its own alerts carry no vendor marker — an "Agent Offline" record is `alertType` + `deviceName` + `siteName` and nothing more — so requiring one broke real records. It now defers on a *competing* vendor's marker instead. Not every parser can be identified by what it emits; some can only be identified by what they are not.
+
+### Tests
+- Gate **3bt** pins all five, both peeled chains to their endpoint, and that each tightened parser still claims its own records.
+- The **seventh** source-text invariant this session broke on a widening that strengthened the rule it protects; it is now behavioural.
+- Unshadowing Asimily exposed two more empty canonical slots — its own address, and a Huntress principal — dropping that ratchet **14 → 13**.
+- Defect ledger: 132 fixed, 0 open, 3 dismissed of 135 confirmed.
+
 ## [2.1053.0] - 2026-08-19
 
 ### Fixed — 21 rules that could not fire on any log describing what happened

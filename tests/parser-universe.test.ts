@@ -4328,7 +4328,7 @@ const covered = new Set<string>();
   }
   ok(candidates > 300,
     `3au: the sweep found slot candidates to check (${candidates}) — a sweep over nothing passes vacuously`);
-  const SLOT_GAP_CEILING = 14;   // may only shrink; see the adjudication above
+  const SLOT_GAP_CEILING = 13;   // may only shrink; see the adjudication above
   ok(gaps.length <= SLOT_GAP_CEILING,
     `3au: parsers leaving a canonical slot empty ${gaps.length} <= ceiling ${SLOT_GAP_CEILING} ` +
     `(new: ${gaps.slice(0, 4).join(", ")})`);
@@ -4624,7 +4624,7 @@ const covered = new Set<string>();
   // was paid in the next one, which is the outcome this ratchet is for — the
   // ceiling made the deferral a visible decision rather than a silent one.
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 129;    // may only grow
+  const FIXED_FLOOR = 136;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5614,6 +5614,132 @@ const covered = new Set<string>();
     source_ip: "10.4.2.19" }));
   ok(!/trellix|mvision|mcafee/i.test(String(casb?.source ?? "")),
     `3bs: a Symantec CASB incident is not reported as a competitor's product (got ${casb?.source})`);
+}
+
+
+// ── 3bt. A generic id is not a vendor marker ───────────────────────────────
+// Found by a scan rather than by hand: for each parser, a record carrying only
+// that parser's OWN vendor marker plus neutral fields must not be claimed by a
+// DIFFERENT vendor. 1,544 markers probed, 20 flagged, five confirmed against
+// realistic records — every one a gate keyed on a field the whole industry
+// emits (`device_class`, `threat_category`, `pipeline_id`, `detection_id`, a
+// domain plus a verdict).
+//
+// Tightening them peeled: each record moved to the NEXT parser gating on a
+// generic field. Asimily went NetWitness -> Datto -> Flashpoint before reaching
+// its own parser, and Akamai ETP went Umbrella -> Cloud IDS -> IriusRisk before
+// turning out to have no JSON parser at all. Both endpoints are asserted here,
+// because stopping the wrong answers is only half the fix.
+{
+  const asimily: any = parseLogLine(JSON.stringify({ asimily: true,
+    device_class: "Infusion Pump", device_name: "BD-Alaris-8015",
+    alert_type: "Anomalous Behaviour", severity: "high", mds_score: 78,
+    src_ip: "10.30.4.11", dst_ip: "198.51.100.7", manufacturer: "BD",
+    site: "Hospital-A", cve_count: 12 }));
+  ok(/asimily/i.test(String(asimily?.source ?? "")),
+    `3bt: a medical-device alert reaches Asimily, not NetWitness/Datto/Flashpoint (got ${asimily?.source})`);
+
+  const etp: any = parseLogLine(JSON.stringify({ akamai_etp: true, threat_id: "88213",
+    eventType: "threat", threatName: "Emotet C2", action: "blocked",
+    clientIp: "10.4.2.19", domain: "c2.evil.example", listName: "Akamai Malware",
+    confidence: "high", severity: "critical", deviceOwner: "jrivera@acme.com" }));
+  ok(/akamai/i.test(String(etp?.source ?? "")),
+    `3bt: an Akamai ETP record reaches Akamai, not Umbrella/Cloud IDS/IriusRisk (got ${etp?.source})`);
+  ok(/^(?:block|quarantine)/i.test(String(etp?.action ?? "")) && etp?.sourceIp === "10.4.2.19",
+    `3bt: ETP — a blocked C2 lookup keeps its verdict and its client (action=${etp?.action})`);
+  ok(/c2\.evil\.example/.test(String(etp?.message ?? "")),
+    `3bt: ETP — the domain that was blocked is the record (got ${etp?.message})`);
+
+  const wandera: any = parseLogLine(JSON.stringify({ wandera: true,
+    threat_category: "Phishing", device_name: "iPhone-jrivera",
+    user: "jrivera@acme.com", url: "http://acme-login.example/verify",
+    action: "blocked", severity: "high", policy: "Block Phishing" }));
+  ok(!/palo/i.test(String(wandera?.source ?? "")),
+    `3bt: a Wandera mobile-threat record is not Palo Alto — threat_category is universal (got ${wandera?.source})`);
+
+  const harness: any = parseLogLine(JSON.stringify({ harness: true,
+    pipeline_id: "deploy-payments", pipeline_name: "Deploy Payments",
+    status: "FAILED", triggered_by: "jrivera@acme.com", env: "prod" }));
+  ok(!/gitlab/i.test(String(harness?.source ?? "")),
+    `3bt: a Harness pipeline is not GitLab CI — pipeline_id is CI vocabulary (got ${harness?.source})`);
+
+  const gigamon: any = parseLogLine(JSON.stringify({ gigamon_threatinsight: true,
+    detection_id: "9f2b", rule_name: "Cobalt Strike Beacon", confidence: "high",
+    severity: "critical", src_ip: "10.4.2.19", dst_ip: "198.51.100.7" }));
+  ok(!/extrahop/i.test(String(gigamon?.source ?? "")),
+    `3bt: a Gigamon detection is not ExtraHop — detection_id belongs to every NDR (got ${gigamon?.source})`);
+
+  // Each tightened parser must still claim its OWN records.
+  const keep: Array<[string, string]> = [
+    ["NetWitness", JSON.stringify({ netwitness: true, alert_name: "Suspicious DNS",
+      session_id: "9f2b", device_class: "Firewall", source_ip: "10.0.0.1",
+      destination_ip: "10.0.0.2", score: 80, decoder_source: "decoder-01" })],
+    ["Datto", JSON.stringify({ alertType: "Agent Offline", deviceName: "CLIENT-SRV-01",
+      siteName: "Acme Corp", severity: "critical",
+      description: "Backup agent has not checked in for 26 hours" })],
+    ["Umbrella", JSON.stringify({ domain: "evil.example", action: "BLOCKED",
+      identities: ["jrivera"], categories: ["Malware"] })],
+  ];
+  for (const [what, line] of keep) {
+    const r: any = parseLogLine(line);
+    ok(String(r?.parserUsed ?? "") !== "json" && String(r?.parserUsed ?? "") !== "raw",
+      `3bt: ${what} still claims its own records after the tightening (got ${r?.parserUsed})`);
+  }
+}
+
+
+// ── 3bu. Five more from a realistic-record batch ───────────────────────────
+{
+  // Arista EOS emits the SAME %FACILITY-severity-MNEMONIC shape as Cisco IOS,
+  // and the Cisco parser runs first, so an Arista switch was reported as Cisco
+  // with source "cisco-mlag". MLAG is Arista's own terminology — Cisco's
+  // equivalent is vPC — so it identifies the vendor even when the line never
+  // says "Arista".
+  const mlag: any = parseLogLine("2026-08-24T10:10:00Z sw-core-02 Mlag: %MLAG-3-STATUS_CHANGE: MLAG peer link is down, local interface Port-Channel1000");
+  ok(/arista/i.test(String(mlag?.source ?? "")),
+    `3bu: an Arista MLAG event is not reported as Cisco (got ${mlag?.source})`);
+  // …and genuine Cisco syslog must still route to Cisco.
+  const ios: any = parseLogLine("2026-08-24T10:11:00Z rtr-core-01 %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 203.0.113.44]");
+  ok(/cisco/i.test(String(ios?.source ?? "")),
+    `3bu: genuine Cisco syslog is unaffected (got ${ios?.source})`);
+
+  const ax: any = parseLogLine(JSON.stringify({ axonius: true, adapter: "aws_adapter",
+    device_name: "prod-web-01", hostname: "prod-web-01.acme.com",
+    enforcement: "Missing EDR Agent", severity: "high", compliance_status: "fail",
+    tags: ["prod", "internet-facing"] }));
+  ok(!/qualys/i.test(String(ax?.source ?? "")),
+    `3bu: an asset-inventory record is not Qualys Policy Compliance — compliance_status is universal (got ${ax?.source})`);
+
+  // Salesforce Shield: the row count is the exfiltration signal, and the
+  // threshold read only the Bulk API's spelling, so a report export of 42,100
+  // rows never reached it.
+  const sf: any = parseLogLine(JSON.stringify({ salesforce: true, EVENT_TYPE: "ReportExport",
+    TIMESTAMP_DERIVED: "2026-08-24T10:55:00Z", USER_ID: "005x0000001",
+    USER_NAME: "jrivera@acme.com", CLIENT_IP: "203.0.113.44", NUMBER_OF_ROWS: 42100,
+    REPORT_ID: "00Ox0000004", REPORT_DESCRIPTION: "All Contacts Export" }));
+  ok(/rows=42100/.test(String(sf?.message ?? "")),
+    `3bu: Salesforce — a ReportExport carries NUMBER_OF_ROWS, not ROWS_PROCESSED (got ${sf?.message})`);
+  ok(sf?.level === "warn",
+    `3bu: Salesforce — 42,100 rows leaving in one export is not informational (got ${sf?.level})`);
+  ok(!/^allow$/i.test(String(sf?.action ?? "")),
+    `3bu: Salesforce — a successful export is not "allow"; the operation is what a rule keys on (got ${sf?.action})`);
+  // …but for a LOGIN, allow/deny genuinely IS the outcome. An earlier
+  // invariant pins that; asserting it here too keeps the two from drifting.
+  const sfLogin: any = parseLogLine(JSON.stringify({ EVENT_TYPE: "Login",
+    USER_ID: "005x0000001", USER_NAME: "jrivera@acme.com",
+    LOGIN_STATUS: "LOGIN_NO_ERROR", CLIENT_IP: "203.0.113.44" }));
+  ok(sfLogin?.action === "allow",
+    `3bu: Salesforce — a successful LOGIN is still an allow (got ${sfLogin?.action})`);
+
+  // Area 1: the recipient is the party inside the organisation.
+  const a1: any = parseLogLine(JSON.stringify({ area1: true, alert_id: "9f2b",
+    detection: "BEC", disposition: "MALICIOUS", final_disposition: "MALICIOUS",
+    sender: "ceo@acme-corp.example", recipients: ["cfo@acme.com"], subject: "Urgent",
+    policy_action: "QUARANTINE", sender_ip: "203.0.113.9" }));
+  ok(a1?.user === "cfo@acme.com",
+    `3bu: Area 1 — the sender on a BEC is an attacker address, not a principal of the tenant (got ${a1?.user})`);
+  ok(/ceo@acme-corp\.example/.test(String(a1?.message ?? "")) && /Urgent/.test(String(a1?.message ?? "")),
+    `3bu: Area 1 — who sent it and what it claimed to be are the record (got ${a1?.message})`);
 }
 
 

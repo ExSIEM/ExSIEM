@@ -2279,6 +2279,12 @@ export function parseCiscoSyslog(line: string): NormalizedLog | null {
   // them first and filed an IPS detection under plain "network", where no
   // intrusion dashboard or category-scoped rule ever looks.
   if (/%FTD-\d-43000[1-6]\b/i.test(line)) return null;
+  // Arista EOS emits the SAME `%FACILITY-severity-MNEMONIC` shape as IOS, and
+  // this parser runs first — so an Arista switch was reported as Cisco, with
+  // `source: cisco-mlag`. MLAG is Arista's terminology (Cisco's equivalent is
+  // vPC), as are VXLAN-CONTROLLER and ZTP mnemonics, so those identify the
+  // vendor even when the line never says "Arista".
+  if (/\bArista\b/i.test(line) || /%(?:MLAG|VXLAN|ZTP|LAUNCHER|SUPERVISOR)-\d-/i.test(line)) return null;
 
   const severityNum = parseInt(m[2]);
   const facility = m[1].toUpperCase();
