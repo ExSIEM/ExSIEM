@@ -149,8 +149,10 @@ const P = (role: string) => ({ userId: "u1", role, tenantId: "t1" });
 {
   const all = [...SIDE_EFFECT_CAPABILITIES];
   const analyst = resolveGrantedCapabilities({ grantedActions: all }, "analyst");
-  ok(analyst.granted.join(",") === "create_ticket",
-    "an analyst asking for everything gets only create_ticket");
+  // Analyst-tier capabilities only: ticket creation and drafting a DISABLED
+  // playbook (inert until a human enables it). Containment stays admin.
+  ok(analyst.granted.slice().sort().join(",") === "create_ticket,draft_response_playbook",
+    "an analyst asking for everything gets only the analyst-tier capabilities (create_ticket, draft_response_playbook)");
   ok(analyst.refused.every((r) => /requires role admin/.test(r.reason)),
     "…the rest refused for role, explicitly");
 

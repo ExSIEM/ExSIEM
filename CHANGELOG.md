@@ -3,6 +3,29 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1036.0] - 2026-08-19
+
+### Added — the AI Analyst can author response playbooks, under the capability model
+
+The agentic AI investigation loop gains a 21st action:
+`draft_response_playbook`. When an investigation concludes that no existing
+playbook covers the situation, the analyst agent can author a NEW one —
+through the same grounded generator as the UI (engine action catalog,
+run_script never accepted, containment forces approval), seeded from the
+investigation's offense when there is one.
+
+The action sits inside the existing zero-trust capability model, not beside
+it: it is registered in `SIDE_EFFECT_CAPABILITIES`, granted per-run and
+per-action (never ambiently), at **analyst** minimum role — the artifact is
+inert by construction (saved disabled, ai-generated tagged, approval forced
+on containment steps, a human must enable it), the same blast radius as
+create_ticket. Verified live both ways: with the grant, the planner chose
+the action and a disabled, approval-required draft landed in the tenant;
+without the grant, the action was returned as PROPOSED with zero rows
+written. The capability-provenance suite (69 checks) covers the new
+capability, including that an analyst-role grant resolves to exactly the
+analyst-tier set.
+
 ## [2.1035.0] - 2026-08-19
 
 ### Fixed — a threshold bench that could not fire, and had been reporting zero

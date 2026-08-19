@@ -10,12 +10,14 @@
  *
  * If no LLM is configured, falls back to regex planning + structured reports.
  *
- * 20 ACTIONS:
+ * 21 ACTIONS:
  *   Enrichment:  enrich_ip, enrich_domain, enrich_user, enrich_cve
  *   Query:       query_logs, list_assets, list_alerts, get_offense
  *   BLADE:       get_blade_anomalies, get_entity_profile
  *   MITRE:       check_mitre_patterns, get_mitre_coverage
- *   Response:    block_ip, isolate_host, create_ticket, run_playbook
+ *   Response:    block_ip, isolate_host, create_ticket, run_playbook,
+ *                draft_response_playbook (authors a NEW playbook via the
+ *                grounded generator; saved disabled for human review)
  *   Extract:     extract_iocs
  *   Causality:   analyze_attack_chain
  *   Query lang:  exql_query
@@ -398,6 +400,63 @@ reg({
     } catch (err: any) {
     log.error(`Unhandled error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       return { actionName: "run_playbook", success: false, duration: Date.now() - t0, summary: `Failed: ${err instanceof Error ? err.message : String(err)}`, data: null };
+    }
+  },
+});
+
+reg({
+  name: "draft_response_playbook",
+  description: "Draft a NEW SOAR response playbook for this situation when no existing playbook fits (saved DISABLED for human review — it cannot run until an analyst enables it)",
+  parameters: "description: string (what the playbook should automate, from the investigation findings)",
+  // sideEffect: it writes a playbook row — but the artifact is inert by
+  // construction: saved disabled, tagged ai-generated, and the generator
+  // forces requiresApproval on any containment step. A human must review and
+  // enable it before it can ever execute.
+  sideEffect: true,
+  execute: async (params, ctx) => {
+    const t0 = Date.now();
+    try {
+      const description = String(params.description || "").trim();
+      if (description.length < 10) {
+        return { actionName: "draft_response_playbook", success: false, duration: Date.now() - t0, summary: "A meaningful description of the desired response is required", data: null };
+      }
+      // Seed from the investigation's offense when there is one — same
+      // tenant-checked path the /ai-generate route uses.
+      let offenseSeed: import("./soarPlaybookGenerator").OffenseSeed | null = null;
+      if (ctx.offenseId) {
+        const off = await storage.getOffense(ctx.offenseId);
+        if (off && off.tenantId === ctx.tenantId) {
+          offenseSeed = { title: off.title, description: off.description, severity: off.severity, category: off.category, source: off.source };
+        }
+      }
+      const { generatePlaybookDraft } = await import("./soarPlaybookGenerator");
+      const draft = await generatePlaybookDraft(description, {
+        tenantId: ctx.tenantId, userId: ctx.userId ?? null, offense: offenseSeed,
+      });
+      const { encryptActionConfigSecrets } = await import("./soarEngine");
+      const playbook = await storage.createSoarPlaybook({
+        ...draft.playbook,
+        isEnabled: false, // never armed by the agent
+        tenantId: ctx.tenantId,
+        createdBy: ctx.userId ?? null,
+      } as any);
+      if (draft.steps.length > 0) {
+        await storage.createSoarPlaybookSteps(
+          draft.steps.map((step) => ({
+            ...step,
+            actionConfig: encryptActionConfigSecrets(step.actionConfig ?? {}),
+            playbookId: playbook.id,
+          })),
+        );
+      }
+      return {
+        actionName: "draft_response_playbook", success: true, duration: Date.now() - t0,
+        summary: `Drafted "${draft.playbook.name}" (${draft.steps.length} steps, DISABLED pending review${draft.playbook.requiresApproval ? ", approval required" : ""})`,
+        data: { playbookId: playbook.id, name: draft.playbook.name, steps: draft.steps.length, warnings: draft.warnings, requiresApproval: draft.playbook.requiresApproval },
+      };
+    } catch (err: any) {
+      log.error(`draft_response_playbook failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      return { actionName: "draft_response_playbook", success: false, duration: Date.now() - t0, summary: `Failed: ${err instanceof Error ? err.message : String(err)}`, data: null };
     }
   },
 });
