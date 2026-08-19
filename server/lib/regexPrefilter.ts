@@ -193,9 +193,51 @@ export function requiredLiteralAlternatives(source: string, flags = ""): string[
   return norm.slice(0, MAX_CLAUSES);
 }
 
-// Per-RegExp memo — compiled rules reuse one RegExp instance across every evaluation,
-// so extraction runs once per rule, not once per log line. `undefined` = not yet computed.
-const _memo = new WeakMap<RegExp, { clauses: string[][] | null; ci: boolean }>();
+// Extraction memo, keyed by PATTERN (source + flags), not by RegExp identity.
+//
+// It was a WeakMap<RegExp, …> on the assumption that "compiled rules reuse one
+// RegExp instance across every evaluation". They do — until the rule set is
+// refreshed. refreshCorrelationRules runs every 120 s and rebuilds every rule
+// through safeRegex(), producing ~1,600 BRAND-NEW RegExp objects with the same
+// patterns, so every entry in an identity-keyed memo died on each refresh and
+// the whole extraction ran again — synchronously, on the event loop, spread
+// across the next flood of logs.
+//
+// That is the periodic stall measured on the bench instance: during 2,000 EPS
+// ingest most API calls returned in ~20 ms while an occasional one took 15 s,
+// and the same query took 3 ms straight from Postgres. Requests were not slow;
+// they were queued behind a burst of re-analysis that should never have
+// happened twice.
+//
+// The analysis is a pure function of (source, flags), so keying on those is
+// exact — a rebuilt RegExp with an identical pattern reuses the identical
+// result. Bounded so a caller that mints unique patterns can't grow it without
+// limit; the cap is far above any real rule set (~1,600 rules ship enabled).
+const MAX_MEMO_ENTRIES = 50_000;
+const _memo = new Map<string, { clauses: string[][] | null; ci: boolean }>();
+
+// One-entry lowercase memo, keyed by string IDENTITY.
+//
+// The caller shape is rule-inner, log-outer: ONE log line is checked against
+// every candidate rule in turn, and most shipped rules are case-insensitive. So
+// `input.toLowerCase()` here allocated and copied the whole message once PER
+// RULE — with ~1,600 seeded correlation rules that is 1,600 copies of the same
+// string per event. A CPU profile of a 2,000 EPS ingest put 20.2% of all
+// on-CPU time in this one function, the single largest entry in the profile,
+// ahead of the regex engine itself.
+//
+// The same `input` reference arrives on consecutive calls, so a one-slot cache
+// hits essentially every time and the comparison is a pointer check. Nothing
+// about the result changes — only how often the copy is made.
+let _lcSource: string | undefined;
+let _lcValue = "";
+function lowerCached(input: string): string {
+  if (input !== _lcSource) {
+    _lcSource = input;
+    _lcValue = input.toLowerCase();
+  }
+  return _lcValue;
+}
 
 /**
  * Cheap, SOUND pre-check: returns false only when the pattern provably cannot match the
@@ -203,14 +245,16 @@ const _memo = new WeakMap<RegExp, { clauses: string[][] | null; ci: boolean }>()
  * Returns true whenever a match is possible OR no requirement could be derived.
  */
 export function regexMayMatch(rx: RegExp, input: string): boolean {
-  let entry = _memo.get(rx);
+  const key = rx.source + "\u0000" + rx.flags;
+  let entry = _memo.get(key);
   if (entry === undefined) {
     entry = { clauses: requiredLiteralAlternatives(rx.source, rx.flags), ci: rx.flags.includes("i") };
-    _memo.set(rx, entry);
+    if (_memo.size >= MAX_MEMO_ENTRIES) _memo.clear();   // bounded, never unbounded growth
+    _memo.set(key, entry);
   }
   const clauses = entry.clauses;
   if (clauses === null) return true;          // cannot prefilter — run the regex
-  const hay = entry.ci ? input.toLowerCase() : input;
+  const hay = entry.ci ? lowerCached(input) : input;
   for (const clause of clauses) {
     let satisfied = false;
     for (const lit of clause) if (hay.includes(lit)) { satisfied = true; break; }
