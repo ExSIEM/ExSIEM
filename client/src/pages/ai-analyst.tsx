@@ -106,11 +106,12 @@ export default function AIAnalystPage() {
   const runAnalysisMutation = useMutation({
     mutationFn: async (data: { query: string; type: string; offenseId?: string }) => {
       // Call the LLM-powered agentic investigation system
-      const response = await fetch('/api/ai-analyst/investigate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ query: data.query, offenseId: data.offenseId })
+      // Tenant-aware: without X-Selected-Tenant the investigation collected
+      // evidence from the DEFAULT tenant while the shell named the selected
+      // workspace — an analyst reads the result as being about the tenant on
+      // screen, so the wrong-tenant answer is worse than no answer.
+      const response = await apiRequest('/api/ai-analyst/investigate', 'POST', {
+        query: data.query, offenseId: data.offenseId,
       });
       
       if (!response.ok) {

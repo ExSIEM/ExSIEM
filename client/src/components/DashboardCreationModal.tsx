@@ -2,6 +2,12 @@ import { useState, useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+// Dashboard writes MUST go through the tenant-aware helper: a raw fetch sends no
+// X-Selected-Tenant, so enforceTenantIsolation falls back to the superadmin's
+// DEFAULT tenant and the server faithfully stores the wrong tenantId while the
+// shell still says "Audit Tenant B". Confirmed in the Build 47 audit: a private
+// dashboard created under Tenant B came back with tenantId "default".
+import { apiJson } from "@/lib/queryClient";
 import { z } from "zod";
 import {
   Dialog,
@@ -163,13 +169,7 @@ export function DashboardCreationModal({
 
   const createDashboard = useMutation({
     mutationFn: async (data: CreateDashboardForm) => {
-      const response = await fetch('/api/custom-dashboards', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      });
-      if (!response.ok) throw new Error('Failed to create dashboard');
-      return response.json();
+      return await apiJson<any>('/api/custom-dashboards', 'POST', data);
     },
     onSuccess: (dashboard) => {
       queryClient.invalidateQueries({ queryKey: ['/api/custom-dashboards'] });
@@ -192,16 +192,7 @@ export function DashboardCreationModal({
 
   const aiGenerateDashboard = useMutation({
     mutationFn: async (data: AiCreateForm & { isRefinement?: boolean; existingDashboard?: any }) => {
-      const response = await fetch('/api/custom-dashboards/ai-generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      });
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.message || 'Failed to generate dashboard');
-      }
-      return response.json();
+      return await apiJson<any>('/api/custom-dashboards/ai-generate', 'POST', data);
     },
     onMutate: () => {
       setAiState({
@@ -250,13 +241,7 @@ export function DashboardCreationModal({
 
   const saveDashboardFromPreview = useMutation({
     mutationFn: async (dashboard: any) => {
-      const response = await fetch('/api/custom-dashboards', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dashboard),
-      });
-      if (!response.ok) throw new Error('Failed to save dashboard');
-      return response.json();
+      return await apiJson<any>('/api/custom-dashboards', 'POST', dashboard);
     },
     onSuccess: (dashboard) => {
       queryClient.invalidateQueries({ queryKey: ['/api/custom-dashboards'] });
