@@ -703,4 +703,17 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1595.002", desc: "masscan sweeping the whole internal range", line: '<134>Aug 19 09:08:00 fw01 kernel: masscan --rate 10000 -p0-65535 10.0.0.0/8 scan initiated from 10.0.0.55' },
   { technique: "T1485", desc: "Production schema dropped — DROP DATABASE", line: '<86>Aug 19 09:09:00 db01 postgres[4410]: LOG: statement: DROP DATABASE prod_billing; user=svc_report host=10.0.0.77' },
   { technique: "T1485", desc: "Audit column dropped from a production table", line: '<86>Aug 19 09:10:00 db01 postgres[4410]: LOG: statement: ALTER TABLE orders DROP COLUMN audit_trail; user=svc_report host=10.0.0.77' },
+
+  // ── Batch: the second duplicate-cluster pass (2.1033.0) ────────────────────
+  { technique: "T1110", desc: "CloudTrail console login failure — the canonical shape", line: '{"eventVersion":"1.08","eventSource":"signin.amazonaws.com","eventName":"ConsoleLogin","userIdentity":{"type":"IAMUser","userName":"jdoe"},"sourceIPAddress":"203.0.113.7","responseElements":{"ConsoleLogin":"Failure"},"additionalEventData":{"MFAUsed":"No"}}' },
+  { technique: "T1110", desc: "MSSQL brute force against the sa account", line: "<86>Aug 19 10:00:00 db01 MSSQLSERVER: Login failed for user 'sa'. Reason: Password did not match that for the login provided. [CLIENT: 203.0.113.7]" },
+  { technique: "T1110", desc: "Postgres password authentication failure", line: '<86>Aug 19 10:01:00 db01 postgres[4410]: FATAL: password authentication failed for user "postgres" host=203.0.113.7' },
+  { technique: "T1110", desc: "MySQL access denied with password", line: "<86>Aug 19 10:02:00 db01 mysqld: Access denied for user 'root'@'203.0.113.7' (using password: YES)" },
+  { technique: "T1078.004", desc: "Kubernetes cluster-admin binding created", line: '{"kind":"Event","verb":"create","objectRef":{"resource":"clusterrolebindings","name":"pwn"},"user":{"username":"attacker"},"requestObject":{"roleRef":{"kind":"ClusterRole","name":"cluster-admin"}}}' },
+  { technique: "T1078.004", desc: "Kubernetes ClusterRole granting wildcard verbs", line: '{"kind":"Event","verb":"create","objectRef":{"resource":"clusterroles","name":"all-powerful"},"requestObject":{"rules":[{"apiGroups":["*"],"resources":["*"],"verbs":["*"]}]}}' },
+  { technique: "T1550", desc: "Frida SSL unpinning on a mobile device", line: "<14>Aug 19 10:03:00 mdm01 agent: frida-server running on device SN-4412, ssl pinning hook injected into com.corp.banking" },
+  { technique: "T1611", desc: "runc container escape — CVE-2019-5736", line: "<13>Aug 19 10:04:00 node01 falco: Container escape attempt — write to /proc/self/exe by runc in container 4f1a (CVE-2019-5736)" },
+  { technique: "T1611", desc: "nsenter into the host namespaces from a container", line: "<85>Aug 19 10:05:00 node01 audit: nsenter --target 1 --mount --uts --ipc --net --pid /bin/bash by uid=0 in container 4f1a" },
+  { technique: "T1486", desc: "Ransom note dropped on a file share", line: "<13>Aug 19 10:06:00 FS01 Sysmon: File created: TargetFilename: C:\\Share\\Finance\\HOW_TO_DECRYPT.txt Image: C:\\Users\\Public\\enc.exe" },
+  { technique: "T1621", desc: "MFA push fatigue — repeated prompts declined", line: "<14>Aug 19 10:07:00 duo01 duo: authentication denied for jdoe — user declined MFA push (14 consecutive prompts from 203.0.113.7)" },
 ];

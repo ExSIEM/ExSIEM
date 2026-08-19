@@ -129,6 +129,17 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1033.0 — the second duplicate-cluster pass ─────────────────────────
+  // Six more rules that fired on the survivor's records and it on theirs. The
+  // withdrawn side was in every case the weaker pattern: unbounded `.*`
+  // bridges across the whole record, or a branch asking the log to call
+  // itself an `escape` / `bypass` / `attempt`.
+  "AWS Console Login Failure": "AWS Failed Console Login",
+  "PrintNightmare Exploitation Attempt": "PrintNightmare Exploitation",
+  "SSL/TLS Certificate Pinning Bypass Attempt": "TLS Certificate Pinning Bypass",
+  "Container Escape Attempt": "Container Runtime Escape Detected",
+  "Ransomware Activity - Mass Rename or Ransom Note": "Ransomware Ransom Note Created",
+  "Kubernetes ClusterRole Binding to Admin": "Kubernetes RBAC Cluster Admin Binding Created",
   // ── 2.1028.0 — duplicate families the multiplicity sweep exposed ─────────
   // Each of these fired on the survivor's records and the survivor on theirs.
   // Where the withdrawn rule carried evidence the survivor lacked, that

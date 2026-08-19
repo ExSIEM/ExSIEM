@@ -786,4 +786,20 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<13>Aug 19 09:0{i}:00 DC01 PowerShell: Get-ADUser jdoe{i} -Properties Department by CORP\\helpdesk` },
   { id: "ad-account-rename", bucket: "clean", why: "A 4738 account change with nothing to do with delegation. The delegation rule now needs the attribute or the UAC flag within bounded distance.",
     line: `<13>Aug 19 09:0{i}:00 DC01 Microsoft-Windows-Security-Auditing: 4738 A user account was changed. Account Name: jdoe{i} Display Name: Jane Doe changed by CORP\\helpdesk` },
+
+  // ── Decoys for the second duplicate-cluster pass (2.1033.0) ────────────────
+  { id: "cloudtrail-console-success", bucket: "clean", why: "A successful console login. The failure rule keys on responseElements.ConsoleLogin = Failure, which is the field CloudTrail actually writes.",
+    line: `{"eventSource":"signin.amazonaws.com","eventName":"ConsoleLogin","userIdentity":{"userName":"user{i}"},"sourceIPAddress":"10.0.0.{i}","responseElements":{"ConsoleLogin":"Success"}}` },
+  { id: "postgres-auth-ok", bucket: "clean", why: "A normal database connection. The brute-force rule now needs a real engine's authentication-failure string, not `sa.*login.*fail` bridged across the record.",
+    line: `<86>Aug 19 10:0{i}:00 db01 postgres[44{i}]: LOG: connection authorized: user=app database=prod SSL=on` },
+  { id: "k8s-get-pods", bucket: "clean", why: "A routine read against the API server. The RBAC rules need a binding to cluster-admin or a wildcard grant.",
+    line: `{"kind":"Event","verb":"get","objectRef":{"resource":"pods","namespace":"default","name":"web-{i}"},"user":{"username":"system:serviceaccount:default:reader"}}` },
+  { id: "tls-pinning-enforced", bucket: "clean", why: "Pinning working as designed. The bypass rule keys on the unpinning TOOLS — Frida, objection, SSL Kill Switch — not on the word pinning.",
+    line: `<14>Aug 19 10:0{i}:00 app01 mobile: TLS certificate validated for api.corp.com, pinning enforced, session {i}` },
+  { id: "container-unprivileged-start", bucket: "clean", why: "A container starting normally. The escape rule needs a CVE, a namespace break-out primitive, or release_agent — not the word container near the word escape.",
+    line: `<13>Aug 19 10:0{i}:00 node01 kubelet: container web-{i} started, securityContext.privileged=false, runtime containerd 1.7` },
+  { id: "mfa-enrollment", bucket: "clean", why: "A user enrolling in MFA. `FAILURE.*MFA` used to fire on any CloudTrail login failure carrying additionalEventData.MFAUsed — a failed password is not an MFA bypass.",
+    line: `<14>Aug 19 10:0{i}:00 okta01 okta: MFA factor enrolled for user{i} via Okta Verify, policy Default` },
+  { id: "git-readme-created", bucket: "clean", why: "A repository checkout writing README.md. The ransom-note rule used unescaped dots as wildcards; it now needs a decrypt/recover instruction filename.",
+    line: `<13>Aug 19 10:0{i}:00 WS0{i} Sysmon: File created: TargetFilename: C:\\repo\\README.md Image: C:\\Program Files\\Git\\git.exe` },
 ];

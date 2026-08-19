@@ -302,21 +302,6 @@ export const RULES_PACK04: SeedRule[] = [
 
   // ── Windows Print Spooler & Driver Exploits ────────────────────────────────
   {
-    name: "PrintNightmare Exploitation Attempt",
-    description: "Detects exploitation of the Windows Print Spooler vulnerability (CVE-2021-34527) for privilege escalation and RCE.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PrintNightmare|CVE-2021-34527|CVE-2021-1675|AddPrinterDriver.*UNC|spoolsv.*dll.*remote|print.*spooler.*rce|cube0x0.*nightmare)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "PrintNightmare Exploitation Attempt",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1068"],
-  },
-  {
     name: "Windows Driver Exploitation - Bring Your Own Vulnerable Driver",
     description: "Detects loading of known-vulnerable signed drivers (BYOVD) used to disable security software or escalate privileges.",
     ruleType: "pattern_match",

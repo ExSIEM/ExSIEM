@@ -1069,6 +1069,11 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects deployment of privileged containers in Kubernetes that can escape to host.",
     ruleType: "pattern_match",
     conditions: [
+      // The `securityContext.{0,40}privileged` branch read the KEY and ignored
+      // the VALUE, so it fired on `securityContext.privileged=false` — the line a
+      // correctly-hardened pod emits. Every routine container start was a
+      // CRITICAL. It now requires the value to be true, which is what the rule
+      // has always claimed to detect.
             // Survivor of a four-way family. One privileged-pod creation raised FOUR
       // criticals/highs that all say "a privileged container was created":
       // this rule, "Kubernetes Privileged Container Created", "Privileged
@@ -1081,7 +1086,7 @@ export const RULES_PACK05: SeedRule[] = [
       //
       // "Container Runtime Escape Detected" is NOT folded in: runc/CVE exploitation
       // is different evidence from a privileged pod being scheduled.
-      { field: "message", operator: "regex", value: "(?i)(\"?privileged\"?\\s*[:=]\\s*true|privileged.{0,20}container.{0,10}(\\bcreat|\\bstart)|container.{0,20}privileged.{0,10}true|docker.{0,20}run.{0,40}--privileged|securityContext.{0,40}privileged|allowPrivilegeEscalation.{0,10}true|host(PID|Network|IPC).{0,10}:?\\s*true|capabilities.{0,20}add.{0,20}SYS_ADMIN|k8s.{0,20}privileged.{0,20}container)" },
+      { field: "message", operator: "regex", value: "(?i)(\"?privileged\"?\\s*[:=]\\s*true|privileged[^\\n]{0,20}container[^\\n]{0,10}(\\bcreat|\\bstart)|container[^\\n]{0,20}privileged[^\\n]{0,10}true|docker[^\\n]{0,20}run[^\\n]{0,40}--privileged|securityContext[^\\n]{0,40}privileged[\"'\\s]{0,3}[:=][\"'\\s]{0,3}true|allowPrivilegeEscalation[^\\n]{0,10}[:=][^\\n]{0,4}true|host(PID|Network|IPC)[^\\n]{0,10}:?\\s*true|capabilities[^\\n]{0,20}add[^\\n]{0,20}SYS_ADMIN|k8s[^\\n]{0,20}privileged[^\\n]{0,20}container)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1117,7 +1122,7 @@ export const RULES_PACK05: SeedRule[] = [
       // that did not run. This IS that union, written out -- same pattern, same
       // highest-of severity, same unioned technique ids -- so behaviour is
       // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(clusterrolebinding.*cluster-admin|rolebinding.*cluster-admin|RBAC.*wildcard.*resource|apiGroups.*\\*.*verbs.*\\*|bind.*escalate.*verb.*added))|(?:(ClusterRole.*bind.*escalat|RBAC.*privilege.*escalat.*k8s|kubectl.*create.*clusterrolebinding.*admin|serviceaccount.*token.*escalat|impersonate.*admin.*k8s|can.*i.*cluster-admin.*k8s|rolebinding.*wildcard.*escalat))" },
+      { field: "message", operator: "regex", value: "(?i)(RBAC[^\\n]{0,24}wildcard[^\\n]{0,24}resource|apiGroups[^\\n]{0,20}\\*[^\\n]{0,40}verbs[^\\n]{0,20}\\*|verbs[^\\n]{0,40}(\\bbind\\b|\\bescalate\\b|\\bimpersonate\\b)|ClusterRole\\b[^\\n]{0,40}(\\bbind\\b|escalat)|RBAC[^\\n]{0,24}privilege[^\\n]{0,24}escalat|serviceaccount[^\\n]{0,24}token[^\\n]{0,24}escalat|impersonate[^\\n]{0,24}(admin|system:masters)|system:masters)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1764,10 +1769,24 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     //
     // Password spraying is ONE SOURCE against MANY DISTINCT ACCOUNTS, which is
     // what both sibling rules already encode. What makes this one "low and slow"
-    // is the WINDOW, not the entity: the same 10-distinct-user bar as the 15-min
-    // sibling, measured over an hour, so a sprayer pacing itself under the
-    // lockout policy is still caught.
-    ruleLogic: { threshold: 10, groupBy: "sourceIp", uniqueField: "user" },
+    // is the WINDOW.
+    //
+    // But the window alone was not enough, and the earlier fix stopped one step
+    // short: at the SAME 10-distinct-user bar as the 15-minute sibling, a
+    // 60-minute window is a strict SUPERSET of it. Every spray that trips the
+    // fast rule also trips this one, and this one caught nothing the fast rule
+    // missed — so it contributed a second alert per spray and no coverage. The
+    // library-wide multiplicity sweep found it as a 4-rule cluster on one
+    // authentication-failure record.
+    //
+    // Low-and-slow means pacing UNDER the fast rule's rate. That needs a LOWER
+    // bar over the longer window: five distinct accounts from one source in an
+    // hour never reaches ten in fifteen minutes, so this rule now detects
+    // exactly the sprayer the fast rule is built to miss. Measured on
+    // attack-free traffic by tools/bench-threshold-false-positives.ts before
+    // shipping — a lower bar is the direction that costs noise, so it does not
+    // go in unmeasured.
+    ruleLogic: { threshold: 5, groupBy: "sourceIp", uniqueField: "user" },
     timeWindowMinutes: 60,
     outputSeverity: "high",
     outputCategory: "Credential Access",

@@ -333,8 +333,14 @@ const AWS_RULES: CloudRule[] = [
     outputCategory: "Authentication",
     outputSeverity: "medium",
     conditions: [
-      { field: "message", operator: "contains", value: "ConsoleLogin" },
-      { field: "message", operator: "contains", value: "FAILED" },
+      // Was two `contains` conditions — "ConsoleLogin" AND "FAILED" — which
+      // failed twice over. CloudTrail writes {"ConsoleLogin":"Failure"}; the
+      // literal "FAILED" appears only in the OPTIONAL errorMessage field, so a
+      // canonical console-login failure matched neither rule. And two `contains`
+      // conditions are ANDed while each searches the whole record, so they could
+      // be satisfied by different parts of one event. One regex, on the shape
+      // CloudTrail actually emits.
+      { field: "message", operator: "regex", value: "(?i)(ConsoleLogin[\"'\\s:]{0,6}(Failure|Fail\\b)|\"ConsoleLogin\"[^\\n]{0,20}\"Failure\"|ConsoleLogin[^\\n]{0,120}errorMessage[^\\n]{0,40}(Failed|Invalid|Denied)|signin\\.amazonaws\\.com[^\\n]{0,160}ConsoleLogin[^\\n]{0,120}Failure)" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-014", threshold: 1 },
     ruleType: "pattern_match",
@@ -350,8 +356,14 @@ const AWS_RULES: CloudRule[] = [
     outputCategory: "Brute Force",
     outputSeverity: "high",
     conditions: [
-      { field: "message", operator: "contains", value: "ConsoleLogin" },
-      { field: "message", operator: "contains", value: "FAILED" },
+      // Was two `contains` conditions — "ConsoleLogin" AND "FAILED" — which
+      // failed twice over. CloudTrail writes {"ConsoleLogin":"Failure"}; the
+      // literal "FAILED" appears only in the OPTIONAL errorMessage field, so a
+      // canonical console-login failure matched neither rule. And two `contains`
+      // conditions are ANDed while each searches the whole record, so they could
+      // be satisfied by different parts of one event. One regex, on the shape
+      // CloudTrail actually emits.
+      { field: "message", operator: "regex", value: "(?i)(ConsoleLogin[\"'\\s:]{0,6}(Failure|Fail\\b)|\"ConsoleLogin\"[^\\n]{0,20}\"Failure\"|ConsoleLogin[^\\n]{0,120}errorMessage[^\\n]{0,40}(Failed|Invalid|Denied)|signin\\.amazonaws\\.com[^\\n]{0,160}ConsoleLogin[^\\n]{0,120}Failure)" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-015", threshold: 5, groupBy: "sourceIp" },
     ruleType: "threshold",

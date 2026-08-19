@@ -287,7 +287,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects creation of ClusterRoleBindings that assign the cluster-admin role, granting full cluster control.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ClusterRoleBinding.*cluster-admin|clusterrolebindings.*create.*cluster-admin)" },
+      { field: "message", operator: "regex", value: "(?i)(ClusterRoleBinding[^\\n]{0,80}cluster-admin|clusterrolebindings[^\\n]{0,60}(create|apply)[^\\n]{0,60}cluster-admin|roleRef[^\\n]{0,60}cluster-admin|cluster-admin[^\\n]{0,60}clusterrolebinding|kubectl[^\\n]{0,40}create[^\\n]{0,40}clusterrolebinding[^\\n]{0,40}(admin|cluster-admin))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -635,7 +635,7 @@ export const RULES_PACK02: SeedRule[] = [
       // that did not run. This IS that union, written out -- same pattern, same
       // highest-of severity, same unioned technique ids -- so behaviour is
       // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(HOW.TO.DECRYPT|README.*DECRYPT|RESTORE.*FILES|RECOVER.*FILES|YOUR.FILES.*ENCRYPTED|RANSOM.*NOTE|DECRYPT.*INSTRUCTIONS))|(?:(README.*decrypt|DECRYPT.*INSTRUCTION|HOW.*RECOVER.*FILE|ransom.*note.*creat|YOUR.*FILES.*ENCRYPTED\\.txt|RESTORE.*FILES.*txt|READ_ME.*RANSOM|_HELP_DECRYPT_|recover.*files.*bitcoin|pay.*ransom.*bitcoin))" },
+      { field: "message", operator: "regex", value: "(?i)(HOW[_ -]?TO[_ -]?DECRYPT|READ[_ -]?ME[^\\n]{0,20}DECRYPT|README[^\\n]{0,20}DECRYPT|RESTORE[^\\n]{0,20}FILES[^\\n]{0,12}\\.(txt|html|hta)|RECOVER[^\\n]{0,20}FILES[^\\n]{0,12}\\.(txt|html|hta)|YOUR[_ -]?FILES[^\\n]{0,24}ENCRYPTED|DECRYPT[_ -]?INSTRUCTIONS?|_HELP_DECRYPT_|READ_ME[^\\n]{0,12}RANSOM|(recover|decrypt)[^\\n]{0,24}files[^\\n]{0,24}bitcoin|pay[^\\n]{0,16}ransom[^\\n]{0,16}bitcoin)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "host" },
     timeWindowMinutes: 10,
