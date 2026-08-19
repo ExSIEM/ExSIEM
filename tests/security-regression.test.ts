@@ -6422,15 +6422,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "netflowRoutes GET /flows: page must be floored to >= 1 so OFFSET can't go negative");
 }
 
-// ── 454. Tenant create must coerce blank agent IDs to null (UNIQUE-constraint collision) ─
+// ── 454. Tenant create must issue valid agent IDs (UUID contract, B47-P2-03) ─
 {
   const rt = stripComments(read("server/routes.ts"));
-  // bindplane_agent_id / fluentbit_agent_id are UNIQUE + nullable; the create form sends ""
-  // for a blank id, so a second blank-id tenant collided on the unique constraint (23505).
-  // POST /api/tenants must coerce empty/whitespace to null so blanks store as NULL, not "".
+  // bindplane_agent_id / fluentbit_agent_id are the upload credentials for the
+  // /api/bindplane|fluentbit/logs/:agentId routes, which require full UUID
+  // syntax. POST /api/tenants must generate an opaque UUID for a blank/omitted
+  // ID (which also removes the historic ""-vs-"" UNIQUE collision) and reject a
+  // supplied non-UUID value — otherwise the UI advertises an endpoint the
+  // server 400s before tenant lookup.
   ok(/for \(const k of \["bindplaneAgentId", "fluentbitAgentId"\] as const\)/.test(rt) &&
-     /\(tenantData as any\)\[k\]\.trim\(\) === ""[\s\S]{0,80}\(tenantData as any\)\[k\] = null;/.test(rt),
-    "routes POST /api/tenants: must coerce blank bindplane/fluentbit agent IDs to null to avoid a UNIQUE collision");
+     /\(tenantData as any\)\[k\] = randomUUID\(\);/.test(rt) &&
+     /AGENT_ID_RE\.test\(v\.trim\(\)\)/.test(rt),
+    "routes POST /api/tenants: must generate UUID agent IDs for blanks and reject non-UUID values (B47-P2-03)");
 }
 
 // ── 455. auditd parser must not store the literal "?" as sourceIp/hostname ─
@@ -7277,8 +7281,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const lg = read("server/logGate.ts");
   ok((sw.match(/parseLogLine\(\s*(?:syslog|parsed)\.raw,\s*undefined,/g) || []).length >= 2,
     "syslogWorker: both parseLogLine call sites must pass a sourceKey (worker + relay normalizer)");
-  ok(/parsed = parseLogLine\(text, undefined, `\$\{tenantId \?\? ""\}/.test(lg),
-    "logGate: gateLog must pass the tenant+source key to parseLogLine");
+  // The tenantId argument must be LIVE, not undefined: the custom-parser hook
+  // selects the tenant's concrete parser bucket from it, and passing undefined
+  // silently bypassed every tenant-scoped custom parser on live ingest
+  // (B47-P1-01 — see tests/live-gate-tenant-custom-parser.test.ts).
+  ok(/parsed = parseLogLine\(text, tenantId, `\$\{tenantId \?\? ""\}/.test(lg),
+    "logGate: gateLog must pass tenantId AND the tenant+source key to parseLogLine");
   ok(/parserAffinity: getParserAffinityStats\(\)/.test(lg),
     "logGate: getGateStats must expose the parser-affinity counters");
 }
@@ -11876,9 +11884,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers elasticsearch: the flat dotted keys the product actually emits are read, not just the nested paths");
   ok(/parser-health counted them as successfully parsed/.test(raw),
     "…so an audit record is no longer an empty event that still counts as parsed");
-  // A bare eventId claims any JSON that carries an event identifier.
-  ok(/\(obj\.eventId != null\s*\n\s*&& \(obj\.eventName \|\| obj\.processId != null \|\| obj\.hostName \|\| obj\.argsNum != null\)\)/.test(lp),
-    "logParsers tracee: a bare eventId no longer claims the record — Oracle OCI reaches its own parser");
+  // A bare eventId claims any JSON that carries an event identifier. Asserted
+  // behaviourally: the source-text form of this check would have REJECTED a
+  // later, stricter version of the same guard, because it pinned the exact
+  // alternatives rather than the rule they enforce.
+  {
+    const oci: any = parseLogLine(JSON.stringify({
+      eventId: "9f2b", eventName: "DeleteBucket", eventType: "com.oraclecloud.objectstorage.deletebucket",
+      cloudEventsVersion: "0.1", source: "objectstorage", eventTime: "2026-08-13T10:00:00Z",
+      data: { compartmentName: "prod", identity: { principalName: "jrivera" },
+        response: { status: "401", message: "NotAuthenticated" } },
+    }));
+    ok(!/tracee/i.test(String(oci?.parserUsed ?? "")),
+      `logParsers tracee: a bare eventId no longer claims the record — an Oracle OCI audit event reaches its own parser (got ${oci?.parserUsed})`);
+  }
   // Alibaba ActionTrail is CloudTrail-shaped but spells the field differently.
   ok(/sourceIp: safeIp\(obj\.sourceIPAddress \?\? obj\.sourceIpAddress\)/.test(lp),
     "logParsers cloudtrail: Alibaba ActionTrail's sourceIpAddress casing is accepted, so the caller IP survives");
@@ -12236,19 +12255,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/attributing another\s*\n\s*\/\/ product's scan result to GitLab/.test(raw),
     "…which is what it did to a Tenable finding");
   // The nine latent gates found by the same measurement.
-  const PAIRS: [string, RegExp][] = [
-    ["nozomi",      /!\(obj\?\.alert_id && \(obj\?\.nozomi \|\| obj\?\.zone_name/],
-    ["armis",       /!\(obj\?\.alert_id && \(obj\?\.armis \|\| obj\?\.activity_uuid/],
-    ["ntopng",      /!\(obj\?\.alert_type && \(obj\?\.ntopng \|\| obj\?\.ifid/],
-    ["scoutsuite",  /!\(obj\?\.rule && \(obj\?\.flagged_items !== undefined/],
-    ["nexpose",     /!\(obj\?\.severity && \(obj\?\.vulnerability \|\| obj\?\.solution/],
-    ["beyondtrust", /!\(\(obj\?\.policy_name \|\| obj\?\.PolicyName\)\s*\n?\s*&& \(obj\?\.session_id/],
-    ["asimily",     /!\(obj\?\.alert_type && \(obj\?\.asimily \|\| obj\?\.device_type/],
-    ["tracee-b285", /!\(\(obj\.eventName \|\| obj\.eventId\) && \(obj\.processName \|\| obj\.hostName/],
-    ["graylog",     /!\(obj\.actor && \(obj\.graylog \|\| obj\.node_id/],
+  //
+  // Asserted by BEHAVIOUR, not by matching each gate's source text. The regex
+  // form broke the first time one of these gates was legitimately WIDENED —
+  // Nozomi's was changed to accept `id` as well as `alert_id`, which preserved
+  // the companion requirement exactly and still failed the pattern. That is the
+  // third source-text invariant this session to fail on an intact behaviour, so
+  // this one now states the actual rule: a record carrying ONLY the widely-read
+  // key, with no vendor-specific companion, must not be claimed by that parser.
+  const BARE: [string, Record<string, unknown>][] = [
+    ["nozomi",      { alert_id: "A-1", id: "A-1", protocol: "tcp" }],
+    ["armis",       { alert_id: "A-1", protocol: "tcp" }],
+    ["ntopng",      { alert_type: "generic", severity: "high" }],
+    ["scoutsuite",  { rule: "some-rule" }],
+    ["nexpose",     { severity: "high" }],
+    ["beyondtrust", { policy_name: "P", PolicyName: "P" }],
+    ["asimily",     { alert_type: "generic", severity: "high" }],
+    ["tracee-b285", { eventName: "execve", eventId: "1" }],
+    ["graylog",     { actor: "someone" }],
   ];
-  for (const [n, re] of PAIRS) {
-    ok(re.test(lp), `logParsers ${n}: its widely-read gate key now requires a vendor-specific companion`);
+  for (const [n, rec] of BARE) {
+    const r: any = parseLogLine(JSON.stringify(rec));
+    const claimed = String(r?.parserUsed ?? "").toLowerCase().includes(n.split("-")[0]);
+    ok(!claimed,
+      `logParsers ${n}: its widely-read gate key alone does not claim a record — a vendor-specific companion is still required (got ${r?.parserUsed})`);
   }
   ok(/Each alternative here is a key many other parsers also read/.test(raw),
     "…with the measurement's reasoning recorded at the call sites");

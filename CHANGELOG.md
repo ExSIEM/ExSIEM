@@ -3,7 +3,7 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1028.0] - 2026-08-19
+## [2.1031.0] - 2026-08-19
 
 ### Fixed — eleven duplicate clusters, and a fold that had to be undone
 
@@ -107,6 +107,118 @@ different identity. They were dropped before shipping.
 Read before quoting: reachability is a floor — it proves a rule *can* fire, not
 that the thing firing it is an attack. 1,258 rules remain UNTESTED: nothing has
 reached them, which is unexamined, not passing.
+
+
+## [2.1030.0] - 2026-08-18
+
+### Added — AI-authored SOAR playbooks from the model you assign
+
+The SOAR Playbooks page gains **Generate with AI**: describe the response in
+natural language (optionally seeded from a live offense) and the model
+assigned to the *Rule Generation* task on the AI Task Assignments page
+authors a complete draft — trigger, conditions, and executable steps — via
+the same harness routing, per-tenant ACLs, budgets, and inference accounting
+as every other AI task. What makes it trustworthy is the validation layer
+(`server/soarPlaybookGenerator.ts`), not the model:
+
+- The prompt is **grounded in the engine's real action catalog** (the 15
+  executable action types in `soarEngine.ts`), and output is validated
+  against it — unknown or vendor-invented actions are dropped with a
+  warning, intuitive aliases (notify, block, threat_intel_lookup, …) map to
+  real actions.
+- **run_script is never AI-authored.** Shell execution stays human-written
+  and admin-gated.
+- Any draft containing containment or identity actions (block_ip,
+  isolate_host, disable_user, rate_limit) is **forced to require approval**
+  — the human-in-the-loop default.
+- Invented or placeholder endpoints are cleared for the operator to fill in;
+  drafts always save **disabled** and carry an `ai-generated` tag.
+
+**Refine with AI** applies the same machinery to existing playbooks: the
+model receives the current definition with **secrets redacted** (never
+plaintext), the analyst previews the updated steps, and applying persists
+exactly the previewed draft — re-validated server-side with no second
+inference — then disables the playbook for re-review, merging the masked
+secrets back from the stored config. A 33-check validation suite
+(`tests/soar-ai-playbook-generation.test.ts`) includes a catalog↔engine
+drift guard so the prompt can never teach actions the engine dropped.
+
+### Added — custom playbook icons
+
+Playbooks accept an uploaded icon (PNG/JPEG/GIF/WebP/SVG, ≤100KB, stored as
+a validated base64 data-URL; SVG renders via `<img>` where script cannot
+execute). Upload/replace/remove in the create and edit dialogs; shown on the
+playbook cards.
+
+## [2.1029.0] - 2026-08-18
+
+### Fixed — tenant custom parsers were bypassed on live ingest (B47-P1-01, P1)
+
+The Build 47 tenant-isolation audit proved a deployed, UI-tested Tenant A
+custom parser never ran on Tenant A's **fresh** ingested events: the live gate
+had the tenant identifier in scope and passed `undefined` into `parseLogLine`,
+so the custom-parser hook could not select the tenant's concrete parser bucket
+and every line fell through to the built-in parser. The UI live test, the
+direct engine, and reparse all worked — only the path that matters most,
+normal ingest, ignored the tune. One argument fixed
+(`server/logGate.ts`), and the fix is now pinned three ways: a live-gate
+end-to-end regression test (`tests/live-gate-tenant-custom-parser.test.ts` —
+tenant A gets `custom:` attribution, tenant B and tenantless lines do not), a
+source-level invariant in the security-regression gate, and the CI
+db-simulation job.
+
+### Fixed — tenant parser stats disclosed process-wide state (B47-P2-01)
+
+`GET /api/custom-parsers/stats` returned the process-wide compiled count and
+built-in override names to any authenticated tenant, so Tenant B's parser page
+read "1 custom parsers loaded" after Tenant A deployed a rule. The route is
+now tenant-scoped: tenant callers get `tenantParserCount`,
+`effectiveGlobalParserCount`, and `effectiveParserCount` for their own tenant
+only; the platform-wide diagnostics (loaded/overrides/refresh health) require
+superadmin with no tenant selected. The Custom Parsers page renders the counts
+with explicit scope wording ("N custom parsers active for this tenant, M
+platform-global parsers also apply").
+
+### Changed — forwarder agent IDs are server-issued credentials, managed on Log Sources (B47-P2-03)
+
+Tenant Management accepted free-text BindPlane/Fluent Bit agent IDs and then
+advertised upload endpoints the server rejected with 400 before tenant lookup
+(the routes require full UUID syntax). Agent IDs are transport credentials,
+not labels: `POST /api/tenants` now generates opaque UUIDs when none is
+supplied, rejects non-UUID or duplicate values with field-specific errors, and
+a new `POST /api/tenants/:id/rotate-agent-id` rotates a credential —
+invalidating the old endpoint immediately, with an audit event that never logs
+the secret. The configuration moved off the Tenant Management page entirely to
+**Log Sources → Forwarders**, alongside the rest of the ingest surface, which
+leads with the recommended OpenTelemetry (OTLP) endpoints and collector
+snippet; BindPlane/Fluent Bit remain as labelled legacy forwarders with copy
+and rotate controls.
+
+### Fixed — the advertised legacy upload endpoints actually work
+
+Exercising the endpoints end-to-end surfaced two breakages in the routes the
+UI advertises: the Fluent Bit route crashed with a 500 on every valid JSON
+payload (the app-level JSON parser consumed the body before the route's raw
+reader, and `Buffer.byteLength(array)` threw), and the BindPlane route ran
+multer before validating the agent ID, so malformed IDs and rejected files
+surfaced as 500s instead of 400s. Both fixed; `.log` joined the upload
+extension allowlist — a log forwarder's default filename being rejected by a
+log-upload endpoint was an operational trap.
+## [2.1028.0] - 2026-08-19
+
+### Parsers
+- **A numeric severity threw, and a throw discards the record.** Dragos grades severity 1-5 and the parser called `.toLowerCase()` on it. Because the whole JSON chain sits inside one try/catch, the TypeError discarded the record *and* skipped every parser after it — a Modbus write to a safety controller was thrown away rather than mis-levelled. Gate **3bg** now forbids the shape in source, and once it existed it enumerated the rest of the class in batches as each was cleared: **36 sites across seven files** calling a string method on a vendor-supplied scalar with no `String()` coercion.
+- Worth stating plainly: the type-fuzz gate could not have found any of them. It mutates fields the **corpus** contains, and no corpus record reaches those parsers. A fuzz is bounded by the coverage it runs over — which is the argument for a source-level scan alongside it.
+- **Nozomi Guardian** and **Claroty CTD** grade severity 0-10 and tested a *regex* against the number. That never throws and never matches, so the worst alerts either appliance can raise landed silently on `info`. Both also dropped the alert name, the zone and the destination: an unauthorized PLC program download rendered as `alert=? protocol=s7comm node=?`.
+- **Two records claimed by parsers with nothing to do with them.** Wiz gated on `id` + `severity` + `type` — the three most universal keys in security JSON — and `type: "alert"` satisfied the third, so a Nozomi OT alert became a "Wiz issue" at `info` (Wiz severities are words; `9` matched neither CRITICAL nor HIGH). AWS SSM gated on `target` + `eventType`, so a SailPoint access request **approving membership of AD Domain Admins** was filed as an SSM session with the approver, requester and decision all dropped.
+- **Imperva Cloud WAF** names its verdict `action: REQ_BLOCKED` and its severity `threatSeverity`; neither spelling was read, so a blocked SQL injection from a `sqlmap` client arrived at `info` with no verdict and no attacker address.
+- **Carbon Black Response** spells the endpoint `hostname`, the command line `cmdline` and the grade `sensor_criticality`. The `docs[]` branch of the same function already knew those spellings; the flat branch did not — so a Credential Theft watchlist hit running procdump against `lsass.exe` arrived at `info`, with no host and without `-ma lsass.exe`, which is the entire evidence.
+- **Forcepoint DLP** states enforcement in `action` and names the offender `source_user`; neither was read, so a blocked exfiltration of 4,210 credit-card numbers to a personal mailbox carried no verdict and no subject.
+
+### Tests
+- Eleven security-regression invariants asserted the exact **characters** of a parser guard rather than the rule it enforces, and two failed this round on changes that *preserved or strengthened* that rule. They now build a record carrying only the widely-read key and assert it is not claimed. Converting them immediately exposed a defect no source pattern could see: **two parsers for Tracee disagreed about what a Tracee record looks like**, and the looser one ran first.
+- Fixing the shadowing made four previously-unreachable parsers run, whose own canonical-slot gaps then became visible. Three are filled and the ratchet drops **16 → 15**; the fourth turned out to be a deliberate filter (`username` is the literal "N/A" on SRX flow events), not a gap.
+- Defect ledger: 93 fixed, 0 open, 3 dismissed of 96 confirmed.
 
 ## [2.1027.0] - 2026-08-12
 

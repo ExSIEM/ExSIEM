@@ -30,7 +30,8 @@ export const AI_TASK_TYPES: AiTaskType[] = [
   'compliance_checking',
   'incident_response',
   'vulnerability_assessment',
-  'forensic_analysis'
+  'forensic_analysis',
+  'parser_generation'
 ];
 
 // Discriminated union so callers never accidentally use the wrong SDK path

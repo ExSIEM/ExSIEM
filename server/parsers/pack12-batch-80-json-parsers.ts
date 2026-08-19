@@ -1426,7 +1426,7 @@ export function parseClarotyJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "claroty",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "ot_security",
     message: `Claroty: ${alertType}${asset ? ` asset=${asset}` : ""}${dstAsset ? ` target=${dstAsset}` : ""}${zone ? ` zone=${zone}` : ""}${protocol ? ` proto=${protocol}` : ""}${obj.site ? ` site=${obj.site}` : ""}${sessionId ? ` session=${sessionId}` : ""}`,
     sourceIp: safeIp(ip || undefined),
@@ -1453,6 +1453,8 @@ export function parseDragosJson(obj: any): NormalizedLog | null {
   // present (Dragos-specific) rather than the broad obj.group.
   const indicatorType = obj.indicator_type ?? "";
   const asset = obj.asset ?? "";
+  const assetName = typeof (obj.asset ?? obj.asset_hostname ?? obj.asset_name) === "string"
+    ? String(obj.asset ?? obj.asset_hostname ?? obj.asset_name) : "";
   // `src_ip`/`dst_ip` are what Dragos' notification JSON actually emits; only
   // `ip`/`source_ip` were read, so an OT detection naming both ends of a
   // PLC conversation arrived with neither. On an ICS network the asset is the
@@ -1460,7 +1462,11 @@ export function parseDragosJson(obj: any): NormalizedLog | null {
   const ip = obj.ip ?? obj.source_ip ?? obj.src_ip ?? "";
   const confidence = obj.confidence ?? "";
   const severity = obj.severity ?? "";
-  const event = obj.event ?? obj.detection ?? "ICSAlert";
+  // The notification API names the detection `title` and describes what the
+  // adversary did in `threat_behavior`; neither was read, so a Modbus write to
+  // a SAFETY controller rendered as the bare word "ICSAlert" — the same string
+  // every other Dragos detection produces.
+  const event = obj.event ?? obj.detection ?? obj.title ?? obj.detection_name ?? "ICSAlert";
   // Demand at least one Dragos-distinctive field — without this the parser
   // happily claims any '{ip,type}' log (Auth0, generic Node JSON, …).
   if (!obj.activity_group && !indicatorType && !obj.detection_quad && !obj.icsAlert) return null;
@@ -1469,13 +1475,31 @@ export function parseDragosJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "dragos",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    // Dragos grades severity NUMERICALLY (1-5), and (4).toLowerCase() throws a
+    // TypeError. The whole JSON chain sits inside one try/catch, so that threw
+    // the record away AND skipped every parser after this one — a Modbus write
+    // to a safety controller was discarded rather than merely mis-levelled.
+    // The type-fuzz gate could not have found this: it mutates fields the
+    // CORPUS contains, and no corpus record reaches this parser.
+    level: sevMap[String(severity ?? "").toLowerCase()]
+      ?? (Number(severity) >= 4 ? "error" : Number(severity) >= 3 ? "warn"
+        : Number.isFinite(Number(severity)) && String(severity).trim() !== "" ? "info" : "warn"),
     category: "ot_security",
-    message: `Dragos: ${event}${group ? ` group=${group}` : ""}${indicatorType ? ` type=${indicatorType}` : ""}${asset ? ` asset=${asset}` : ""}${confidence ? ` confidence=${confidence}` : ""}`,
+    message: [`Dragos: ${event}`,
+              obj.threat_behavior ? `behavior=${obj.threat_behavior}` : "",
+              group ? `group=${group}` : "",
+              indicatorType ? `type=${indicatorType}` : "",
+              obj.detection_quad ? `quad=${obj.detection_quad}` : "",
+              assetName ? `asset=${assetName}` : "",
+              confidence ? `confidence=${confidence}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(ip || undefined),
-    destinationIp: safeIp(obj.dst_ip ?? obj.destination_ip),
+    // The asset under attack is named `asset_ip`/`asset_hostname` on the
+    // notification API; only the bare `asset` spelling was read, so an OT
+    // detection arrived with no destination and no host. On an ICS network the
+    // asset IS the thing that matters.
+    destinationIp: safeIp(obj.dst_ip ?? obj.destination_ip ?? obj.asset_ip),
     protocol: typeof obj.protocol === "string" ? obj.protocol.toLowerCase() : undefined,
-    hostname: typeof asset === "string" && asset ? asset : undefined,
+    hostname: assetName || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseDragosJson",
   };
@@ -1560,7 +1584,7 @@ export function parseTenableOTJson(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "tenable-ot",
-    level: sevMap[(severity ?? "").toLowerCase()] ?? "info",
+    level: sevMap[String(severity ?? "").toLowerCase()] ?? "info",
     category: "ot_security",
     message: `Tenable.ot: ${obj.event ?? "Vulnerability"}${asset ? ` asset=${asset}` : ""}${cve ? ` ${cve}` : ""}${vendor ? ` vendor=${vendor}` : ""}${model ? ` model=${model}` : ""}${protocol ? ` proto=${protocol}` : ""}`,
     sourceIp: safeIp(ip || undefined),

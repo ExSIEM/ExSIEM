@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
-import { apiJson } from "@/lib/queryClient";
+import { apiJson, apiRequest } from "@/lib/queryClient";
 import { IpReputationBadge } from "@/components/IpReputationBadge";
 import { SoarActionsPanel } from "@/components/SoarActionsPanel";
 import { EnrichmentBadge } from "@/components/EnrichmentBadge";
@@ -263,7 +263,9 @@ export default function SIEMAlerts() {
 
   const { data: alerts = [], isLoading, isError: alertsError } = useQuery<Alert[]>({
     queryKey: ['/api/siem/alerts', severityFilter, statusFilter],
-    queryFn: () => fetch(`/api/siem/alerts?${alertQueryParams}`, { credentials: "include" }).then(r => {
+    // Tenant-aware: the raw request omitted X-Selected-Tenant, so the alert list
+    // queried the default tenant and missed the selected tenant's alerts entirely.
+    queryFn: () => apiRequest(`/api/siem/alerts?${alertQueryParams}`, "GET").then((r: Response) => {
       if (!r.ok) throw new Error(`Failed to fetch alerts: ${r.status}`);
       return r.json();
     }),

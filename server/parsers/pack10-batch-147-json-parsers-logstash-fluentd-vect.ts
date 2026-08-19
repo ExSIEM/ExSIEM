@@ -1638,24 +1638,58 @@ export function parseDragosPlatformJson(obj: any): NormalizedLog | null {
   };
 }
 
+// OT platforms grade severity on a NUMERIC scale (Nozomi 0-10, Claroty 1-10)
+// as well as with words. A regex against a number silently never matches, so
+// the numeric form has to be handled explicitly rather than fallen through.
+function _otSeverityLevel(sev: unknown): "error" | "warn" | "info" {
+  if (typeof sev === "number" || (typeof sev === "string" && sev.trim() !== "" && Number.isFinite(Number(sev)))) {
+    const n = Number(sev);
+    return n >= 8 ? "error" : n >= 5 ? "warn" : "info";
+  }
+  const t = String(sev ?? "");
+  return /high|critical/i.test(t) ? "error" : /medium|moderate/i.test(t) ? "warn" : "info";
+}
+
 export function parseNozomiNetworksJson(obj: any): NormalizedLog | null {
   // Each alternative here is a key many other parsers also read, so the gate
   // reduced to "claim any JSON carrying one of them". Require the vendor's own
   // marker alongside the generic one.
+  // Guardian's own alert JSON identifies the record with a bare `id` and names
+  // the endpoints `src_node`/`dst_node`; requiring `alert_id` meant a real
+  // Guardian alert — an unauthorized PLC program download, severity 9 — passed
+  // no branch of this gate and fell through to the generic JSON handler.
   if (!obj?.nozomi_version && !obj?.node_id
-      && !(obj?.alert_id && (obj?.nozomi || obj?.zone_name || obj?.appliance_host || obj?.ics_event))) return null;
+      && !((obj?.alert_id || obj?.id) && (obj?.nozomi || obj?.zone_name || obj?.zone
+        || obj?.appliance_host || obj?.ics_event || obj?.src_node || obj?.dst_node))) return null;
   if (!obj?.ics_event && !obj?.protocol) return null;
   const alertId = obj.alert_id;
   const protocol = obj.protocol;
   const nodeId = obj.node_id;
   const srcIp = obj.src_ip ?? obj.srcIp;
   const severity = obj.severity;
-  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  // Guardian grades severity NUMERICALLY on a 0-10 scale. A regex test against
+  // a number coerces it to "9", which matches neither "high" nor "critical",
+  // so the worst alerts the appliance can raise landed on `info` — silently,
+  // because a regex against a number does not throw, it just never matches.
+  const level = _otSeverityLevel(severity);
   return {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "nozomi-networks", level, category: "ot-security",
-    message: `NozomiNetworks: alert=${alertId ?? "?"} protocol=${protocol ?? "?"} node=${nodeId ?? "?"}`,
-    sourceIp: safeIp(srcIp), rawLine: JSON.stringify(obj), parserUsed: "parseNozomiNetworksJson",
+    // The alert's NAME, the zone it fired in and the node it targeted were all
+    // dropped, so every Guardian alert read "alert=? protocol=… node=?" — an
+    // unauthorized PLC program download was indistinguishable from any other.
+    message: [`NozomiNetworks: ${obj.name ?? obj.alert_name ?? `alert=${alertId ?? obj.id ?? "?"}`}`,
+              protocol ? `protocol=${protocol}` : "",
+              obj.zone ?? obj.zone_name ? `zone=${obj.zone ?? obj.zone_name}` : "",
+              obj.src_node ? `src=${obj.src_node}` : "",
+              obj.dst_node ? `dst=${obj.dst_node}` : "",
+              nodeId ? `node=${nodeId}` : "",
+              severity !== undefined ? `severity=${severity}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(srcIp),
+    destinationIp: safeIp(obj.dst_ip ?? obj.dstIp),
+    protocol: typeof protocol === "string" ? protocol.toLowerCase() : undefined,
+    hostname: typeof obj.dst_node === "string" ? obj.dst_node : undefined,
+    rawLine: JSON.stringify(obj), parserUsed: "parseNozomiNetworksJson",
   };
 }
 
@@ -1667,12 +1701,19 @@ export function parseClarotyPlatformJson(obj: any): NormalizedLog | null {
   const networkId = obj.network_id;
   const srcIp = obj.src_ip ?? obj.srcIp;
   const severity = obj.severity;
-  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  // Same numeric-severity blindness as the Nozomi parser above; Claroty CTD
+  // also grades 1-10 and the regex could never match it.
+  const level = _otSeverityLevel(severity);
   return {
     timestamp: obj.timestamp ?? new Date().toISOString(),
     source: "claroty", level, category: "ot-security",
-    message: `Claroty: alert=${alertId ?? "?"} asset_type=${assetType ?? "?"} network=${networkId ?? "?"}`,
-    sourceIp: safeIp(srcIp), rawLine: JSON.stringify(obj), parserUsed: "parseClarotyPlatformJson",
+    message: [`Claroty: ${obj.name ?? obj.alert_type ?? `alert=${alertId ?? "?"}`}`,
+              assetType ? `asset_type=${assetType}` : "",
+              networkId ? `network=${networkId}` : "",
+              severity !== undefined ? `severity=${severity}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(srcIp),
+    destinationIp: safeIp(obj.dst_ip ?? obj.dstIp),
+    rawLine: JSON.stringify(obj), parserUsed: "parseClarotyPlatformJson",
   };
 }
 
