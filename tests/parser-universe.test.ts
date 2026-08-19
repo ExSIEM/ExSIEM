@@ -4601,7 +4601,7 @@ const covered = new Set<string>();
     "3t: every defect carries exactly one of the three statuses");
 
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 108;    // may only grow
+  const FIXED_FLOOR = 119;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5262,6 +5262,95 @@ const covered = new Set<string>();
     source_workload: "payments-api", destination_workload: "vault" }));
   ok(ist?.sourceIp === "10.244.1.9",
     `3bk: Istio — the caller's address is in downstream_remote_address as ip:port (got ${ist?.sourceIp})`);
+}
+
+
+// ── 3bl. A parser's guard and its DISPATCH pre-filter must agree ───────────
+// The dispatch chain carries its own copy of each parser's guard as a cheap
+// pre-filter. Widening the parser alone therefore changes nothing — the parser
+// is never called. Both Meraki and Radware were fixed twice before this was
+// noticed: once in the parser, uselessly, and once in the chain.
+//
+// The two are checked here through the FULL chain, which is the only place the
+// disagreement is visible; a direct call to either parser passed throughout.
+{
+  const merakiIds = "2026-08-20T10:40:00Z mx-branch-01 events type=ids_alerted signature=1:2019401:3 priority=1 timestamp=1786606800.0 dhost=00:1A:2B:3C:4D:5E direction=ingress protocol=tcp src=203.0.113.9:51122 dst=10.4.2.19:445 message: OS-WINDOWS Microsoft Windows SMB remote code execution attempt";
+  const mk: any = parseLogLine(merakiIds);
+  ok(String(mk?.source ?? "") === "meraki",
+    `3bl: a Meraki IDS alert routes to Meraki through the full chain (got ${mk?.parserUsed})`);
+  ok(mk?.level === "error" && mk?.category === "ids",
+    `3bl: Meraki — priority=1 is the most severe Snort band, not info (level=${mk?.level} cat=${mk?.category})`);
+  ok(/SMB remote code execution/.test(String(mk?.message ?? "")),
+    `3bl: Meraki — the signature text is the detection (got ${mk?.message})`);
+
+  const radware = '2026-08-20T10:35:00Z dp-01 DefensePro: attack-id=88213, attack-name="HTTP Flood", policy="Web-Prod", threat-category="DoS", action="drop", src-addr=203.0.113.9, dst-addr=198.51.100.20, dst-port=443, protocol=tcp, risk=High, radware-attack-status=ongoing';
+  const rw: any = parseLogLine(radware);
+  ok(/radware/i.test(String(rw?.source ?? "")),
+    `3bl: a Radware DefensePro mitigation is not filed as Check Point (got ${rw?.source})`);
+
+  // …and the two over-broad alternatives that caused the mis-claims must stay
+  // shut. `ds_` as a SUBSTRING and a quoted firewall verdict are not vendor
+  // markers.
+  const notTrend: any = parseLogLine("2026-08-20T11:00:00Z gw-01 events type=ids_alerted signature=1:1:1 src=1.2.3.4 dst=5.6.7.8");
+  ok(!/trend/i.test(String(notTrend?.source ?? "")),
+    `3bl: "ds_" inside another vendor's word is not a Deep Security event code (got ${notTrend?.source})`);
+  const notCp: any = parseLogLine('2026-08-20T11:01:00Z fw-01 SomeVendor: action="Drop" src-addr=1.2.3.4 dst-addr=5.6.7.8');
+  ok(!/checkpoint/i.test(String(notCp?.source ?? "")),
+    `3bl: a quoted firewall verdict alone is not a Check Point marker (got ${notCp?.source})`);
+}
+
+
+// ── 3bm. Nine more products from the network/NDR batch ─────────────────────
+{
+  const dt: any = parseLogLine(JSON.stringify({ darktrace: true, uuid: "9f2b",
+    modelName: "Antigena / Network / External Threat / Antigena Suspicious File Block",
+    score: 0.92, pbid: 88213, device: { hostname: "FIN-WKS-0442", ip: "10.4.2.19" },
+    action: "Block matching connections", actionStatus: "active",
+    destination: "198.51.100.7", threatLevel: "Critical" }));
+  ok(/^(?:block|quarantine)/i.test(String(dt?.action ?? "")),
+    `3bl: Darktrace — an ANTIGENA response that blocked a connection carries that verdict (got ${dt?.action})`);
+  ok(dt?.destinationIp === "198.51.100.7",
+    `3bm: Darktrace — the Antigena destination spelling is read (got ${dt?.destinationIp})`);
+
+  const cp: any = parseLogLine("2026-08-20T10:05:00Z cppm01 ClearPass: Common.Username=jrivera, Auth.Source=AD, Auth.Service=802.1X Wireless, Auth.Status=Deny, Common.Error-Description=Client did not respond to challenge, Common.NAS-IP-Address=10.9.0.5, Common.Client-Mac-Address=001a2b3c4d5e");
+  ok(/clearpass/i.test(String(cp?.source ?? "")),
+    `3bm: ClearPass — the vendor's own parser wins over the generic RADIUS reader (got ${cp?.source})`);
+  ok(cp?.user === "jrivera" && /^(?:block|deny)/i.test(String(cp?.action ?? "")),
+    `3bm: ClearPass — namespaced keys resolve, so a DENY has a user and a verdict (user=${cp?.user} action=${cp?.action})`);
+  ok(/did not respond to challenge/.test(String(cp?.message ?? "")),
+    `3bm: ClearPass — the failure reason is a sentence and must not stop at the first space (got ${cp?.message})`);
+
+  const a10: any = parseLogLine(JSON.stringify({ a10: true, device: "thunder-adc-01",
+    log_type: "ddos", event: "zone_entering_mitigation", zone: "web-prod",
+    dst_ip: "198.51.100.20", attack_type: "syn-flood", pps: 4200000,
+    severity: "critical", action: "drop" }));
+  ok(/a10/i.test(String(a10?.source ?? "")),
+    `3bm: A10 — Thunder's own field spellings reach a parser (got ${a10?.parserUsed})`);
+  ok(/syn-flood/.test(String(a10?.message ?? "")) && a10?.level === "error",
+    `3bm: A10 — the attack type and its severity survive (got ${a10?.message})`);
+
+  const ns: any = parseLogLine(JSON.stringify({ netscout: true, arbor: true, alert_id: 88213,
+    alert_type: "dos_host_detection", importance: "high", managed_object: "acme-prod",
+    host_address: "198.51.100.20", max_impact_bps: 8400000000,
+    misuse_types: ["SYN Flood"], mitigation_status: "auto-mitigation-started" }));
+  ok(/id=88213/.test(String(ns?.message ?? "")) && ns?.destinationIp === "198.51.100.20",
+    `3bm: NetScout — the alert id and the victim are the record (got ${ns?.message})`);
+
+  const bc: any = parseLogLine(JSON.stringify({ bluecat: true, event_type: "dns_query",
+    client_ip: "10.4.2.19", query_name: "dga-8821388213.example", query_type: "A",
+    response_code: "NXDOMAIN", policy: "Threat Protection", threat_category: "DGA",
+    action: "blocked", severity: "high" }));
+  ok(/dga-8821388213\.example/.test(String(bc?.message ?? "")) && /^(?:block|quarantine)/i.test(String(bc?.action ?? "")),
+    `3bm: BlueCat — which name was queried, and that it was refused (action=${bc?.action})`);
+
+  const gm: any = parseLogLine(JSON.stringify({ gigamon: true, appName: "TLS",
+    eventType: "app_metadata", srcIp: "10.4.2.19", dstIp: "198.51.100.7",
+    tlsVersion: "TLSv1.0", tlsCipher: "TLS_RSA_WITH_RC4_128_SHA",
+    certSubject: "*.evil.example", ja3: "e7d705a3286e19ea42f587b344ee6865" }));
+  ok(/TLSv1\.0/.test(String(gm?.message ?? "")) && /evil\.example/.test(String(gm?.message ?? "")),
+    `3bm: Gigamon — the extracted metadata IS the value of the product (got ${gm?.message})`);
+  ok(gm?.sourceIp === "10.4.2.19" && gm?.destinationIp === "198.51.100.7",
+    `3bm: Gigamon — camelCase endpoint spellings are read (src=${gm?.sourceIp})`);
 }
 
 

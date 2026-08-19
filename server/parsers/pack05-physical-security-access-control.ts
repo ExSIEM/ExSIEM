@@ -284,7 +284,12 @@ export function parseF5BigIpExtSyslog(line: string): NormalizedLog | null {
 }
 export function parseRadwareSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!(/radware/i.test(line) && /alteon|ddos|waf|appwall/i.test(line))) return null;
+  // DefensePro is Radware's DDoS appliance and its name appeared in neither
+  // list; `/ddos/` also does not match the way the product spells it in
+  // threat-category="DoS". A mitigated HTTP flood therefore reached no Radware
+  // parser — and was claimed by the Check Point parser instead, because it
+  // quotes action="drop" like every other firewall.
+  if (!(/radware/i.test(line) && /alteon|ddos|waf|appwall|defensepro|attack-name|\bdos\b/i.test(line))) return null;
   const ts = extractTimestamp(line);
   const host = extractHostname(line);
   const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);

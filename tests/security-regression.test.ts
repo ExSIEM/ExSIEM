@@ -11800,10 +11800,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/obj\.src_ip \|\| obj\.src;/.test(lp) && /obj\.dst_ip \|\| obj\.dst;/.test(lp),
     "…and notice.log's flattened src/dst endpoints are read, not just the conn tuple");
   // Darktrace's /modelbreaches API puts the model under model.then / model.now.
-  ok(/obj\.model\?\.then\?\.name \|\| obj\.model\?\.now\?\.name \|\| obj\.threat\?\.name/.test(lp),
-    "logParsers darktrace: the model name is read from model.then/model.now, not the absent threat.name");
-  ok(/destinationIp: safeIp\(obj\.destinationIp \|\| obj\.destination_ip\)/.test(lp),
-    "…and the breach destination is emitted so a destination pivot can run");
+  // Asserted behaviourally: the source-text form of this check broke the first
+  // time the destination read was WIDENED (Antigena spells it `destination`),
+  // even though the rule it protects was strengthened, not weakened.
+  {
+    const brk: any = parseLogLine(JSON.stringify({ darktrace: true, pbid: 88213, score: 0.92,
+      model: { then: { name: "Compromise / Beaconing to Rare Endpoint" } },
+      device: { hostname: "FIN-WKS-0442", ip: "10.4.2.19" },
+      destinationIp: "198.51.100.7" }));
+    ok(/Beaconing to Rare Endpoint/.test(String(brk?.message ?? "")),
+      `logParsers darktrace: the model name is read from model.then/model.now, not the absent threat.name (got ${brk?.message})`);
+    ok(brk?.destinationIp === "198.51.100.7",
+      `…and the breach destination is emitted so a destination pivot can run (got ${brk?.destinationIp})`);
+    // The Antigena spelling must work too.
+    const ant: any = parseLogLine(JSON.stringify({ darktrace: true, pbid: 88214, score: 0.9,
+      modelName: "Antigena / Network / External Threat / Antigena Suspicious File Block",
+      device: { hostname: "FIN-WKS-0442", ip: "10.4.2.19" },
+      destination: "198.51.100.7", action: "Block matching connections" }));
+    ok(ant?.destinationIp === "198.51.100.7" && /^(?:block|quarantine)/i.test(String(ant?.action ?? "")),
+      `…and an Antigena response carries its destination and its verdict (dst=${ant?.destinationIp} action=${ant?.action})`);
+  }
   ok(/nfdump\(both orders\) \/ nested netflow json \/ zeek notice \/ darktrace all resolve/.test(read("tests/parser-universe.test.ts")),
     "…with a behavioural block that also proves the alternate nfdump order and a Zeek conn_state still work");
 }

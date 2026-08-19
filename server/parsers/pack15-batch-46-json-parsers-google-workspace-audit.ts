@@ -2214,7 +2214,7 @@ export function parseNetScoutArborJson(obj: any): NormalizedLog | null {
   // the Arbor 'importance' rating, bandwidth, attacker/target, or an
   // explicit alert wrapper.
   const alert = obj?.alert ?? obj?.Alert ?? obj;
-  const alertId = alert?.id ?? alert?.alertId;
+  const alertId = alert?.id ?? alert?.alertId ?? alert?.alert_id;
   const alertType = alert?.type ?? alert?.alert_type;
   if (!alertId && !alertType) return null;
   if (alert?.importance === undefined && alert?.bandwidth === undefined
@@ -2224,9 +2224,13 @@ export function parseNetScoutArborJson(obj: any): NormalizedLog | null {
     return null;
   }
   if (!alert?.importance && !alert?.severity && !alert?.bandwidth) return null;
+  // The Sightline/Arbor alert API names the victim `host_address` and the
+  // rate `max_impact_bps`; only the source_ip/target_ip/bandwidth spellings
+  // were read, so a host DoS detection rendered as "id=undefined src=? dst=?" —
+  // no alert id, no victim, no volume, which is the whole record.
   const srcIp = alert?.source_ip ?? alert?.sourceIp ?? alert?.attacker;
-  const dstIp = alert?.target_ip ?? alert?.targetIp ?? alert?.target;
-  const bw = alert?.bandwidth ?? alert?.bandwidth_bps;
+  const dstIp = alert?.target_ip ?? alert?.targetIp ?? alert?.target ?? alert?.host_address;
+  const bw = alert?.bandwidth ?? alert?.bandwidth_bps ?? alert?.max_impact_bps;
   const severity = alert?.severity ?? (alert?.importance >= 4 ? "high" : "medium");
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
@@ -2236,7 +2240,14 @@ export function parseNetScoutArborJson(obj: any): NormalizedLog | null {
     source: "netscout-arbor",
     level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "network",
-    message: `NetScout: ${alertType ?? "DDoS alert"} id=${alertId} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}${bw ? " bw=" + bw : ""}`,
+    message: [`NetScout: ${alertType ?? "DDoS alert"}`,
+              alertId !== undefined && alertId !== null ? `id=${alertId}` : "",
+              srcIp ? `src=${srcIp}` : "", dstIp ? `dst=${dstIp}` : "",
+              bw ? `bw=${bw}` : "",
+              Array.isArray(alert?.misuse_types) && alert.misuse_types.length
+                ? `misuse=${alert.misuse_types.slice(0, 3).join(",")}` : "",
+              alert?.managed_object ? `object=${alert.managed_object}` : "",
+              alert?.mitigation_status ? `mitigation=${alert.mitigation_status}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     rawLine: JSON.stringify(obj),

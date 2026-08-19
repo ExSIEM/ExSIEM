@@ -4994,7 +4994,12 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 32. Cisco Meraki
-  if ((NG.has(6712431)||NG.has(7697004)||NG.has(6384741)||NG.has(7562595)||NG.has(6649445)||NG.has(7633264)) && /*lit:flows,urls,alerts,security_event,events,type*/ /\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|\bevents\b|type=\w+/.test(trimmed) && /meraki/i.test(trimmed)) {
+  // The dispatch pre-filter carries its OWN copy of the parser's guard, so
+  // widening parseMeraki alone did nothing — the parser was never called. A
+  // Meraki appliance is not obliged to put the word "meraki" in its syslog:
+  // the hostname is typically the device model prefix ("mx-branch-01"). Keep
+  // the two in step, or a fix to the parser is dead code.
+  if ((NG.has(6712431)||NG.has(7697004)||NG.has(6384741)||NG.has(7562595)||NG.has(6649445)||NG.has(7633264)) && /*lit:flows,urls,alerts,security_event,events,type*/ /\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|\bevents\b|type=\w+/.test(trimmed) && (/meraki/i.test(trimmed) || /\b(?:mx|ms|mr|mv|mg)-[a-z0-9-]+\b/i.test(trimmed))) {
     const parsed = parseMeraki(trimmed);
     if (parsed) return _memoHit(parseMeraki, parsed);
   }
@@ -7218,7 +7223,10 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     const parsed = parseF5BigIpExtSyslog(trimmed); if (parsed) return _memoHit(parseF5BigIpExtSyslog, parsed);
   }
   // 1123. Radware alteon/ddos/waf/appwall event
-  if ((NG.has(7496036)) && /*lit:radware*/ /radware/i.test(trimmed) && /alteon|ddos|waf|appwall/i.test(trimmed)) {
+  // Same lockstep requirement as the Meraki site above: DefensePro is Radware's
+  // DDoS appliance and appeared in neither list, so a mitigated HTTP flood was
+  // never offered to the Radware parser at all.
+  if ((NG.has(7496036)) && /*lit:radware*/ /radware/i.test(trimmed) && /alteon|ddos|waf|appwall|defensepro|attack-name|\bdos\b/i.test(trimmed)) {
     const parsed = parseRadwareSyslog(trimmed); if (parsed) return _memoHit(parseRadwareSyslog, parsed);
   }
   // 1124. A10 Networks thunder/acos/slb/waf/ddos event
