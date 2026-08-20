@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1011.0 · 1075 endpoints · generated from the live route table.
+> Version 2.1066.0 · 1076 endpoints · generated from the live route table.
 
 Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.
 
@@ -106,7 +106,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [logout](#logout) (1)
 - [logs](#logs) (22)
 - [maintenance-alerts](#maintenance-alerts) (5)
-- [meta](#meta) (1)
+- [meta](#meta) (2)
 - [metrics](#metrics) (4)
 - [misp-configs](#misp-configs) (11)
 - [mitre-coverage](#mitre-coverage) (3)
@@ -1213,6 +1213,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 
 | Method | Path | Description |
 |--------|------|-------------|
+| `GET` | `/api/meta/api-docs` | Version identity of the published API artifacts vs the running build |
 | `GET` | `/api/meta/routes` | List every API route the server serves (admin) |
 
 ## metrics

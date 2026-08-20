@@ -203,7 +203,7 @@ import { inferenceJobs, aiQueryCache } from '@shared/schema';
 import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as iocEntriesTable } from '@shared/schema';
 import { gte } from 'drizzle-orm';
 import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, statSync, openSync, readSync, closeSync } from 'fs';
 import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, NODE_DIST_VERSION, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll, EXTRA_CONFIG_SECRET_KEY_RE } from './edrCollectors';
@@ -22232,6 +22232,77 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (err: any) {
       routeLog.error(`GET /api/meta/routes failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: 'Failed to enumerate routes' });
+    }
+  });
+
+  // Identity of the PUBLISHED API artifacts, so an integrator can tell which
+  // build the contract they are reading describes (B54-DOC-005). Build 54
+  // served an OpenAPI spec stamped 2.1011.0 from an instance running 2.1062.0
+  // and said nothing about it; the API Documentation page now shows this
+  // beside its OpenAPI Spec / Download Docs links and flags a mismatch.
+  // Analyst-level, matching the page itself — it exposes no route map, only
+  // version and size metadata about files that page already serves.
+  app.get('/api/meta/api-docs', apiLimiter, isAuthenticated, requireAnalyst, (req: any, res) => {
+    try {
+      const _serverDir = pathDirname(fileURLToPath(import.meta.url));
+      const docsDir = [
+        pathResolve(process.cwd(), 'docs'),
+        pathResolve(_serverDir, '..', 'docs'),
+        pathResolve(_serverDir, '..', '..', 'docs'),
+      ].find((p) => existsSync(p));
+
+      const appVersion = (() => {
+        for (const p of [
+          process.env.INSTALL_DIR ? pathResolve(process.env.INSTALL_DIR, 'VERSION') : null,
+          pathResolve(process.cwd(), 'VERSION'),
+          pathResolve(_serverDir, '..', 'VERSION'),
+        ]) {
+          if (!p) continue;
+          try { const v = readFileSync(p, 'utf8').trim(); if (v) return v; } catch { /* try next */ }
+        }
+        return null;
+      })();
+
+      // Read only the head of the spec: it is ~740KB and the version lives in
+      // the first few lines, so the page's readiness banner must not cost a
+      // multi-megabyte read on every visit.
+      const headOf = (file: string, bytes = 4096): string | null => {
+        if (!docsDir) return null;
+        try {
+          const fd = openSync(pathResolve(docsDir, file), 'r');
+          try {
+            const buf = Buffer.alloc(bytes);
+            const read = readSync(fd, buf, 0, bytes, 0);
+            return buf.subarray(0, read).toString('utf8');
+          } finally { closeSync(fd); }
+        } catch { return null; }
+      };
+      const sizeOf = (file: string): number | null => {
+        if (!docsDir) return null;
+        try { return statSync(pathResolve(docsDir, file)).size; } catch { return null; }
+      };
+      const modifiedOf = (file: string): string | null => {
+        if (!docsDir) return null;
+        try { return statSync(pathResolve(docsDir, file)).mtime.toISOString(); } catch { return null; }
+      };
+
+      const specVersion = headOf('openapi-spec.yaml')?.match(/^info:\n(?:[ \t]+.*\n)*?[ \t]{2}version:[ \t]+(\d+\.\d+\.\d+)$/m)?.[1] ?? null;
+      const referenceVersion = headOf('API_DOCUMENTATION.md')?.match(/^> Version (\d+\.\d+\.\d+)(?= ·)/m)?.[1] ?? null;
+
+      res.json({
+        appVersion,
+        specVersion,
+        referenceVersion,
+        // Null on either side means "unknown", which is not the same as "in
+        // sync" — an unreadable artifact must not read as agreement.
+        inSync: Boolean(appVersion && specVersion && referenceVersion &&
+          specVersion === appVersion && referenceVersion === appVersion),
+        spec: { path: '/docs/openapi-spec.yaml', bytes: sizeOf('openapi-spec.yaml'), modified: modifiedOf('openapi-spec.yaml') },
+        reference: { path: '/docs/API_DOCUMENTATION.md', bytes: sizeOf('API_DOCUMENTATION.md'), modified: modifiedOf('API_DOCUMENTATION.md') },
+      });
+    } catch (err: any) {
+      routeLog.error(`GET /api/meta/api-docs failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ error: 'Failed to read API documentation metadata' });
     }
   });
 
