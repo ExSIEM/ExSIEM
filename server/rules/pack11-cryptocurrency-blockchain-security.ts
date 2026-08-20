@@ -786,21 +786,6 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Physical & Facility Security ─────────────────────────────────────────────
   {
-    name: "Badge Cloning/Physical Access Anomaly",
-    description: "Detects physical access control anomalies indicative of badge cloning (simultaneous access in different locations).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(badge.*clone.*detect|physical.*access.*duplicate.*location|access.*card.*simultaneous.*entry|badge.*two.*location.*same.*time|RFID.*clone.*access|physical.*access.*anomaly.*simultaneous)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Physical Security",
-    alertTitle: "Physical Badge Cloning Anomaly Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1200"],
-  },
-  {
     name: "Unauthorized Data Center Physical Access",
     description: "Detects unauthorized physical access attempts to data centers, server rooms, or restricted areas.",
     ruleType: "pattern_match",

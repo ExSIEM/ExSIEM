@@ -129,6 +129,25 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1062.0 ─────────────────────────────────────────────────────────────
+  // Five more clusters, found the same way as the ones below: a rule that could
+  // not fire was rewritten on real evidence, and the rules it had silently
+  // duplicated for years became visible the moment it started firing. Three of
+  // these were bootkit rules describing one event in one vocabulary.
+  "Badge Cloning/Physical Access Anomaly": "Badge Cloning Suspected",
+  "Boot or Pre-OS Malware (Bootkit)": "Bootkit Installation Detected",
+  "Boot/Pre-OS Bootloader Persistence": "Bootkit Installation Detected",
+  "BlackCat/ALPHV Ransomware Precursor": "ALPHV/BlackCat Ransomware Indicators",
+  "Business Email Compromise - Wire Transfer Request": "Business Email Compromise Detected",
+  // Two more, both exposed by a rewrite in this same release. The BCD pair
+  // differed by four words in the name and nothing in the evidence; the survivor
+  // is the one whose pattern reads bcdedit properly, at HIGH — `bcdedit /set`
+  // is also how an administrator troubleshoots a boot problem.
+  "Cached Kerberos Ticket Golden Ticket Indicators": "Golden Ticket Attack Detected",
+  "Windows Boot Configuration Data (BCD) Modification": "Windows Boot Configuration Modified",
+  // The clearest name collision in the library: two criticals on the same AD
+  // object, differing by the letters "AD ", mapped to two different techniques.
+  "AD AdminSDHolder Modification": "AdminSDHolder Modification",
   // ── 2.1059.0 ─────────────────────────────────────────────────────────────
   // Five rules were one AMSI detection written five times, and the pair below
   // was one Log4Shell detection written twice. Neither cluster had ever shown up

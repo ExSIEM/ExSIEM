@@ -731,7 +731,15 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects disabling of Carbon Black or CrowdStrike Falcon sensors on endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CrowdStrike.*sensor.*disabled|CarbonBlack.*sensor.*stop|Falcon.*sensor.*uninstall|cb.*service.*stop.*endpoint|crowdstrike.*tamper.*protection.*off)" },
+      // Was `CrowdStrike.*sensor.*disabled` and four more phrasings. Now reads
+      // the service names themselves — CSFalconService, csagent, cbdefense — the
+      // reduced-functionality mode Falcon reports when it is crippled rather
+      // than stopped, and tamper protection or real-time protection being turned
+      // off. A sensor upgrade stays quiet — the service NAME alone is not
+      // evidence: the CrowdStrike installer cycles CSFalconService on every
+      // version upgrade, which the false-positive bench caught at 100 alerts.
+      // A stop, delete, unload or uninstall verb has to be next to it.
+      { field: "message", operator: "regex", value: "(?i)((stop|delet|disabl|uninstall|kill|terminat|unload)\\w{0,4}[^\\n]{0,40}(CSFalconService|\\bcsagent\\b|cbdefense|cbsensor)|(CSFalconService|\\bcsagent\\b|cbdefense|cbsensor)[^\\n]{0,40}(stopp|delet|disabl|uninstall|kill|terminat|unload)|falcon[\\s_-]?sensor[^\\n]{0,40}(uninstall|stopp|disabl|reduced[\\s_-]?functionality)|carbon[\\s_-]?black[^\\n]{0,40}(service[^\\n]{0,20}stop|uninstall|disabl)|tamper[\\s_-]?protection[^\\n]{0,30}(\\boff\\b|disabl|bypass)|real[\\s_-]?time[\\s_-]?protection[^\\n]{0,20}disabl)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

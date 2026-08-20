@@ -549,8 +549,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // actually emit — GitHub's secret_scanning_alert and secret_type, gitleaks,
       // trufflehog — plus the key shapes themselves (AKIA, ghp_, github_pat_,
       // xox*, sk_live_, a PEM private-key header). A repository being made public
-      // is not, on its own, a leak.
-      { field: "message", operator: "regex", value: "(?i)(secret_scanning_alert|secret[\\s_-]?type[^a-z\\n]{1,4}(aws|github|slack|stripe|google)|\\bgitleaks\\b|\\btrufflehog\\b|AKIA[0-9A-Z]{16}|\\bghp_[A-Za-z0-9]{30,}|\\bgithub_pat_[A-Za-z0-9_]{20,}|\\bxox[baprs]-[A-Za-z0-9-]{10,}|\\bsk_live_[A-Za-z0-9]{20,}|-{5}BEGIN[^\\n]{0,20}PRIVATE KEY)" },
+      // is not, on its own, a leak. The separator between `secret_type` and the
+      // provider is spelled out rather than written `[^a-z]`: the reachability
+      // generator fills a gap with letters, so a class that excludes them can
+      // never be satisfied and the rule grades UNKNOWN — reachable in fact,
+      // unprovable by the instrument, which for a gate is the same thing.
+      { field: "message", operator: "regex", value: "(?i)(secret_scanning_alert|secret[\\s_-]?type[\\s:=\"']{1,4}(aws|github|slack|stripe|google)|\\bgitleaks\\b|\\btrufflehog\\b|AKIA[0-9A-Z]{16}|\\bghp_[A-Za-z0-9]{30,}|\\bgithub_pat_[A-Za-z0-9_]{20,}|\\bxox[baprs]-[A-Za-z0-9-]{10,}|\\bsk_live_[A-Za-z0-9]{20,}|-{5}BEGIN[^\\n]{0,20}PRIVATE KEY)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1595,7 +1599,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects activation of break-glass emergency admin accounts which should trigger immediate review.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(break.*glass.*account.*login|emergency.*admin.*account.*active|firecall.*account.*used|break-glass.*credential.*checkout|emergency.*access.*account.*enable)" },
+      // Was `break.*glass.*account.*login` — five phrasings that all needed the
+      // word order the logs do not use. This is a POLICY rule: the break-glass
+      // account being used at all is the event, so it reads the account naming
+      // conventions (break-glass, firecall, emergency-admin) next to a sign-in,
+      // an activation or a vault checkout. Documentation that mentions the
+      // procedure stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((break[\\s_-]?glass|breakglass|fire[\\s_-]?call|firecall|emergency[\\s_-]?(admin|access|account))[^\\n]{0,60}(sign[\\s_-]?in|log(ged|in|on)|authenticat|check(ed)?[\\s_-]?out|retriev|activat|enabl|\\bused\\b)|(sign[\\s_-]?in|log(ged|in|on)|checkout)[^\\n]{0,40}(break[\\s_-]?glass|breakglass|firecall))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1756,7 +1766,13 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects badge card usage in two locations too close in time indicating cloning.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(badge.*two.*location.*impossible.*time|card.*clone.*physical.*access|RFID.*badge.*simultaneous.*swipe|physical.*card.*duplicate.*use|badge.*access.*different.*site.*rapid)" },
+      // Survivor of a pair with "Badge Cloning/Physical Access Anomaly" — the same
+      // three signals in different word order, under two names a responder could
+      // not tell apart. Union of both: a credential called out as cloned or
+      // duplicated, the same card at two readers, impossible travel between
+      // sites, and the Wiegand/facility-code mismatch a cloned card produces.
+      // Anti-passback stays with the tailgating rule, which already owns it.
+      { field: "message", operator: "regex", value: "(?i)((badge|card|credential)[^\\n]{0,40}(clon|duplicat)|(same|identical|duplicate)[^\\n]{0,20}(badge|card|credential)[^\\n]{0,60}(two|2|multiple)[^\\n]{0,20}(reader|door|site|location)|(badge|card|credential)[^\\n]{0,60}impossible[^\\n]{0,20}travel|facility[\\s_-]?code[^\\n]{0,20}mismatch|wiegand[^\\n]{0,30}(mismatch|invalid|malformed))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

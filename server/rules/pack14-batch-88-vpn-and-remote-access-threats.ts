@@ -160,7 +160,10 @@ export const RULES_PACK14: SeedRule[] = [
       // event raised two alerts. What is left is what only this rule reads —
       // after-hours access, an unusual-time badge, a cloned credential, repeated
       // denials and a forced door.
-      { field: "message", operator: "regex", value: "(?i)(physical[^\\n]{0,20}access[^\\n]{0,20}after[^\\n]{0,10}hours|badge[^\\n]{0,20}access[^\\n]{0,20}unusual[^\\n]{0,20}time|door[^\\n]{0,20}access[^\\n]{0,20}denied[^\\n]{0,20}multiple|access[^\\n]{0,20}control[^\\n]{0,20}bypass|badge[^\\n]{0,20}cloned|physical[^\\n]{0,20}intrusion[^\\n]{0,20}detect|door[^\\n]{0,20}forced[^\\n]{0,10}open)" },
+      // The `badge.*cloned` branch moved out to "Badge Cloning Suspected", which
+      // is named for it. Two rules whose names differ by one word were both
+      // firing on the same cloned-card event.
+      { field: "message", operator: "regex", value: "(?i)(physical[^\\n]{0,20}access[^\\n]{0,20}after[^\\n]{0,10}hours|badge[^\\n]{0,20}access[^\\n]{0,20}unusual[^\\n]{0,20}time|door[^\\n]{0,20}access[^\\n]{0,20}denied[^\\n]{0,20}multiple|access[^\\n]{0,20}control[^\\n]{0,20}bypass|physical[^\\n]{0,20}intrusion[^\\n]{0,20}detect|door[^\\n]{0,20}forced[^\\n]{0,10}open)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -631,7 +634,15 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects critical security alerts from VMware Carbon Black EDR.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CB_ANALYTICS|alert_type.*CB_ANALYTICS|carbonblack.*critical|carbon.*black.*defense.*evasion|carbon.*black.*credential.*access|watchlist_id.*CB_ANALYTICS)" },
+      // The rule is named for a CRITICAL alert and matched any CB_ANALYTICS
+      // line, so a severity-3 informational alert raised a critical. Now the
+      // severity has to actually be there: 7-10, or the word critical/high, or
+      // one of the reason codes CB reserves for malware and ransomware.
+      // The separator class is spelled out rather than written as a negated
+      // class: the reachability generator cannot sample a satisfying string from
+      // `[^a-z]`, so the rule graded UNKNOWN — reachable in fact, unprovable by
+      // the instrument, which is the same thing as unproven.
+      { field: "message", operator: "regex", value: "(?i)((CB_ANALYTICS|carbon[\\s_-]?black|cbdefense)[^\\n]{0,140}severity[\\s:=\"']{1,4}([7-9]\\b|10\\b|critical|high)|reason_code[\\s:=\"']{1,4}(T_REP_MALWARE|R_MALWARE|T_HASH_BAN|T_RANSOM))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2184,7 +2195,14 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects BEC/impostor emails with spoofed sender identities and wire transfer requests.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(classification.*impostor|impostorScore|BEC.*impostor|business.*email.*compromise.*impostor|replyTo.*gmail.*impostor|impersonation.*wire.*transfer)" },
+      // Survivor of a pair with "Business Email Compromise - Wire Transfer
+      // Request". Both described the same message from different angles and
+      // neither could fire: one needed `BEC.*wire.*transfer` in the log, the
+      // other needed the word "impostor" three ways. Union of both, on what the
+      // mail gateways actually emit — Proofpoint's impostor classification and
+      // score, a display-name spoof of an exec, a reply-to that differs from the
+      // sender, and a payment-detail change carrying urgency.
+      { field: "message", operator: "regex", value: "(?i)(impostorScore|classification[^\\n]{0,20}impostor|\\bimpostor\\b[^\\n]{0,30}(score|classif|verdict)|(display[\\s_-]?name|from)[^\\n]{0,40}spoof[^\\n]{0,40}(exec|\\bceo\\b|\\bcfo\\b|president)|reply[\\s_-]?to[^\\n]{0,60}(differ|mismatch|external)[^\\n]{0,30}(from|sender|domain)|(wire[\\s_-]?transfer|payment|invoice|bank[\\s_-]?account)[^\\n]{0,40}(chang|updat|redirect|new)[^\\n]{0,60}(urgent|confidential|do not (call|contact)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

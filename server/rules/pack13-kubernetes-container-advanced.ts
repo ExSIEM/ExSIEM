@@ -238,7 +238,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects exploitation of BlueKeep wormable RDP vulnerability against Windows systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BlueKeep.*exploit|CVE-2019-0708.*RDP|RDP.*pre-auth.*exploit.*BlueKeep|BlueKeep.*worm|CVE-2019-0708.*detect|RDP.*heap.*spray.*BlueKeep)" },
+      // Was `BlueKeep.*exploit` / `BlueKeep.*worm`. The CVE id and the name are
+      // worth keeping — an IDS really does print them — but the artefact this
+      // rule exists for is MS_T120 bound to a non-default channel index, which
+      // is what the exploit does and what nothing legitimate does. A normal RDP
+      // session on 3389 stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2019-0708|\\bBlueKeep\\b|MS_T120[^\\n]{0,40}(bind|channel|non-?default)|(\\brdp\\b|termdd|3389)[^\\n]{0,60}(pre-?auth[^\\n]{0,20}(rce|exploit|crash)|heap[\\s_-]?spray))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -662,7 +667,14 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects bootkit installation that modifies the master boot record or boot sector.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bootkit.*detect|MBR.*modify.*malicious|VBR.*overwrite.*detect|boot.*sector.*infect|TDL.*rootkit|Necurs.*bootkit|bootkits.*active|boot.*record.*tamper|BootGuard.*fail|bootrec.*suspicious)" },
+      // Survivor of THREE rules — "Boot or Pre-OS Malware (Bootkit)" and
+      // "Boot/Pre-OS Bootloader Persistence" said the same thing in the same
+      // verdict vocabulary (`bootkit.*detect`, `bootkit.*install.*detect`). The
+      // union reads the named families (BlackLotus, CosmicStrand, ESPecter,
+      // MoonBounce, LoJax, TrickBoot, Bootkitty), a raw write to PhysicalDrive0,
+      // an MBR/VBR overwrite, bootmgfw.efi being replaced, and the two settings a
+      // bootkit needs turned off — Secure Boot and integrity checking.
+      { field: "message", operator: "regex", value: "(?i)(\\bBlackLotus\\b|\\bCosmicStrand\\b|\\bESPecter\\b|\\bBootkitty\\b|\\bMoonBounce\\b|\\bLoJax\\b|\\bTrickBoot\\b|PhysicalDrive\\d[^\\n]{0,60}(write|sector\\s{0,2}0\\b)|writ\\w{0,3}[^\\n]{0,40}PhysicalDrive\\d|(\\bMBR\\b|\\bVBR\\b|boot[\\s_-]?(sector|record))[^\\n]{0,40}(overwrit|modif|infect|tamper|rewritten)|bootmgfw\\.efi[^\\n]{0,40}(replac|modif|overwrit)|bcdedit[^\\n]{0,40}(nointegritychecks|testsigning)|secure[\\s_-]?boot[^\\n]{0,20}disabl)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -958,21 +970,6 @@ export const RULES_PACK13: SeedRule[] = [
   },
 
   // ── Batch 68: Email / Phishing Advanced ──────────────────────────────────
-  {
-    name: "Business Email Compromise - Wire Transfer Request",
-    description: "Detects BEC patterns involving urgent wire transfer or payment redirection requests.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wire.*transfer.*urgent.*ceo|payment.*redirect.*request.*urgent|bank.*account.*change.*urgent.*email|BEC.*wire.*transfer|invoice.*fraud.*email|CFO.*impersonate.*wire|CEO.*fraud.*payment|vendor.*bank.*change.*email.*request)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Social Engineering",
-    alertTitle: "Business Email Compromise Wire Transfer Request",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
-  },
   {
     name: "Phishing Kit Deployment Detected",
     description: "Detects deployment of phishing kits mimicking legitimate services.",
@@ -1664,7 +1661,13 @@ export const RULES_PACK13: SeedRule[] = [
       // every RC4 service ticket in the estate, so it labelled kerberoasting as a
       // golden ticket. This one is scoped to the TGT: event 4768, krbtgt itself,
       // or the lifetime tell — a ticket good for years rather than hours.
-      { field: "message", operator: "regex", value: "(?i)(golden.?ticket|kerberos::golden(?![^\\n]{0,60}/service[:=])|forge[^\\n]{0,12}TGT|krbtgt[^\\n]{0,60}(\\bhash|\\babuse|\\bforg|\\bimpersonat)|\\b4768\\b[^\\n]{0,60}Kerberos[^\\n]{0,200}0x(17|1f)|TGT[^\\n]{0,24}(\\bunusual|\\babnormal|\\bexcessive)[^\\n]{0,20}lifetime|ticket[^\\n]{0,20}lifetime[^\\n]{0,20}[1-9]\\d{4,}|4768[^\\n]{0,40}from[^\\n]{0,20}non.DC)" },
+      // Survivor of a pair with "Cached Kerberos Ticket Golden Ticket Indicators",
+      // which was rewritten on real evidence in this same release — and firing is
+      // what made the duplication visible. Folded in what the retired rule had
+      // that this one did not: Rubeus and ticketer.py, a krbtgt password reset,
+      // and a lifetime quoted in years rather than a five-digit second count.
+      // A normal 10-hour TGT stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(golden.?ticket|kerberos::golden(?![^\\n]{0,60}/service[:=])|kerberos::ptt|\\bticketer\\.py|Rubeus[^\\n]{0,30}(golden|ptt|tgtdeleg)|forge[^\\n]{0,12}TGT|krbtgt[^\\n]{0,60}(\\bhash|\\babuse|\\bforg|\\bimpersonat|password[^\\n]{0,20}reset)|\\b4768\\b[^\\n]{0,60}Kerberos[^\\n]{0,200}0x(17|1f)|ticket[^\\n]{0,20}lifetime[^\\n]{0,20}[1-9]\\d{4,}|(\\bTGT\\b|ticket)[^\\n]{0,40}lifetime[^\\n]{0,30}[0-9]{2,}\\s{0,2}(year|month)|4768[^\\n]{0,40}from[^\\n]{0,20}non.DC)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

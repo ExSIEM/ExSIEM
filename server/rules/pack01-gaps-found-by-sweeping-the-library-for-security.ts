@@ -649,7 +649,10 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // came to 562 characters, over the ReDoS shape gate's 500-char cap, and a
       // rejected pattern does not error — it ships the rule enabled and dead.
       // The read-only verbs (`vssadmin list`, `wbadmin get versions`) stay quiet.
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.{0,40}delete.{0,20}shadow|wmic.{0,40}(shadowcopy.{0,20}delete|process.{0,40}bcdedit)|bcdedit.{0,60}(recoveryenabled.{0,10}no|set.{0,20}safeboot)|wbadmin.{0,30}delete.{0,30}(\\bcatalog|\\bbackup)|Windows.{0,20}Backup.{0,20}catalog.{0,20}delet|Remove-VolumeShadowCopy|Win32_ShadowCopy.{0,20}Delete|diskshadow.{0,20}delete|reagentc.{0,10}/disable|diskpart.{0,20}automount.{0,10}disable)" },
+      // The bcdedit branches moved out to "Windows Boot Configuration Modified",
+      // which is named for them. One `bcdedit /set recoveryenabled no` was
+      // raising this rule, the BCD rule and its duplicate all at once.
+      { field: "message", operator: "regex", value: "(?i)(vssadmin[^\\n]{0,40}delete[^\\n]{0,20}shadow|wmic[^\\n]{0,40}shadowcopy[^\\n]{0,20}delete|wbadmin[^\\n]{0,30}delete[^\\n]{0,30}(\\bcatalog|\\bbackup)|Windows[^\\n]{0,20}Backup[^\\n]{0,20}catalog[^\\n]{0,20}delet|Remove-VolumeShadowCopy|Win32_ShadowCopy[^\\n]{0,20}Delete|diskshadow[^\\n]{0,20}delete|reagentc[^\\n]{0,10}/disable|diskpart[^\\n]{0,20}automount[^\\n]{0,10}disable)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,

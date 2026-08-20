@@ -853,21 +853,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1547.001"],
   },
   {
-    name: "Boot/Pre-OS Bootloader Persistence",
-    description: "Detects modification of bootloader to establish pre-OS persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bootloader.*modify.*persist|GRUB.*config.*malicious.*modify|bootmgr.*tamper.*detect|EFI.*bootloader.*replace|bootkit.*install.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Bootloader Modification for Pre-OS Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1542.003"],
-  },
-  {
     name: "Screensaver Hijacking for Persistence",
     description: "Detects modification of Windows screensaver settings for malware persistence.",
     ruleType: "pattern_match",
@@ -1082,21 +1067,6 @@ export const RULES_PACK09: SeedRule[] = [
     alertTitle: "Network Device Credential Exposure via SNMP",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1552"],
-  },
-  {
-    name: "Cached Kerberos Ticket Golden Ticket Indicators",
-    description: "Detects indicators of Golden Ticket attacks via anomalous Kerberos ticket properties.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Kerberos.*ticket.*lifetime.*anomaly.*golden|KRBTGT.*ticket.*unusually.*long|Golden.*Ticket.*lifetime.*10.*years|Kerberos.*TGT.*anomalous.*expiry|KRBTGT.*golden.*ticket.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Golden Ticket Kerberos TGT Anomaly Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1558.001"],
   },
   {
     name: "Silver Ticket Attack Detected",

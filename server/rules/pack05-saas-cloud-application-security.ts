@@ -1402,25 +1402,6 @@ export const RULES_PACK05: SeedRule[] = [
 
   // ── Active Directory & Identity Attacks ───────────────────────────────────
   {
-    name: "AD AdminSDHolder Modification",
-    description: "Detects modifications to AdminSDHolder object used for persistent privileged access in AD.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Was a four-way `AdminSDHolder.*<verdict>` chain that needed the log to
-      // say "tamper" or "backdoor". AdminSDHolder is a single named object: its
-      // appearance in a 5136 IS the event. dsHeuristics is included because
-      // disabling SDProp is how the protection is switched off.
-      { field: "message", operator: "regex", value: "(?i)(\\bAdminSDHolder\\b|\\bSDProp\\b|dsHeuristics[^\\n]{0,40}(modif|chang|updat|set\\b|writ))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Active Directory AdminSDHolder Modification",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1078.002"],
-  },
-  {
     name: "AD Group Policy Object Hijacking",
     description: "Detects modification of GPOs linked to high-value OUs for lateral movement or persistence.",
     ruleType: "pattern_match",

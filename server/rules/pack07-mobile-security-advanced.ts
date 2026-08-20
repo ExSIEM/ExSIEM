@@ -896,21 +896,6 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTechniqueIds: ["T1218"],
   },
   {
-    name: "BlackCat/ALPHV Ransomware Precursor",
-    description: "Detects BlackCat/ALPHV ransomware precursor activities before encryption phase.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BlackCat.*ransomware.*detect|ALPHV.*precursor|BlackCat.*Rust.*binary|alphv.*data.*exfil.*pre-encrypt|BlackCat.*AD.*recon.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "BlackCat/ALPHV Ransomware Precursor Activity",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
-  },
-  {
     name: "Royal Ransomware Network Discovery",
     description: "Detects Royal ransomware group reconnaissance and network discovery activities.",
     ruleType: "pattern_match",

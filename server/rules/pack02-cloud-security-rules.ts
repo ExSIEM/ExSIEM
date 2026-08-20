@@ -581,7 +581,12 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects modifications to the AdminSDHolder object which can be used to establish persistent privileged access in Active Directory.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AdminSDHolder|CN=AdminSDHolder|\\bSDProp|Object.*Modified.*AdminSDHolder|dacl.*AdminSDHolder)" },
+      // Survivor of a pair with "AD AdminSDHolder Modification" — two criticals on
+      // the same object, under names that differ by two characters, mapped to two
+      // different techniques. Folded in the dsHeuristics branch: disabling SDProp
+      // through dsHeuristics is how the protection this object provides is
+      // switched off, and neither rule read it until the rewrite.
+      { field: "message", operator: "regex", value: "(?i)(\\bAdminSDHolder\\b|\\bSDProp\\b|dsHeuristics[^\\n]{0,40}(modif|chang|updat|set\\b|writ))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -868,8 +873,20 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects secrets, API keys, or credentials being logged or echoed in CI/CD pipeline output.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "regex", value: "(?i)(\\bJenkins|GitLab.*CI|GitHub.*Actions|\\bCircleCI|\\bTeamCity|\\bBamboo|Azure.*DevOps)" },
-      { field: "message", operator: "regex", value: "(?i)(AWS_SECRET|api_key|PRIVATE_KEY|password=|secret=|token=|-----BEGIN.*PRIVATE KEY-----)" },
+      // The `source` condition is gone. It required the SIEM's parsed `source`
+      // field to spell out the CI product — but for a syslog line from a runner
+      // that field carries the HOST, not "GitHub Actions", so the rule could
+      // only ever fire on sources that happen to self-identify. A real runner
+      // reporting `secret not masked` was invisible. The message condition below
+      // is specific enough to stand alone.
+      // The message condition used to be `password=`, `token=`, `secret=` and
+      // `api_key` — substrings that appear in the ordinary output of almost any
+      // build. Now it needs a secret that is actually EXPOSED: a known
+      // credential variable assigned a value that is not masked, or the runner
+      // reporting that masking failed. `AWS_SECRET_ACCESS_KEY=****` is the
+      // masked case and stays quiet. The PEM private-key header moved out to
+      // "Secret Committed to a Source Repository", which owns raw key shapes.
+      { field: "message", operator: "regex", value: "(?i)((AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|GITHUB_TOKEN|NPM_TOKEN|DOCKER_PASSWORD|VAULT_TOKEN|SSH_PRIVATE_KEY)\\s{0,2}=\\s{0,2}[^\\s*]{8,}|secret[^\\n]{0,30}(not[\\s_-]?masked|unmasked|exposed[\\s_-]?in[\\s_-]?log)|mask\\w{0,3}[\\s_-]{0,3}fail\\w{0,3}[^\\n]{0,20}secret|(job|build|pipeline|runner)[^\\n]{0,40}log[^\\n]{0,40}(contained|leaked|exposed)[^\\n]{0,20}(secret|credential|token))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

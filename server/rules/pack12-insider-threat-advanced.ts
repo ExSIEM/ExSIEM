@@ -386,21 +386,6 @@ export const RULES_PACK12: SeedRule[] = [
 
   // ── Specific Persistence Techniques ──────────────────────────────────────────
   {
-    name: "Windows Boot Configuration Data (BCD) Modification",
-    description: "Detects modification of Windows Boot Configuration Data for bootkit persistence or recovery prevention.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bcdedit.*\\/set.*bootstatuspolicy|bcdedit.*safeboot.*network|bcdedit.*recoveryenabled.*no|bcdedit.*\\/deletevalue.*safeboot|bcd.*modify.*bootkit|BCD.*store.*modify.*unauthorized)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Windows BCD Boot Configuration Modified",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1542.003"],
-  },
-  {
     name: "Startup Folder Backdoor Placed",
     description: "Detects files placed in Windows startup folders for automatic execution persistence.",
     ruleType: "pattern_match",
@@ -1765,7 +1750,20 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects destruction or corruption of backup systems to maximize ransomware impact.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(backup.*system.*destroy|backup.*delete.*ransomware|Veeam.*backup.*delete.*unauthorized|backup.*server.*corrupt.*ransomware|backup.*data.*delete.*wiper|backup.*system.*disable.*malware|Commvault.*backup.*delete)" },
+      // Was `backup.*system.*destroy` and five more phrasings of the same verdict.
+      // Destroying backups is the step before encryption, and it is loud: the
+      // shadow-copy and catalog deletions, the vendor CLIs that unregister a job
+      // (Veeam, Commvault, NetBackup, Rubrik, Cohesity), an expiry forced to
+      // zero, and immutability being switched off on a hardened repository. A
+      // backup completing, or retention ageing points out, stays quiet.
+      // Was `backup.*system.*destroy` and five more phrasings of the same
+      // verdict. Now reads the backup PRODUCT being attacked: a Veeam/Commvault/
+      // NetBackup/Rubrik/Cohesity job or repository deleted, Remove-VBRBackup,
+      // an expiry forced to zero, immutability switched off on a hardened
+      // repository. vssadmin and wbadmin are deliberately NOT here — "Shadow
+      // Copy Deletion" owns Windows local recovery, and carrying both meant one
+      // ransomware precursor raised two criticals.
+      { field: "message", operator: "regex", value: "(?i)(Remove-VBR\\w{0,12}|bpexpdate[^\\n]{0,30}-d\\s{0,2}0\\b|(veeam|commvault|networker|netbackup|rubrik|cohesity|acronis|datto)[^\\n]{0,60}(backup|repositor|job)[^\\n]{0,40}(delet|destroy|purg|wipe|unregister)|immutab\\w{0,6}[^\\n]{0,30}(disabl|remov|turned?[\\s_-]?off)|backup[^\\n]{0,30}(repositor|catalog)[^\\n]{0,30}(delet|format|wipe))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
