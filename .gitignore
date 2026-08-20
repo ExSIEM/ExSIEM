@@ -65,3 +65,10 @@ verify-results.json
 # tree, and extension-free because enumerating them was already wrong once — the
 # first version listed .ts/.mts/.mjs and the next round produced a .sql seed.
 /zz*
+
+# Scratch harnesses written while debugging — never part of the tree.
+_seed*.mts
+_probe*.mts
+_rot*.mts
+_dbg*.mts
+_purge*.mts
