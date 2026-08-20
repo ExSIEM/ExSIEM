@@ -1,4 +1,4 @@
-import { promises as fs } from "fs";
+import { promises as fs, constants as fsConstants } from "fs";
 import path from "path";
 
 /**
@@ -160,4 +160,141 @@ export async function writeBackupFile(storagePath: string, contents: string): Pr
   // argument); harmless otherwise.
   await fs.chmod(storagePath, BACKUP_FILE_MODE);
   return storagePath;
+}
+
+/**
+ * Readiness of the backup destination, for the dashboard to render BEFORE an
+ * operator presses Create Backup (B54-OPS-004).
+ *
+ * The per-backup preflight (assertBackupDirWritable) and the boot-time
+ * checklist (backupDirStartupPreflight) both discover an unusable destination
+ * at a moment nobody is looking at: one is the failed recovery action itself,
+ * the other is a log line from days ago. The Backup dashboard meanwhile shows
+ * the default path as if it were provisioned and offers the create action, so
+ * on a from-source install — where nothing creates /var/lib/exsiem/backups for
+ * the service user — the first indication of trouble is a failed backup.
+ *
+ * This is the same question asked ahead of time, and unlike the other two it is
+ * NON-MUTATING: a GET that an admin may refresh at any time must not create
+ * directories as a side effect. When the directory is missing we ask whether it
+ * COULD be created (is the nearest existing ancestor writable and traversable?)
+ * rather than creating it.
+ */
+export interface BackupDirReadiness {
+  dir: string;
+  /** true when BACKUP_DIR was set explicitly; false means the default is in use */
+  configured: boolean;
+  /** whether the directory exists right now (not whether it could be created) */
+  exists: boolean;
+  /** a backup written now would succeed as far as storage is concerned */
+  ready: boolean;
+  /** why not, in operator language — null when ready */
+  problem: string | null;
+  /** a copyable shell command that fixes `problem` — null when ready */
+  remediation: string | null;
+}
+
+/** Nearest existing ancestor of `dir` (itself if it exists), or null. */
+async function nearestExistingAncestor(dir: string): Promise<string | null> {
+  let cur = path.resolve(dir);
+  for (;;) {
+    try {
+      await fs.stat(cur);
+      return cur;
+    } catch { /* keep walking up */ }
+    const parent = path.dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+export async function checkBackupDirReadiness(): Promise<BackupDirReadiness> {
+  const dir = resolveBackupDir();
+  const configured = Boolean(process.env.BACKUP_DIR);
+  const uid = typeof process.getuid === "function" ? process.getuid() : null;
+  // Aimed at the operator reading the dashboard: name the directory, and give a
+  // command that does not assume root-owned paths or a fixed service account.
+  const mkdirFix =
+    `sudo mkdir -p '${dir}' && sudo chown ${uid !== null ? uid : "$(id -u)"} '${dir}' && sudo chmod 700 '${dir}'`;
+  const envFix = `set BACKUP_DIR=<a directory the service user can write> in .env and restart ExSIEM`;
+
+  let exists = false;
+  try {
+    const st = await fs.stat(dir);
+    exists = true;
+    if (!st.isDirectory()) {
+      return {
+        dir, configured, exists, ready: false,
+        problem: `Backup destination '${dir}' exists but is not a directory.`,
+        remediation: envFix,
+      };
+    }
+  } catch { /* missing — handled below */ }
+
+  if (!exists) {
+    const ancestor = await nearestExistingAncestor(path.dirname(dir));
+    let creatable = false;
+    if (ancestor) {
+      try {
+        await fs.access(ancestor, fsConstants.W_OK | fsConstants.X_OK);
+        creatable = true;
+      } catch { /* not creatable by this user */ }
+    }
+    if (creatable) {
+      return { dir, configured, exists, ready: true, problem: null, remediation: null };
+    }
+    return {
+      dir, configured, exists, ready: false,
+      problem:
+        `Backup directory '${dir}' does not exist and the service user cannot create it` +
+        (ancestor ? ` ('${ancestor}' is not writable by this user)` : "") + ". " +
+        (configured
+          ? `BACKUP_DIR is set to '${dir}'.`
+          : `BACKUP_DIR is unset, so backups default to '${dir}'.`),
+      remediation: mkdirFix,
+    };
+  }
+
+  // Exists — mkdir succeeding is not the question; prove a file can be created
+  // and removed (a root-owned dir or a read-only mount both stat fine).
+  const probe = path.join(dir, `.readiness-probe-${process.pid}-${Date.now().toString(36)}`);
+  try {
+    await fs.writeFile(probe, "", { mode: BACKUP_FILE_MODE });
+    await fs.unlink(probe);
+  } catch (e: any) {
+    const cause = e?.code ? `${e.code}${e.syscall ? ` on ${e.syscall}` : ""}` : (e?.message ?? String(e));
+    return {
+      dir, configured, exists, ready: false,
+      problem:
+        `Backup directory '${dir}' is not writable by the service user (${cause}). ` +
+        (configured
+          ? `BACKUP_DIR is set to '${dir}'.`
+          : `BACKUP_DIR is unset, so backups default to '${dir}'.`),
+      remediation: mkdirFix,
+    };
+  }
+  return { dir, configured, exists, ready: true, problem: null, remediation: null };
+}
+
+/**
+ * The HTTP status a finished createDatabaseBackup() deserves (B54-OPS-007).
+ *
+ * The backup service does not throw on failure — it records the failure as a
+ * persisted metadata row (status "failed", zero bytes, an `error` string) and
+ * returns it, so a route that answers `res.json(backup)` reports "the backup
+ * could not be produced" as an HTTP success. Every client that distinguishes
+ * only 2xx from non-2xx then announces a recovery artifact that does not
+ * exist, which is exactly what the Backup dashboard did.
+ *
+ * 422 rather than 500: the request was well-formed and understood, the server
+ * simply could not produce the artifact (an unwritable destination, an export
+ * error). 500 would imply a bug for what is normally a configuration problem,
+ * and a 4xx keeps retry semantics honest — retrying without fixing the cause
+ * fails again.
+ *
+ * Lives here, next to the storage preflight and away from anything that opens
+ * a database handle, so the contract can be tested without a live instance.
+ */
+export function backupOutcomeHttpStatus(backup: { status?: string } | null | undefined): 200 | 422 {
+  return backup?.status === "completed" ? 200 : 422;
 }

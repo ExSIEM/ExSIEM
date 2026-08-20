@@ -214,13 +214,35 @@ The AI rate cap (default 20 AI calls/second/tenant) prevents runaway costs regar
 
 ---
 
-## Object Storage (Backups)
+## Backups
 
 | Variable | Default | Description |
 |---|---|---|
+| `BACKUP_DIR` | `/var/lib/exsiem/backups` | Directory the in-app Backup & Recovery dashboard writes backup files to. **Required first-run setting on a from-source / container install** — see below. |
 | `OBJECT_STORAGE_ENDPOINT` | (none) | Object storage endpoint URL for cloud backups (local filesystem used if unset) |
 
 For self-hosted deployments, backups are written to the local filesystem. Cloud backup to GCS/S3 can be configured in Settings → Storage Backends.
+
+### `BACKUP_DIR` on a from-source install
+
+`install.sh` creates `/var/lib/exsiem/backups` owned by the service user and writes an explicit `BACKUP_DIR` into `.env`. A **from-source or container** deployment does neither, so the default path exists only as root-owned territory (or not at all) and the first backup fails its write preflight with `EACCES`.
+
+Before first run, either create the default path for the account ExSIEM runs as, or set `BACKUP_DIR` to one you own:
+
+```bash
+# option A — provision the default
+sudo mkdir -p /var/lib/exsiem/backups
+sudo chown "$(id -u):$(id -g)" /var/lib/exsiem/backups
+sudo chmod 700 /var/lib/exsiem/backups
+
+# option B — choose your own location in .env
+echo 'BACKUP_DIR=/srv/exsiem/backups' >> .env
+mkdir -p /srv/exsiem/backups && chmod 700 /srv/exsiem/backups
+```
+
+Mode `0700` is not cosmetic: a backup file is the entire tenant — offenses, alerts, security logs, IOCs, login history and the audit trail — with only field-level redaction of auth columns.
+
+`GET /api/storage-info` reports the destination's readiness (`backupDirReady`, `backupDirProblem`, `backupDirRemediation`), and the Backup dashboard disables **Create Backup** with a *Recovery readiness: blocked* card while it is unwritable, rather than letting the failure surface as a failed backup at recovery time.
 
 ---
 
