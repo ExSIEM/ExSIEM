@@ -3,6 +3,45 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1058.0] - 2026-08-20
+
+### Ten rules whose name promised more than their pattern could find
+Each of these matched a sliver of the behaviour its name claims. Rewritten against phrasing the products actually emit:
+
+| Rule | What it can now find |
+|---|---|
+| Business Email Compromise Setup | `New-InboxRule … -ForwardTo` / `-DeleteMessage`, the mailbox rule that hides the thread |
+| Threat Intel - Malicious Domain Resolution | RPZ rewrite and sinkhole answers, the form a resolver logs a blocked domain in |
+| Threat Intel - IOC Hash Match | VirusTotal detection ratios and MISP attribute hits |
+| Source Code Repository IP Theft | `repo.download_zip` and clone volume, not just the word "download" |
+| Federated Identity Provider Hijacking | `Set-MsolDomainFederationSettings`, AADInternals |
+| Water Treatment Facility Attack | chlorine setpoint change, TeamViewer session into an HMI |
+| Critical Vulnerability Exploited in Production | CISA KEV plus a CVE identifier |
+| VLAN Hopping Attack | double-tagged 802.1Q frames, DTP negotiation on an access port |
+| Bluetooth Low Energy Attack | KNOB key-negotiation downgrade, Just Works pairing |
+| Unauthorized Data Center Physical Access | revoked badge denied at a door, tailgating at a cage |
+
+`Water Treatment SCADA Chemical Dosing Manipulation` was withdrawn in favour of the rewritten `Water Treatment Facility Attack`; the retirement is recorded so an existing deployment renames rather than duplicates.
+
+### A CRITICAL alert on routine annual maintenance
+`Golden SAML Attack Detected` fired at **CRITICAL** on:
+
+```
+adfs01: token-signing certificate rotation completed on schedule, next due in 365 days
+```
+
+Every AD FS estate rotates that certificate on a schedule, so this rule paged on the *hardened* state — the sixth rule this class has been found in. The certificate branch now additionally requires export / extract / dump / steal / private-key / unauthorised, and the rotation line is permanently in the healthy-state corpus, so no future rule can reintroduce it through this door.
+
+### Honest limits
+- 1,205 of 1,646 rules (73%) remain **UNTESTED** — no scenario has ever reached them. That is the real coverage ceiling, and it moves only when real vendor lines arrive.
+- 2,211 of 6,030 rule branches (37%) still need a verdict word to fire. Reported every run, deliberately not gated: a verdict branch alongside a working one is not a defect, and deleting it would lose detections to improve a number.
+
+### Gates
+- Detection efficacy **498/498**, floor ratcheted 483 → 498.
+- False-positive rate **0.00%** across 344 benign templates; alert multiplicity mean **1.45**.
+- Dead-branch, reachability, substring-collision, parser claim-gate, healthy-state: all clean.
+- Security-regression **3,079** invariants, repo-integrity **13**.
+
 ## [2.1057.0] - 2026-08-20
 
 ### The coverage number, corrected
