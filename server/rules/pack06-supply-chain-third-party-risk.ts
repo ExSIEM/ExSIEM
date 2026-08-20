@@ -554,7 +554,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // generator fills a gap with letters, so a class that excludes them can
       // never be satisfied and the rule grades UNKNOWN — reachable in fact,
       // unprovable by the instrument, which for a gate is the same thing.
-      { field: "message", operator: "regex", value: "(?i)(secret_scanning_alert|secret[\\s_-]?type[\\s:=\"']{1,4}(aws|github|slack|stripe|google)|\\bgitleaks\\b|\\btrufflehog\\b|AKIA[0-9A-Z]{16}|\\bghp_[A-Za-z0-9]{30,}|\\bgithub_pat_[A-Za-z0-9_]{20,}|\\bxox[baprs]-[A-Za-z0-9-]{10,}|\\bsk_live_[A-Za-z0-9]{20,}|-{5}BEGIN[^\\n]{0,20}PRIVATE KEY)" },
+      // The AKIA branch moved out to "Cloud API Keys Exposed in Logs", which is
+      // named for raw cloud key shapes and reads them wherever they appear. This
+      // rule keeps the repository-specific evidence — GitHub secret scanning,
+      // gitleaks, trufflehog — and the key shapes no cloud rule covers. A cloud
+      // key in a commit still fires the cloud rule; it no longer fires two.
+      { field: "message", operator: "regex", value: "(?i)(secret_scanning_alert|secret[\\s_-]?type[\\s:=\"']{1,4}(aws|github|slack|stripe|google)|\\bgitleaks\\b|\\btrufflehog\\b|\\bghp_[A-Za-z0-9]{30,}|\\bgithub_pat_[A-Za-z0-9_]{20,}|\\bxox[baprs]-[A-Za-z0-9-]{10,}|\\bsk_live_[A-Za-z0-9]{20,}|-{5}BEGIN[^\\n]{0,20}PRIVATE KEY)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

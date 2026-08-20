@@ -540,21 +540,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1606.002"],
   },
   {
-    name: "Container Breakout via CVE Exploit",
-    description: "Detects container breakout attempts using known CVEs (runc, containerd, podman).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*breakout.*CVE|runc.*exploit.*breakout|CVE-2019-5736.*runc|containerd.*escape.*exploit|podman.*CVE.*container.*escape)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Container Breakout via CVE Exploit Detected",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
-  {
     name: "Active Directory Object Attribute Tampering",
     description: "Detects unauthorized modification of sensitive AD object attributes (msDS-AllowedToActOnBehalfOfOtherIdentity).",
     ruleType: "pattern_match",
@@ -1821,7 +1806,12 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects deletion of critical configuration files that would disrupt services.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(config.*file.*delete.*critical|application.*config.*destroy|/etc/.*config.*delete.*unauth|critical.*config.*wipe|service.*config.*destroy.*detect)" },
+      // Was `config.*file.*delete.*critical` — a verdict, and one that needed the
+      // word "critical" in the log. Now reads the deletion itself: rm -rf, shred,
+      // truncate or Remove-Item against a config path, an auditd DELETE under
+      // /etc, or a Group Policy Object unlinked. Ansible rendering a template to
+      // the same path stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((rm\\s{1,3}-rf?|shred|truncate|Remove-Item)[^\\n]{0,60}(\\/etc\\/|nginx\\.conf|httpd\\.conf|my\\.cnf|postgresql\\.conf|web\\.config|appsettings\\.json)|nametype=DELETE[^\\n]{0,80}\\/etc\\/|(gpo|group policy object)[^\\n]{0,40}(delet|unlink)|(config|configuration)[^\\n]{0,30}(file|store|backup)[^\\n]{0,30}(delet|wip|destroy|truncat))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 10,

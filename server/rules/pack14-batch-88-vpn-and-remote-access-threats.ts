@@ -906,21 +906,6 @@ export const RULES_PACK14: SeedRule[] = [
 
   // ── Batch 108 – Linux System Security ────────────────────────────────────
   {
-    name: "Linux Reverse Shell Execution",
-    description: "Detects bash reverse shell execution via /dev/tcp or similar techniques in auditd.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\/dev\\/tcp.*bash|bash.*-i.*\\/dev\\/tcp|a0.*bash.*a2.*\\/dev\\/tcp|execve.*bash.*-i.*dev.tcp|bash.*>&.*\\/dev\\/tcp|a2.*>\\/dev\\/tcp)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Execution",
-    alertTitle: "Linux Reverse Shell Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059.004"],
-  },
-  {
     name: "Sensitive File Access or Modification",
     description: "Detects access or modification of sensitive Linux files like /etc/passwd, /etc/shadow.",
     ruleType: "pattern_match",
@@ -1162,7 +1147,17 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects container images with critical CVE vulnerabilities from Aqua or Trivy scans.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(aqua.*security.*critical|container.*scan.*block.*critical|image.*scan.*critical.*CVE|container.*image.*critical.*vuln|aqua.*block.*critical|type.*scan_result.*critical)" },
+      // Was `image.*scan.*critical.*CVE` in five word orders. Now requires the
+      // scanner AND an actual critical severity — `0 CRITICAL, 4 MEDIUM` is a
+      // clean scan and must not raise a critical, which the old `scan.*critical`
+      // form could not distinguish.
+      // Survivor of a pair with "Container Image with Critical CVE Deployed",
+      // which the new clean-scan decoy exposed: its second condition was a bare
+      // `\bCRITICAL\b`, so `0 CRITICAL, 3 MEDIUM` raised it 100 times. Folded in
+      // the one thing it had that this rule did not — a critical COUNT, which is
+      // how grype and snyk summarise — and `critical=0` is excluded by requiring
+      // a digit from 1 to 9.
+      { field: "message", operator: "regex", value: "(?i)((trivy|grype|clair|aqua|prisma|twistlock|snyk|anchore|qualys)[^\\n]{0,120}(severity[\\s:=\"']{1,4}critical|\\bCRITICAL\\b[^\\n]{0,40}CVE-|CVE-[^\\n]{0,40}\\bCRITICAL\\b)|(trivy|grype|snyk|anchore|image|container)[^\\n]{0,120}critical\\s{0,2}[=:]\\s{0,2}[1-9]|(image|container)[^\\n]{0,40}scan[^\\n]{0,60}(block|fail|reject)[^\\n]{0,40}critical|admission[^\\n]{0,40}(denied|blocked)[^\\n]{0,60}critical[^\\n]{0,20}vulnerab)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1407,7 +1402,14 @@ export const RULES_PACK14: SeedRule[] = [
       // value was modified", and Sysmon says "Registry value set" -- so a read no
       // longer depends on being excluded. The negation is kept and made
       // order-independent as a second line of defence, not the first.
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4657\\b|(Registry value set|Registry object added|Registry key created|\\bSetValue|value written|New-ItemProperty|Set-ItemProperty|reg(\\.exe)?\\s{1,3}add)[^\\n]{0,200}CurrentVersion[\\\\/]{1,2}Run|CurrentVersion[\\\\/]{1,2}Run[^\\n]{0,200}(Registry value set|\\bSetValue|Details:|New-ItemProperty|Set-ItemProperty|reg(\\.exe)?\\s{1,3}add)|Run(Once)?[\\\\/]{1,2}[^\\n]{0,60}(\\.exe|\\.dll|\\.bat|\\.ps1|\\.vbs|\\bpowershell|cmd\\.exe)[^\\n]{0,40}(\\bset|\\badded|\\bwritten|\\bcreated))" },
+      // The Winlogon Shell/Userinit branch folded in from the retired twin. It was
+      // appended directly the first time, without going through the prover, and
+      // took the regex to 617 characters — past the 500-char ReDoS cap. It still
+      // COMPILED, so nothing looked wrong; the seeder simply refused the
+      // condition and the rule shipped with nothing to match on. The verification
+      // ledger caught it as DEAD. Recompressed to 478 and re-proven, and
+      // invariant 850 now fails the build on any rule the shape gate would drop.
+      { field: "message", operator: "regex", value: "(?i)((^|Event\\s?ID\\D{0,4})4657\\b|(Registry (value set|object added|key created)|\\bSetValue|value written|(New|Set)-ItemProperty|reg(\\.exe)?\\s{1,3}add)[^\\n]{0,160}CurrentVersion[\\\\/]{1,2}Run|CurrentVersion[\\\\/]{1,2}Run[^\\n]{0,160}(Registry value set|\\bSetValue|Details:|(New|Set)-ItemProperty|reg(\\.exe)?\\s{1,3}add)|Run(Once)?[\\\\/]{1,2}[^\\n]{0,60}\\.(exe|dll|bat|ps1|vbs)[^\\n]{0,40}\\b(set|added|written|created)|Winlogon[^\\n]{0,60}(Shell|Userinit)[^\\n]{0,60}\\b(set|added|written))" },
       { field: "message", operator: "not_regex", value: "(?i)(\\b(reg(\\.exe)?\\s{1,3}(query|export)|query|export|get-itemproperty|enumerate)\\b|Registry value queried|RegistryEvent[^\\n]{0,40}(QueryValue|EnumerateKey))" },
     ],
     ruleLogic: { threshold: 1 },

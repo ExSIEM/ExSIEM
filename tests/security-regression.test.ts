@@ -16,6 +16,7 @@ import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlp
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "../server/otlpProtobuf";
 import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseLogLine } from "../server/logParsers";
+import { isSafeRegexShape } from "../server/customParserEngine";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -17207,6 +17208,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
   ok(offenders.length === 0,
     `849: no rule regex uses a negated class the reachability generator cannot satisfy${offenders.length ? " — " + [...new Set(offenders)].slice(0, 5).join(", ") : ""}`);
+}
+
+// ── 850. A rule the shape gate would refuse must fail the build ─────────────
+{
+  // The seeder resolves the library through isSafeRegexShape. A condition that
+  // does not pass is DROPPED — quietly. The rule still ships, still appears in
+  // the UI, still says enabled, and matches nothing.
+  //
+  // This is not hypothetical. Folding one extra branch into the Run-key rule
+  // took its regex to 617 characters, past the 500-char ReDoS cap. It compiled
+  // cleanly, tsc passed, the seeder ran without complaint, and the rule was dead
+  // — found only by the verification ledger, which needs a database and a full
+  // corpus run. The same fact is checkable from source in milliseconds.
+  const files = ["server/outOfBoxRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const offenders: string[] = [];
+  for (const f of files) {
+    read(f).split("\n").forEach((line, n) => {
+      for (const m of line.matchAll(/operator: "(?:not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+        // Strip the inline flag FIRST — resolveRuleLibrary and safeRegex both do,
+        // so the 500-char cap applies to the body, not to `(?i)` plus the body.
+        // Counting the four flag characters made this check fail three rules
+        // that are 497-499 long and perfectly fine.
+        const rx = m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, "");
+        if (!isSafeRegexShape(rx)) offenders.push(`${f}:${n + 1} (${rx.length} chars)`);
+      }
+    });
+  }
+  ok(offenders.length === 0,
+    `850: every rule regex passes the shape gate the seeder applies — a refused condition is dropped silently and the rule ships dead${offenders.length ? " — " + offenders.slice(0, 5).join(", ") : ""}`);
 }
 
 console.log("\n═══════════════════════════════════════════════════");

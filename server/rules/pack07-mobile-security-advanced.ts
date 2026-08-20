@@ -722,21 +722,6 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },
-  {
-    name: "ConnectWise ScreenConnect Exploit (CVE-2024-1708/1709)",
-    description: "Detects exploitation of ConnectWise ScreenConnect authentication bypass vulnerabilities.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-1709.*ScreenConnect|ConnectWise.*auth.*bypass.*exploit|ScreenConnect.*setup.*endpoint.*exploit|ConnectWise.*RCE.*CVE-2024|ScreenConnect.*path.*traversal.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "ConnectWise ScreenConnect Authentication Bypass Exploitation",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
 
   // ── Advanced Network Attacks ──────────────────────────────────────────────
   {

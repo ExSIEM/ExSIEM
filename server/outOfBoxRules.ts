@@ -129,6 +129,25 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1065.0 ─────────────────────────────────────────────────────────────
+  // Two more, and the second is the plainest kind: "Credential Dumping Tool
+  // Signatures" named five tools, and the survivor already named all five. A
+  // strict subset can only ever produce a second alert for the same event.
+  "Container Sensitive Mount Detection": "Container Escape via Host Mount",
+  "Credential Dumping Tool Signatures": "Credential Dumping Tool Detected",
+  // Found by a DECOY rather than by a rewrite: the benign template written for
+  // the clean-scan case ("0 CRITICAL, 3 MEDIUM") raised this rule 100 times,
+  // because its second condition was a bare `\bCRITICAL\b`. Same defect as the
+  // survivor's, in a rule nobody was looking at.
+  "Container Image with Critical CVE Deployed": "Container Image Critical Vulnerability",
+  "ConnectWise ScreenConnect Exploit (CVE-2024-1708/1709)": "CVE-2024-1709 ConnectWise ScreenConnect Authentication Bypass",
+  // Three reverse-shell rules for one bash one-liner, and a Run-key pair whose
+  // names differ by the word "Windows". Neither showed up until this release's
+  // rewrites pushed the corpus past them.
+  "Reverse Shell Detection": "Reverse Shell Detected on Linux",
+  "Linux Reverse Shell Execution": "Reverse Shell Detected on Linux",
+  "Registry Run Key Persistence": "Windows Registry Run Key Persistence",
+  "Container Breakout via CVE Exploit": "Container Runtime Escape Detected",
   // ── 2.1062.0 ─────────────────────────────────────────────────────────────
   // Five more clusters, found the same way as the ones below: a rule that could
   // not fire was rewritten on real evidence, and the rules it had silently

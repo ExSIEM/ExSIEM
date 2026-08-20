@@ -1128,7 +1128,12 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects containers mounting sensitive host directories indicating container escape attempt.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(hostPath.*mount.*/etc|hostPath.*mount.*/proc|hostPath.*mount.*/sys|host.*volume.*sensitive|docker.*run.*-v.*/:/host)" },
+      // Survivor of a pair with "Container Sensitive Mount Detection" — same
+      // technique, same paths, two criticals per pod. Union of both, plus the two
+      // things neither read: the Docker socket mounted into a container, and
+      // privileged together with hostPID. A hostPath mount of /var/log/pods, which
+      // is what every log shipper does, stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(hostPath[^\\n]{0,80}(\\/etc\\b|\\/proc\\b|\\/sys\\b|\\/root\\b|docker\\.sock)|-v\\s{0,3}\\/:\\/|--volume\\s{0,3}\\/:\\/|(mount|volume|hostPath)[^\\n]{0,40}docker\\.sock|privileged[\\s:=\"']{1,4}true[^\\n]{0,80}hostPID|hostPID[^\\n]{0,80}privileged)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1359,7 +1364,23 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects network connections to IP addresses or domains on threat intelligence block lists.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(TI.*blocklist.*hit|threat.*intel.*C2.*match|IOC.*match.*C2.*server|malware.*infra.*connection.*detected|known.*bad.*IP.*connection)" },
+      // Was `TI.*blocklist.*hit` / `known.*bad.*IP.*connection` — descriptions of
+      // an analyst's summary. Firewalls and IDS name this directly: Palo Alto's
+      // command-and-control threat category, Fortinet's Botnet.C&C attack name,
+      // Suricata's ET CNC and ETPRO TROJAN rule prefixes, Zscaler's Botnets URL
+      // category, and a threat-feed or IOC match. A feed being UPDATED is not a
+      // match, which is why the match/hit/block verb is required.
+      // Was `TI.*blocklist.*hit` / `known.*bad.*IP.*connection` — descriptions of
+      // an analyst's summary. Firewalls and IDS name this directly: Palo Alto's
+      // command-and-control threat category, Fortinet's Botnet.C&C attack name,
+      // Suricata's ET CNC and ETPRO TROJAN prefixes, Zscaler's Botnets URL
+      // category, and a threat-feed or IOC match. A feed being UPDATED is not a
+      // match, which is why the match/hit/block verb is required.
+      // A generic `C2 ... beacon` branch was tried and removed: it spilled onto
+      // every framework scenario in the corpus, and "it is a beacon" is what the
+      // Sliver, Cobalt Strike and Metasploit rules already say. This rule is
+      // about KNOWN infrastructure — a feed, a category, a signature.
+      { field: "message", operator: "regex", value: "(?i)(command[\\s_-]?and[\\s_-]?control|botnet[^\\n]{0,4}(c&?c|command)|\\bbotnets?\\b[^\\n]{0,20}(block|categor|denied)|\\bET\\s{0,2}(CNC|TROJAN)|ETPRO[\\s_-]?TROJAN|A Network Trojan was detected|(threat[\\s_-]?(feed|list|intel)|blocklist|blackhole|\\bIOC\\b)[^\\n]{0,40}(match|\\bhit\\b|block)|(MISP|AlienVault|OTX|Recorded[\\s_-]?Future)[^\\n]{0,40}(match|\\bhit\\b|indicator))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

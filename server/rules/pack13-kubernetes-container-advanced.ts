@@ -552,7 +552,13 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects unauthorized applications accessing cameras or microphones without user interaction.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(camera.*access.*unauthorized.*process|microphone.*access.*covert|webcam.*activate.*background.*process|camera.*enabled.*unexpected.*process|microphone.*unauthorized.*record|webcam.*covert.*access.*detect)" },
+      // Was `camera.*access.*unauthorized.*process`. The TCC service names are
+      // the real macOS evidence — but NOT on their own: every legitimate grant to
+      // Zoom logs kTCCServiceCamera too, so the branch requires the requesting
+      // binary to live somewhere a real app does not. The Windows side reads
+      // CapabilityAccessManager, and the generic branch requires the process to
+      // be described as background, hidden, unsigned or unauthorised.
+      { field: "message", operator: "regex", value: "(?i)(kTCCService(Camera|Microphone)[^\\n]{0,80}(\\/tmp\\/|\\/var\\/folders\\/|\\/Users\\/Shared\\/|unsigned|unnotarized)|CapabilityAccessManager[^\\n]{0,60}(webcam|microphone)[^\\n]{0,60}(unsigned|unknown|background)|(camera|webcam|microphone)[^\\n]{0,60}(accessed|activated|enabled|recording)[^\\n]{0,60}(background|hidden|unexpected|unauthori[sz]|unsigned)|(background|hidden|unsigned|unauthori[sz]ed)[^\\n]{0,40}process[^\\n]{0,40}(camera|webcam|microphone))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1690,7 +1696,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects container escape attempts via runtime vulnerabilities",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2019-5736|CVE-2020-15257|CVE-2022-0185|CVE-2024-21626|runc[^\\n]{0,40}(exploit|overwrite|escape)|containerd[^\\n]{0,24}shim[^\\n]{0,24}exploit|container[^\\n]{0,24}(escape|breakout)|docker[^\\n]{0,24}breakout|namespace[^\\n]{0,16}escape|cgroup[^\\n]{0,24}release_agent|nsenter[^\\n]{0,40}(--target\\s*1|-t\\s*1|\\bmount\\b)|/proc/self/exe|cap_sys_admin|--privileged[^\\n]{0,40}(exploit|escape|host))" },
+      // Survivor of a pair with "Container Breakout via CVE Exploit", which was
+      // rewritten on real evidence earlier in this same release — and firing is
+      // what exposed the duplication, as it has all session. This rule was
+      // already the broader of the two; folded in the two things it lacked,
+      // CVE-2022-0492 and the Leaky Vessels name.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2019-5736|CVE-2020-15257|CVE-2022-0185|CVE-2022-0492|CVE-2024-21626|leaky[\\s_-]?vessels|runc[^\\n]{0,50}(exploit|overwrit|escape|leaked?[\\s_-]?fd)|containerd[^\\n]{0,24}shim[^\\n]{0,24}exploit|container[^\\n]{0,24}(escape|breakout)|docker[^\\n]{0,24}breakout|namespace[^\\n]{0,16}escape|cgroup[^\\n]{0,24}release_agent|nsenter[^\\n]{0,40}(--target\\s{0,2}1|-t\\s{0,2}1|\\bmount\\b)|\\/proc\\/self\\/exe|cap_sys_admin|--privileged[^\\n]{0,40}(exploit|escape|host))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -319,21 +319,6 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTechniqueIds: ["T1609"],
   },
   {
-    name: "Container Sensitive Mount Detection",
-    description: "Detects containers mounting sensitive host paths like /etc, /root, or /proc.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*mount.*\\/etc|container.*volume.*\\/root|docker.*run.*-v.*\\/etc|pod.*hostPath.*\\/proc\\/sys|container.*sensitive.*path.*mount)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Container Mounting Sensitive Host Path",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
-  {
     name: "Falco Security Alert - Container Drift",
     description: "Detects Falco alerts indicating container drift (new binary written during runtime).",
     ruleType: "pattern_match",
@@ -442,7 +427,13 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects indicators of compromised vendor remote access tools (similar to SolarWinds attack).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vendor.*remote.*tool.*compromise|SolarWinds.*style.*supply.*chain|monitoring.*tool.*backdoor|management.*software.*trojan|IT.*tool.*supply.*chain.*attack)" },
+      // Was `SolarWinds.*style.*supply.*chain` — a phrase that exists only in
+      // incident write-ups. The realistic form of this threat is an RMM tool being
+      // abused, so the rule now names the tools (ScreenConnect, AnyDesk,
+      // TeamViewer, Atera, Kaseya, NinjaRMM and the rest) and fires when one
+      // spawns a shell, or when a remote-access agent is installed outside the
+      // change window. A support session started by a named user stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((ScreenConnect|ConnectWise|AnyDesk|TeamViewer|Atera|Splashtop|LogMeIn|GoToAssist|SimpleHelp|Action1|NinjaRMM|Kaseya|Syncro|Pulseway)[^\\n]{0,60}(spawn|launch|child[\\s_-]?process|cmd\\.exe|powershell|\\bpsexec)|(unauthori[sz]ed|unapproved|unexpected|rogue)[^\\n]{0,40}(remote[\\s_-]?(access|support|management)|\\bRMM\\b)|(\\bRMM\\b|remote[\\s_-]?management)[^\\n]{0,60}(tool|agent)[^\\n]{0,40}(install|deploy)[^\\n]{0,40}(unapprov|unauthori|outside))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1447,21 +1438,6 @@ export const RULES_PACK08: SeedRule[] = [
   },
 
   // ── Post-Compromise Indicators ────────────────────────────────────────────
-  {
-    name: "Credential Dumping Tool Signatures",
-    description: "Detects signatures of common credential dumping tools beyond Mimikatz.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LaZagne.*credential.*dump|fgdump.*password.*harvest|pwdump.*credential.*extract|CrackMapExec.*credential|secretsdump.*impacket.*exec)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Credential Dumping Tool Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1003"],
-  },
   {
     name: "LOLBAS Binary Chain with Network Access",
     description: "Detects LOLBin execution chains that subsequently make network connections.",

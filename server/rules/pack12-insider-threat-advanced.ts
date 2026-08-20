@@ -1109,7 +1109,12 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects exploitation of Atlassian Confluence or Jira vulnerabilities for unauthorized access or code execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(confluence.*RCE.*exploit|confluence.*OGNL.*inject|confluence.*CVE.*exploit|jira.*SSRF.*exploit|confluence.*unauthorized.*admin|atlassian.*confluence.*exploit|confluence.*template.*inject)" },
+      // Was `confluence.*RCE.*exploit` and six more phrasings of a verdict. Every
+      // Confluence and Jira RCE of the last five years arrives as a REQUEST to a
+      // specific endpoint — /json/setup-restore.action, setupadministrator.action,
+      // doenterpagevariables.action, the bootstrapStatusProvider query — so the
+      // web log already holds the evidence. A page being edited stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2022-26134|CVE-2023-2251[58]|CVE-2021-26084|CVE-2019-11581|CVE-2022-0540|setupadministrator\\.action|setup-restore(-local)?\\.action|doenterpagevariables\\.action|bootstrapStatusProvider|ContactAdministrators!default\\.jspa|(confluence|jira)[^\\n]{0,60}(\\bognl\\b|template[\\s_-]?inject|unauthenticated[\\s_-]?admin))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1175,7 +1180,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects container image integrity violations where images are modified between pull and run.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*image.*digest.*mismatch|image.*integrity.*check.*fail|docker.*image.*hash.*mismatch|container.*image.*tamper.*in.*transit|cosign.*verify.*fail|image.*signature.*verify.*fail)" },
+      // Was `container.*image.*tamper.*in.*transit`. The supply chain reports this
+      // itself: cosign or notation failing to verify, a digest or checksum
+      // mismatch, an admission controller rejecting an unsigned image. A
+      // successful verify stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(cosign[^\\n]{0,40}(verify[^\\n]{0,20}fail|no matching signatures)|notation[^\\n]{0,40}verify[^\\n]{0,20}fail|(image|manifest|content)[^\\n]{0,40}(digest|hash|checksum)[^\\n]{0,20}mismatch|image[^\\n]{0,40}signature[^\\n]{0,30}(fail|invalid|unverified|missing)|manifest[^\\n]{0,20}(unknown|invalid)[^\\n]{0,40}(verif|pull))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

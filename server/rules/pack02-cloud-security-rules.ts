@@ -1800,7 +1800,12 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects common reverse shell one-liners using bash, python, perl, nc, or socat to establish an outbound shell.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bash.*-i.*>&.*/dev/tcp|python.*-c.*socket.*exec|perl.*-e.*socket.*exec|nc.*-e.*/bin/bash|socat.*exec.*bash|mkfifo.*bash.*nc|/dev/tcp/[0-9])" },
+      // Survivor of THREE rules — "Reverse Shell Detection" and "Linux Reverse
+      // Shell Execution" described the same one-liner in the same technique at
+      // the same severity, so one bash reverse shell raised three criticals.
+      // Union of all three: the bash, python, perl, nc, socat and mkfifo forms,
+      // the raw /dev/tcp path, and the literal wording an EDR uses.
+      { field: "message", operator: "regex", value: "(?i)(bash[^\\n]{0,40}-i[^\\n]{0,40}(>&|\\/dev\\/tcp)|\\/dev\\/tcp\\/[0-9]|python[0-9]?[^\\n]{0,60}socket[^\\n]{0,60}(exec|dup2|\\/bin\\/sh|\\/bin\\/bash)|perl[^\\n]{0,40}-e[^\\n]{0,60}socket[^\\n]{0,40}exec|\\bnc\\b[^\\n]{0,20}-[elp]{1,3}[^\\n]{0,20}\\/bin\\/(bash|sh)\\b|socat[^\\n]{0,40}exec[^\\n]{0,20}(bash|sh)\\b|mkfifo[^\\n]{0,60}(\\bnc\\b|bash)|reverse[\\s_-]?shell)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
