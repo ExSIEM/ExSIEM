@@ -4628,8 +4628,18 @@ const covered = new Set<string>();
   // themselves — the exact class 3bv measures — so the debt is recorded until a
   // real schema is available. Last time this ceiling rose it was paid off in
   // the next release; that is the standard it is held to.
-  const OPEN_CEILING = 1;    // may only shrink
-  const FIXED_FLOOR = 141;    // may only grow
+  //
+  // Raised 1 -> 2. The second entry is
+  // `citrix-sharefile-json-gated-on-invented-product-markers`: the ShareFile
+  // JSON parser keys on `sharefile_audit_event`, `product: "sharefile"` and
+  // `vendor: "citrix"`, none of which the product sends, so a real audit row
+  // falls through to the generic JSON fallback. The fallback now keeps the
+  // actor and the address (3bx), so the record is no longer silently anonymous
+  // — but the parser itself is still unreachable, and inventing a fourth marker
+  // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
+  // debt until a real ShareFile schema is in hand, held to the same standard.
+  const OPEN_CEILING = 2;    // may only shrink
+  const FIXED_FLOOR = 146;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5906,6 +5916,77 @@ const covered = new Set<string>();
   ok(offenders.size === 0,
     `3ba: no parser replaces the event's own time with ingest time (${[...offenders.keys()].slice(0, 6).join(", ")})`);
   console.log(`\n  event time: ${probed} dated records probed, ${offenders.size} parsers ingest-stamping`);
+}
+
+// ── 3bx. What the record already said, in a column ─────────────────────────
+// Four defects with one shape: the value was present, spelled the way the
+// vendor spells it, and the code was looking for a different spelling — or for
+// nothing at all. None of these needed a new parser; each needed a field to be
+// read.
+{
+  // A Citrix ShareFile audit row. Its own JSON gate keys on `sharefile_audit_event`
+  // / `product: "sharefile"` / `vendor: "citrix"`, none of which ShareFile emits,
+  // so a real row falls through to the generic JSON fallback. That fallback is
+  // therefore the last chance to keep the actor, and it dropped both the actor
+  // and the address over CASING: it read `ipAddress` but not `IpAddress`, and
+  // `user` but not `UserEmail`.
+  const sf: any = parseLogLine(JSON.stringify({ EventType: "Download",
+    UserEmail: "n.harper@acme.com", FileName: "2026-Q3-forecast.xlsx",
+    IpAddress: "198.51.100.77", CreatorEmail: "n.harper@acme.com",
+    ShareType: "Anonymous", EventDate: "2026-08-20T09:25:00Z" }));
+  ok(sf?.user === "n.harper@acme.com",
+    `3bx: an actor spelled UserEmail is still an actor (got ${sf?.user})`);
+  ok(sf?.sourceIp === "198.51.100.77",
+    `3bx: IpAddress and ipAddress differ by one capital letter, not in meaning (got ${sf?.sourceIp})`);
+  // The Microsoft spelling, same defect, different parser. Log Analytics
+  // flattens SigninLogs / AuditLogs into table columns, and the Azure parser —
+  // which claims this record on operationName — only ever looked inside
+  // `properties`, so the flattened form lost both the account and the address.
+  const upn: any = parseLogLine(JSON.stringify({ operationName: "Consent to application",
+    UserPrincipalName: "svc-integration@acme.com", IPAddress: "203.0.113.7",
+    resultDescription: "granted", eventTime: "2026-08-20T09:30:00Z" }));
+  ok(upn?.user === "svc-integration@acme.com" && upn?.sourceIp === "203.0.113.7",
+    `3bx: UserPrincipalName/IPAddress name the principal and the address (user=${upn?.user} ip=${upn?.sourceIp})`);
+  // An ID is NOT promoted to the user column. A wrong principal is worse than
+  // an absent one: an empty field cannot be counted, a fabricated one is
+  // treated as a real account.
+  const idOnly: any = parseLogLine(JSON.stringify({ EventType: "Download",
+    UserId: "a91f-33e2", AccountId: "0042", FileName: "x.pdf",
+    EventDate: "2026-08-20T09:31:00Z" }));
+  ok(!idOnly?.user,
+    `3bx: an opaque UserId is not an actor name (got ${idOnly?.user})`);
+
+  // `Result=Failed` — the tense every Windows and Hyper-V event writes. The
+  // outcome list named only `failure`, so the failed record carried NO outcome
+  // while its successful sibling carried one.
+  const failed: any = parseLogLine('<134>Aug 20 09:16:41 hv-node-03 Microsoft-Windows-Hyper-V-VMMS: EventID=19060 VirtualMachineName=dc01 Operation=Export Result=Failed');
+  ok(failed?.fields?.outcome === "failure",
+    `3bx: Result=Failed is a failure, not an absence (got ${JSON.stringify(failed?.fields?.outcome)})`);
+  const succeeded: any = parseLogLine('<134>Aug 20 09:15:02 hv-node-03 Microsoft-Windows-Hyper-V-VMMS: EventID=19100 VirtualMachineName=finance-app-02 Operation=Checkpoint Result=Success');
+  ok(succeeded?.fields?.outcome === "success",
+    `3bx: Result=Success still reads as success (got ${JSON.stringify(succeeded?.fields?.outcome)})`);
+  // The value ends at a word boundary. A bare `fail` alternative would have
+  // matched `failover`, turning a healthy HA transition into a failure.
+  const failover: any = parseLogLine('<134>Aug 20 09:14:22 hv-node-03 Microsoft-Windows-Hyper-V-Worker: EventID=18500 VirtualMachineName=prod-failover-db01 GuestOSType=Windows Result=Success');
+  ok(failover?.fields?.outcome === "success",
+    `3bx: a VM named prod-failover-db01 did not fail (got ${JSON.stringify(failover?.fields?.outcome)})`);
+  // Exporting a domain controller is a full offline copy of its disks, and with
+  // them every credential in the domain. The VM being acted on has to be a
+  // field, not a phrase inside the message.
+  ok(String(failed?.fields?.vmName) === "dc01",
+    `3bx: the machine a Hyper-V event acted on is a column (got ${failed?.fields?.vmName})`);
+
+  // GitLab Runner. A rejected poll names neither job nor project, and the
+  // message appended both keys anyway — "forbidden job= project=" reads to a
+  // human as "the job and project are blank" rather than absent.
+  const poll: any = parseLogLine('Aug 20 09:21:03 ci-runner-07 gitlab-runner[2211]: level=error msg="Checking for jobs... forbidden" runner=fd3aXk2q status=403');
+  ok(!/job=\s|job=$|project=\s|project=$/.test(String(poll?.message ?? "")),
+    `3bx: GitLab Runner does not render an empty assignment (got ${poll?.message})`);
+  ok(poll?.fields?.runnerId === "fd3aXk2q" && poll?.fields?.status === 403,
+    `3bx: a 403 from the coordinator names WHICH runner is locked out (got ${JSON.stringify(poll?.fields)})`);
+  const job: any = parseLogLine('Aug 20 09:20:11 ci-runner-07 gitlab-runner[2211]: level=warning msg="Job failed: exit status 1" job=421337 project=1811 runner=fd3aXk2q');
+  ok(job?.fields?.jobId === "421337" && job?.fields?.projectId === "1811",
+    `3bx: the CI job and project are pivotable, not prose (got ${JSON.stringify(job?.fields)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

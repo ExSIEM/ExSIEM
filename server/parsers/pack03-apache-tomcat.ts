@@ -2390,14 +2390,33 @@ export function parseGitlabRunner(line: string): NormalizedLog | null {
   if (!/gitlab.?runner|gitlab-runner/i.test(line)) return null;
   const level = line.match(/level[=:\s]+"?(\w+)"?/i)?.[1] || "info";
   const msg = line.match(/msg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
-  const job = line.match(/job[=:\s]+(\d+)/i)?.[1];
-  const project = line.match(/project[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const job = line.match(/\bjob[=:\s]+(\d+)/i)?.[1];
+  const project = line.match(/\bproject[=:\s]+"?([^"',\s]+)/i)?.[1];
+  // The runner's own identity and the coordinator's HTTP status. A runner
+  // whose token was revoked or rotated logs `forbidden` with status=403 on
+  // every poll, and both the status and WHICH runner is locked out were
+  // dropped — leaving an untyped error string that names no CI asset.
+  const runner = line.match(/\brunner[=:\s]+"?([A-Za-z0-9_.-]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+"?(\d{3})\b/i)?.[1];
+  const fields: Record<string, string | number> = {};
+  if (job) fields.jobId = job;
+  if (project) fields.projectId = project;
+  if (runner) fields.runnerId = runner;
+  if (status) fields.status = Number(status);
   return {
     timestamp: new Date(),
     source: "gitlab-runner",
     level: normalizeLevel(level),
     category: "devops",
-    message: `${msg || "ci_event"} job=${job || ""} project=${project || ""}`,
+    // Only name the parts the line actually carried. This used to append
+    // `job= project=` unconditionally, so a poll rejection — which names
+    // neither — rendered as "forbidden job= project=", two empty assignments
+    // read by a human as "the job and project are blank" rather than absent.
+    message: [msg || "ci_event",
+              job ? `job=${job}` : null,
+              project ? `project=${project}` : null,
+              runner ? `runner=${runner}` : null].filter(Boolean).join(" "),
+    fields: Object.keys(fields).length ? fields : undefined,
     rawLine: line,
     parserUsed: "gitlab-runner",
   };

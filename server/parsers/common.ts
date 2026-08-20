@@ -1797,8 +1797,24 @@ export function _extractDetectionFields(raw: string, msg: string): Record<string
   const mitre = text.match(/\b(T\d{4}(?:\.\d{3})?)\b/);
   if (mitre) out.mitreTechniqueId = mitre[1];
   // Outcome (success/failure) — ECS canonical.
-  const outcome = _kvMatch(text, ["event_outcome", "event\\.outcome", "outcome", "result"], "success|failure|allow|deny|block|denied|allowed|accept|rejected");
-  if (outcome) out.outcome = /success|allow|accept/i.test(outcome) ? "success" : "failure";
+  //
+  // The value list used to name only `failure`, so `Result=Failed` — the past
+  // tense every Windows and Hyper-V event actually writes — matched nothing and
+  // the record carried NO outcome at all, while its `Result=Success` sibling
+  // carried one. A failed export of a domain-controller VM was therefore
+  // indistinguishable, on the outcome column, from an event with no outcome to
+  // report. Both tenses are named now, along with the other spellings vendors
+  // use for the same two answers.
+  //
+  // `(?![\w-])` ends the value at a word boundary. Without it `block` matched
+  // the prefix of `blocked` and, more to the point, a bare `fail` would have
+  // matched `failover` — a healthy HA transition read as a failure. Every value
+  // that matched before still matches and still classifies the same way; the
+  // lookahead only stops a short alternative from claiming a longer word.
+  const outcome = _kvMatch(text, ["event_outcome", "event\\.outcome", "outcome", "result"],
+    "(?:succeeded|successful|success|allowed|allow|accepted|accept|permitted|permit|passed|ok"
+    + "|failure|failed|error|denied|deny|blocked|block|rejected|reject|refused|timeout)(?![\\w-])");
+  if (outcome) out.outcome = /^(?:succeeded|successful|success|allowed|allow|accepted|accept|permitted|permit|passed|ok)$/i.test(outcome) ? "success" : "failure";
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
