@@ -1778,13 +1778,21 @@ export function parseSonatypeLifecycleJson(obj: any): NormalizedLog | null {
 //   { "timestamp": "...", "type": "threat", "service": "Office365", "user": "...", "severity": "high", "policy_name": "...", "action": "block" }
 export function parseSkyhighSecurityJson(obj: any): NormalizedLog | null {
   const evtType = obj?.type ?? obj?.event_type;
-  const service = obj?.service ?? obj?.cloud_service ?? obj?.app;
+  // `?? obj.app` used to be here, and `app` is every CASB's spelling, not
+  // Skyhigh's. Combined with the `user`-only fallback below, the gate read as
+  // "any JSON with a type, an app and a user" — which is most cloud telemetry
+  // there is. A Netskope DLP alert matched it and was reported as coming from
+  // Skyhigh Security: not a missing field but a wrong vendor stated as fact,
+  // on a record whose own product was identifiable from its own field names.
+  // `service` / `cloud_service` are the spellings this parser's documented
+  // shape uses, and a policy name is required alongside them.
+  const service = obj?.service ?? obj?.cloud_service;
   const user = obj?.user ?? obj?.user_name;
   const severity = obj?.severity;
   const policyName = obj?.policy_name ?? obj?.policyName;
   const action = obj?.action;
   if (!evtType || !service) return null;
-  if (!user && !policyName) return null;
+  if (!policyName) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
@@ -1793,8 +1801,18 @@ export function parseSkyhighSecurityJson(obj: any): NormalizedLog | null {
     source: "skyhigh-security",
     level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "cloud_security",
-    message: `Skyhigh: ${evtType} on ${service} user=${user ?? "?"} policy="${policyName ?? "?"}" action=${action ?? "?"}`,
+    // A `?` is not a value. The message rendered `policy="?"` and `action=?`
+    // for anything the record did not carry, so an absent field arrived looking
+    // like a policy literally named "?" — a string an analyst can search for
+    // and a rule can match. Name only what is there.
+    message: [`Skyhigh: ${evtType} on ${service}`,
+              user ? `user=${user}` : "",
+              policyName ? `policy="${policyName}"` : "",
+              action ? `action=${action}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
+    // The source address was never read at all, on a CASB record whose whole
+    // purpose is to say where the access came from.
+    sourceIp: safeIp(obj?.src_ip ?? obj?.srcip ?? obj?.source_ip ?? obj?.client_ip),
     action: action,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSkyhighSecurityJson",

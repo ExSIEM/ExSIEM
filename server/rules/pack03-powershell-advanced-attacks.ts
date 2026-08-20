@@ -207,22 +207,6 @@ export const RULES_PACK03: SeedRule[] = [
     mitreTechniqueIds: ["T1552.001"],
   },
   {
-    name: "Container Image with Critical CVE Deployed",
-    description: "Detects deployment of container images that contain known critical vulnerabilities as identified by image scanning.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\btrivy|\\bgrype|\\bclair|\\bsnyk|\\banchore|image.{0,20}(\\bscan|\\bvuln)|\\bdocker|\\bcontainer|\\bregistry|CVE-[0-9]{4}-[0-9]+)" },
-      { field: "message", operator: "regex", value: "(?i)(critical\\s*[=:]\\s*[1-9]|severity\\s*[=:]\\s*critical|\\bCRITICAL\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Container Image with Critical CVE Deployed",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1195.002"],
-  },
-  {
     name: "Infrastructure as Code Security Violation",
     description: "Detects Terraform, CloudFormation, or Ansible configurations that violate security policies such as open ports, unencrypted storage, or public access.",
     ruleType: "pattern_match",

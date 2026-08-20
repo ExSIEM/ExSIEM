@@ -160,7 +160,10 @@ export const RULES_PACK14: SeedRule[] = [
       // event raised two alerts. What is left is what only this rule reads —
       // after-hours access, an unusual-time badge, a cloned credential, repeated
       // denials and a forced door.
-      { field: "message", operator: "regex", value: "(?i)(physical[^\\n]{0,20}access[^\\n]{0,20}after[^\\n]{0,10}hours|badge[^\\n]{0,20}access[^\\n]{0,20}unusual[^\\n]{0,20}time|door[^\\n]{0,20}access[^\\n]{0,20}denied[^\\n]{0,20}multiple|access[^\\n]{0,20}control[^\\n]{0,20}bypass|badge[^\\n]{0,20}cloned|physical[^\\n]{0,20}intrusion[^\\n]{0,20}detect|door[^\\n]{0,20}forced[^\\n]{0,10}open)" },
+      // The `badge.*cloned` branch moved out to "Badge Cloning Suspected", which
+      // is named for it. Two rules whose names differ by one word were both
+      // firing on the same cloned-card event.
+      { field: "message", operator: "regex", value: "(?i)(physical[^\\n]{0,20}access[^\\n]{0,20}after[^\\n]{0,10}hours|badge[^\\n]{0,20}access[^\\n]{0,20}unusual[^\\n]{0,20}time|door[^\\n]{0,20}access[^\\n]{0,20}denied[^\\n]{0,20}multiple|access[^\\n]{0,20}control[^\\n]{0,20}bypass|physical[^\\n]{0,20}intrusion[^\\n]{0,20}detect|door[^\\n]{0,20}forced[^\\n]{0,10}open)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -631,7 +634,15 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects critical security alerts from VMware Carbon Black EDR.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CB_ANALYTICS|alert_type.*CB_ANALYTICS|carbonblack.*critical|carbon.*black.*defense.*evasion|carbon.*black.*credential.*access|watchlist_id.*CB_ANALYTICS)" },
+      // The rule is named for a CRITICAL alert and matched any CB_ANALYTICS
+      // line, so a severity-3 informational alert raised a critical. Now the
+      // severity has to actually be there: 7-10, or the word critical/high, or
+      // one of the reason codes CB reserves for malware and ransomware.
+      // The separator class is spelled out rather than written as a negated
+      // class: the reachability generator cannot sample a satisfying string from
+      // `[^a-z]`, so the rule graded UNKNOWN — reachable in fact, unprovable by
+      // the instrument, which is the same thing as unproven.
+      { field: "message", operator: "regex", value: "(?i)((CB_ANALYTICS|carbon[\\s_-]?black|cbdefense)[^\\n]{0,140}severity[\\s:=\"']{1,4}([7-9]\\b|10\\b|critical|high)|reason_code[\\s:=\"']{1,4}(T_REP_MALWARE|R_MALWARE|T_HASH_BAN|T_RANSOM))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -895,21 +906,6 @@ export const RULES_PACK14: SeedRule[] = [
 
   // ── Batch 108 – Linux System Security ────────────────────────────────────
   {
-    name: "Linux Reverse Shell Execution",
-    description: "Detects bash reverse shell execution via /dev/tcp or similar techniques in auditd.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\/dev\\/tcp.*bash|bash.*-i.*\\/dev\\/tcp|a0.*bash.*a2.*\\/dev\\/tcp|execve.*bash.*-i.*dev.tcp|bash.*>&.*\\/dev\\/tcp|a2.*>\\/dev\\/tcp)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Execution",
-    alertTitle: "Linux Reverse Shell Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059.004"],
-  },
-  {
     name: "Sensitive File Access or Modification",
     description: "Detects access or modification of sensitive Linux files like /etc/passwd, /etc/shadow.",
     ruleType: "pattern_match",
@@ -1151,7 +1147,17 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects container images with critical CVE vulnerabilities from Aqua or Trivy scans.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(aqua.*security.*critical|container.*scan.*block.*critical|image.*scan.*critical.*CVE|container.*image.*critical.*vuln|aqua.*block.*critical|type.*scan_result.*critical)" },
+      // Was `image.*scan.*critical.*CVE` in five word orders. Now requires the
+      // scanner AND an actual critical severity — `0 CRITICAL, 4 MEDIUM` is a
+      // clean scan and must not raise a critical, which the old `scan.*critical`
+      // form could not distinguish.
+      // Survivor of a pair with "Container Image with Critical CVE Deployed",
+      // which the new clean-scan decoy exposed: its second condition was a bare
+      // `\bCRITICAL\b`, so `0 CRITICAL, 3 MEDIUM` raised it 100 times. Folded in
+      // the one thing it had that this rule did not — a critical COUNT, which is
+      // how grype and snyk summarise — and `critical=0` is excluded by requiring
+      // a digit from 1 to 9.
+      { field: "message", operator: "regex", value: "(?i)((trivy|grype|clair|aqua|prisma|twistlock|snyk|anchore|qualys)[^\\n]{0,120}(severity[\\s:=\"']{1,4}critical|\\bCRITICAL\\b[^\\n]{0,40}CVE-|CVE-[^\\n]{0,40}\\bCRITICAL\\b)|(trivy|grype|snyk|anchore|image|container)[^\\n]{0,120}critical\\s{0,2}[=:]\\s{0,2}[1-9]|(image|container)[^\\n]{0,40}scan[^\\n]{0,60}(block|fail|reject)[^\\n]{0,40}critical|admission[^\\n]{0,40}(denied|blocked)[^\\n]{0,60}critical[^\\n]{0,20}vulnerab)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1396,7 +1402,14 @@ export const RULES_PACK14: SeedRule[] = [
       // value was modified", and Sysmon says "Registry value set" -- so a read no
       // longer depends on being excluded. The negation is kept and made
       // order-independent as a second line of defence, not the first.
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4657\\b|(Registry value set|Registry object added|Registry key created|\\bSetValue|value written|New-ItemProperty|Set-ItemProperty|reg(\\.exe)?\\s{1,3}add)[^\\n]{0,200}CurrentVersion[\\\\/]{1,2}Run|CurrentVersion[\\\\/]{1,2}Run[^\\n]{0,200}(Registry value set|\\bSetValue|Details:|New-ItemProperty|Set-ItemProperty|reg(\\.exe)?\\s{1,3}add)|Run(Once)?[\\\\/]{1,2}[^\\n]{0,60}(\\.exe|\\.dll|\\.bat|\\.ps1|\\.vbs|\\bpowershell|cmd\\.exe)[^\\n]{0,40}(\\bset|\\badded|\\bwritten|\\bcreated))" },
+      // The Winlogon Shell/Userinit branch folded in from the retired twin. It was
+      // appended directly the first time, without going through the prover, and
+      // took the regex to 617 characters — past the 500-char ReDoS cap. It still
+      // COMPILED, so nothing looked wrong; the seeder simply refused the
+      // condition and the rule shipped with nothing to match on. The verification
+      // ledger caught it as DEAD. Recompressed to 478 and re-proven, and
+      // invariant 850 now fails the build on any rule the shape gate would drop.
+      { field: "message", operator: "regex", value: "(?i)((^|Event\\s?ID\\D{0,4})4657\\b|(Registry (value set|object added|key created)|\\bSetValue|value written|(New|Set)-ItemProperty|reg(\\.exe)?\\s{1,3}add)[^\\n]{0,160}CurrentVersion[\\\\/]{1,2}Run|CurrentVersion[\\\\/]{1,2}Run[^\\n]{0,160}(Registry value set|\\bSetValue|Details:|(New|Set)-ItemProperty|reg(\\.exe)?\\s{1,3}add)|Run(Once)?[\\\\/]{1,2}[^\\n]{0,60}\\.(exe|dll|bat|ps1|vbs)[^\\n]{0,40}\\b(set|added|written|created)|Winlogon[^\\n]{0,60}(Shell|Userinit)[^\\n]{0,60}\\b(set|added|written))" },
       { field: "message", operator: "not_regex", value: "(?i)(\\b(reg(\\.exe)?\\s{1,3}(query|export)|query|export|get-itemproperty|enumerate)\\b|Registry value queried|RegistryEvent[^\\n]{0,40}(QueryValue|EnumerateKey))" },
     ],
     ruleLogic: { threshold: 1 },
@@ -2184,7 +2197,14 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects BEC/impostor emails with spoofed sender identities and wire transfer requests.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(classification.*impostor|impostorScore|BEC.*impostor|business.*email.*compromise.*impostor|replyTo.*gmail.*impostor|impersonation.*wire.*transfer)" },
+      // Survivor of a pair with "Business Email Compromise - Wire Transfer
+      // Request". Both described the same message from different angles and
+      // neither could fire: one needed `BEC.*wire.*transfer` in the log, the
+      // other needed the word "impostor" three ways. Union of both, on what the
+      // mail gateways actually emit — Proofpoint's impostor classification and
+      // score, a display-name spoof of an exec, a reply-to that differs from the
+      // sender, and a payment-detail change carrying urgency.
+      { field: "message", operator: "regex", value: "(?i)(impostorScore|classification[^\\n]{0,20}impostor|\\bimpostor\\b[^\\n]{0,30}(score|classif|verdict)|(display[\\s_-]?name|from)[^\\n]{0,40}spoof[^\\n]{0,40}(exec|\\bceo\\b|\\bcfo\\b|president)|reply[\\s_-]?to[^\\n]{0,60}(differ|mismatch|external)[^\\n]{0,30}(from|sender|domain)|(wire[\\s_-]?transfer|payment|invoice|bank[\\s_-]?account)[^\\n]{0,40}(chang|updat|redirect|new)[^\\n]{0,60}(urgent|confidential|do not (call|contact)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

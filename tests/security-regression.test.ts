@@ -16,6 +16,7 @@ import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlp
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "../server/otlpProtobuf";
 import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseLogLine } from "../server/logParsers";
+import { isSafeRegexShape } from "../server/customParserEngine";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -17135,6 +17136,109 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
   ok(offenders.length === 0,
     `846: no rule fires on a Windows Hello enrolment writing msDS-KeyCredentialLink${offenders.length ? " — " + [...new Set(offenders)].slice(0, 5).join(", ") : ""}`);
+}
+
+// ── 847. A rule named for a severity must actually read one ──────────────────
+{
+  // "Carbon Black Critical Alert" matched any line carrying CB_ANALYTICS, so a
+  // severity-3 informational telemetry event raised a CRITICAL alert. A rule
+  // whose name promises a severity threshold has to test for it, or the name is
+  // the only thing doing the filtering — and names do not filter.
+  const src = readRuleSource();
+  const i = src.indexOf('name: "Carbon Black Critical Alert"');
+  const body = i < 0 ? "" : src.slice(i, src.indexOf("alertTitle", i));
+  const vals = [...body.matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)]
+    .map((m) => m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, ""))
+    .filter((v) => { try { new RegExp(v, "i"); return true; } catch { return false; } });
+  const fires = (line: string) => vals.some((v) => new RegExp(v, "i").test(line));
+  ok(vals.length > 0, "847: the Carbon Black rule's conditions were located");
+  ok(fires('{"type":"CB_ANALYTICS","severity":9,"device_name":"ws-1"}'),
+    "847: a severity-9 Carbon Black alert still fires it");
+  ok(!fires('{"type":"CB_ANALYTICS","severity":3,"device_name":"ws-1"}'),
+    "847: a severity-3 Carbon Black alert does not raise a CRITICAL");
+}
+
+// ── 848. Removed. The check it proposed was wrong. ──────────────────────────
+{
+  // Written after "CI/CD Pipeline Secret Exposure" was found unable to fire on a
+  // build runner's syslog line, because it required the parsed `source` field to
+  // spell out "GitHub Actions" or "Jenkins". The conclusion drawn — that a
+  // product name in a source gate is always a defect — did not survive contact
+  // with the parser registry: 13 parsers emit exactly those strings as their
+  // source ("Jenkins", "GitHub Actions", "GitLab CI Runner", "CircleCI"), so for
+  // the records THEY claim the gate is precise and correct. Two rules would have
+  // been failed for being right.
+  //
+  // What was actually wrong with that rule was its MESSAGE half — `password=`,
+  // `token=`, `secret=`, substrings in the ordinary output of almost any build.
+  // The source gate was the only thing holding it back, and once the message
+  // condition read a genuinely exposed secret the gate cost more coverage than
+  // it bought. That is a judgement about one rule, not a class, so it is fixed
+  // in the rule and not gated here.
+  //
+  // The number is kept rather than reused so the reasoning stays on the record.
+  ok(true, "848: retired — a product name in a source gate is legitimate for the parsers that emit it");
+}
+
+// ── 849. A rule regex must be constructible by the reachability generator ────
+{
+  // "Carbon Black Critical Alert" used `[^a-z\n]` as its separator class. The
+  // reachability generator cannot sample a satisfying string out of a negated
+  // class, so the rule graded UNKNOWN — reachable in fact, unprovable by the
+  // instrument, which for a gate is the same thing as unproven. Spelling the
+  // separator out costs nothing and keeps the audit meaningful.
+  const src = readRuleSource();
+  const offenders: string[] = [];
+  for (const m of src.matchAll(/name: "([^"]+)",[\s\S]{0,4000}?alertTitle/g)) {
+    for (const c of m[0].matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const v = c[1].replace(/\\\\/g, "\\");
+      // `[^\n]` is the library's standard bounded-gap idiom and is generator-safe
+      // (it samples an ordinary character). Any OTHER negated class is not.
+      // Narrowed after the first draft failed five rules that are correct.
+      // `[^)]`, `[^&\s\n]` and `[^"\n]` bound a match to a delimiter and still
+      // admit ordinary letters, which is what the generator fills a gap with —
+      // it satisfies them without trouble, and the audit graded all five
+      // reachable. The class it CANNOT satisfy is one that excludes letters
+      // outright, because then no filler it knows how to produce will fit.
+      const negated = [...v.matchAll(/\[\^([^\]]*)\]/g)].map((x) => x[1]);
+      const excludesLetters = (cls: string) => /a-z|A-Z|\\w/.test(cls);
+      const bad = negated.find(excludesLetters);
+      if (bad) offenders.push(`${m[1]} [^${bad}]`);
+    }
+  }
+  ok(offenders.length === 0,
+    `849: no rule regex uses a negated class the reachability generator cannot satisfy${offenders.length ? " — " + [...new Set(offenders)].slice(0, 5).join(", ") : ""}`);
+}
+
+// ── 850. A rule the shape gate would refuse must fail the build ─────────────
+{
+  // The seeder resolves the library through isSafeRegexShape. A condition that
+  // does not pass is DROPPED — quietly. The rule still ships, still appears in
+  // the UI, still says enabled, and matches nothing.
+  //
+  // This is not hypothetical. Folding one extra branch into the Run-key rule
+  // took its regex to 617 characters, past the 500-char ReDoS cap. It compiled
+  // cleanly, tsc passed, the seeder ran without complaint, and the rule was dead
+  // — found only by the verification ledger, which needs a database and a full
+  // corpus run. The same fact is checkable from source in milliseconds.
+  const files = ["server/outOfBoxRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const offenders: string[] = [];
+  for (const f of files) {
+    read(f).split("\n").forEach((line, n) => {
+      for (const m of line.matchAll(/operator: "(?:not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+        // Strip the inline flag FIRST — resolveRuleLibrary and safeRegex both do,
+        // so the 500-char cap applies to the body, not to `(?i)` plus the body.
+        // Counting the four flag characters made this check fail three rules
+        // that are 497-499 long and perfectly fine.
+        const rx = m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, "");
+        if (!isSafeRegexShape(rx)) offenders.push(`${f}:${n + 1} (${rx.length} chars)`);
+      }
+    });
+  }
+  ok(offenders.length === 0,
+    `850: every rule regex passes the shape gate the seeder applies — a refused condition is dropped silently and the rule ships dead${offenders.length ? " — " + offenders.slice(0, 5).join(", ") : ""}`);
 }
 
 console.log("\n═══════════════════════════════════════════════════");

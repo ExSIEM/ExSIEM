@@ -643,19 +643,42 @@ export function parseZscaler(obj: any): NormalizedLog | null {
     const e = obj.event;
     const act = e.action || e.reqaction || e.resaction || "";
     const isBlock = /block|drop|deny/i.test(act);
-    const src = e.csip || e.ssip || e.ClientIP || e.clientpublicIP || e.clt_sip;
-    const dst = e.cdip || e.sdip || e.serverip || e.srv_dip;
+    // `cip` is the NSS web feed's own name for the client address — the
+    // firewall feed's `csip` was read and the web feed's was not, so a blocked
+    // web transaction arrived with no source address at all and could not be
+    // tied to the workstation that made it.
+    const src = e.cip || e.csip || e.clientip || e.ssip || e.ClientIP || e.clientpublicIP || e.clt_sip;
+    const dst = e.sip || e.cdip || e.sdip || e.serverip || e.srv_dip;
     const target = e.url || e.hostname || e.dns_req || e.nwapp || e.nwsvc || "";
+    // Zscaler writes the literal string "None" into a field that has no value —
+    // it is the product's spelling of absent, not a name. Rendering it put the
+    // word "None" exactly where a threat name goes, so every clean transaction
+    // read as though something had been evaluated and named. Same reasoning for
+    // the DLP fields below.
+    const zsVal = (v: unknown): string => {
+      const s = typeof v === "string" ? v.trim() : v === undefined || v === null ? "" : String(v);
+      return /^(?:none|n\/a|na|unknown|-)$/i.test(s) ? "" : s;
+    };
     return {
       timestamp: e.datetime ? new Date(e.datetime) : new Date(),
       source: "zscaler",
       level: isBlock ? "warn" : "info",
       category: obj.sourcetype.includes("-fw") ? "firewall"
               : obj.sourcetype.includes("-dns") ? "dns" : "proxy",
-      message: [act, target, e.threatname || "", e.urlcategory || "",
+      // `reason` is Zscaler's own field for WHY the action was taken, and the
+      // DLP pair names WHICH dictionary matched and under which engine. On a
+      // blocked upload those three are the entire security content, and all
+      // three were dropped — the record said only that something at a URL had
+      // been blocked, with no way to tell a malware block from a policy block
+      // from a customer-data exfiltration attempt.
+      message: [act, target, zsVal(e.threatname), zsVal(e.urlcategory),
                 src ? `${src}${e.csport ? ":" + e.csport : ""}` : "",
                 dst ? `→ ${dst}${e.cdport || e.sdport ? ":" + (e.cdport || e.sdport) : ""}` : "",
                 e.status ? `status=${e.status}` : "",
+                zsVal(e.reason) ? `reason=${zsVal(e.reason)}` : "",
+                zsVal(e.dlpdict) ? `dlp=${zsVal(e.dlpdict)}` : "",
+                zsVal(e.dlpeng) ? `dlpengine=${zsVal(e.dlpeng)}` : "",
+                zsVal(e.filetype) ? `filetype=${zsVal(e.filetype)}` : "",
                 e.rulelabel ? `rule=${e.rulelabel}` : ""].filter(Boolean).join(" ").trim(),
       sourceIp: safeIp(src),
       destinationIp: safeIp(dst),
@@ -1202,14 +1225,39 @@ export function parseMongoDB(obj: any): NormalizedLog | null {
     const clientIp = (typeof obj.attr?.client === "string" ? obj.attr.client.split(":")[0] : undefined)
       || remoteStr?.split(":")[0]
       || obj.attr?.remote?.host || obj.attr?.remoteHost;
+    // mongod logs an authentication FAILURE at severity "I" — its severities
+    // grade log verbosity, not security, and virtually everything the server
+    // says is "I". So a password-spray against the admin database produced a
+    // stream of records that carried no action, no outcome and no reason: the
+    // failure was stated only inside `msg`, as prose. A failed authentication
+    // is one of the few events where allow/deny genuinely IS the outcome, so
+    // naming it here is reading the record, not inventing a verdict.
+    const authFailed = obj.c === "ACCESS"
+      && (/^Authentication failed/i.test(obj.msg) || /^Failed to authenticate/i.test(obj.msg)
+          || typeof obj.attr?.error === "string");
+    const authOk = obj.c === "ACCESS" && /^Successfully authenticated/i.test(obj.msg);
     return {
       timestamp: new Date(obj.t.$date),
-      source: "mongodb", level,
+      source: "mongodb",
+      // Raised above the server's own "I" deliberately, and only for a failed
+      // authentication: at info it was indistinguishable from a successful one,
+      // which is the single comparison a brute-force rule has to make.
+      level: authFailed ? worstLevel(level, "warn") : level,
       category: obj.c === "ACCESS" || obj.c === "AUDIT" ? "authentication" : "database",
-      message: obj.msg,
+      // `attr` carries the reason, the mechanism and the database the principal
+      // authenticated against; the message was `msg` alone, so "Authentication
+      // failed" was the whole record.
+      message: [obj.msg,
+                typeof obj.attr?.principalName === "string" ? `user=${obj.attr.principalName}` : "",
+                typeof obj.attr?.authenticationDatabase === "string" ? `db=${obj.attr.authenticationDatabase}` : "",
+                typeof obj.attr?.mechanism === "string" ? `mech=${obj.attr.mechanism}` : "",
+                typeof obj.attr?.error === "string" ? `error=${obj.attr.error.slice(0, 200)}` : ""]
+               .filter(Boolean).join(" "),
       sourceIp: safeIp(clientIp),
       port: safePort(remoteStr?.split(":")[1]),
       user: safeUser(obj.attr?.user || obj.attr?.principalName),
+      action: authFailed ? "deny" : authOk ? "allow" : undefined,
+      fields: authFailed ? { outcome: "failure" } : authOk ? { outcome: "success" } : undefined,
       rawLine: JSON.stringify(obj), parserUsed: "mongodb",
     };
   }

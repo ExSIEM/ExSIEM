@@ -722,21 +722,6 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },
-  {
-    name: "ConnectWise ScreenConnect Exploit (CVE-2024-1708/1709)",
-    description: "Detects exploitation of ConnectWise ScreenConnect authentication bypass vulnerabilities.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-1709.*ScreenConnect|ConnectWise.*auth.*bypass.*exploit|ScreenConnect.*setup.*endpoint.*exploit|ConnectWise.*RCE.*CVE-2024|ScreenConnect.*path.*traversal.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "ConnectWise ScreenConnect Authentication Bypass Exploitation",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
 
   // ── Advanced Network Attacks ──────────────────────────────────────────────
   {
@@ -894,21 +879,6 @@ export const RULES_PACK07: SeedRule[] = [
     alertTitle: "Volt Typhoon (Chinese APT) TTP Activity Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1218"],
-  },
-  {
-    name: "BlackCat/ALPHV Ransomware Precursor",
-    description: "Detects BlackCat/ALPHV ransomware precursor activities before encryption phase.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BlackCat.*ransomware.*detect|ALPHV.*precursor|BlackCat.*Rust.*binary|alphv.*data.*exfil.*pre-encrypt|BlackCat.*AD.*recon.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "BlackCat/ALPHV Ransomware Precursor Activity",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
   },
   {
     name: "Royal Ransomware Network Discovery",

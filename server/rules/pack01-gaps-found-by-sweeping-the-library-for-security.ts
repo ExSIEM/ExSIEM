@@ -453,21 +453,6 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1059.001"],
   },
-  {
-    name: "Reverse Shell Detection",
-    description: "Reverse shell pattern detected in process execution logs",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reverse\\s+shell|/dev/tcp/|\\bmkfifo|nc\\s+-[elp]|bash\\s+-i\\s+>&)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 1,
-    outputSeverity: "critical",
-    outputCategory: "Malicious Execution",
-    alertTitle: "Reverse Shell Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059.004"],
-  },
 
   // ── Defense Evasion ────────────────────────────────────────────────────
   {
@@ -534,7 +519,14 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // a narrower name. Also fixes a substring hazard that was already here:
       // bare `wce` matched inside ordinary words like "showcase", so it is now
       // word-bounded.
-      { field: "message", operator: "regex", value: "(?i)(\\bmimikatz|\\bsekurlsa|\\blsadump|\\bhashdump|\\bpwdump|\\bgsecdump|\\bfgdump|\\bwce\\b|privilege::debug|secretsdump|\\blazagne|\\bsafetykatz|\\bpypykatz|\\bdumpert|\\bnanodump)" },
+      // Survivor of a pair: "Credential Dumping Tool Signatures" was a strict
+      // SUBSET — every tool it named was already here — so it could only ever
+      // produce a second alert for the same event. Added the two LOLBin dump
+      // paths neither rule read: comsvcs.dll MiniDump and procdump against lsass.
+      // procdump against anything else is a developer taking a crash dump.
+      // crackmapexec is deliberately NOT here: the lateral-movement and
+      // pass-the-hash rules already own it, and a third alert helps nobody.
+      { field: "message", operator: "regex", value: "(?i)(\\bmimikatz|\\bsekurlsa|\\blsadump|\\bhashdump|\\bpwdump|\\bgsecdump|\\bfgdump|\\bwce\\b|privilege::debug|secretsdump|\\blazagne|\\bsafetykatz|\\bpypykatz|\\bdumpert|\\bnanodump|comsvcs\\.dll[^\\n]{0,40}MiniDump|procdump[^\\n]{0,40}lsass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -649,7 +641,10 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // came to 562 characters, over the ReDoS shape gate's 500-char cap, and a
       // rejected pattern does not error — it ships the rule enabled and dead.
       // The read-only verbs (`vssadmin list`, `wbadmin get versions`) stay quiet.
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.{0,40}delete.{0,20}shadow|wmic.{0,40}(shadowcopy.{0,20}delete|process.{0,40}bcdedit)|bcdedit.{0,60}(recoveryenabled.{0,10}no|set.{0,20}safeboot)|wbadmin.{0,30}delete.{0,30}(\\bcatalog|\\bbackup)|Windows.{0,20}Backup.{0,20}catalog.{0,20}delet|Remove-VolumeShadowCopy|Win32_ShadowCopy.{0,20}Delete|diskshadow.{0,20}delete|reagentc.{0,10}/disable|diskpart.{0,20}automount.{0,10}disable)" },
+      // The bcdedit branches moved out to "Windows Boot Configuration Modified",
+      // which is named for them. One `bcdedit /set recoveryenabled no` was
+      // raising this rule, the BCD rule and its duplicate all at once.
+      { field: "message", operator: "regex", value: "(?i)(vssadmin[^\\n]{0,40}delete[^\\n]{0,20}shadow|wmic[^\\n]{0,40}shadowcopy[^\\n]{0,20}delete|wbadmin[^\\n]{0,30}delete[^\\n]{0,30}(\\bcatalog|\\bbackup)|Windows[^\\n]{0,20}Backup[^\\n]{0,20}catalog[^\\n]{0,20}delet|Remove-VolumeShadowCopy|Win32_ShadowCopy[^\\n]{0,20}Delete|diskshadow[^\\n]{0,20}delete|reagentc[^\\n]{0,10}/disable|diskpart[^\\n]{0,20}automount[^\\n]{0,10}disable)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -845,27 +840,6 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
   },
 
   // ── Persistence ────────────────────────────────────────────────────────
-  {
-    name: "Registry Run Key Persistence",
-    description: "Modification of registry run keys used for persistence",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 3 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:((?:registry value set|reg(?:\\.exe)?\\s+add|set-itemproperty|new-itemproperty|regsetvalue)[^\\n]{0,160}CurrentVersion[^\\n]{0,40}(\\bRun|\\bWinlogon)|HK(CU|LM)[^\\n]{0,80}CurrentVersion\\\\(Run\\\\|Winlogon\\\\(\\bShell|\\bUserinit))|\\bregistry\\b[^\\n]{0,20}\\brun\\b[^\\n]{0,10}\\bkey\\b[^\\n]{0,30}(\\bcreat|\\badd|\\bset|\\bwrit)))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Registry Run Key Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1547.001"],
-  },
 
   // ── Defense Evasion ────────────────────────────────────────────────────
   {

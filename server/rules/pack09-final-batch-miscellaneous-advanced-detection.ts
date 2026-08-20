@@ -540,21 +540,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1606.002"],
   },
   {
-    name: "Container Breakout via CVE Exploit",
-    description: "Detects container breakout attempts using known CVEs (runc, containerd, podman).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*breakout.*CVE|runc.*exploit.*breakout|CVE-2019-5736.*runc|containerd.*escape.*exploit|podman.*CVE.*container.*escape)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Container Breakout via CVE Exploit Detected",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
-  {
     name: "Active Directory Object Attribute Tampering",
     description: "Detects unauthorized modification of sensitive AD object attributes (msDS-AllowedToActOnBehalfOfOtherIdentity).",
     ruleType: "pattern_match",
@@ -853,21 +838,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1547.001"],
   },
   {
-    name: "Boot/Pre-OS Bootloader Persistence",
-    description: "Detects modification of bootloader to establish pre-OS persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bootloader.*modify.*persist|GRUB.*config.*malicious.*modify|bootmgr.*tamper.*detect|EFI.*bootloader.*replace|bootkit.*install.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Bootloader Modification for Pre-OS Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1542.003"],
-  },
-  {
     name: "Screensaver Hijacking for Persistence",
     description: "Detects modification of Windows screensaver settings for malware persistence.",
     ruleType: "pattern_match",
@@ -1082,21 +1052,6 @@ export const RULES_PACK09: SeedRule[] = [
     alertTitle: "Network Device Credential Exposure via SNMP",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1552"],
-  },
-  {
-    name: "Cached Kerberos Ticket Golden Ticket Indicators",
-    description: "Detects indicators of Golden Ticket attacks via anomalous Kerberos ticket properties.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Kerberos.*ticket.*lifetime.*anomaly.*golden|KRBTGT.*ticket.*unusually.*long|Golden.*Ticket.*lifetime.*10.*years|Kerberos.*TGT.*anomalous.*expiry|KRBTGT.*golden.*ticket.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Golden Ticket Kerberos TGT Anomaly Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1558.001"],
   },
   {
     name: "Silver Ticket Attack Detected",
@@ -1851,7 +1806,12 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     description: "Detects deletion of critical configuration files that would disrupt services.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(config.*file.*delete.*critical|application.*config.*destroy|/etc/.*config.*delete.*unauth|critical.*config.*wipe|service.*config.*destroy.*detect)" },
+      // Was `config.*file.*delete.*critical` — a verdict, and one that needed the
+      // word "critical" in the log. Now reads the deletion itself: rm -rf, shred,
+      // truncate or Remove-Item against a config path, an auditd DELETE under
+      // /etc, or a Group Policy Object unlinked. Ansible rendering a template to
+      // the same path stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((rm\\s{1,3}-rf?|shred|truncate|Remove-Item)[^\\n]{0,60}(\\/etc\\/|nginx\\.conf|httpd\\.conf|my\\.cnf|postgresql\\.conf|web\\.config|appsettings\\.json)|nametype=DELETE[^\\n]{0,80}\\/etc\\/|(gpo|group policy object)[^\\n]{0,40}(delet|unlink)|(config|configuration)[^\\n]{0,30}(file|store|backup)[^\\n]{0,30}(delet|wip|destroy|truncat))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 10,

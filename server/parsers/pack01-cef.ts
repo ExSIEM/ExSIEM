@@ -2511,7 +2511,16 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
     /\bdb_name=/i, /\bstatement=/i, /\bdb_type=/i].reduce((n, re) => n + (re.test(line) ? 1 : 0), 0);
   if (_damKeys >= 2 || /\bDAM\b/.test(line)) return null;
   // XML format from ePO syslog: <EPOEvent ...> or contains McAfee/Trellix identifiers
-  const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|ENS |Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line);
+  // `ENS ` was in this alternation with the /i flag and no left boundary, so it
+  // matched the TAIL of any word ending in "ens" followed by a space — tokens,
+  // screens, opens, happens, listens, gardens. An HAProxy access log ending
+  // `"POST /v1/tokens HTTP/2.0"` was therefore claimed by the McAfee parser and
+  // rendered as `McAfee event ` with an empty message, source `mcafee-ens` and
+  // category web_filtering: a load balancer's 401 attributed to an endpoint
+  // security product that may not be in the estate at all. ENS is an
+  // initialism, so it is matched case-sensitively and on both boundaries.
+  const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line)
+    || /\bENS\b/.test(line);
   if (!isMcAfee) return null;
   // Cisco ESA mail logs NAME their AV engine ("verdict using engine: McAfee")
   // — that word made this parser claim the gateway's mail log and file a
@@ -2553,7 +2562,12 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // Determine product type
   let mcProduct = "mcafee-epo";
   const productLower = (product || line).toLowerCase();
-  if (/endpoint security|ens\b|ens_/i.test(productLower)) mcProduct = "mcafee-ens";
+  // Same trap as the entry guard, one line further on: `ens\b` against the
+  // lowercased LINE matches the tail of "tokens"/"screens", so even a genuine
+  // ePO record could be filed under the wrong McAfee product because of an
+  // unrelated word in its message. The initialism is matched case-sensitively
+  // against the raw text; the descriptive spellings stay case-insensitive.
+  if (/endpoint security/i.test(productLower) || /\bENS(?:\b|_)/.test(product || line)) mcProduct = "mcafee-ens";
   else if (/viruscan|vse\b/i.test(productLower)) mcProduct = "mcafee-vse";
   else if (/mvision|edr\b|trellix edr/i.test(productLower)) mcProduct = "trellix-edr";
   else if (/dlp\b|data loss/i.test(productLower)) mcProduct = "trellix-dlp";
@@ -4319,6 +4333,49 @@ export function parseDatabaseLog(line: string): NormalizedLog | null {
       : /^disconnection/.test(msg) ? "disconnect"
       : /authentication failed/.test(msg) ? "auth_failed"
       : undefined;
+    // ── pgaudit ──────────────────────────────────────────────────────────────
+    // pgaudit writes a documented CSV payload after `AUDIT: `:
+    //   AUDIT_TYPE,STATEMENT_ID,SUBSTATEMENT_ID,CLASS,COMMAND,OBJECT_TYPE,
+    //   OBJECT_NAME,STATEMENT,PARAMETER
+    // None of it was read. A `READ,SELECT,TABLE,public.cardholders` — the exact
+    // event pgaudit is deployed to produce — arrived as one prose string with
+    // no action, so the class, the command and the table touched were not
+    // queryable and no rule could group by object or by statement class.
+    //
+    // Split by hand rather than by regex: the STATEMENT field is quoted and
+    // routinely contains commas, and a quote-aware regex over attacker-supplied
+    // SQL is the shape this repo already has a ReDoS gate for.
+    const pgAuditBody = msg.startsWith("AUDIT: ") ? msg.slice(7) : undefined;
+    const pgAuditCols = (() => {
+      if (pgAuditBody === undefined) return undefined;
+      const out: string[] = [];
+      let cur = "", inQ = false;
+      for (let i = 0; i < pgAuditBody.length && out.length < 12; i++) {
+        const ch = pgAuditBody[i];
+        if (inQ) {
+          if (ch === '"') { if (pgAuditBody[i + 1] === '"') { cur += '"'; i++; } else inQ = false; }
+          else cur += ch;
+        } else if (ch === '"') inQ = true;
+        else if (ch === ",") { out.push(cur); cur = ""; }
+        else cur += ch;
+      }
+      out.push(cur);
+      return out;
+    })();
+    // Positions are fixed by the format above; a payload that is too short to
+    // reach them is left alone rather than read at a guess.
+    const pgAuditFields = (() => {
+      if (!pgAuditCols || pgAuditCols.length < 7) return undefined;
+      const [, stmtId, , cls, cmd, objType, objName, statement] = pgAuditCols;
+      const f: Record<string, string | number> = {};
+      if (cls) f.auditClass = cls.slice(0, 32);
+      if (cmd) f.command = cmd.slice(0, 64);
+      if (objType) f.objectType = objType.slice(0, 32);
+      if (objName) f.objectName = objName.slice(0, 200);
+      if (statement) f.statement = statement.slice(0, 500);
+      if (stmtId && /^\d{1,10}$/.test(stmtId)) f.statementId = Number(stmtId);
+      return Object.keys(f).length ? f : undefined;
+    })();
     // pg[1] ends with a tz abbreviation. V8's Date only understands a few US ones
     // (UTC/GMT/EST/PST/…); CET/IST/JST/MSK/AEST/… yield Invalid Date, and the
     // wrapper then silently replaces the real event time with ingest time (which
@@ -4340,7 +4397,11 @@ export function parseDatabaseLog(line: string): NormalizedLog | null {
       user: safeUser((pg[3] && pg[3].includes("@") ? pg[3].split("@")[0] : pg[3])?.replace(/^[\[\(]+/, "") || userFromMsg || undefined),
       sourceIp: safeIp(ipFromMsg),
       port: safePort(msg.match(/\bport=(\d+)/)?.[1]),
-      action: pgAction,
+      // pgaudit's COMMAND is the operation the server actually ran, and it is a
+      // better answer than the generic "statement" this fell back to.
+      action: (typeof pgAuditFields?.command === "string" && pgAuditFields.command
+        ? pgAuditFields.command.toLowerCase() : undefined) ?? pgAction,
+      fields: pgAuditFields,
       rawLine: line,
       parserUsed: "postgresql",
     };

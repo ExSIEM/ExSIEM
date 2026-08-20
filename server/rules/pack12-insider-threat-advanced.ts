@@ -379,21 +379,6 @@ export const RULES_PACK12: SeedRule[] = [
 
   // ── Specific Persistence Techniques ──────────────────────────────────────────
   {
-    name: "Windows Boot Configuration Data (BCD) Modification",
-    description: "Detects modification of Windows Boot Configuration Data for bootkit persistence or recovery prevention.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bcdedit.*\\/set.*bootstatuspolicy|bcdedit.*safeboot.*network|bcdedit.*recoveryenabled.*no|bcdedit.*\\/deletevalue.*safeboot|bcd.*modify.*bootkit|BCD.*store.*modify.*unauthorized)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Windows BCD Boot Configuration Modified",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1542.003"],
-  },
-  {
     name: "Startup Folder Backdoor Placed",
     description: "Detects files placed in Windows startup folders for automatic execution persistence.",
     ruleType: "pattern_match",
@@ -1124,7 +1109,12 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects exploitation of Atlassian Confluence or Jira vulnerabilities for unauthorized access or code execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(confluence.*RCE.*exploit|confluence.*OGNL.*inject|confluence.*CVE.*exploit|jira.*SSRF.*exploit|confluence.*unauthorized.*admin|atlassian.*confluence.*exploit|confluence.*template.*inject)" },
+      // Was `confluence.*RCE.*exploit` and six more phrasings of a verdict. Every
+      // Confluence and Jira RCE of the last five years arrives as a REQUEST to a
+      // specific endpoint — /json/setup-restore.action, setupadministrator.action,
+      // doenterpagevariables.action, the bootstrapStatusProvider query — so the
+      // web log already holds the evidence. A page being edited stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2022-26134|CVE-2023-2251[58]|CVE-2021-26084|CVE-2019-11581|CVE-2022-0540|setupadministrator\\.action|setup-restore(-local)?\\.action|doenterpagevariables\\.action|bootstrapStatusProvider|ContactAdministrators!default\\.jspa|(confluence|jira)[^\\n]{0,60}(\\bognl\\b|template[\\s_-]?inject|unauthenticated[\\s_-]?admin))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1190,7 +1180,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects container image integrity violations where images are modified between pull and run.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*image.*digest.*mismatch|image.*integrity.*check.*fail|docker.*image.*hash.*mismatch|container.*image.*tamper.*in.*transit|cosign.*verify.*fail|image.*signature.*verify.*fail)" },
+      // Was `container.*image.*tamper.*in.*transit`. The supply chain reports this
+      // itself: cosign or notation failing to verify, a digest or checksum
+      // mismatch, an admission controller rejecting an unsigned image. A
+      // successful verify stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(cosign[^\\n]{0,40}(verify[^\\n]{0,20}fail|no matching signatures)|notation[^\\n]{0,40}verify[^\\n]{0,20}fail|(image|manifest|content)[^\\n]{0,40}(digest|hash|checksum)[^\\n]{0,20}mismatch|image[^\\n]{0,40}signature[^\\n]{0,30}(fail|invalid|unverified|missing)|manifest[^\\n]{0,20}(unknown|invalid)[^\\n]{0,40}(verif|pull))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1758,7 +1752,20 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects destruction or corruption of backup systems to maximize ransomware impact.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(backup.*system.*destroy|backup.*delete.*ransomware|Veeam.*backup.*delete.*unauthorized|backup.*server.*corrupt.*ransomware|backup.*data.*delete.*wiper|backup.*system.*disable.*malware|Commvault.*backup.*delete)" },
+      // Was `backup.*system.*destroy` and five more phrasings of the same verdict.
+      // Destroying backups is the step before encryption, and it is loud: the
+      // shadow-copy and catalog deletions, the vendor CLIs that unregister a job
+      // (Veeam, Commvault, NetBackup, Rubrik, Cohesity), an expiry forced to
+      // zero, and immutability being switched off on a hardened repository. A
+      // backup completing, or retention ageing points out, stays quiet.
+      // Was `backup.*system.*destroy` and five more phrasings of the same
+      // verdict. Now reads the backup PRODUCT being attacked: a Veeam/Commvault/
+      // NetBackup/Rubrik/Cohesity job or repository deleted, Remove-VBRBackup,
+      // an expiry forced to zero, immutability switched off on a hardened
+      // repository. vssadmin and wbadmin are deliberately NOT here — "Shadow
+      // Copy Deletion" owns Windows local recovery, and carrying both meant one
+      // ransomware precursor raised two criticals.
+      { field: "message", operator: "regex", value: "(?i)(Remove-VBR\\w{0,12}|bpexpdate[^\\n]{0,30}-d\\s{0,2}0\\b|(veeam|commvault|networker|netbackup|rubrik|cohesity|acronis|datto)[^\\n]{0,60}(backup|repositor|job)[^\\n]{0,40}(delet|destroy|purg|wipe|unregister)|immutab\\w{0,6}[^\\n]{0,30}(disabl|remov|turned?[\\s_-]?off)|backup[^\\n]{0,30}(repositor|catalog)[^\\n]{0,30}(delet|format|wipe))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

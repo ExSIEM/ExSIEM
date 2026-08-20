@@ -285,7 +285,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects alert from dark web monitoring service finding corporate credentials for sale.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dark.*web.*credential.*corp.*found|corporate.*credential.*dark.*web.*sale|breach.*monitoring.*corp.*cred.*detect|SpyCloud.*corp.*credential.*found|dark.*web.*monitoring.*alert.*corp)" },
+      // Was `dark.*web.*credential.*corp.*found`. Now reads the services that
+      // report this — SpyCloud, Recorded Future, Flashpoint, Constella, HIBP —
+      // the vocabulary of the finding itself (combo list, stealer log,
+      // breach_name, plaintext password recovered), and a credential described as
+      // exposed or for sale. A feed update is not a finding.
+      { field: "message", operator: "regex", value: "(?i)((SpyCloud|Recorded[\\s_-]?Future|Flashpoint|Intel471|Constella|DeHashed|\\bHIBP\\b)[^\\n]{0,80}(breach|credential|exposure|password)|(dark[\\s_-]?web|underground|combo[\\s_-]?list|stealer[\\s_-]?log)[^\\n]{0,60}(credential|password|corporate|employee|account)|(credential|password)[^\\n]{0,40}(exposed|leaked|for sale)[^\\n]{0,40}(dark[\\s_-]?web|breach|paste)|breach_name|plaintext password recovered)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
@@ -300,7 +305,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects notification from threat intel of corporate data posted on ransomware leak sites.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ransomware.*leak.*site.*corp.*data|dark.*web.*data.*leak.*detect|extortion.*site.*corp.*data.*post|double.*extortion.*data.*post|ransomware.*group.*data.*publish)" },
+      // Was `ransomware.*leak.*site.*corp.*data`. Now reads a leak/extortion site
+      // naming a victim, the current groups by name, and a .onion portal
+      // publishing. `Play` is deliberately absent from the group list: it is too
+      // common a word to carry a critical, and the leak-site branch covers it.
+      { field: "message", operator: "regex", value: "(?i)((leak|extortion|shame)[\\s_-]?(site|blog|portal)[^\\n]{0,60}(post|publish|listed|victim|company)|(LockBit|Cl0p|\\bClop\\b|BlackBasta|Akira|RansomHub|BianLian|Medusa|Qilin|INC Ransom)[^\\n]{0,60}(leak[\\s_-]?site|victim|publish|post)|double[\\s_-]?extortion[^\\n]{0,40}(post|publish|leak)|\\.onion[^\\n]{0,60}(victim|leak|publish))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
@@ -701,7 +710,13 @@ export const RULES_PACK10: SeedRule[] = [
       // ScreenConnect's bypass is a trailing path segment on SetupWizard.aspx —
       // the wizard itself on a fresh install has none, so the two are
       // distinguishable, and the follow-up CreateUser call is the confirmation.
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-1709|SetupWizard\\.aspx/[^\\s\"]|/Services/PageService\\.ashx[^\\n]{0,80}(\\bCreateUser|\\bAddUser)|screenconnect[^\\n]{0,40}(auth[^\\n]{0,10}bypass|unauthenticated[^\\n]{0,20}admin)|connectwise[^\\n]{0,40}setup[^\\n]{0,10}wizard[^\\n]{0,30}(\\bunauth|\\bbypass))" },
+      // Survivor of a pair. Rewriting "ConnectWise ScreenConnect Exploit
+      // (CVE-2024-1708/1709)" on real evidence is what made the duplication
+      // visible — the same mechanism as every other pair this session. Folded in
+      // what the retired rule had: CVE-2024-1708 and the path-traversal wording.
+      // The auth bypass is /SetupWizard.aspx WITH a trailing path segment; the
+      // plain installer page has none and stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-170[89]|SetupWizard\\.aspx\\/[^\\s\"]|\\/Services\\/PageService\\.ashx[^\\n]{0,80}(\\bCreateUser|\\bAddUser)|screenconnect[^\\n]{0,60}(auth[^\\n]{0,10}bypass|unauthenticated[^\\n]{0,20}admin|path[\\s_-]?travers|setup[\\s_-]?wizard)|connectwise[^\\n]{0,60}(auth[^\\n]{0,10}bypass|\\bRCE\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

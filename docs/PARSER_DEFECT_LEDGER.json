@@ -1018,6 +1018,60 @@
       "severity": "medium",
       "status": "open",
       "hasRealisticFixture": false
+    },
+    {
+      "id": "mcafee-guard-matched-the-tail-of-any-word-ending-in-ens",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "skyhigh-casb-gate-claimed-another-vendors-record",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "netskope-alert-records-declined-by-their-own-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "user-agent-fallback-accepted-any-quoted-string-mentioning-curl",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "salesforce-asserted-status-ok-and-dropped-the-impersonated-account",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "zscaler-web-feed-client-ip-and-dlp-reason-dropped",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "zscaler-none-placeholder-rendered-as-a-threat-name",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "pgaudit-documented-csv-payload-never-parsed",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "mongodb-auth-failure-carried-no-outcome-and-no-reason",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

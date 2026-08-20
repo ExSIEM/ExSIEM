@@ -1054,21 +1054,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
 
   // ── Advanced Persistence Mechanisms ───────────────────────────────────────
   {
-    name: "Boot or Pre-OS Malware (Bootkit)",
-    description: "Detects bootkit-level malware indicators including MBR/VBR infection and pre-OS rootkits.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bootkit.*detected|MBR.*infected|VBR.*modified.*malicious|pre-OS.*malware|TDL.*rootkit|Necurs.*bootkit|BlackMatter.*boot)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Bootkit / Boot-Level Malware Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1542.003"],
-  },
-  {
     name: "Active Directory Backdoor via SIDHistory",
     description: "Detects manipulation of SIDHistory attribute in Active Directory to grant hidden privileged access.",
     ruleType: "pattern_match",
