@@ -887,7 +887,11 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects potential tailgating incidents where badge access logs show multiple door entries with only one badge swipe.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(tailgating.*detected|anti-passback.*violation|PACS.*multiple.*persons.*single.*badge|door.*held.*open.*too.*long|piggybacking.*alarm)" },
+      // Survivor of a pair with "Tailgating Incident Reported" — same technique,
+      // same severity, same three signals in different word order. Union of both
+      // sides: the tailgating/piggybacking alarm, an anti-passback violation, a
+      // two-persons-one-badge report and a door held open.
+      { field: "message", operator: "regex", value: "(?i)(tailgat\\w{0,4}[^\\n]{0,30}(detect|alarm|alert|incident|violat)|anti-?passback[^\\n]{0,20}violat|piggyback\\w{0,3}[^\\n]{0,30}(detect|alarm|alert|access)|(two|2|multiple)[^\\n]{0,20}person[^\\n]{0,20}(one|1|single)[^\\n]{0,20}badge|door[^\\n]{0,20}held[^\\n]{0,10}open[^\\n]{0,20}(too long|alarm|violat))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1713,27 +1717,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     alertTitle: "Impacket Framework Activity Detected",
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1021"],
-  },
-  {
-    name: "Sliver C2 Framework Detected",
-    description: "Detects network signatures and process artifacts associated with the Sliver C2 framework used by red teams and threat actors.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 3 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(sliver.*implant|sliver.*c2|sliver.*mtls|sliver.*wg.*beacon|\\bsliverd|sliver.*stager|grpc.*sliver))|(?:(Sliver.*C2.*beacon|sliver.*implant.*connect|sliver.*mtls.*C2|sliver.*wireguard.*tunnel|BishopFox.*sliver.*detect))|(?:(sliver.*implant.*C2|sliver.*framework.*beacon|sliver.*mtls.*C2|sliver.*wg.*C2|sliver.*stager.*detect|sliver.*C2.*server|sliver.*session.*active))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Sliver C2 Framework Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
   },
   {
     name: "Brute Ratel C4 Activity",

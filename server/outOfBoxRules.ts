@@ -129,6 +129,36 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1059.0 ─────────────────────────────────────────────────────────────
+  // Five rules were one AMSI detection written five times, and the pair below
+  // was one Log4Shell detection written twice. Neither cluster had ever shown up
+  // in the multiplicity bench for the same reason the pairs below it never did:
+  // rules that cannot fire never co-fire. Rewriting one member of each cluster
+  // on real evidence is what made the rest visible — and cost five alerts per
+  // AMSI bypass until they were folded in.
+  "AMSI Bypass Attempt": "AMSI / ETW Bypass Attempt",
+  "AMSI Bypass Detected": "AMSI / ETW Bypass Attempt",
+  "AMSI Bypass Attempt Detected": "AMSI / ETW Bypass Attempt",
+  "AMSI Bypass Technique Detected": "AMSI / ETW Bypass Attempt",
+  "Apache Log4j JNDI Callback Detected": "Log4Shell / Log4j Exploit Attempt",
+  "Tailgating Incident Reported": "Tailgating / Piggybacking Detected",
+  // Two more pairs the same sweep turned up. The Sliver pair is the clearest
+  // case in the library: the retired rule's pattern was one alternation written
+  // out three times in a row, and the survivor said the same thing once.
+  "Sliver C2 Framework Detected": "Sliver C2 Framework Activity",
+  "Linux /etc/passwd Modification": "/etc/passwd or /etc/shadow Modified",
+  // Two more pairs that had never co-fired for the same reason as the pairs
+  // below: neither side could fire. Both members of each pair were built out of
+  // `<thing>.*detect` phrasings, so the duplication was invisible to the
+  // multiplicity bench — two rules that never fire never fire together. The
+  // survivor in each pair is the one now rewritten on real evidence.
+  "ALPHV/BlackCat Ransomware Group": "ALPHV/BlackCat Ransomware Indicators",
+  "AiTM Phishing Session Cookie Hijack": "Adversary-in-the-Middle Phishing (AiTM)",
+  // The rule name promised a check the rule never made. Every signal it reads —
+  // GitHub secret scanning, gitleaks, trufflehog, a raw key in a commit — is
+  // just as true of a private repository, and suppressing those would be worse
+  // than the inaccurate name. Renamed to what it actually finds.
+  "API Key Exposed in Public Repository": "Secret Committed to a Source Repository",
   // ── 2.1057.0 ─────────────────────────────────────────────────────────────
   // Another pair that had never co-fired because neither side could fire: the
   // chemical-dosing rule and the facility rule described the same Oldsmar-shaped

@@ -434,7 +434,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects DarkSide or BlackMatter ransomware indicators including the Colonial Pipeline attack pattern.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DarkSide.*ransomware|BlackMatter.*ransomware.*detect|\.darkside.*extension|DarkSide.*affiliate.*detect|BlackMatter.*encrypt.*detect|Colonial.*Pipeline.*attack.*pattern)" },
+      { field: "message", operator: "regex", value: "(?i)(DarkSide.*ransomware|BlackMatter.*ransomware.*detect|\\.darkside.*extension|DarkSide.*affiliate.*detect|BlackMatter.*encrypt.*detect|Colonial.*Pipeline.*attack.*pattern)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -449,7 +449,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects Cuba ransomware indicators including the use of Cobalt Strike and COLDDRAW malware.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Cuba.*ransomware.*detect|COLDDRAW.*malware|\.cuba.*file.*extension|cuba.*ransomware.*affiliate|cuba.*ransomware.*indicator|cuba.*ransom.*note.*detect)" },
+      { field: "message", operator: "regex", value: "(?i)(Cuba.*ransomware.*detect|COLDDRAW.*malware|\\.cuba.*file.*extension|cuba.*ransomware.*affiliate|cuba.*ransomware.*indicator|cuba.*ransom.*note.*detect)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -464,7 +464,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects Hive ransomware indicators including the golang-based malware and HAR file encryption.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Hive.*ransomware.*detect|\.hive.*extension|hive.*ransom.*note|Hive.*golang.*ransomware|hive.*ransomware.*affiliate|hive.*encrypt.*detect)" },
+      { field: "message", operator: "regex", value: "(?i)(Hive.*ransomware.*detect|\\.hive.*extension|hive.*ransom.*note|Hive.*golang.*ransomware|hive.*ransomware.*affiliate|hive.*encrypt.*detect)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -496,7 +496,7 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects malicious SVG files delivered via email containing JavaScript or redirect payloads.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(malicious.*SVG.*email|SVG.*javascript.*email.*attach|SVG.*phishing.*attach|\.svg.*attachment.*suspicious|SVG.*redirect.*payload.*email|SVG.*file.*malware.*email)" },
+      { field: "message", operator: "regex", value: "(?i)(malicious.*SVG.*email|SVG.*javascript.*email.*attach|SVG.*phishing.*attach|\\.svg.*attachment.*suspicious|SVG.*redirect.*payload.*email|SVG.*file.*malware.*email)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -993,7 +993,11 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects AiTM phishing proxy attacks that steal session cookies bypassing MFA.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AiTM.*phishing.*detect|evilginx2.*detect|reverse.*proxy.*phishing|session.*cookie.*steal.*mfa.*bypass|phishing.*proxy.*mfa.*bypass|adversary.*middle.*phish|token.*replay.*AiTM)" },
+      // Was six `AiTM.*detect` phrasings. Now reads the proxy toolkits by name
+      // (evilginx, Modlishka, Muraena, EvilnoVNC) and the identity-side evidence:
+      // a session cookie replayed, or a token replay flagged from a different IP.
+      // A cookie issued after a successful MFA prompt stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(\\bevilginx2?\\b|\\bmodlishka\\b|\\bmuraena\\b|EvilnoVNC|\\bAiTM\\b[^\\n]{0,40}(phish|proxy|session|token)|adversary[\\s_-]?in[\\s_-]?the[\\s_-]?middle|session[\\s_-]?cookie[^\\n]{0,40}(replay|steal|hijack)|token[\\s_-]?replay[^\\n]{0,30}(detect|anomal|different[\\s_-]?IP))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1615,21 +1619,6 @@ export const RULES_PACK13: SeedRule[] = [
     alertTitle: "LOLBin (Living-off-the-Land Binary) Abuse Detected",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1218"],
-  },
-  {
-    name: "AMSI Bypass Detected",
-    description: "Detects attempts to bypass Windows Antimalware Scan Interface (AMSI) protection.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AMSI.*bypass|AmsiScanBuffer.*patch|amsi.*disable.*reflect|amsi.*init.*fail.*force|amsi.*provider.*unload|reflection.*amsi.*bypass|AMSI.*context.*corrupt|loadlibrary.*amsi.*patch)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "AMSI Bypass Attempt Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
   },
   {
     name: "ETW (Event Tracing for Windows) Tampering",

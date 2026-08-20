@@ -541,11 +541,16 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
 
   // ── API Security ──────────────────────────────────────────────────────────
   {
-    name: "API Key Exposed in Public Repository",
+    name: "Secret Committed to a Source Repository",
     description: "Detects API keys or secrets committed to public repositories detected by secret scanning.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(secret.*scan.*API.*key.*public|github.*secret.*alert.*API.*key|api.*key.*commit.*detected|credentials.*public.*repo.*exposed|GITHUB_TOKEN.*hardcoded.*commit)" },
+      // Was five `secret.*<verdict>` phrasings. Now reads what the scanners
+      // actually emit — GitHub's secret_scanning_alert and secret_type, gitleaks,
+      // trufflehog — plus the key shapes themselves (AKIA, ghp_, github_pat_,
+      // xox*, sk_live_, a PEM private-key header). A repository being made public
+      // is not, on its own, a leak.
+      { field: "message", operator: "regex", value: "(?i)(secret_scanning_alert|secret[\\s_-]?type[^a-z\\n]{1,4}(aws|github|slack|stripe|google)|\\bgitleaks\\b|\\btrufflehog\\b|AKIA[0-9A-Z]{16}|\\bghp_[A-Za-z0-9]{30,}|\\bgithub_pat_[A-Za-z0-9_]{20,}|\\bxox[baprs]-[A-Za-z0-9-]{10,}|\\bsk_live_[A-Za-z0-9]{20,}|-{5}BEGIN[^\\n]{0,20}PRIVATE KEY)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -975,27 +980,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "Linux Cron Job Persistence Mechanism Added",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1053.003"],
-  },
-  {
-    name: "Linux /etc/passwd Modification",
-    description: "Detects unauthorized modifications to /etc/passwd for account manipulation.",
-    ruleType: "pattern_match",
-    conditions: [
-      // The TWIN of "/etc/passwd or /etc/shadow Modified", which was rewritten last
-      // pass while this one was not -- the same defect, in the same shape, two
-      // rules apart. The path or a user tool ANYWHERE, ANDed with any of
-      // `modif|chang|creat|>>` ANYWHERE; a selectivity sweep measured that second
-      // condition matching 9.5% of the clean corpus on its own. Reading
-      // /etc/shadow as root is a password audit, not a modification.
-      { field: "message", operator: "regex", value: "(?i)((usermod|useradd|userdel|chpasswd|vipw|adduser)[^\\n]{0,120}/etc/(passwd|shadow|group)|/etc/(passwd|shadow|group|gshadow)[^\\n]{0,120}(nametype=(CREATE|DELETE)|syscall=(rename|unlink|truncate)|O_WRONLY|O_RDWR|O_TRUNC|O_APPEND)|exe=\"?/usr/bin/(vim?|nano|sed|tee|dd)\"?[^\\n]{0,160}/etc/(passwd|shadow)|(>|>>)\\s{0,2}/etc/(passwd|shadow|group)|(useradd|usermod)\\s{1,3}[^\\n]{0,60}(-u\\s*0\\b|uid=0\\b|-G\\s*(root|sudo|wheel))|/etc/(passwd|shadow)[^\\n]{0,60}(modified|backdoor))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Linux /etc/passwd Unauthorized Modification",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1136.001"],
   },
   {
     name: "Linux Capabilities Abuse for Privilege Escalation",
@@ -1764,21 +1748,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     outputSeverity: "high",
     outputCategory: "Initial Access",
     alertTitle: "Badge Access to Restricted Area Outside Business Hours",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
-    name: "Tailgating Incident Reported",
-    description: "Detects potential tailgating events where physical access control flags multiple entries.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(tailgate.*physical.*access|anti-passback.*violation|piggybacking.*access.*control|physical.*access.*two.*persons.*one.*badge|PACS.*tailgating.*alert)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "medium",
-    outputCategory: "Initial Access",
-    alertTitle: "Physical Tailgating Access Control Violation",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078"],
   },

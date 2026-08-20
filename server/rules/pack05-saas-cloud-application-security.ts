@@ -1406,7 +1406,11 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects modifications to AdminSDHolder object used for persistent privileged access in AD.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AdminSDHolder.*ACL.*modified|CN=AdminSDHolder.*DACL.*change|SDProp.*AdminSDHolder.*tamper|AD.*AdminSDHolder.*backdoor)" },
+      // Was a four-way `AdminSDHolder.*<verdict>` chain that needed the log to
+      // say "tamper" or "backdoor". AdminSDHolder is a single named object: its
+      // appearance in a 5136 IS the event. dsHeuristics is included because
+      // disabling SDProp is how the protection is switched off.
+      { field: "message", operator: "regex", value: "(?i)(\\bAdminSDHolder\\b|\\bSDProp\\b|dsHeuristics[^\\n]{0,40}(modif|chang|updat|set\\b|writ))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1448,7 +1452,11 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects unauthorized modifications to Active Directory schema, which can be used for persistence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AD.*schema.*modification|schemaIDGUID.*new.*attribute|CN=Schema.*modified.*unauthorized|Active.*Directory.*schema.*extend)" },
+      // Was `CN=Schema.*modified.*unauthorized` — the word "unauthorized" is a
+      // verdict the DC cannot know. Now reads the schema naming context itself,
+      // the schema object classes, schemaUpdateNow, and a Schema Admins
+      // membership add. A health check reporting the schema version stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(CN=Schema,CN=Configuration|\\bschemaIDGUID\\b|schemaUpdateNow|objectClass[^\\n]{0,25}(classSchema|attributeSchema)|(add|member|join)\\w{0,3}[^\\n]{0,60}\\bSchema[\\s_-]?Admins\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -100,7 +100,12 @@ export const RULES_PACK14: SeedRule[] = [
       // bench only sees rules a SCENARIO reaches, and none of these had one, so
       // 2 rules for one signal cost nothing until the signal arrived. This is
       // the union of the family, at the highest severity any member carried.
-      { field: "message", operator: "regex", value: "(?i)(?:(\\bmetasploit|meterpreter|msf.*payload|msf.*exploit|reverse_tcp.*meterpreter|\\bmsfconsole|\\bmsfvenom|metasploit.*stager|Metasploit.*lhost|msf.*shellcode))|(?:(\\bmetasploit|meterpreter|cobalt.*strike|beacon.*staging|sliver.*implant|msf.*payload|\\bmsfvenom|shellcode.*detected))" },
+      // A Sliver implant raised this rule, because the pattern carried
+      // `sliver.*implant`, `cobalt.*strike` and `beacon.*staging` branches that
+      // belong to other frameworks' rules. Attributing one C2 to another is
+      // worse than a duplicate alert — it points the responder at the wrong
+      // playbook. Now Metasploit only.
+      { field: "message", operator: "regex", value: "(?i)(\\bmetasploit|\\bmeterpreter\\b|\\bmsfconsole\\b|\\bmsfvenom\\b|\\bmsf\\b[^\\n]{0,30}(payload|exploit|shellcode|lhost|stager)|reverse_tcp[^\\n]{0,20}meterpreter)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -130,7 +135,10 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects Sliver open-source C2 framework signatures",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sliver.*c2|sliver.*implant|sliver.*beacon|sliver.*session|sliver.*stager|sliver.*mtls|sliver.*wg.*tunnel|bishopfox.*sliver|sliver.*pivot)" },
+      // Survivor of a pair with "Sliver C2 Framework Detected", whose pattern was
+      // literally the same alternation written three times in a row. Union of
+      // both, plus the sliverd daemon name and the gRPC transport.
+      { field: "message", operator: "regex", value: "(?i)(\\bsliver[^\\n]{0,20}(c2|implant|beacon|session|stager|mtls|pivot|wireguard)|\\bsliver[^\\n]{0,10}\\bwg\\b[^\\n]{0,20}(tunnel|beacon|c2)|\\bsliverd\\b|bishopfox[^\\n]{0,20}sliver|grpc[^\\n]{0,20}\\bsliver)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -147,7 +155,12 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects physical security anomalies like tailgating or after-hours access",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(tailgat.*detect|physical.*access.*after.*hours|badge.*access.*unusual.*time|door.*access.*denied.*multiple|anti-passback.*violat|access.*control.*bypass|badge.*cloned|physical.*intrusion.*detect|door.*forced.*open)" },
+      // Dropped the `tailgat.*detect` and `anti-passback.*violat` branches: both
+      // belong to the tailgating rule, and carrying them here meant one badge
+      // event raised two alerts. What is left is what only this rule reads —
+      // after-hours access, an unusual-time badge, a cloned credential, repeated
+      // denials and a forced door.
+      { field: "message", operator: "regex", value: "(?i)(physical[^\\n]{0,20}access[^\\n]{0,20}after[^\\n]{0,10}hours|badge[^\\n]{0,20}access[^\\n]{0,20}unusual[^\\n]{0,20}time|door[^\\n]{0,20}access[^\\n]{0,20}denied[^\\n]{0,20}multiple|access[^\\n]{0,20}control[^\\n]{0,20}bypass|badge[^\\n]{0,20}cloned|physical[^\\n]{0,20}intrusion[^\\n]{0,20}detect|door[^\\n]{0,20}forced[^\\n]{0,10}open)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -486,21 +499,6 @@ export const RULES_PACK14: SeedRule[] = [
     alertTitle: "Remote-Access Tool Installed From a User-Writable Path",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1219"],
-  },
-  {
-    name: "ALPHV/BlackCat Ransomware Group",
-    description: "Detects ALPHV/BlackCat ransomware group specific indicators",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(alphv.*ransomware|blackcat.*ransomware|\\bNOBERUS|BlackCat.*group|alphv.*exfil.*threat|blackcat.*encryptor|alphv.*rust.*ransomware|blackcat.*data.*leak.*site|alphv.*affiliate)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Threat Intelligence",
-    alertTitle: "ALPHV/BlackCat Ransomware Group Activity",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
   },
 
   // ── Batch 100: SIEM Evasion Techniques ────────────────────────────────────────
@@ -1425,21 +1423,6 @@ export const RULES_PACK14: SeedRule[] = [
     alertTitle: "PowerShell Download and Execute Detected",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1059.001"],
-  },
-  {
-    name: "AMSI Bypass Attempt Detected",
-    description: "Detects PowerShell AMSI bypass techniques that disable malware scanning.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(amsiInitFailed|amsi.*bypass|GetField.*amsiInitFailed|amsiContext.*disable|AMSI.*AmsiUtils.*bypass|amsiScanBuffer.*patch)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "AMSI Bypass Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
   },
 
   // ── Batch 119 – Sysmon Event Indicators ──────────────────────────────────

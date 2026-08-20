@@ -56,7 +56,14 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // are NOT caught by the attribute branch. They are caught when Whisker or
       // pywhisker is named. Closing that gap needs subject≠target correlation,
       // which a single-event pattern rule cannot express.
-      { field: "message", operator: "regex", value: "(?i)(\\bWhisker\\.exe|\\bpywhisker|shadow[ _-]?credential|msDS-KeyCredentialLink[^\\n]{0,200}(OU=Domain Controllers|CN=Computers)|(OU=Domain Controllers|CN=Computers)[^\\n]{0,200}msDS-KeyCredentialLink)" },
+      // This rule owns shadow credentials outright now. It used to read only
+      // computer-object targets, so a key credential written to CN=Administrator
+      // fell to the generic attribute-tampering rule instead — two rules, one
+      // technique, and the purpose-named one silent on the worst case. The
+      // privileged-user targets moved here; the generic rule no longer reads the
+      // attribute at all. Windows Hello writes it on every enrolment, which is
+      // why a bare match is never enough.
+      { field: "message", operator: "regex", value: "(?i)(\\bWhisker\\.exe|\\bpywhisker|shadow[ _-]?credential|msDS-KeyCredentialLink[^\\n]{0,120}(OU=Domain Controllers|CN=Computers|administrator|krbtgt|domain[\\s_-]?admin|[A-Za-z0-9]\\$)|(OU=Domain Controllers|CN=Computers|administrator|krbtgt|domain[\\s_-]?admin|[A-Za-z0-9]\\$)[^\\n]{0,120}msDS-KeyCredentialLink)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -871,7 +878,15 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // as an AMSI bypass — critical severity, entirely the wrong incident, and
       // the real finding (a leaver whose account was never disabled) went to
       // nobody. `etw` is only ever a token, never a fragment.
-      { field: "message", operator: "regex", value: "(?i)(amsi[^\\n]{0,20}bypass|amsiInitFailed|AmsiScanBuffer[^\\n]{0,20}patch|\\bETW\\b[^\\n]{0,20}(\\bdisabl|\\bpatch|\\bunhook|\\bbypass)|EtwEventWrite[^\\n]{0,20}patch|SetThreadContext[^\\n]{0,20}amsi|amsi\\.dll[^\\n]{0,20}(\\bpatch|\\bunhook)|System\\.Management\\.Automation\\.AmsiUtils)" },
+      // Survivor of FIVE rules that were one detection written five times: "AMSI
+      // Bypass Attempt", "AMSI Bypass Detected", "AMSI Bypass Attempt Detected"
+      // and "AMSI Bypass Technique Detected" all fired on the same 4104 line.
+      // The duplication had never shown up because four of the five were built
+      // out of `AMSI.*bypass.*detect` phrasings and none of them fired — two
+      // rules that never fire never co-fire. Rewriting one of them on real
+      // evidence is what made the other four visible. This is the union: it also
+      // keeps the ETW half, which is the one thing the others did not cover.
+      { field: "message", operator: "regex", value: "(?i)(amsiInitFailed|\\bAmsiUtils\\b|AmsiScanBuffer|amsiContext[^\\n]{0,20}(disabl|corrupt|null)|amsi\\.dll[^\\n]{0,40}(patch|unhook|hook|bypass|VirtualProtect|WriteProcessMemory)|\\bAMSI\\b[^\\n]{0,20}(bypass|tamper|forcibly disabled)|AmsiEnable[^\\n]{0,20}(0x0\\b|=\\s{0,2}0\\b)|amsi[^\\n]{0,20}provider[^\\n]{0,20}unload|\\bETW\\b[^\\n]{0,20}(\\bdisabl|\\bpatch|\\bunhook|\\bbypass)|EtwEventWrite[^\\n]{0,20}patch)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1710,7 +1725,12 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "JNDI lookup string in HTTP headers or request body indicating Log4Shell exploitation attempt",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\$\\{jndi:|%24%7bjndi|CVE-2021-44228|CVE-2021-45046|\\blog4shell|\\$\\{\\s*\\$\\{|jndi[^\\n]{0,10}(ldaps?|\\brmi|\\bdns|\\bcorba|\\biiop|\\bnis)[^\\n]{0,4}:)" },
+      // Survivor of a pair. "Apache Log4j JNDI Callback Detected" claimed in its
+      // description to prove a SUCCESSFUL callback "not just the probe" — and
+      // then matched the probe payload, exactly as this rule does. Two names,
+      // one detection. Union of both, including the ${lower:j} obfuscation and
+      // CVE-2021-45105.
+      { field: "message", operator: "regex", value: "(?i)(\\$\\{jndi:|%24%7bjndi|\\$\\{\\s{0,2}\\$\\{|\\$\\{lower:j|\\$\\{upper:j|jndi[\\s_-]{0,4}(ldaps?|\\brmi|\\bdns|\\bcorba|\\biiop|\\bnis)[\\s_-]{0,4}:|CVE-2021-(44228|45046|45105)|\\blog4shell\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -12961,8 +12961,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
   ok(ob.includes("NtCreateThreadEx") && ob.includes("QueueUserAPC"),
     "…the surviving injection rule covers APIs none of its family matched");
-  ok(ob.includes("%24%7bjndi") && ob.includes("CVE-2021-45046"),
-    "…and the surviving Log4Shell rule covers the encoded form and the follow-up CVE");
+  // Pinned by BEHAVIOUR, not spelling. The literal-substring form failed in
+  // 2.1059.0 when the survivor folded the three CVE ids into one alternation —
+  // `CVE-2021-(44228|45046|45105)` matches the follow-up CVE perfectly well and
+  // contains the literal `CVE-2021-45046` nowhere.
+  {
+    const lg = (() => {
+      const src = readRuleSource();
+      const i = src.indexOf('name: "Log4Shell / Log4j Exploit Attempt"');
+      return i < 0 ? "" : src.slice(i, src.indexOf("alertTitle", i));
+    })();
+    const vals = [...lg.matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)]
+      .map((m) => m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, ""))
+      .filter((v) => { try { new RegExp(v, "i"); return true; } catch { return false; } });
+    const fires = (line: string) => vals.some((v) => new RegExp(v, "i").test(line));
+    ok(vals.length > 0 && fires("waf: blocked %24%7bjndi%3aldap in query string from 203.0.113.9")
+       && fires("ids: CVE-2021-45046 follow-up exploitation attempt from 203.0.113.5"),
+      "…and the surviving Log4Shell rule covers the encoded form and the follow-up CVE");
+  }
 }
 
 // ── 714. The empty-message class is closed at a choke point, not per parser ──
@@ -16377,7 +16393,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // passwd rules listed /etc/sudoers in their own gate. A mislabelled true positive
   // is its own defect: a responder following the title inspects /etc/passwd, finds
   // nothing changed, and the actual privilege escalation goes unexamined.
-  for (const name of ["Linux /etc/passwd Modification", "/etc/passwd or /etc/shadow Modified"]) {
+  // "Linux /etc/passwd Modification" was retired into the survivor in 2.1059.0 —
+  // same file, same syscalls, same audit keys, two criticals per event. The
+  // assertions below moved with it rather than being deleted.
+  ok(!oob.includes('name: "Linux /etc/passwd Modification",'),
+    "the duplicate /etc/passwd rule stays withdrawn");
+  for (const name of ["/etc/passwd or /etc/shadow Modified"]) {
     const vals = condVals(ruleBody(name)).join("\n");
     ok(vals.length > 0, `${name}: its conditions were located`);
     ok(!/\/etc\/sudoers/.test(vals),
@@ -16730,15 +16751,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const files = ["server/outOfBoxRules.ts",
     ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
       .map((f) => "server/rules/" + f)];
+  // Widened in 2.1059.0. The original list was the escapes that produce a
+  // CONTROL character or a bare letter — which is what the 2.1028.0 bulk edit
+  // happened to hit. It missed the quieter half: writing twelve patterns out of
+  // a JSON file turned `\\$` into `\$`, and in a TS literal that is a plain `$`
+  // — an end-of-line ANCHOR where a literal dollar was meant. Nothing was a
+  // control character, tsc passed, the shape gate passed, the rules seeded, and
+  // the regex matched a different language. Inside a `value:` string the ONLY
+  // legitimate backslash is a doubled one (or `\"`), so anything else is a bug
+  // regardless of which character follows it.
   const offenders: string[] = [];
   for (const f of files) {
     read(f).split("\n").forEach((line, n) => {
       for (const m of line.matchAll(/value: "((?:[^"\\]|\\.)*)"/g))
-        if (/(?<!\\)\\[bdswSWDnBAZz]/.test(m[1])) offenders.push(`${f}:${n + 1}`);
+        if (/(?<!\\)\\[^\\"]/.test(m[1])) offenders.push(`${f}:${n + 1}`);
     });
   }
   ok(offenders.length === 0,
-    `835: no rule regex carries a single-backslash escape (a TS literal turns those into control characters, not regex classes)${offenders.length ? " — " + offenders.slice(0, 5).join(", ") : ""}`);
+    `835: no rule regex carries a single-backslash escape (a TS literal turns those into control characters, bare letters or anchors — never regex classes)${offenders.length ? " — " + offenders.slice(0, 5).join(", ") : ""}`);
 }
 
 // ── 836. A pattern rule may not be folded into a threshold rule ──────────────
@@ -17036,6 +17066,67 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
                        "chassis intrusion sensor armed", "no privileged containers", "no collector offline"])
     ok(tool.includes(shape),
       `843: the healthy corpus still carries the \`${shape}\` shape`);
+}
+
+// ── 844. One attack may not be attributed to the wrong C2 framework ──────────
+{
+  // A Sliver implant raised "Metasploit Framework Activity", because that rule
+  // carried `sliver.*implant`, `cobalt.*strike` and `beacon.*staging` branches.
+  // This is worse than a duplicate alert: it sends the responder to the wrong
+  // playbook, looking for msfconsole sessions that do not exist. Each framework
+  // rule reads only its own framework.
+  const src = readRuleSource();
+  const bodyOf = (name: string) => {
+    const i = src.indexOf(`name: "${name}"`);
+    return i < 0 ? "" : stripComments(src.slice(i, src.indexOf("alertTitle", i)));
+  };
+  const FOREIGN: Record<string, RegExp> = {
+    "Metasploit Framework Activity": /sliver|cobalt|\bbrute\s*ratel|\bhavoc\b/i,
+    "Sliver C2 Framework Activity": /metasploit|meterpreter|cobalt/i,
+  };
+  for (const [name, foreign] of Object.entries(FOREIGN)) {
+    const vals = [...bodyOf(name).matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
+    ok(vals.length > 0, `844: ${name}: its conditions were located`);
+    ok(!vals.some((v) => foreign.test(v)),
+      `844: ${name} does not name another framework — a mis-attributed alert points the responder at the wrong playbook`);
+  }
+}
+
+// ── 845. A rule named for one platform may not read the other's binaries ─────
+{
+  // "Windows Event 4720 - User Account Created" carried a bare `\buseradd\b`,
+  // so every Linux account creation raised it alongside the /etc/passwd rule
+  // that actually owns the event — under a title naming a Windows event id.
+  const src = readRuleSource();
+  const i = src.indexOf('name: "Windows Event 4720 - User Account Created"');
+  const body = i < 0 ? "" : stripComments(src.slice(i, src.indexOf("alertTitle", i)));
+  const vals = [...body.matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
+  ok(vals.length > 0, "845: the 4720 rule's conditions were located");
+  ok(!vals.some((v) => /useradd|adduser|\/etc\/passwd/.test(v)),
+    "845: the Windows 4720 rule reads no Linux account binary");
+}
+
+// ── 846. Windows Hello enrolment is not a shadow-credentials attack ──────────
+{
+  // msDS-KeyCredentialLink has exactly one legitimate writer — Windows Hello for
+  // Business — and it writes it on EVERY passwordless enrolment. Reading the
+  // attribute unqualified cost 200 alerts in the false-positive bench. Any rule
+  // that reads it must also require a privileged or computer target, which is
+  // what separates Whisker from an employee registering a PIN.
+  const HELLO = 'DC01 Microsoft-Windows-Security-Auditing: 5136 A directory service object was modified. '
+    + 'Object DN: CN=user12,CN=Users,DC=corp,DC=local Attribute LDAP Display Name: msDS-KeyCredentialLink '
+    + 'Subject Account Name: user12 Operation Type: Value Added';
+  const src = readRuleSource();
+  const offenders: string[] = [];
+  for (const m of src.matchAll(/name: "([^"]+)",[\s\S]{0,4000}?alertTitle/g)) {
+    if (!/msDS-KeyCredentialLink/i.test(m[0])) continue;
+    for (const c of m[0].matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const v = c[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, "");
+      try { if (new RegExp(v, "i").test(HELLO)) offenders.push(m[1]); } catch { /* covered by 835 */ }
+    }
+  }
+  ok(offenders.length === 0,
+    `846: no rule fires on a Windows Hello enrolment writing msDS-KeyCredentialLink${offenders.length ? " — " + [...new Set(offenders)].slice(0, 5).join(", ") : ""}`);
 }
 
 console.log("\n═══════════════════════════════════════════════════");

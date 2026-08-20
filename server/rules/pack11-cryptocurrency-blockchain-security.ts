@@ -224,7 +224,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects abuse of Windows Installer (msiexec) for payload execution or privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(msiexec.*remote.*url.*exec|msiexec.*\/q.*\/i.*http|msiexec.*elevation.*bypass|msiexec.*AlwaysInstallElevated|MSI.*transform.*malicious|msiexec.*applocker.*bypass)" },
+      { field: "message", operator: "regex", value: "(?i)(msiexec.*remote.*url.*exec|msiexec.*\\/q.*\\/i.*http|msiexec.*elevation.*bypass|msiexec.*AlwaysInstallElevated|MSI.*transform.*malicious|msiexec.*applocker.*bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -254,7 +254,12 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects exploitation of Active Directory Certificate Services misconfigurations (ESC1-ESC8) for privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ADCS.*ESC.*exploit|certipy.*certify.*ESC|AD.*CS.*misconfiguration.*exploit|certificate.*template.*abuse|ADCS.*privilege.*escalation|certsrv.*ESC.*attack|certificate.*authority.*ESC)" },
+      // Was `ADCS.*ESC.*exploit` — no CA writes the word "exploit". Now reads the
+      // tooling (certipy, Certify.exe, ForgeCert, PassTheCert), the misconfigured
+      // template flags themselves (ENROLLEE_SUPPLIES_SUBJECT,
+      // EDITF_ATTRIBUTESUBJECTALTNAME2), the ESC8 relay endpoint certfnsh.asp, and
+      // a 4886/4887 request whose SAN names an account the requester is not.
+      { field: "message", operator: "regex", value: "(?i)(\\bcertipy\\b|Certify\\.exe|\\bForgeCert\\b|\\bPassTheCert\\b|EDITF_ATTRIBUTESUBJECTALTNAME2|ENROLLEE_SUPPLIES_SUBJECT|msPKI-Certificate-Name-Flag|certfnsh\\.asp|\\bESC[1-8]\\b[^\\n]{0,40}(template|certificat|AD[\\s_-]?CS)|certificate[\\s_-]?request[^\\n]{0,80}\\bSAN\\b[^\\n]{0,60}(administrator|domain[\\s_-]?admin|krbtgt))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -277,7 +282,7 @@ export const RULES_PACK11: SeedRule[] = [
       // that did not run. This IS that union, written out -- same pattern, same
       // highest-of severity, same unioned technique ids -- so behaviour is
       // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(LD_PRELOAD.*malicious|LD_PRELOAD.*inject|LD_PRELOAD.*hijack|LD_PRELOAD.*\.so.*suspicious|export.*LD_PRELOAD.*malware|ld_preload.*rootkit))|(?:(LD_PRELOAD.*suspicious|LD_PRELOAD.*malicious.*lib|ld.*preload.*inject.*detect|ld.*preload.*rootkit|LD_PRELOAD.*system.*lib.*override|ld.*preload.*hook.*detect|ld_preload.*hijack))" },
+      { field: "message", operator: "regex", value: "(?i)(?:(LD_PRELOAD.*malicious|LD_PRELOAD.*inject|LD_PRELOAD.*hijack|LD_PRELOAD.*\\.so.*suspicious|export.*LD_PRELOAD.*malware|ld_preload.*rootkit))|(?:(LD_PRELOAD.*suspicious|LD_PRELOAD.*malicious.*lib|ld.*preload.*inject.*detect|ld.*preload.*rootkit|LD_PRELOAD.*system.*lib.*override|ld.*preload.*hook.*detect|ld_preload.*hijack))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -612,7 +617,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects LockBit ransomware indicators including file extension changes and ransom note creation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(lockbit.*ransomware|\.lockbit.*extension|LockBit.*ransom.*note|lockbit.*affiliate.*detect|lockbit.*3\\.0.*indicator|lockbit.*black.*indicator|lockbit.*encrypt)" },
+      { field: "message", operator: "regex", value: "(?i)(lockbit.*ransomware|\\.lockbit.*extension|LockBit.*ransom.*note|lockbit.*affiliate.*detect|lockbit.*3\\.0.*indicator|lockbit.*black.*indicator|lockbit.*encrypt)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -627,7 +632,11 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects ALPHV (BlackCat) ransomware indicators including the Rust-based payload and triple extortion tactics.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(alphv.*ransomware|blackcat.*ransomware|\.alphv.*extension|blackcat.*rust.*payload|alphv.*triple.*extort|blackcat.*affiliate.*detect|alphv.*ESXi.*encrypt)" },
+      // Dropped `.alphv.*extension`: BlackCat randomises the extension per
+      // victim, so that branch could never fire. What is constant is the
+      // --access-token argument the binary refuses to run without, and the
+      // RECOVER-<random>-FILES ransom note.
+      { field: "message", operator: "regex", value: "(?i)(\\balphv\\b|blackcat|\\bnoberus\\b|RECOVER-[A-Za-z0-9]{3,12}-FILES|--access-token=[A-Za-z0-9]{20,}|sys\\.exe[^\\n]{0,40}--access-token)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -642,7 +651,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects Cl0p ransomware indicators including the GoAnywhere and MOVEit exploit-based mass exfiltration campaign.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cl0p.*ransomware|clop.*ransomware.*indicator|cl0p.*MOVEit.*campaign|clop.*GoAnywhere.*exploit|cl0p.*data.*exfil.*leak|\.cl0p.*file.*extension|clop.*mass.*exfil)" },
+      { field: "message", operator: "regex", value: "(?i)(cl0p.*ransomware|clop.*ransomware.*indicator|cl0p.*MOVEit.*campaign|clop.*GoAnywhere.*exploit|cl0p.*data.*exfil.*leak|\\.cl0p.*file.*extension|clop.*mass.*exfil)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -657,7 +666,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects Play ransomware indicators targeting Exchange servers and using custom exfiltration tools.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(play.*ransomware.*detect|\.play.*file.*extension|play.*ransomware.*exchange|play.*ransomware.*indicator|PlayCrypt.*ransomware|play.*group.*exfil.*tool)" },
+      { field: "message", operator: "regex", value: "(?i)(play.*ransomware.*detect|\\.play.*file.*extension|play.*ransomware.*exchange|play.*ransomware.*indicator|PlayCrypt.*ransomware|play.*group.*exfil.*tool)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -672,7 +681,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects Royal ransomware indicators including callback phishing delivery and partial encryption technique.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(royal.*ransomware.*detect|\.royal.*file.*extension|royal.*callback.*phish|royal.*ransomware.*indicator|royal.*partial.*encrypt|royal.*cobalt.*strike.*dropper)" },
+      { field: "message", operator: "regex", value: "(?i)(royal.*ransomware.*detect|\\.royal.*file.*extension|royal.*callback.*phish|royal.*ransomware.*indicator|royal.*partial.*encrypt|royal.*cobalt.*strike.*dropper)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -702,7 +711,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects ongoing mass file encryption activity indicative of ransomware execution in progress.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mass.*file.*encrypt|rapid.*file.*extension.*change|bulk.*file.*rename.*encrypt|ransomware.*file.*encrypt.*in.*progress|mass.*\.enc.*extension|rapid.*file.*modify.*bulk.*encrypt)" },
+      { field: "message", operator: "regex", value: "(?i)(mass.*file.*encrypt|rapid.*file.*extension.*change|bulk.*file.*rename.*encrypt|ransomware.*file.*encrypt.*in.*progress|mass.*\\.enc.*extension|rapid.*file.*modify.*bulk.*encrypt)" },
     ],
     ruleLogic: { threshold: 100 },
     timeWindowMinutes: 5,
@@ -800,7 +809,13 @@ export const RULES_PACK11: SeedRule[] = [
       // real coverage was a fraction of its name. Rewritten on what the system
       // records; the verdict branches stay, because a product that genuinely
       // does say it is real evidence.
-      { field: "message", operator: "regex", value: "(?i)((badge|card|credential)[^\\n]{0,30}(denied|rejected|invalid|expired|revoked)[^\\n]{0,40}(data[\\s_-]?cent(er|re)|server[\\s_-]?room|\\bMDF\\b|\\bIDF\\b|cage|colo)|(door|access)[^\\n]{0,20}(forced|held[\\s_-]?open|propped|ajar)[^\\n]{0,40}(data[\\s_-]?cent|server[\\s_-]?room|cage)|tailgat|piggyback[^\\n]{0,20}(detect|alarm)|anti-?passback[^\\n]{0,20}violat)" },
+      // The tailgating branches are deliberately gone. Tailgating anywhere is
+      // already one alert from the tailgating rule; a second alert that says the
+      // same thing happened at the data centre is a severity opinion, not new
+      // evidence. What remains is what this rule alone can see: a REFUSED
+      // credential or a FORCED door at a data centre, server room, MDF/IDF or
+      // cage.
+      { field: "message", operator: "regex", value: "(?i)((badge|card|credential)[^\\n]{0,30}(denied|rejected|invalid|expired|revoked)[^\\n]{0,40}(data[\\s_-]?cent(er|re)|server[\\s_-]?room|\\bMDF\\b|\\bIDF\\b|cage|colo)|(door|access)[^\\n]{0,20}(forced|held[\\s_-]?open|propped|ajar)[^\\n]{0,40}(data[\\s_-]?cent|server[\\s_-]?room|cage))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1879,7 +1894,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects attempts to steal password manager databases (KeePass, 1Password, Bitwarden) from endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(keepass.*database.*copy|1password.*vault.*steal|bitwarden.*database.*theft|\.kdbx.*file.*access.*unauthorized|password.*manager.*db.*copy|lastpass.*vault.*steal)" },
+      { field: "message", operator: "regex", value: "(?i)(keepass.*database.*copy|1password.*vault.*steal|bitwarden.*database.*theft|\\.kdbx.*file.*access.*unauthorized|password.*manager.*db.*copy|lastpass.*vault.*steal)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1894,7 +1909,7 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects bulk access to SSH private key files indicating credential theft.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\.ssh.*id_rsa.*copy.*unauthorized|ssh.*private.*key.*steal|\.ssh.*id_ecdsa.*exfil|ssh.*key.*theft|\.ssh.*authorized_keys.*bulk.*read|private.*key.*pem.*exfil.*ssh)" },
+      { field: "message", operator: "regex", value: "(?i)(\\.ssh.*id_rsa.*copy.*unauthorized|ssh.*private.*key.*steal|\\.ssh.*id_ecdsa.*exfil|ssh.*key.*theft|\\.ssh.*authorized_keys.*bulk.*read|private.*key.*pem.*exfil.*ssh)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

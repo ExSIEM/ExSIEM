@@ -557,21 +557,6 @@ export const RULES_PACK02: SeedRule[] = [
     mitreTechniqueIds: ["T1218"],
   },
   {
-    name: "AMSI Bypass Attempt",
-    description: "Detects attempts to bypass the Antimalware Scan Interface (AMSI) which is commonly used to evade PowerShell-based detection.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AmsiScanBuffer|amsiContext|\\bamsiResult|\\bAmsiUtils|Bypass.*AMSI|Disable.*AMSI|amsi.*patch|reflection.*amsi)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "AMSI Bypass Attempt Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
-  },
-  {
     name: "Suspicious Scheduled Task Created",
     description: "Detects creation of scheduled tasks from unusual locations or with suspicious commands, commonly used for persistence.",
     ruleType: "pattern_match",
@@ -693,7 +678,11 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects exploitation of Apache Struts RCE vulnerabilities via OGNL injection in HTTP headers or parameters.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Content-Type.*%{|\\$\\{\\(#_='multipart/form-data'\\)|ognl.*Runtime|struts.*ognl.*exec|CVE-2017-5638|CVE-2018-11776)" },
+      // Kept the OGNL core and added what real requests carry: #_memberAccess,
+      // the Runtime/ProcessBuilder sinks, the redirect:/action: prefixes of
+      // CVE-2018-11776, and CVE-2023-50164. An ordinary multipart upload to a
+      // .action endpoint no longer needs to be distinguished by luck.
+      { field: "message", operator: "regex", value: "(?i)(%\\{\\(#_?='?multipart\\/form-data|#_memberAccess|ognl[^\\n]{0,40}(exec|Runtime|ProcessBuilder)|@java\\.lang\\.Runtime@getRuntime|redirect:\\$\\{|action:\\$\\{|CVE-2017-5638|CVE-2018-11776|CVE-2023-50164|struts[^\\n]{0,40}(\\bRCE\\b|OGNL|remote[\\s_-]?code))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1773,7 +1762,13 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // beside it -- was a CRITICAL modification alert. A modification is a write
       // syscall, a write-mode open, a shell redirect, or a tool whose entire job
       // is to change the file. Reading /etc/shadow as root is a password audit.
-      { field: "message", operator: "regex", value: "(?i)((usermod|useradd|userdel|groupadd|chpasswd|vipw|vigr|adduser)[^\\n]{0,120}/etc/(passwd|shadow|group|gshadow)|/etc/(passwd|shadow|group|gshadow)[^\\n]{0,120}(nametype=(CREATE|DELETE)|syscall=(rename|unlink|truncate)|O_WRONLY|O_RDWR|O_TRUNC|O_APPEND)|exe=\"?/usr/bin/(vim?|nano|sed|tee|dd)\"?[^\\n]{0,160}/etc/(passwd|shadow)|(>|>>)\\s{0,2}/etc/(passwd|shadow|group)|/etc/(passwd|shadow)[^\\n]{0,60}(modified|overwritten|backdoor|rewritten))" },
+      // Survivor of a pair with "Linux /etc/passwd Modification" — same file,
+      // same syscalls, same audit keys, two criticals per event. Folded in the
+      // only branch the retired rule had that this one did not: a useradd/usermod
+      // that asks for uid 0 or a root/sudo/wheel group. `uid=0` on its own is
+      // deliberately NOT evidence — that is the uid of the admin RUNNING useradd,
+      // so every legitimate account creation carries it.
+      { field: "message", operator: "regex", value: "(?i)((usermod|useradd|userdel|groupadd|chpasswd|vipw|vigr|adduser)[^\\n]{0,120}/etc/(passwd|shadow|group|gshadow)|/etc/(passwd|shadow|group|gshadow)[^\\n]{0,120}(nametype=(CREATE|DELETE)|syscall=(rename|unlink|truncate)|O_(WRONLY|RDWR|TRUNC|APPEND))|/usr/bin/(vim?|nano|sed|tee|dd)[^\\n]{0,160}/etc/(passwd|shadow)|>\\s{0,2}/etc/(passwd|shadow|group)|(useradd|usermod)[^\\n]{0,60}(-u\\s{0,2}0\\b|-G\\s{0,2}(root|sudo|wheel))|/etc/(passwd|shadow)[^\\n]{0,60}(modified|overwritten|backdoor))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

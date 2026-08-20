@@ -252,7 +252,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects malware deleting itself or payloads after execution to remove evidence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(self.*delete.*malware|payload.*delete.*after.*exec|malware.*file.*remove.*self|del.*\/f.*\/q.*exec.*cleanup|payload.*self.*destruct|dropper.*delete.*after.*run)" },
+      { field: "message", operator: "regex", value: "(?i)(self.*delete.*malware|payload.*delete.*after.*exec|malware.*file.*remove.*self|del.*\\/f.*\\/q.*exec.*cleanup|payload.*self.*destruct|dropper.*delete.*after.*run)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -373,7 +373,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects use of at.exe (legacy Windows task scheduler) for remote code execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(at\\.exe.*remote.*exec|at\\.exe.*\\\\\\\\.*schedule|at\\.exe.*\/.*exec.*cmd|net.*schedule.*at.*exec|at\\.exe.*lateral.*movement|at\\.exe.*cmd.*schedule.*remote)" },
+      { field: "message", operator: "regex", value: "(?i)(at\\.exe.*remote.*exec|at\\.exe.*\\\\\\\\.*schedule|at\\.exe.*\\/.*exec.*cmd|net.*schedule.*at.*exec|at\\.exe.*lateral.*movement|at\\.exe.*cmd.*schedule.*remote)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -390,7 +390,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects modification of Windows Boot Configuration Data for bootkit persistence or recovery prevention.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bcdedit.*\/set.*bootstatuspolicy|bcdedit.*safeboot.*network|bcdedit.*recoveryenabled.*no|bcdedit.*\/deletevalue.*safeboot|bcd.*modify.*bootkit|BCD.*store.*modify.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(bcdedit.*\\/set.*bootstatuspolicy|bcdedit.*safeboot.*network|bcdedit.*recoveryenabled.*no|bcdedit.*\\/deletevalue.*safeboot|bcd.*modify.*bootkit|BCD.*store.*modify.*unauthorized)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -437,7 +437,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects enumeration of AD trust relationships to plan cross-domain or cross-forest attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AD.*trust.*relationship.*enum|nltest.*domain.*trust|Get-ADTrust.*enum|netdom.*trust.*query|nltest.*\/dclist.*trust|AD.*forest.*trust.*enum|domain.*trust.*enum.*lateral)" },
+      { field: "message", operator: "regex", value: "(?i)(AD.*trust.*relationship.*enum|nltest.*domain.*trust|Get-ADTrust.*enum|netdom.*trust.*query|nltest.*\\/dclist.*trust|AD.*forest.*trust.*enum|domain.*trust.*enum.*lateral)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -482,7 +482,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects enumeration of network configuration using multiple system commands for attack planning.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ipconfig.*\/all|netstat.*-ano|arp.*-a.*discovery|route.*print.*discovery|netsh.*interface.*ip.*show|ip.*addr.*show.*enum|ifconfig.*-a.*discovery)" },
+      { field: "message", operator: "regex", value: "(?i)(ipconfig.*\\/all|netstat.*-ano|arp.*-a.*discovery|route.*print.*discovery|netsh.*interface.*ip.*show|ip.*addr.*show.*enum|ifconfig.*-a.*discovery)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "src_ip" },
     timeWindowMinutes: 5,
@@ -785,21 +785,6 @@ export const RULES_PACK12: SeedRule[] = [
     alertTitle: "FIDO2/Passkey Authentication Bypass Attempt",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1556"],
-  },
-  {
-    name: "AiTM Phishing Session Cookie Hijack",
-    description: "Detects Adversary-in-the-Middle (AiTM) phishing attacks using reverse proxy tools (Evilginx2, Modlishka) to steal session cookies.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AiTM.*phishing.*detect|Evilginx.*proxy.*phish|Modlishka.*session.*steal|adversary.*in.*middle.*phishing|AiTM.*session.*cookie.*steal|reverse.*proxy.*phish.*MFA.*bypass)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "AiTM Phishing Session Cookie Hijack Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1557"],
   },
   {
     name: "Browser-in-the-Browser (BitB) Attack",
@@ -1161,7 +1146,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects deserialization exploitation of Apache ActiveMQ or RocketMQ for remote code execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ActiveMQ.*RCE.*exploit|activemq.*CVE-2023-46604|activemq.*deserializ.*exploit|RocketMQ.*RCE|activemq.*ClassInfo.*exploit|ActiveMQ.*ExceptionResponse.*exploit)" },
+      // Was `activemq.*deserializ.*exploit` and `ActiveMQ.*ClassInfo.*exploit`.
+      // Now reads the two CVE ids, the Spring class the OpenWire gadget loads,
+      // the RocketMQ updateBrokerConfig/rocketmqHome injection, and an OpenWire
+      // unmarshal failure. A broker starting up on 61616 stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2023-46604|CVE-2023-33246|ClassPathXmlApplicationContext|activemq[^\\n]{0,50}(deserializ|\\bRCE\\b|remote[\\s_-]?code[\\s_-]?exec)|rocketmq[^\\n]{0,50}(updateBrokerConfig|rocketmqHome)|openwire[^\\n]{0,40}unmarshal[^\\n]{0,40}(fail|error|exception))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1791,7 +1780,7 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects ransomware encrypting database files including MDF, LDF, MYD, IBD file types.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\.mdf.*encrypt.*ransomware|database.*file.*encrypt.*bulk|\.ldf.*encrypt.*ransomware|mysql.*ibd.*file.*encrypt|\.myd.*file.*encrypt|postgres.*base.*file.*encrypt|database.*ransomware.*encrypt)" },
+      { field: "message", operator: "regex", value: "(?i)(\\.mdf.*encrypt.*ransomware|database.*file.*encrypt.*bulk|\\.ldf.*encrypt.*ransomware|mysql.*ibd.*file.*encrypt|\\.myd.*file.*encrypt|postgres.*base.*file.*encrypt|database.*ransomware.*encrypt)" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 5,

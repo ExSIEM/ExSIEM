@@ -1360,21 +1360,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
 
   // ── Web Server Specific Attacks ────────────────────────────────────────────
   {
-    name: "Apache Log4j JNDI Callback Detected",
-    description: "Detects outbound JNDI callbacks from web servers, confirming successful Log4Shell exploitation (not just the probe).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(outbound.*ldap.*log4j|jndi.*callback.*observed|log4j.*dns.*beacon|ldap.*callback.*log4shell|CVE-2021-44228.*confirmed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Log4Shell JNDI Callback Confirmed",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Nginx / Apache Config File Modified",
     description: "Detects unauthorized modifications to web server configuration files which could enable malicious redirects or expose sensitive paths.",
     ruleType: "pattern_match",

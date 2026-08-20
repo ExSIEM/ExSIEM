@@ -480,7 +480,11 @@ export const RULES_PACK08: SeedRule[] = [
       // command-line forms. `net user X Passw0rd /add` has TWO tokens before
       // /add, which the old \S+ could not span, and `useradd[912]:` has no space
       // after the binary name — both were missed.
-      { field: "message", operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})4720\\b|EventID=4720|TargetUserName[^\\n]{0,120}SamAccountName[^\\n]{0,120}4720|(\\buser|\\baccount) account was created|net\\s+user\\s+[^\\n]{0,60}/add|\\buseradd\\b|new account name)" },
+      // Dropped the bare `\buseradd\b` branch. useradd is a Linux binary, and a
+      // rule named for a Windows event id was raising a second alert on every
+      // Linux account creation that the /etc/passwd rule already covers. `net
+      // user /add` stays: that one really is Windows.
+      { field: "message", operator: "regex", value: "(?i)((^|Event\\s?ID\\D{0,4})4720\\b|EventID=4720|TargetUserName[^\\n]{0,120}SamAccountName[^\\n]{0,120}4720|(\\buser|\\baccount) account was created|net\\s{1,3}user\\s{1,3}[^\\n]{0,60}/add|new account name)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

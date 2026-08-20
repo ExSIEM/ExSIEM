@@ -273,7 +273,12 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects domain replication being initiated from non-domain-controller hosts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AD.*replication.*non-DC|domain.*replication.*workstation|DRS.*GetChanges.*non-controller|DRSUAPI.*replication.*unauth.*host|domain.*sync.*non.*domain.*controller)" },
+      // Was `DRS.*GetChanges.*non-controller` — prose no DC logs. DCSync is
+      // visible as 4662 on the DS-Replication-Get-Changes control-access GUIDs,
+      // which is what this now reads, alongside the tools (dcsync, secretsdump,
+      // Get-ADReplAccount) and a DRSGetNCChanges call. Healthy DC-to-DC
+      // replication does not carry those GUIDs.
+      { field: "message", operator: "regex", value: "(?i)(1131f6a[ad]-9c07-11d1-f79f-00c04fc2dcd2|89e95b76-444d-4c62-991a-0facbeda640c|lsadump::dcsync|\\bdcsync\\b|\\bsecretsdump|DRSGetNCChanges|Get-ADReplAccount|DRSUAPI[^\\n]{0,40}(replica|GetNCChanges)|replicat\\w{0,6}[^\\n]{0,50}(non-?DC\\b|workstation|member[\\s_-]?server|non[\\s_-]?domain[\\s_-]?controller))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -554,7 +559,20 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects unauthorized modification of sensitive AD object attributes (msDS-AllowedToActOnBehalfOfOtherIdentity).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(msDS-AllowedToActOnBehalfOfOtherIdentity.*modify|RBCD.*resource.*based.*constrained.*delegation|AD.*object.*attribute.*tamper.*unauth|msDS.*shadow.*credentials.*add|AD.*attribute.*security.*tamper)" },
+      // Was `AD.*attribute.*tamper.*unauth` — a verdict no domain controller
+      // emits. Now reads the attributes themselves in a 5136: the RBCD attribute,
+      // the shadow-credentials attribute, an SPN or userAccountControl write, and
+      // the tools that set them. An ordinary description change stays quiet.
+      // msDS-KeyCredentialLink is NOT read on its own: Windows Hello for Business
+      // writes it on every passwordless enrolment, which the false-positive bench
+      // caught at 200 alerts. It now needs a privileged or computer target — the
+      // thing that separates Whisker from an employee registering a PIN.
+      // msDS-KeyCredentialLink and the Whisker tooling moved out to the
+      // purpose-named shadow-credentials rule; carrying them here meant two
+      // criticals for one write. What is left is what only this rule reads: the
+      // RBCD attribute, an SPN or userAccountControl write in a 5136, and
+      // unconstrained delegation.
+      { field: "message", operator: "regex", value: "(?i)(msDS-AllowedToActOnBehalfOfOtherIdentity|PrincipalsAllowedToDelegateToAccount|(^|\\D)5136\\D[^\\n]{0,160}(servicePrincipalName|userAccountControl|scriptPath)|userAccountControl[^\\n]{0,60}TRUSTED_FOR_DELEGATION)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1679,21 +1697,6 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
     alertTitle: "PowerShell Version 2 Downgrade Attack",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1562.010"],
-  },
-  {
-    name: "AMSI Bypass Technique Detected",
-    description: "Detects Anti-Malware Scan Interface (AMSI) bypass techniques.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AMSI.*bypass.*detect|amsiContext.*patch|amsi.*disable.*powershell|AmsiScanBuffer.*patch|AMSI.*init.*fail.*force)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "AMSI Bypass Technique Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
   },
 
   // ── Sub-technique Deep Dive - T1078 Valid Accounts ────────────────────────
