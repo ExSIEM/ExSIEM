@@ -4624,7 +4624,7 @@ const covered = new Set<string>();
   // was paid in the next one, which is the outcome this ratchet is for — the
   // ceiling made the deferral a visible decision rather than a silent one.
   const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 136;    // may only grow
+  const FIXED_FLOOR = 137;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5740,6 +5740,58 @@ const covered = new Set<string>();
     `3bu: Area 1 — the sender on a BEC is an attacker address, not a principal of the tenant (got ${a1?.user})`);
   ok(/ceo@acme-corp\.example/.test(String(a1?.message ?? "")) && /Urgent/.test(String(a1?.message ?? "")),
     `3bu: Area 1 — who sent it and what it claimed to be are the record (got ${a1?.message})`);
+}
+
+
+// ── 3bv. How much of the library is proven against a REAL record ───────────
+// The gap list counts identities the corpus never runs. That is the optimistic
+// number: of the identities it DOES run, most are exercised only by a synthetic
+// probe — a line built from the parser's own gate literals, with placeholder
+// values. Those probes cannot catch anything this session has been finding,
+// because a fixture invented to satisfy a gate will always satisfy it. Twice
+// now one has actively ratified a defect: the SSM gate looked justified because
+// {eventType:"v1",sessionId:"v1"} passed it, and 516 "unclaimed" markers turned
+// out to be fixture-invented keys no product emits.
+//
+// So this reports both numbers, and ratchets the one that matters.
+{
+  const corpusDir2 = path.join(process.cwd(), "tests/fixtures/parser-corpus");
+  const all: Array<{ line: string; synth: boolean }> = [];
+  for (const f of fs.readdirSync(corpusDir2)) {
+    if (!f.endsWith(".json")) continue;
+    let j: any; try { j = JSON.parse(fs.readFileSync(path.join(corpusDir2, f), "utf8")); } catch { continue; }
+    for (const c of (Array.isArray(j) ? j : (j.cases || j.lines || []))) {
+      const l = typeof c === "string" ? c : c?.line;
+      if (typeof l !== "string" || !l.trim()) continue;
+      // A synthetic probe: placeholder values, or a bare marker+version pair,
+      // or the generated "status=ok user=jdoe" shape.
+      const synth = /"v1"/.test(l)
+        || /status=ok user=jdoe/.test(l)
+        || /severity=high msg="test event"/.test(l)
+        || /user=jdoe src_ip=203\.0\.113\.5 dst_ip=10\.0\.0\.8/.test(l);
+      all.push({ line: l, synth });
+    }
+  }
+  const realistic = new Set<string>(), synthetic = new Set<string>();
+  for (const { line, synth } of all) {
+    let r: any; try { r = parseLogLine(line); } catch { continue; }
+    const pu = String(r?.parserUsed ?? ""); if (!pu) continue;
+    (synth ? synthetic : realistic).add(pu);
+  }
+  for (const p of realistic) synthetic.delete(p);
+
+  // May only grow. Every realistic record added to the corpus raises it, and
+  // this is the only coverage number that means a parser has been proven
+  // against something a product actually sends.
+  const REALISTIC_FLOOR = 760;
+  ok(realistic.size >= REALISTIC_FLOOR,
+    `3bv: identities proven against a REALISTIC record ${realistic.size} >= floor ${REALISTIC_FLOOR}`);
+  // The vacuity guard: if the synthetic classifier ever matches everything, the
+  // floor above would be trivially satisfiable at zero.
+  ok(synthetic.size > 0 && realistic.size > 0,
+    `3bv: the realistic/synthetic split is meaningful (realistic ${realistic.size}, synthetic-only ${synthetic.size})`);
+  console.log(`\n  proven against a real record: ${realistic.size} identities` +
+    ` | synthetic probe only: ${synthetic.size} | never run: see gap list`);
 }
 
 

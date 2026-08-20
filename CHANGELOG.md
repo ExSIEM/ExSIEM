@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1057.0] - 2026-08-20
+
+### The coverage number, corrected
+- The gap list counts parser identities the corpus **never runs**: 1,289 of 3,880. That was the number being tracked, and it is the optimistic one.
+- Of the **2,605** identities the corpus does run, only **767** have a line resembling something a product actually sends. The other **1,838** are exercised solely by a *synthetic probe* — a line built from the parser's own gate literals, with placeholder values.
+- A synthetic probe cannot catch any defect class found this session, because a fixture invented to satisfy a gate will always satisfy it. Twice one has actively **ratified** a defect: the AWS SSM gate looked justified because `{"eventType":"v1","sessionId":"v1"}` passed it, and a scan for vendor markers whose JSON reaches no parser returned 516 hits — every one a fixture-invented key such as `nxos_version` or `junos_version` that no product emits.
+- Gate **3bv** derives both numbers on every run and ratchets the realistic one, so the figure is measured rather than assumed. It carries a vacuity guard: a classifier that matched everything would make the floor trivially satisfiable at zero.
+- **3,113 of 3,880 identities (80%) still have no realistic record.**
+
+### Not done, deliberately
+- Five products whose JSON reaches no parser (Ironscales, FortiSIEM, Devo, AT&T USM, BlackBerry UEM) are each gated on a `<vendor>_version` field that appears to be fixture-invented. Widening them was possible only by accepting markers invented for the probe records themselves — which would add to the very class this release measures. Left alone until a real schema is available.
+
+### Tests
+- Defect ledger: 137 fixed, 0 open, 4 dismissed of 141 confirmed.
+
 ## [2.1056.0] - 2026-08-19
 
 ### Fixed — a rule that fires on the state it exists to protect
