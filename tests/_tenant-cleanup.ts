@@ -37,6 +37,41 @@ export interface QueryableClient {
 }
 
 /**
+ * Run one statement, however the caller is connected. Tests reach the database
+ * two ways — a raw `pg` Client, or the drizzle `db` — and a helper that only
+ * spoke `pg` is a helper the drizzle-based tests could not call, which is a
+ * large share of the ones that leak. `purgeTenantVia` takes the statement
+ * runner instead of the connection:
+ *
+ *     import { sql } from "drizzle-orm";
+ *     await purgeTenantVia((text) => db.execute(sql.raw(text)), TENANT);
+ */
+export type ExecuteSql = (text: string) => Promise<unknown>;
+
+/** The catalog-driven delete, as SQL, for a caller that runs its own statements. */
+export function purgeTenantStatements(tenantId: string): string[] {
+  const lit = `'${tenantId.replace(/'/g, "''")}'`;
+  return [
+    `DO $$
+     DECLARE t text;
+     BEGIN
+       FOR t IN
+         SELECT table_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND column_name = 'tenant_id'
+       LOOP
+         EXECUTE format('DELETE FROM public.%I WHERE tenant_id = %L', t, ${lit});
+       END LOOP;
+     END $$;`,
+    `DELETE FROM tenants WHERE id = ${lit}`,
+  ];
+}
+
+/** `purgeTenant` for a caller that supplies its own statement runner. */
+export async function purgeTenantVia(exec: ExecuteSql, tenantId: string): Promise<void> {
+  for (const stmt of purgeTenantStatements(tenantId)) await exec(stmt);
+}
+
+/**
  * Delete every row belonging to `tenantId`, across every public table that has a
  * `tenant_id` column, then the tenant itself.
  *
@@ -46,19 +81,7 @@ export interface QueryableClient {
 export async function purgeTenant(client: QueryableClient, tenantId: string): Promise<void> {
   // Identifier and literal are both quoted by format(%I/%L), so a tenant id
   // cannot break out of the statement even though this is dynamic SQL.
-  await client.query(
-    `DO $$
-     DECLARE t text;
-     BEGIN
-       FOR t IN
-         SELECT table_name FROM information_schema.columns
-         WHERE table_schema = 'public' AND column_name = 'tenant_id'
-       LOOP
-         EXECUTE format('DELETE FROM public.%I WHERE tenant_id = %L', t, $1);
-       END LOOP;
-     END $$;`.replace("$1", `'${tenantId.replace(/'/g, "''")}'`),
-  );
-  await client.query(`DELETE FROM tenants WHERE id = $1`, [tenantId]);
+  await purgeTenantVia((text) => client.query(text), tenantId);
 }
 
 export interface TenantResidue {

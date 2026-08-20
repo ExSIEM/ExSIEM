@@ -39,6 +39,7 @@
     "verify:live": "node --env-file-if-exists=.env tools/verify-live.mjs",
     "verify:db": "node --env-file-if-exists=.env tools/verify-db-gates.mjs",
     "verify:leaks": "node --env-file-if-exists=.env tools/leaked-test-tenants.mjs",
+    "verify:leaks:gate": "node --env-file-if-exists=.env tools/leaked-test-tenants.mjs --gate",
     "health:once": "node --env-file-if-exists=.env tools/service-health-recorder.mjs --once",
     "health:watch": "node --env-file-if-exists=.env tools/service-health-recorder.mjs",
     "health:report": "node --env-file-if-exists=.env tools/service-health-recorder.mjs --report",

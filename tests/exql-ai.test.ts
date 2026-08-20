@@ -15,6 +15,7 @@ import { sql } from "drizzle-orm";
 import { validateExQL, executeExQL } from "../server/exqlEngine";
 import { generateExQL, looksLikeExQL, recordSuccessfulGeneration, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries } from "../server/exqlGenerator";
 import { randomUUID } from "crypto";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 const TENANT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 const AI_PORT = 5097;
@@ -134,6 +135,10 @@ async function main() {
   check(removed >= 1 && (await listLearnedQueries(TENANT)).length === 0, "manage: clearLearnedQueries wipes the tenant store", `removed=${removed}`);
 
   try { mock.close(); } catch {}
+  // A test that creates a tenant owns removing it (B52-TEST-001): a leaked
+  // tenant carries a full out-of-box rule library and skews every later test
+  // that shares this database.
+  await purgeTenantVia((text) => db.execute(sql.raw(text)), TENANT);
   console.log(`\n═══════════════════════════════════════════════════`);
   console.log(`  ExQL-AI: ${pass} passed, ${fail} failed`);
   console.log(`═══════════════════════════════════════════════════`);
