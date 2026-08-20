@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1060.0] - 2026-08-20
+
+### Fixed
+
+- **Generic JSON fallback — the actor and the address, lost to casing.** A Citrix ShareFile audit row carries `UserEmail` and `IpAddress` in plain sight. The fallback read `ipAddress` but not `IpAddress`, and `user` but not `UserEmail`, so an anonymous external download of a forecast workbook landed with no principal and no source address. Products that reach this fallback are by definition the ones with no parser of their own — the actor is either read here or lost. Only unambiguous actor spellings were added (email, UPN, a bare string `actor`); IDs and account keys are deliberately excluded, because an empty user column can be counted while a fabricated one is treated as a real account.
+- **Azure — blind to the flattened shape.** Every spelling the parser knew hangs off `properties`, which is the diagnostic-export shape. Log Analytics flattens SigninLogs and AuditLogs into table columns, and a record in that shape still matched on `operationName` and then dropped both `UserPrincipalName` and `IPAddress`.
+- **`Result=Failed` is a failure, not an absence.** The shared outcome helper's value list named only `failure`, so the past tense every Windows and Hyper-V event writes matched nothing: the failed record carried no outcome while its `Result=Success` sibling carried one. Both tenses are named now, and the value is ended at a word boundary so a bare `fail` can never claim `failover` and read a healthy HA transition as a failure.
+- **Hyper-V — the machine acted on was never a column.** The generic Windows path wins dispatch over the Hyper-V-specific parser for text input and never looked for `VirtualMachineName`. An Export of `dc01` — a full offline copy of a domain controller's disks, and with them every credential in the domain — named the VM only inside free text, where no rule and no pivot can reach it.
+- **GitLab Runner — empty assignments and no CI fields.** `job=` and `project=` were appended unconditionally, so a rejected poll, which names neither, rendered as `forbidden job= project=`. The runner id and the coordinator's HTTP status were dropped too, leaving a revoked-token lockout as an untyped error string naming no CI asset.
+
+### Gates
+
+- parser-universe block **3bx**, eleven assertions run through `parseLogLine`. Each of the five fixes fails it on revert and none crashes on revert; the block also pins the two negatives that make the widenings safe — an opaque `UserId` is still not promoted to the user column, and a VM named `prod-failover-db01` still reads as a success.
+- Ledger: **146 fixed, 2 open**. The `OPEN_CEILING` ratchet rose 1 → 2 deliberately. The new entry is recorded, not fixed: ShareFile's own JSON gate keys on `sharefile_audit_event`, `product: "sharefile"` and `vendor: "citrix"`, none of which the product sends, and inventing a fourth marker would be the same defect wearing a fix's clothes. The fallback now keeps that record's actor either way.
+- **Release tooling.** The README's Latest-banner demotion missed the `v`-prefixed spelling, which is what turned 2.1059.0 red. The gate that should have caught it had pasted a copy of the two patterns into the test; it now lifts them out of the tool source and runs them over every spelling the README has used.
+
 ## [2.1059.0] - 2026-08-20
 
 ### Parsers
