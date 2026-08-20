@@ -290,7 +290,11 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects attacks targeting water treatment SCADA systems",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(water.*treatment.*attack|water.*scada.*compromise|chlorine.*level.*tamper|water.*plant.*cyber|oldsmar.*attack|water.*system.*unauthorized.*change|chemical.*dosing.*tamper|water.*treatment.*plc.*attack|HMI.*water.*unauthorized)" },
+      // Most branches waited for a product to state a conclusion, so the rule's
+      // real coverage was a fraction of its name. Rewritten on what the system
+      // records; the verdict branches stay, because a product that genuinely
+      // does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)((chlorine|fluoride|caustic|\\bNaOH\\b|hypochlorite|\\bpH\\b|coagulant|dosing|setpoint)[^\\n]{0,50}(setpoint|dose|rate)[^\\n]{0,40}(chang|modif|writ|overrid|increas|set)|(water|treatment|WTP|WWTP)[^\\n]{0,40}(SCADA|HMI|PLC)[^\\n]{0,40}(unauthoriz|remote[\\s_-]?session|write|command)|(TeamViewer|AnyDesk|VNC|RDP)[^\\n]{0,40}(HMI|SCADA|operator[\\s_-]?station)|oldsmar)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

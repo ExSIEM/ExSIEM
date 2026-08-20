@@ -61,6 +61,7 @@ const HEALTHY = [
   'k8s: no privileged containers, no hostPID, no hostNetwork in namespace production',
   'siem: agent running, heartbeat current, no collector offline',
   'vuln: scan complete, 0 critical unpatched, all hosts within SLA',
+  'adfs01: token-signing certificate rotation completed on schedule, next due in 365 days',
 ];
 const RANK = { critical: 0, high: 1, medium: 2, low: 3 };
 const rows = [];

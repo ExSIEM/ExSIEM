@@ -736,12 +736,18 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects Golden SAML attacks forging SAML tokens using stolen ADFS signing certificates.",
     ruleType: "pattern_match",
     conditions: [
+      // `token.?signing.?cert` fired on "token-signing certificate rotation
+      // completed on schedule" — the routine annual maintenance every AD FS
+      // estate performs — at CRITICAL. The healthy-state class again, and the
+      // real Golden SAML signals were already here: ADFSDump, AADInternals,
+      // Export-*Certificate, a federation cmdlet. The certificate branch now
+      // needs the key to be leaving, not merely rotating.
       // Survivor of 2 rules that all fired on each other's records.
       // A library-wide multiplicity sweep found them: the alert-multiplicity
       // bench only sees rules a SCENARIO reaches, and none of these had one, so
       // 2 rules for one signal cost nothing until the signal arrived. This is
       // the union of the family, at the highest severity any member carried.
-      { field: "message", operator: "regex", value: "(?i)(?:(golden.?saml|\\badfsdump\\b|aadinternals|Set-\\w*DomainAuthentication|Update-MgDomain|token.?signing.?cert|Export-\\w*Certificate))|(?:(saml.*assertion.*invalid.*signature|golden.*saml|saml.*forged|\\bADFSDump|AADInternals.*saml|saml.*from.*unexpected.*issuer))" },
+      { field: "message", operator: "regex", value: "(?i)(golden.?saml|\\bADFSDump\\b|\\bAADInternals\\b|Set-\\w{0,20}DomainAuthentication|Update-MgDomain\\b|Export-\\w{0,20}Certificate|token[\\s_-]?signing[\\s_-]?cert\\w{0,10}[^\\n]{0,50}(export|extract|dump|steal|private[\\s_-]?key|unauthoriz)|saml[^\\n]{0,30}assertion[^\\n]{0,30}(invalid[\\s_-]?signature|forged|self-?signed)|saml[^\\n]{0,40}(unexpected|unknown)[\\s_-]?issuer)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

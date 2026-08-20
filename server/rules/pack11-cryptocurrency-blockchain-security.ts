@@ -431,7 +431,11 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects execution of files matching known malware hashes from threat intelligence feeds.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(threat.*intel.*hash.*match|IOC.*hash.*detect|malware.*hash.*match.*threat.*feed|known.*malware.*MD5.*SHA.*match|threat.*intelligence.*indicator.*match|file.*hash.*IOC.*detect)" },
+      // Most branches waited for a product to state a conclusion, so the rule's
+      // real coverage was a fraction of its name. Rewritten on what the system
+      // records; the verdict branches stay, because a product that genuinely
+      // does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)((sha256|sha1|\\bmd5\\b)[^\\n]{0,80}(match|hit|listed|known[\\s_-]?bad|blocklist|IOC|MISP|VirusTotal)|(VirusTotal|VT)[^\\n]{0,40}\\d{1,3}\\s*/\\s*\\d{2,3}|hash[^\\n]{0,30}(reputation|verdict)[^\\n]{0,30}(malicious|known[\\s_-]?bad)|(MISP|OTX|OpenCTI|ThreatFox)[^\\n]{0,40}(hash|sha256|md5)[^\\n]{0,20}match)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -446,7 +450,11 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects DNS resolution of domains matching threat intelligence malicious domain feeds.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(threat.*intel.*malicious.*domain|IOC.*domain.*DNS.*resolve|malicious.*domain.*query.*threat.*feed|threat.*feed.*domain.*match|DNS.*query.*blacklist.*threat.*intel|known.*malicious.*FQDN.*resolve)" },
+      // Most branches waited for a product to state a conclusion, so the rule's
+      // real coverage was a fraction of its name. Rewritten on what the system
+      // records; the verdict branches stay, because a product that genuinely
+      // does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)(sinkhole|\\bRPZ\\b|response[\\s_-]?policy[\\s_-]?zone)[^\\n]{0,60}(query|domain|rewrit|block|match)|(query|resolv)[^\\n]{0,40}(blocklist|blacklist|denylist|threat[\\s_-]?feed|IOC)[^\\n]{0,30}(match|hit|block)|(domain|FQDN)[^\\n]{0,30}(matched|listed)[^\\n]{0,30}(feed|intel|IOC|MISP|OTX)|NXDOMAIN[^\\n]{0,30}sinkhol" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -788,7 +796,11 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects unauthorized physical access attempts to data centers, server rooms, or restricted areas.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(data.*center.*unauthorized.*access|server.*room.*unauthorized.*entry|restricted.*area.*access.*denied.*alert|cage.*physical.*access.*unauthorized|CCTV.*data.*center.*unauthorized|physical.*intrusion.*data.*center)" },
+      // Most branches waited for a product to state a conclusion, so the rule's
+      // real coverage was a fraction of its name. Rewritten on what the system
+      // records; the verdict branches stay, because a product that genuinely
+      // does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)((badge|card|credential)[^\\n]{0,30}(denied|rejected|invalid|expired|revoked)[^\\n]{0,40}(data[\\s_-]?cent(er|re)|server[\\s_-]?room|\\bMDF\\b|\\bIDF\\b|cage|colo)|(door|access)[^\\n]{0,20}(forced|held[\\s_-]?open|propped|ajar)[^\\n]{0,40}(data[\\s_-]?cent|server[\\s_-]?room|cage)|tailgat|piggyback[^\\n]{0,20}(detect|alarm)|anti-?passback[^\\n]{0,20}violat)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1184,7 +1196,11 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects BLE attacks including KNOB attacks, spoofing, and unauthorized BLE device pairing.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BLE.*attack.*detect|Bluetooth.*LE.*KNOB.*attack|BLE.*device.*spoof|bluetooth.*low.*energy.*hijack|BLE.*pairing.*unauthorized|BIAS.*bluetooth.*attack|BlueSnarfing.*BLE)" },
+      // Most branches waited for a product to state a conclusion, so the rule's
+      // real coverage was a fraction of its name. Rewritten on what the system
+      // records; the verdict branches stay, because a product that genuinely
+      // does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)(\\bBlueBorne\\b|\\bKNOB\\b[^\\n]{0,20}attack|\\bBLURtooth\\b|\\bSweyntooth\\b|\\bBIAS\\b[^\\n]{0,20}(bluetooth|BLE)|\\bBrakTooth\\b|(BLE|bluetooth)[^\\n]{0,40}(just[\\s_-]?works|pairing[^\\n]{0,20}(no|without)[^\\n]{0,20}MITM|entropy[^\\n]{0,20}(1|2|3)[\\s_-]?byte|key[\\s_-]?negotiation[^\\n]{0,20}downgrade)|(BLE|bluetooth)[^\\n]{0,30}(spoof|impersonat|relay)[^\\n]{0,30}(device|peripheral|beacon))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

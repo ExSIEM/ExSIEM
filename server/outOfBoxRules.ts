@@ -129,6 +129,11 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1057.0 ─────────────────────────────────────────────────────────────
+  // Another pair that had never co-fired because neither side could fire: the
+  // chemical-dosing rule and the facility rule described the same Oldsmar-shaped
+  // event in two sets of verdict vocabulary. The survivor reads the setpoint.
+  "Water Treatment SCADA Chemical Dosing Manipulation": "Water Treatment Facility Attack",
   // ── 2.1054.0 — duplicate pairs the dead-branch sweep exposed ─────────────
   // Each pair described one signal in two rules, and BOTH sides were mostly
   // verdict vocabulary — which is why neither had ever fired and neither had

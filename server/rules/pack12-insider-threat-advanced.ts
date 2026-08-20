@@ -918,7 +918,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects unauthorized changes to federated identity provider configurations that could enable account takeover.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(federation.*trust.*modify.*unauthorized|SAML.*IdP.*config.*change.*anomaly|WS-Federation.*trust.*tamper|identity.*provider.*config.*unauthorized|federated.*trust.*SAML.*modify|IdP.*metadata.*update.*unauthorized)" },
+      // Most branches waited for a product to state a conclusion, so the rule's
+      // real coverage was a fraction of its name. Rewritten on what the system
+      // records; the verdict branches stay, because a product that genuinely
+      // does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)(Set-MsolDomainFederationSettings|Set-MgDomainFederationConfiguration|Update-AdfsRelyingPartyTrust|Add-AdfsRelyingPartyTrust|ConvertTo-Mg?Domain(Federated|Managed)|\\bAADInternals\\b|(federat\\w{0,4})[^\\n]{0,40}(trust|domain|realm)[^\\n]{0,40}(add|modif|chang|convert)|token[\\s_-]?signing[^\\n]{0,30}(certificate|cert)[^\\n]{0,30}(new|chang|replac|export)|IssuerUri[^\\n]{0,40}(chang|set))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1046,7 +1050,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects bulk cloning or download of source code repositories containing proprietary code.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(source.*code.*bulk.*clone|git.*clone.*all.*repos.*unauthorized|repository.*bulk.*download.*anomaly|source.*code.*exfil.*git|proprietary.*code.*bulk.*clone|git.*clone.*multiple.*repos.*anomaly)" },
+      // Most branches waited for a product to state a conclusion, so the rule's
+      // real coverage was a fraction of its name. Rewritten on what the system
+      // records; the verdict branches stay, because a product that genuinely
+      // does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)((repo|repository)[\\s_.-]?(clone|download_zip|archive|export)[^\\n]{0,60}(\\d{2,}|bulk|mass)|(git[\\s_-]?clone|git[\\s_-]?fetch)[^\\n]{0,40}(\\d{2,}\\s*(repos|repositories)|bulk)|(GitHub|GitLab|Bitbucket)[^\\n]{0,40}audit[^\\n]{0,40}(repo\\.(clone|download)|project_export)|(\\d{2,})\\s*(repos|repositories)[^\\n]{0,30}(clon|download|export)[^\\n]{0,30}(one|single|same)[^\\n]{0,20}(user|actor|token))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -1217,7 +1225,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Triggers SOAR emergency patching playbook when critical vulnerabilities are actively exploited in production.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(critical.*CVE.*exploited.*production|zero.*day.*exploit.*production.*system|CVSS.*10.*actively.*exploited|known.*exploit.*production.*host|KEV.*vulnerability.*active.*production|CISA.*KEV.*exploit.*production)" },
+      // Most branches waited for a product to state a conclusion, so the rule's
+      // real coverage was a fraction of its name. Rewritten on what the system
+      // records; the verdict branches stay, because a product that genuinely
+      // does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)((CISA[\\s_-]?)?\\bKEV\\b|known[\\s_-]?exploited[\\s_-]?vulnerabilit)[^\\n]{0,80}CVE-\\d{4}-\\d{4,7}|CVE-\\d{4}-\\d{4,7}[^\\n]{0,60}((CISA[\\s_-]?)?\\bKEV\\b|known[\\s_-]?exploited)|EPSS[^\\n]{0,20}(0\\.[89]|score[^\\n]{0,10}high)|CVSS[^\\n]{0,20}(9\\.\\d|10(\\.0)?)[^\\n]{0,60}(exploit|active|weaponiz)|CVE-\\d{4}-\\d{4,7}[^\\n]{0,60}(actively[\\s_-]?exploit|in[\\s_-]?the[\\s_-]?wild|weaponiz|exploit[\\s_-]?attempt)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

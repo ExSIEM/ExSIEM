@@ -560,21 +560,6 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1565"],
   },
-  {
-    name: "Water Treatment SCADA Chemical Dosing Manipulation",
-    description: "Detects unauthorized changes to chemical dosing controls in water treatment SCADA systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(water.*treatment.*chemical.*dosing.*unauthorized|chlorine.*dosing.*setpoint.*changed|fluoride.*control.*unauthorized.*modify|water.*SCADA.*chemical.*setpoint.*anomaly|treatment.*plant.*dosing.*tamper|water.*safety.*control.*unauthorized)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "ICS/OT",
-    alertTitle: "Water Treatment Chemical Dosing Manipulation",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565"],
-  },
 
   // ── Space & Defense Contractors ───────────────────────────────────────────────
   {
@@ -1828,7 +1813,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects indicators of Business Email Compromise (BEC) setup including domain spoofing and lookalike domains.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BEC.*domain.*spoof|business.*email.*compromise|lookalike.*domain.*corporate|CEO.*fraud.*email.*detect|wire.*transfer.*email.*spoof|invoice.*fraud.*email.*detect|vendor.*email.*compromise)" },
+      // Most branches waited for a product to state a conclusion, so the rule's
+      // real coverage was a fraction of its name. Rewritten on what the system
+      // records; the verdict branches stay, because a product that genuinely
+      // does say it is real evidence.
+      { field: "message", operator: "regex", value: "(?i)(New-InboxRule|Set-InboxRule|UpdateInboxRules)[^\\n]{0,120}(ForwardTo|ForwardAsAttachmentTo|RedirectTo|DeleteMessage|MoveToFolder[^\\n]{0,20}(RSS|Archive|Deleted))|Set-Mailbox[^\\n]{0,80}(ForwardingSmtpAddress|DeliverToMailboxAndForward)|(Add-MailboxPermission|Add-RecipientPermission)[^\\n]{0,60}(SendAs|FullAccess)|(lookalike|homoglyph|typosquat)[^\\n]{0,30}domain|\\bBEC\\b[^\\n]{0,24}(setup|domain|invoice|payroll[\\s_-]?divert)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

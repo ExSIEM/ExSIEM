@@ -1317,13 +1317,17 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects VLAN hopping attacks using switch spoofing or double tagging techniques to access restricted network segments.",
     ruleType: "pattern_match",
     conditions: [
+      // Most branches waited for a product to state a conclusion, so the rule's
+      // real coverage was a fraction of its name. Rewritten on what the system
+      // records; the verdict branches stay, because a product that genuinely
+      // does say it is real evidence.
       // Materialised: 3 definitions shipped under this one name and
       // the seeder unioned them AT SEED TIME, so the shipped pattern was a
       // machine-made OR that no one had read and the source described a rule
       // that did not run. This IS that union, written out -- same pattern, same
       // highest-of severity, same unioned technique ids -- so behaviour is
       // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(vlan.*hopping|double.*tag.*802\\.1q|switch.*spoof.*dtp|trunk.*negotiation.*unexpected|native.*vlan.*attack|802\\.1q.*double.*encapsulat))|(?:(VLAN.*hop.*attack|switch.*spoof.*VLAN|double.*tag.*VLAN.*attack|802\\.1Q.*double.*tag.*VLAN|DTP.*exploit.*VLAN.*hop|native.*VLAN.*attack|trunk.*negotiation.*VLAN.*hop))|(?:(VLAN.*hop.*detect|802\\.1Q.*double.*tag.*attack|switch.*spoof.*DTP|VLAN.*segment.*bypass|trunk.*port.*attack.*detect|VLAN.*access.*control.*bypass|DTP.*negotiation.*attack))" },
+      { field: "message", operator: "regex", value: "(?i)(vlan[\\s_-]?hop|double[\\s_-]?(tag|encapsulat)[^\\n]{0,30}(802\\.1q|vlan|frame)|802\\.1q[^\\n]{0,30}double[\\s_-]?(tag|encapsulat)|\\bDTP\\b[^\\n]{0,40}(negotiat|desirable|trunk)[^\\n]{0,30}(unexpected|denied|attempt|access[\\s_-]?port)|native[\\s_-]?vlan[^\\n]{0,30}(mismatch|tagged|inject)|switchport[^\\n]{0,20}mode[^\\n]{0,20}dynamic[^\\n]{0,30}(access[\\s_-]?port|unexpected)|trunk[^\\n]{0,30}(form|negotiat)[^\\n]{0,30}(access[\\s_-]?port|unauthoriz))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
