@@ -75,6 +75,7 @@ const BOOT_CREATED_TABLES = [
   "supply_chain_risks",
   "supply_chain_scans",
   "suppression_rules",
+  "tenant_content_seed",
   "tenant_session_policy",
   "threat_hunts",
   "zero_trust_assessments",

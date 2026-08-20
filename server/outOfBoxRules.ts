@@ -786,8 +786,6 @@ async function getResolvedRules(): Promise<SeedRule[]> {
 // that tenant back through the full pass, which then stores the new count, so
 // the skip re-establishes itself on the following boot rather than being lost
 // for good.
-const CONTENT_SEED_TABLE = "tenant_content_seed";
-
 let _libraryFingerprint: string | null = null;
 async function libraryFingerprint(rules: SeedRule[]): Promise<string> {
   if (_libraryFingerprint) return _libraryFingerprint;
@@ -866,7 +864,7 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       let contentSeedUsable = true;
       try {
         await db.execute(sql`
-          CREATE TABLE IF NOT EXISTS ${sql.raw(CONTENT_SEED_TABLE)} (
+          CREATE TABLE IF NOT EXISTS tenant_content_seed (
             tenant_id   VARCHAR PRIMARY KEY,
             fingerprint TEXT NOT NULL,
             rule_count  INTEGER NOT NULL,
@@ -877,7 +875,7 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         const actual = new Map<string, number>();
         for (const r of (counts?.rows ?? counts ?? [])) actual.set(String(r.tenant_id), Number(r.n));
         const marks: any = await db.execute(sql`
-          SELECT tenant_id, fingerprint, rule_count FROM ${sql.raw(CONTENT_SEED_TABLE)}`);
+          SELECT tenant_id, fingerprint, rule_count FROM tenant_content_seed`);
         const mark = new Map<string, { fingerprint: string; rule_count: number }>();
         for (const r of (marks?.rows ?? marks ?? [])) {
           mark.set(String(r.tenant_id), { fingerprint: String(r.fingerprint), rule_count: Number(r.rule_count) });
@@ -1169,7 +1167,7 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
           for (const r of (finalCounts?.rows ?? finalCounts ?? [])) now.set(String(r.tenant_id), Number(r.n));
           for (const id of tenantIds) {
             await db.execute(sql`
-              INSERT INTO ${sql.raw(CONTENT_SEED_TABLE)} (tenant_id, fingerprint, rule_count, updated_at)
+              INSERT INTO tenant_content_seed (tenant_id, fingerprint, rule_count, updated_at)
               VALUES (${id}, ${fingerprint}, ${now.get(id) ?? 0}, NOW())
               ON CONFLICT (tenant_id) DO UPDATE
                 SET fingerprint = EXCLUDED.fingerprint,
