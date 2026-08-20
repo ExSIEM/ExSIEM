@@ -106,31 +106,43 @@ const NODE_ID = (process.env.EXSIEM_NODE_ID ?? '').trim().replace(/[^A-Za-z0-9_-
 const MAX_WRITER_SLOTS = 64;
 const _heldLockPaths: string[] = [];
 
-/** Take `lockPath` if it is free or held by a process that no longer exists. */
-function tryClaimLock(lockPath: string): boolean {
+/**
+ * Take `lockPath` if it is free or held by a process that no longer exists.
+ *
+ * "taken" and "cannot lock here at all" are different answers and the caller
+ * needs both: a slot held by a live process means try the next one, while a
+ * directory that refuses lock files at all means fall back to the canonical
+ * names. Collapsing the two would rename a lone process's logs the moment its
+ * log directory turned read-only — a surprise filename change at exactly the
+ * wrong moment.
+ */
+type LockResult = 'taken' | 'held-by-live-process' | 'cannot-lock';
+
+function tryClaimLock(lockPath: string): LockResult {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       // O_CREAT|O_EXCL — atomic, so two processes starting together cannot both win.
       const fd = fs.openSync(lockPath, 'wx');
       try { fs.writeSync(fd, String(process.pid)); } finally { fs.closeSync(fd); }
       _heldLockPaths.push(lockPath);
-      return true;
+      return 'taken';
     } catch (e: any) {
-      if (e?.code !== 'EEXIST') return false;   // unwritable directory — caller falls back
+      if (e?.code !== 'EEXIST') return 'cannot-lock';   // EACCES, EROFS, ENOENT …
       let holder = NaN;
-      try { holder = parseInt(fs.readFileSync(lockPath, 'utf8').trim(), 10); } catch { return false; }
+      try { holder = parseInt(fs.readFileSync(lockPath, 'utf8').trim(), 10); } catch { return 'held-by-live-process'; }
       if (Number.isFinite(holder) && holder > 0 && holder !== process.pid) {
         // signal 0 tests for existence without delivering anything. EPERM means
         // the process is alive and owned by someone else — still alive.
-        try { process.kill(holder, 0); return false; } catch (k: any) { if (k?.code === 'EPERM') return false; }
+        try { process.kill(holder, 0); return 'held-by-live-process'; }
+        catch (k: any) { if (k?.code === 'EPERM') return 'held-by-live-process'; }
       }
       // Holder is gone (or the pid is unreadable): the lock is stale. Clear it
       // and retry once — the retry keeps the atomic open as the arbiter, so two
       // processes reclaiming the same stale lock still cannot both succeed.
-      try { fs.unlinkSync(lockPath); } catch { return false; }
+      try { fs.unlinkSync(lockPath); } catch { return 'held-by-live-process'; }
     }
   }
-  return false;
+  return 'held-by-live-process';
 }
 
 function claimWriterSlot(dir: string): { suffix: string; ownsSymlink: boolean } {
@@ -138,7 +150,12 @@ function claimWriterSlot(dir: string): { suffix: string; ownsSymlink: boolean } 
   try {
     for (let slot = 0; slot < MAX_WRITER_SLOTS; slot++) {
       const lockPath = path.join(dir, `.exsiem-logwriter${slot === 0 ? '' : `-${slot}`}.lock`);
-      if (!tryClaimLock(lockPath)) continue;
+      const result = tryClaimLock(lockPath);
+      // Nothing in this directory can be locked, so nothing can be learned from
+      // trying the other 63 slots either. Keep the names the deployment already
+      // collects rather than inventing one on the strength of a failed probe.
+      if (result === 'cannot-lock') return { suffix: NODE_ID ? `-n${NODE_ID}` : '', ownsSymlink: true };
+      if (result !== 'taken') continue;
       if (slot === 0) return { suffix: NODE_ID ? `-n${NODE_ID}` : '', ownsSymlink: true };
       // Slot number is appended even when a node id is set, so two nodes
       // misconfigured with the SAME id still get different files rather than
