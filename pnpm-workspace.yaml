@@ -13,20 +13,19 @@
 # be cut with day-old dependencies again. 7 days is the window the audit
 # environment enforced; raise it freely, and lower it only with a reason.
 #
-# One entry is excluded, deliberately and narrowly. `electron-to-chromium` is
-# browserslist's Chrome-version data: it publishes ~daily by design (2,117
-# versions), so under ANY release-age window it is either always in violation or
-# always pinned to stale data. It is a build-time-only input to Autoprefixer
-# with no runtime presence, and pinning it is what the policy would achieve
-# anyway — so it is pinned in `overrides` below and excluded here, rather than
-# left to fail every install forever.
+# There are NO exclusions, deliberately. An exclusion is a hole, and a hole is
+# invisible to anyone reading the number above — Build 54 shipped a lockfile
+# with 34 entries inside this window while the file said seven days, and an
+# excluded entry would have made that report one line shorter rather than one
+# problem smaller. `electron-to-chromium` was excluded here and is no longer:
+# it publishes ~daily by design, so it is simply PINNED (below) to a release
+# that predates the window, which is what the exclusion was approximating.
+# A pinned version only gets older, so it stays compliant until bumped on purpose.
 #
 # tools/supply-chain-age-audit.mjs (pnpm audit:age) checks the resolved lockfile
 # against the registry and fails on anything inside the window, so the policy is
 # verified at release time and not only at install time.
 minimumReleaseAge: 10080          # minutes (7 days)
-minimumReleaseAgeExclude:
-  - electron-to-chromium
 
 # These overrides MIRROR the "overrides" block in package.json. npm and pnpm
 # each ignore the other's mechanism, and pnpm >= 10 additionally ignores the
@@ -74,4 +73,28 @@ overrides:
   # Browserslist's Chrome-version data, build-time only, ~daily releases. Excluded
   # from the age policy above and pinned here instead, so the version is a
   # deliberate choice rather than whatever shipped that morning. Bump on purpose.
-  electron-to-chromium: 1.5.406
+  electron-to-chromium: 1.5.405
+  # ── Release-age pins, Build 54 (B54-INST-001) ─────────────────────────────
+  # The shipped lockfile carried 34 versions younger than the seven-day window
+  # this repo declares, so a clean `pnpm install` failed the project's own
+  # policy before a new user could start the product. pnpm enforces the window
+  # when it RESOLVES, and with the lockfile already naming these versions it had
+  # nothing to re-resolve — so the constraint has to be written down.
+  #
+  # Each is the newest release inside the existing package.json range that
+  # predates the window; none widens a range or crosses a major.
+  # `@aws-sdk/client-s3` is the root of 23 of the 34 (its own tree plus @smithy).
+  "@aws-sdk/client-s3": 3.1110.0
+  uuid: 13.0.2
+  openid-client: 6.8.5
+  input-otp: 1.4.2
+  # The transitive remainder. Each is the newest release in the SAME major as the
+  # version already locked, published before the window — so no range is widened
+  # and no major is crossed; they are the same packages, a few days older.
+  utilium: 3.5.0
+  "@types/pg": 8.21.0
+  baseline-browser-mapping: 2.11.14
+  get-tsconfig: 4.14.2
+  fast-xml-parser: 5.10.1
+  strnum: 2.4.1
+  fast-xml-builder: 1.3.0
