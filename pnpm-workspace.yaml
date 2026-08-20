@@ -1,5 +1,33 @@
 # pnpm settings (npm ignores this file).
 #
+# ── Supply-chain release-age policy ──────────────────────────────────────────
+# The Build 52 release could not be installed under a hardened pnpm policy:
+# `pnpm install --no-frozen-lockfile` exited ERR_PNPM_MINIMUM_RELEASE_AGE_
+# VIOLATION on three entries published the day before the artifact was cut, and
+# the same preflight blocked `pnpm check` from running at all (B52-INST-001).
+# The lockfile had floated onto packages hours old because nothing in the repo
+# said not to — the policy lived in the auditor's environment, not here.
+#
+# Declaring it here makes every resolution obey it: pnpm will not pick a version
+# younger than this window when it updates the lockfile, so an artifact cannot
+# be cut with day-old dependencies again. 7 days is the window the audit
+# environment enforced; raise it freely, and lower it only with a reason.
+#
+# One entry is excluded, deliberately and narrowly. `electron-to-chromium` is
+# browserslist's Chrome-version data: it publishes ~daily by design (2,117
+# versions), so under ANY release-age window it is either always in violation or
+# always pinned to stale data. It is a build-time-only input to Autoprefixer
+# with no runtime presence, and pinning it is what the policy would achieve
+# anyway — so it is pinned in `overrides` below and excluded here, rather than
+# left to fail every install forever.
+#
+# tools/supply-chain-age-audit.mjs (pnpm audit:age) checks the resolved lockfile
+# against the registry and fails on anything inside the window, so the policy is
+# verified at release time and not only at install time.
+minimumReleaseAge: 10080          # minutes (7 days)
+minimumReleaseAgeExclude:
+  - electron-to-chromium
+
 # These overrides MIRROR the "overrides" block in package.json. npm and pnpm
 # each ignore the other's mechanism, and pnpm >= 10 additionally ignores the
 # legacy "pnpm" field in package.json — so without this file a pnpm install
@@ -29,3 +57,21 @@ overrides:
   "postcss>nanoid": ^3.3.18
   axios: ^1.18.1
   body-parser: ^1.20.6
+  # ── Release-age pins (B52-INST-001) ───────────────────────────────────────
+  # read-cache 1.0.0 shipped in 2016 and the package then sat untouched for over
+  # ten years; 1.0.1 and 1.0.2 both appeared on 2026-08-19, four hours apart, and
+  # 1.0.1 is what the Build 52 lockfile had floated onto. Nothing here says those
+  # releases are bad — but a decade-dormant package waking up hours before a
+  # release artifact is cut is precisely the shape a release-age policy exists to
+  # hold at arm's length, and postcss-import asks only for ^1.0.0, so the version
+  # the ecosystem has used all along costs nothing to keep.
+  read-cache: 1.0.0
+  # is-unsafe is two months old (first published 2026-06-11) and sits in the
+  # RUNTIME graph via @google-cloud/storage > fast-xml-parser, which asks for
+  # ^2.0.0. 2.0.0 (2026-07-11) satisfies that range and clears the window; 2.0.2
+  # was published the day before the Build 52 artifact.
+  is-unsafe: 2.0.0
+  # Browserslist's Chrome-version data, build-time only, ~daily releases. Excluded
+  # from the age policy above and pinned here instead, so the version is a
+  # deliberate choice rather than whatever shipped that morning. Bump on purpose.
+  electron-to-chromium: 1.5.406

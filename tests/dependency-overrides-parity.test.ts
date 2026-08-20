@@ -64,10 +64,40 @@ ok(npmOverrides["postcss"]?.nanoid === "^3.3.18", "npm pins postcss's nanoid ^3.
 ok(npmOverrides["form-data"] === "^4.0.6", "npm pins form-data ^4.0.6");
 
 // Shared simple pins must not drift apart between the two blocks.
-for (const key of ["d3-color", "form-data", "ip-address", "axios", "body-parser"]) {
+for (const key of ["d3-color", "form-data", "ip-address", "axios", "body-parser",
+                   "read-cache", "is-unsafe", "electron-to-chromium"]) {
   ok(npmOverrides[key] === pnpmOverrides[key],
     `"${key}" is pinned identically by npm and pnpm (${npmOverrides[key]} vs ${pnpmOverrides[key]})`);
 }
+
+console.log("\n=== 4. the supply-chain release-age policy is declared in the repo ===");
+// B52-INST-001: Build 52 could not be installed under a hardened pnpm policy
+// because the lockfile had floated onto three packages published the day before
+// the artifact was cut. The policy existed only in the auditor's environment;
+// declaring it here is what stops a release being resolved that way again.
+const minAge = Number(workspace?.minimumReleaseAge ?? 0);
+ok(minAge >= 1440,
+  `pnpm-workspace.yaml declares minimumReleaseAge of at least a day (got ${minAge || "none"} minutes)`);
+
+// Exclusions are allowed but must stay few and deliberate — an exclusion list
+// that grows is the policy being dismantled one package at a time.
+const excluded: string[] = workspace?.minimumReleaseAgeExclude ?? [];
+ok(Array.isArray(excluded) && excluded.length <= 3,
+  `the release-age exclusion list is short and deliberate (${excluded.length}: ${excluded.join(", ") || "none"})`);
+// Anything excluded from the age policy must be pinned instead, or it is simply
+// unguarded: the exclusion says "do not check this", so something else has to
+// decide which version ships.
+for (const name of excluded) {
+  ok(typeof pnpmOverrides[name] === "string" && /^\d+\.\d+\.\d+$/.test(pnpmOverrides[name]),
+    `"${name}" is excluded from the age policy, so it carries an exact pin instead (got ${pnpmOverrides[name] ?? "no pin"})`);
+}
+
+// The three entries the audit found. Each is pinned to a version that predates
+// the release-age window rather than left to float onto the newest publish.
+ok(pnpmOverrides["read-cache"] === "1.0.0",
+  "read-cache is pinned to 1.0.0 (2016) — 1.0.1/1.0.2 both appeared hours before the Build 52 artifact after a decade of dormancy");
+ok(pnpmOverrides["is-unsafe"] === "2.0.0",
+  "is-unsafe is pinned to 2.0.0 — it sits in the RUNTIME graph via @google-cloud/storage > fast-xml-parser, and 2.0.2 was a day old at release");
 
 console.log(`\n=== dependency-overrides-parity: ${passed} passed, ${failed} failed ===`);
 if (failed) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }

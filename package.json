@@ -38,6 +38,8 @@
     "verify:ui-sweep": "node --env-file-if-exists=.env tools/ui-browser-sweep.mjs",
     "verify:live": "node --env-file-if-exists=.env tools/verify-live.mjs",
     "verify:db": "node --env-file-if-exists=.env tools/verify-db-gates.mjs",
+    "audit:age": "node tools/supply-chain-age-audit.mjs",
+    "audit:age:all": "node tools/supply-chain-age-audit.mjs --all",
     "verify:leaks": "node --env-file-if-exists=.env tools/leaked-test-tenants.mjs",
     "verify:leaks:gate": "node --env-file-if-exists=.env tools/leaked-test-tenants.mjs --gate",
     "health:once": "node --env-file-if-exists=.env tools/service-health-recorder.mjs --once",
@@ -237,6 +239,9 @@
       "nanoid": "^3.3.18"
     },
     "axios": "^1.18.1",
-    "body-parser": "^1.20.6"
+    "body-parser": "^1.20.6",
+    "read-cache": "1.0.0",
+    "is-unsafe": "2.0.0",
+    "electron-to-chromium": "1.5.406"
   }
 }
