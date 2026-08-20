@@ -138,9 +138,11 @@ if (bannerAt < 0) { console.error("README.md: no '> **Latest (' banner to insert
 // exactly one thing, so the tool that creates it is the right place to retire
 // the previous one. Both spellings the README has used are handled:
 //   > **Latest (X.Y.Z)** — text     and     > **Latest (X.Y.Z) — text**
+// The `v` prefix is optional: banners have been written both ways, and a
+// pattern that missed one form left two "Latest" banners and a red build.
 const readmeDemoted = readme
-  .replace(/^> \*\*Latest \((\d+\.\d+\.\d+)\)\*\*/gm, "> **$1**")
-  .replace(/^> \*\*Latest \((\d+\.\d+\.\d+)\) — /gm, "> **$1** — **");
+  .replace(/^> \*\*Latest \(v?(\d+\.\d+\.\d+)\)\*\*/gm, "> **$1**")
+  .replace(/^> \*\*Latest \(v?(\d+\.\d+\.\d+)\) — /gm, "> **$1** — **");
 const readmeVersioned = readmeDemoted.replace(rmFrom, `**Version ${next}**`);
 // After demotion there is no "Latest" left, so insert above the first versioned
 // banner instead. Recomputed on the post-replacement text — an index taken
