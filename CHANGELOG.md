@@ -3,6 +3,55 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1066.0] - 2026-08-20
+
+### Thirteen more critical rules nothing had ever reached
+| Rule | Was | Now reads |
+|---|---|---|
+| Confluence/Jira Exploitation | `confluence.*RCE.*exploit` | the vulnerable endpoints themselves — `/json/setup-restore.action`, `setupadministrator.action`, `doenterpagevariables.action`, the `bootstrapStatusProvider` probe |
+| Connection to Known Malware C2 Infrastructure | `TI.*blocklist.*hit` | Palo Alto's command-and-control category, Fortinet's `Botnet.C&C`, Suricata's ET CNC / ETPRO TROJAN, Zscaler's Botnets category, a threat-feed or IOC **match** |
+| CVE-2024-1709 ConnectWise ScreenConnect | `CVE-2024-1709.*ScreenConnect` (wrong word order) | `/SetupWizard.aspx/` with a trailing segment, `PageService.ashx CreateUser` |
+| Container Runtime Escape Detected | `container.*breakout.*CVE` | the escape CVEs by id, a write to a cgroup `release_agent`, `/proc/self/exe` overwritten, runc leaking a descriptor, Leaky Vessels |
+| Container Escape via Host Mount | `hostPath.*mount.*/etc` | hostPath onto /etc, /proc, /sys, /root, the Docker socket mounted in, privileged together with hostPID |
+| Container Image Tampering in Transit | `container.*image.*tamper.*in.*transit` | cosign or notation failing to verify, a digest or checksum mismatch |
+| Container Image Critical Vulnerability | `image.*scan.*critical.*CVE` | the scanner **and** a real critical severity or a critical count of 1–9 |
+| Corporate Credentials Found on Dark Web | `dark.*web.*credential.*corp.*found` | SpyCloud, Recorded Future, Flashpoint, Constella, HIBP; combo lists, stealer logs, `breach_name` |
+| Corporate Data Posted on Ransomware Leak Site | `ransomware.*leak.*site.*corp.*data` | a leak or extortion site naming a victim, the current groups by name, a `.onion` portal publishing |
+| Covert Camera/Microphone Access | `camera.*access.*unauthorized.*process` | macOS TCC service names **plus** an implausible binary path, Windows CapabilityAccessManager, a process described as background/hidden/unsigned |
+| Credential Dumping Tool Detected | (survivor) | added `comsvcs.dll MiniDump` and procdump **against lsass** |
+| Configuration Data Destruction | `config.*file.*delete.*critical` | rm -rf / shred / truncate / Remove-Item against a config path, auditd DELETE under /etc, a GPO deleted |
+| Compromised Vendor Remote Access Tool | `SolarWinds.*style.*supply.*chain` | the RMM tools by name spawning a shell, or an agent installed outside the change window |
+
+### Eleven duplicates folded
+Three reverse-shell rules fired on one bash one-liner. Two Run-key rules differed by the word "Windows". `Credential Dumping Tool Signatures` was a **strict subset** of the survivor — every tool it named was already there, so it could only ever produce a second alert for the same event.
+
+`Container Sensitive Mount Detection`, `Credential Dumping Tool Signatures`, `Container Image with Critical CVE Deployed`, `ConnectWise ScreenConnect Exploit (CVE-2024-1708/1709)`, `Reverse Shell Detection`, `Linux Reverse Shell Execution`, `Registry Run Key Persistence`, `Container Breakout via CVE Exploit` — all retired into their survivors, which inherited everything each retired rule uniquely covered.
+
+Two boundaries corrected: raw cloud key shapes belong to `Cloud API Keys Exposed in Logs`, not the repository rule; and a generic `C2 … beacon` branch was tried in the known-infrastructure rule and **removed** — "it is a beacon" is what the Sliver, Cobalt Strike and Metasploit rules already say, so it spilled onto every framework scenario in the corpus.
+
+### One duplicate found by a decoy, not a rewrite
+The benign template written for a clean scan — `0 CRITICAL, 3 MEDIUM, 12 LOW` — raised `Container Image with Critical CVE Deployed` **100 times**. Its second condition was a bare `\bCRITICAL\b`. That is the same defect the rewrite had just fixed in its twin, sitting in a rule nobody was looking at. Writing the *benign* half of a detection is worth as much as writing the attack half.
+
+### A rule that shipped enabled and matched nothing
+Folding one extra branch into the Run-key rule took its regex to **617 characters**, past the 500-char ReDoS cap. It compiled. `tsc` passed. The seeder ran without complaint — and **dropped the condition**, because `resolveRuleLibrary` refuses a pattern the shape gate rejects. The rule shipped enabled, visible in the UI, matching nothing.
+
+Only the verification ledger caught it, and only after a full database seed and corpus run. The same fact is checkable from source in milliseconds, so invariant **850** now applies the seeder's own `isSafeRegexShape` to every rule condition at build time. Its first draft counted the `(?i)` prefix against the 500-char cap and failed three rules that are 497–499 characters and perfectly correct; the flag is stripped first, exactly as `resolveRuleLibrary` and `safeRegex` do.
+
+The cause was procedural, and worth stating plainly: every other pattern this session went through a prover that checks the cap, the shape gate, the hit cases and the benign cases. This one branch was appended directly to an existing pattern because it looked too small to need it.
+
+### Honest limits
+- **1,159 of 1,619 rules (72%) are still UNTESTED** — 349 critical, 610 high. This release moved 15.
+- 2,144 of 5,866 branches (37%) still need a verdict word. Reported every run, not gated.
+- Four releases have folded 28 duplicate rules. Every one was found by making a dead rule fire or by writing a benign decoy — there is still no way to count how many remain.
+
+### Gates
+- Detection efficacy **568/568**, floor ratcheted 544 → 568. 24 new scenarios, 17 new benign decoys.
+- False-positive rate **0.00%** across 394 benign templates.
+- Alert multiplicity mean **1.45**, worst 4, on 22 more detected events than the previous baseline.
+- Security-regression **3,091** invariants (new: 850). Reachability **100%**. Rule ledger DEAD **0**, NOISY **0**.
+- Dead-branch, substring-collision, parser claim-gate, healthy-state, repo-integrity: all clean.
+- PROVEN 451 → **458**, UNTESTED 1,174 → **1,159**.
+
 ## [2.1065.0] - 2026-08-20
 
 ### Fixed
