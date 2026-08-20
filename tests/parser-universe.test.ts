@@ -4639,7 +4639,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 151;    // may only grow
+  const FIXED_FLOOR = 155;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6069,6 +6069,88 @@ const covered = new Set<string>();
     USER_NAME: "cmoreno@acme.com", CLIENT_IP: "203.0.113.51", LOGIN_STATUS: "LOGIN_NO_ERROR" }));
   ok(lgn?.level === "info",
     `3by: an ordinary successful login stays at info (got ${lgn?.level})`);
+}
+
+// ── 3bz. Three products that state it and were not read ────────────────────
+// Each of these writes the answer in its own documented format, and the parser
+// stopped at the envelope.
+{
+  // Zscaler NSS web feed. `cip` is its name for the client address — only the
+  // FIREWALL feed's `csip` was read — and `reason`/`dlpdict`/`dlpeng` are the
+  // whole content of a DLP block. Zscaler also writes the literal "None" into
+  // a field with no value, which was being rendered as though it were one.
+  const zs: any = parseLogLine(JSON.stringify({ sourcetype: "zscalernss-web",
+    event: { datetime: "2026-08-20 11:14:00", login: "n.okafor@acme.com",
+      cip: "10.4.9.22", sip: "104.18.2.1", url: "drive.google.com/upload",
+      urlcategory: "File Host", action: "Blocked", reason: "DLP Rule: PII-Block",
+      dlpdict: "SSN", dlpeng: "Default", filetype: "csv", reqsize: 4400000,
+      department: "Finance", threatname: "None" } }));
+  ok(zs?.sourceIp === "10.4.9.22",
+    `3bz: the web feed's client address is cip, and it was never read (got ${zs?.sourceIp})`);
+  ok(/PII-Block/.test(String(zs?.message ?? "")) && /SSN/.test(String(zs?.message ?? "")),
+    `3bz: the rule and the dictionary that matched ARE the block (got ${zs?.message})`);
+  ok(!/\bNone\b/.test(String(zs?.message ?? "")),
+    `3bz: "None" is Zscaler's spelling of absent, not a threat name (got ${zs?.message})`);
+  // A real threat name is still reported.
+  const zsT: any = parseLogLine(JSON.stringify({ sourcetype: "zscalernss-web",
+    event: { datetime: "2026-08-20 11:15:00", login: "n.okafor@acme.com", cip: "10.4.9.22",
+      url: "cdn.example/i.js", action: "Blocked", threatname: "JS.Downloader.Gen", reason: "Malware" } }));
+  ok(/JS\.Downloader\.Gen/.test(String(zsT?.message ?? "")),
+    `3bz: a real threat name survives the placeholder filter (got ${zsT?.message})`);
+
+  // pgaudit's payload is a documented CSV, and none of it was read: the class,
+  // the command and the table touched were prose, and the record had no action.
+  const pga: any = parseLogLine('2026-08-20 11:20:11.442 UTC [4412] acme_app@proddb LOG:  AUDIT: SESSION,3,1,READ,SELECT,TABLE,public.cardholders,"SELECT pan, exp FROM public.cardholders",<not logged>');
+  ok(pga?.fields?.auditClass === "READ" && pga?.fields?.command === "SELECT",
+    `3bz: pgaudit states the statement class and the command (got ${JSON.stringify(pga?.fields)})`);
+  ok(pga?.fields?.objectName === "public.cardholders",
+    `3bz: the table touched is the object a rule groups by (got ${pga?.fields?.objectName})`);
+  ok(String(pga?.fields?.statement ?? "").startsWith("SELECT pan, exp"),
+    `3bz: the quoted STATEMENT contains commas and must survive the split (got ${pga?.fields?.statement})`);
+  ok(pga?.action === "select",
+    `3bz: the command is a better action than the generic "statement" (got ${pga?.action})`);
+  // A plain PG log line is untouched — the pgaudit path must not claim it.
+  const plain: any = parseLogLine('2026-08-20 11:21:00.100 UTC [4413] app@proddb LOG:  connection authorized: user=app database=proddb host=10.4.2.9 port=5432');
+  ok(plain?.parserUsed === "postgresql" && !plain?.fields?.auditClass,
+    `3bz: an ordinary PostgreSQL line is not read as pgaudit (got ${JSON.stringify(plain?.fields)})`);
+  // The splitter is hand-written precisely because a quote-aware regex over
+  // attacker-supplied SQL is the shape this repo keeps a ReDoS gate for. Two
+  // bounds hold it: the platform's oversized-token guard refuses a pathological
+  // line before any parser sees it, and the splitter is a single linear pass
+  // over what does get through.
+  const evil = '2026-08-20 11:22:00.000 UTC [4414] app@proddb LOG:  AUDIT: SESSION,4,1,READ,SELECT,TABLE,public.t,"'
+    + '","'.repeat(200) + '",<not logged>';
+  const t0 = Date.now();
+  let evilOut: any; try { evilOut = parseLogLine(evil); } catch { evilOut = null; }
+  const dt = Date.now() - t0;
+  ok(dt < 1000 && evilOut?.parserUsed === "postgresql",
+    `3bz: 200 quoted segments still parse, in linear time (${dt}ms, ${evilOut?.parserUsed})`);
+  const huge: any = parseLogLine('2026-08-20 11:22:00.000 UTC [4414] app@proddb LOG:  AUDIT: SESSION,4,1,READ,SELECT,TABLE,public.t,"'
+    + '","'.repeat(20000) + '",<not logged>');
+  ok(huge?.parserUsed === "raw-oversized-token",
+    `3bz: a pathological line is refused before any parser reads it (got ${huge?.parserUsed})`);
+
+  // mongod grades its severities by log verbosity, not by security: an
+  // authentication failure is "I", the same letter as everything else it says.
+  const mf: any = parseLogLine(JSON.stringify({ t: { $date: "2026-08-20T11:22:00.113+00:00" },
+    s: "I", c: "ACCESS", id: 20249, ctx: "conn88", msg: "Authentication failed",
+    attr: { mechanism: "SCRAM-SHA-256", speculative: false, principalName: "reporting",
+      authenticationDatabase: "admin", remote: "203.0.113.66:44120",
+      error: "AuthenticationFailed: SCRAM authentication failed" } }));
+  ok(mf?.fields?.outcome === "failure",
+    `3bz: a failed authentication states its outcome (got ${JSON.stringify(mf?.fields)})`);
+  ok(mf?.level !== "info",
+    `3bz: a failed authentication is distinguishable from a successful one (got ${mf?.level})`);
+  ok(/SCRAM-SHA-256/.test(String(mf?.message ?? "")) && /db=admin/.test(String(mf?.message ?? "")),
+    `3bz: the mechanism and the database attempted are in the record (got ${mf?.message})`);
+  ok(mf?.sourceIp === "203.0.113.66",
+    `3bz: attr.remote names where the attempt came from (got ${mf?.sourceIp})`);
+  // An ordinary informational mongod record is untouched.
+  const mi: any = parseLogLine(JSON.stringify({ t: { $date: "2026-08-20T11:23:00.000+00:00" },
+    s: "I", c: "NETWORK", id: 22943, ctx: "listener", msg: "Connection accepted",
+    attr: { remote: "10.4.2.9:52110", connectionId: 91, connectionCount: 12 } }));
+  ok(mi?.level === "info" && !mi?.fields?.outcome,
+    `3bz: an ordinary mongod record keeps the server's own severity (got ${mi?.level})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
