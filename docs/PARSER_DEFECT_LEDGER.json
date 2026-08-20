@@ -940,6 +940,13 @@
       "status": "dismissed",
       "hasRealisticFixture": false,
       "note": "NOT a defect. A scan for vendor markers whose JSON reaches no parser flagged 516, but inspection showed the markers themselves are fixture-invented \u2014 `nxos_version`, `junos_version`, `eos_version`, `devo_version` and hundreds like them are not fields those products emit; they exist only to satisfy coverage fixtures. The scan was therefore measuring synthetic gate keys rather than real coverage, and nothing was changed on its evidence. Recorded so the same scan is not rebuilt and believed later. The underlying observation \u2014 that many guards key on markers no product sends \u2014 is the previously-recorded fixture-invented-gate class."
+    },
+    {
+      "id": "coverage-was-measured-optimistically",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false,
+      "note": "The gap list counts identities the corpus never runs (1,289 of 3,880) and that was the number being tracked. It is the optimistic one: of the 2,605 identities the corpus DOES run, only 767 have a line that resembles something a product actually sends \u2014 the other 1,838 are exercised solely by a synthetic probe built from the parser's own gate literals. Such a probe cannot catch any defect class found this session, because a fixture invented to satisfy a gate will always satisfy it, and twice one actively ratified a defect: the AWS SSM gate looked justified because {eventType:\"v1\",sessionId:\"v1\"} passed it, and a scan for 'unclaimed' vendor markers returned 516 hits that were all fixture-invented keys. Gate 3bv now derives and reports both numbers on every run and ratchets the realistic one, so the honest figure is measured rather than assumed. 3,113 of 3,880 identities (80%) still have no realistic record."
     }
   ]
 }
