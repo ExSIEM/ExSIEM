@@ -175,6 +175,43 @@ try {
   ok(strayLocks.length === 0,
     "writer locks are released on clean exit",
     JSON.stringify(strayLocks));
+
+  // ── 4. A lock whose owner cannot be read is HELD, not free ───────────────
+  // The first version of this lock published the file with open(…, 'wx') and
+  // wrote the pid immediately after — atomic on the NAME, but leaving a window
+  // where the file exists and is still empty. A second starter reading it got
+  // no pid, concluded "stale", deleted a live process's lock and took slot 0.
+  // Both processes then wrote the same file: the precise failure the lock
+  // exists to prevent, reached through the lock itself.
+  //
+  // It surfaced once in a 645-file suite and never standalone — measured at
+  // roughly one collision in fourteen concurrent pairs, so a stress loop would
+  // be a coin toss as a regression test. This asserts the DECISION instead: a
+  // lock with no readable owner must be treated as held. Deterministic, and it
+  // is the exact branch that was wrong.
+  console.log("\n=== an unreadable lock is treated as held, not stolen ===");
+  const contested = mkdtempSync(join(tmpdir(), "exsiem-lockwindow-"));
+  try {
+    // Exactly what the old race exposed: present, but with no owner in it.
+    writeFileSync(join(contested, ".exsiem-logwriter.lock"), "");
+    const [solo] = await runChildren(contested, 1, 0);
+    ok(!!solo, "the child booted against a directory whose slot-0 lock is unreadable");
+    if (solo) {
+      ok(solo.symlinks.length === 0,
+        "it does not claim the symlinks that the unreadable lock's owner may hold",
+        JSON.stringify(solo.symlinks));
+      ok(solo.filenames.every((f: string) => /-n[\w-]+\.log$/.test(f)),
+        "…and writes node-suffixed filenames rather than stealing the canonical ones",
+        JSON.stringify(solo.filenames));
+    }
+    // The lock is published with a link() from a temp file that already
+    // contains the pid, so a visible lock always names its owner.
+    const loggerSrc = readFileSync(join(ROOT, "server", "logger.ts"), "utf8");
+    ok(/fs\.linkSync\(tmp, lockPath\)/.test(loggerSrc),
+      "the lock is published atomically with link(), so it is never visible without its pid");
+  } finally {
+    try { rmSync(contested, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
 } finally {
   try { rmSync(workdir, { recursive: true, force: true }); } catch { /* best effort */ }
 }
