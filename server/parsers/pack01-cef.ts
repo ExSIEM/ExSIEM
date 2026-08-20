@@ -1872,6 +1872,13 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
   // are the evidence (what it runs). The two action fields arrive already cut
   // on a safe boundary and `taskName` is bounded by its own readers, so
   // putWin's blind slice never fires on any of them.
+  // Hyper-V names the machine it acted on and nothing else does. The generic
+  // Windows path wins dispatch over the Hyper-V-specific parser for text and
+  // XML input, and it dropped VirtualMachineName entirely — so an Export of
+  // `dc01` (a full offline copy of a domain controller's disks, and with it
+  // every credential in the domain) arrived with the VM named only inside the
+  // free-text message, where no rule and no pivot can reach it.
+  putWin("vmName", dataOrKv("VirtualMachineName") ?? dataOrKv("VmName"), 128);
   putWin("taskName", taskName, 260);
   putWin("taskCommand", taskCommandCut, 300);
   putWin("taskArguments", taskArgsCut, 300);
@@ -3759,11 +3766,19 @@ export function parseAzureLog(obj: any): NormalizedLog | null {
     }`.replace(/\s+/g, " ").trim(),
     // SignInLogs / AuditLogs diagnostic exports carry the client address in
     // properties.ipAddress rather than callerIpAddress.
+    // Every spelling above is the DIAGNOSTIC-EXPORT shape, where the payload
+    // hangs off `properties`. Log Analytics flattens the same events into table
+    // columns — SigninLogs and AuditLogs both expose `UserPrincipalName` and
+    // `IPAddress` at the top level — and a record in that shape reached this
+    // parser (operationName matches) and then lost both the account and the
+    // address, because nothing here looked outside `properties`.
     sourceIp: safeIp(obj.callerIpAddress || obj.properties?.clientIpAddress || obj.properties?.callerIpAddress)
-        || obj.properties?.ipAddress || initiator?.ipAddress,
+        || obj.properties?.ipAddress || initiator?.ipAddress
+        || safeIp(obj.IPAddress || obj.ipAddress),
     user: safeUser(obj.caller || claimUser || obj.identity?.claim?.email || obj.identity?.claim?.upn || obj.identity?.claim?.name)
         || obj.properties?.userPrincipalName || obj.properties?.userDisplayName
-        || initiator?.userPrincipalName || initiator?.displayName,
+        || initiator?.userPrincipalName || initiator?.displayName
+        || safeUser(obj.UserPrincipalName || obj.userPrincipalName),
     // operationName is the canonical Azure verb (Add user / Delete role /
     // Microsoft.Compute/virtualMachines/write) — surface it for rules.
     action: obj.operationName || obj.properties?.activityDisplayName || undefined,

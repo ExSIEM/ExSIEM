@@ -2457,14 +2457,22 @@ export function parseJamf(obj: any): NormalizedLog | null {
 //    { "client_ip": "...", "request": { "method": "...", "url": "..." }, "response": { "status": 200 } }
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseKongGateway(obj: any): NormalizedLog | null {
-  if (!obj?.request?.url || !obj?.response?.status || !obj?.service?.name) return null;
+  // Kong's http-log plugin emits `request.uri`; only `request.url` was accepted,
+  // so a 401 on /api/v1/keys — an unauthenticated attempt at a key-management
+  // endpoint — reached no parser at all.
+  if (!(obj?.request?.url || obj?.request?.uri) || !obj?.response?.status
+      || !(obj?.service?.name || obj?.route?.id)) return null;
   const status = parseInt(obj.response.status);
   return {
     timestamp: obj.started_at ? new Date(obj.started_at) : new Date(),
     source: "kong",
     level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
     category: "webserver",
-    message: `${obj.request.method || "GET"} ${obj.request.url} → ${status} service=${obj.service.name}`,
+    message: [`${obj.request.method || "GET"}`,
+              `${obj.request.url ?? obj.request.uri ?? ""}`,
+              `→ ${status}`,
+              obj.service?.name ? `service=${obj.service.name}` : "",
+              obj.consumer?.username ? `consumer=${obj.consumer.username}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.client_ip),
     protocol: "http",
     action: status >= 400 ? "deny" : "allow",

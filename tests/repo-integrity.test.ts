@@ -175,15 +175,28 @@ function main() {
     ok(demotes,
       "tools/release-notes.mjs demotes the existing Latest banner rather than leaving it to the author");
 
+    // The samples are run through the patterns LIFTED FROM THE TOOL, not a
+    // copy of them pasted here. The copy is what let 2.1059.0 go red: the
+    // README carried a `v`-prefixed banner, the tool's patterns did not match
+    // it, and this assertion passed anyway because it was checking its own
+    // duplicate rather than the shipped code.
+    const rules = [...tool.matchAll(/\.replace\(\/(\^> \\\*\\\*Latest[^/]*)\/gm,\s*"([^"]*)"\)/g)]
+      .map(([, body, repl]) => [new RegExp(body, "gm"), repl] as const);
+    ok(rules.length === 2,
+      `the demotion patterns are readable out of the tool source (found ${rules.length}, expected 2)`);
+
+    // Every spelling the README has actually carried, both with and without
+    // the optional `v`. A version prefix is cosmetic to a reader and invisible
+    // to a pattern that does not allow for it.
     const sample = [
       '> **Latest (2.1.0)** — parenthesised form.',
       '> **Latest (2.0.0) — inline form.**',
+      '> **Latest (v2.1.0)** — parenthesised, v-prefixed.',
+      '> **Latest (v2.0.0) — inline, v-prefixed.**',
     ].join("\n\n");
-    const demoted = sample
-      .replace(/^> \*\*Latest \((\d+\.\d+\.\d+)\)\*\*/gm, "> **$1**")
-      .replace(/^> \*\*Latest \((\d+\.\d+\.\d+)\) — /gm, "> **$1** — **");
+    const demoted = rules.reduce((text, [re, repl]) => text.replace(re, repl), sample);
     ok(!/\*\*Latest/.test(demoted),
-      `both banner spellings are demoted by the tool's own patterns  [${demoted.replace(/\n+/g, " | ")}]`);
+      `every banner spelling is demoted by the tool's own patterns  [${demoted.replace(/\n+/g, " | ")}]`);
   }
 
   console.log(`\nrepo-integrity: ${passed} passed, ${failed} failed`);

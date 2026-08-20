@@ -784,14 +784,27 @@ export function parseDropbox(obj: any): NormalizedLog | null {
 export function parseCiscoWebexJson(obj: any): NormalizedLog | null {
   if (!obj?.actorEmail || !obj?.eventType) return null;
   if (!obj?.actorId && !obj?.targetType) return null;
-  if (!obj?.orgId) return null;
-  const isRisky = /delete|remove|ban|blocked|exfil|data_loss/i.test(obj.eventType);
+  // The Events API names it `actorOrgId`; only `orgId` was accepted, so every
+  // Webex admin event failed this gate — including a board deck downloaded out
+  // of a private space with externalShare set.
+  if (!obj?.orgId && !obj?.actorOrgId) return null;
+  // A file leaving a private space, and an external share, are the events this
+  // product is ingested for; neither verb was in the list.
+  const isRisky = /delete|remove|ban|blocked|exfil|data_loss|download|share/i.test(String(obj.eventType))
+    || obj?.data?.externalShare === true;
   return {
     timestamp: obj.created ? new Date(obj.created) : new Date(),
     source: "cisco-webex",
     level: isRisky ? "warn" : "info",
     category: "application",
-    message: `${obj.eventType}: user=${obj.actorEmail} target=${obj.targetType || ""}`,
+    // WHICH file, and out of WHICH space, is the content of a download record —
+    // "target=" empty said only that something happened.
+    message: [`${obj.eventType}:`,
+              `user=${obj.actorEmail}`,
+              obj.data?.fileName ? `file=${obj.data.fileName}` : "",
+              obj.data?.spaceName ? `space="${obj.data.spaceName}"` : "",
+              obj.data?.externalShare === true ? "externalShare=true" : "",
+              obj.targetType ? `target=${obj.targetType}` : ""].filter(Boolean).join(" "),
     user: safeUser(obj.actorEmail),
     action: obj.eventType.toLowerCase(),
     rawLine: JSON.stringify(obj).substring(0, 500),

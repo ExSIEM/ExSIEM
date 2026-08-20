@@ -45,7 +45,7 @@ import {
   parseAnsibleTower, parseAristaEOS, parseArtifactory, parseArubaOS, parseAzureAppGW, parseBINDNamed, parseBarracudaWAF, parseBeyondTrust,
   parseBlueCoatProxySG, parseBomgar, parseBroadcomPAM, parseCassandra, parseCatoNetworks, parseCentrify, parseCeph, parseCircleCI,
   parseCiscoACI, parseCiscoCatalyst, parseCiscoDNAC, parseCiscoESA, parseCiscoIosXE, parseCiscoNXOS, parseCiscoSDWAN, parseCiscoSNA,
-  parseCiscoUmbrellaCSV, parseCiscoWebex, parseCloudWatchText, parseCommvault, parseConsul, parseHashiCorpHclogJson, parseContainerRuntimeLogfmt, parseCortexAnalytics, parseDB2,
+  parseCiscoUmbrellaCSV, parseCiscoWebex, parseCloudWatchText, parseCommvault, parseConsul, parseHashiCorpHclogJson, parseOracleEBSSyslog, parseContainerRuntimeLogfmt, parseCortexAnalytics, parseDB2,
   parseDatadogAgent, parseDelinea, parseDovecot, parseDuoText, parseElasticsearchLog, parseEnvoy, parseExchange, parseExim,
   parseExtremeXOS, parseFMC, parseFTP, parseFalcoText, parseForescout, parseForgeRock, parseGitlabRunner, parseGlobalProtect,
   parseGrafana, parseHPEiLO, parseHadoop, parseInfobloxNIOS, parseInsightConnect, parseIvanti, parseIvantiVPN, parseJBoss,
@@ -4277,6 +4277,22 @@ function parseJSON(line: string): NormalizedLog | null {
       return cand.replace(/:\d+$/, "");
     })();
     const _nestedUser = obj?.user?.name ?? obj?.actor?.name ?? obj?.actor?.alternateId ?? obj?.attr?.principalName ?? obj?.attr?.user;
+    // Casing and spelling variants of keys this fallback ALREADY claims to read.
+    // A Citrix ShareFile audit row carries `UserEmail` and `IpAddress` in plain
+    // sight, and both were dropped — `ipAddress` was on the list, `IpAddress`
+    // was not, so an anonymous external download of a forecast workbook landed
+    // with no actor and no address. Products that reach this fallback are by
+    // definition the ones with no parser of their own, so the actor is either
+    // read here or lost. Only unambiguous actor spellings are added: an email,
+    // a UPN, and a bare string `actor` all name the principal who acted. IDs
+    // and account/tenant keys are deliberately left out — a wrong user is worse
+    // than an empty one, because an empty field cannot be counted while a
+    // fabricated one is treated as a real principal.
+    const _caseSrcIp = _str(obj.IpAddress) || _str(obj.IPAddress) || _str(obj.ip_address)
+      || _str(obj.IP) || _str(obj.SourceIPAddress) || _str(obj.RemoteIp) || _str(obj.remoteIp);
+    const _caseUser = _str(obj.User) || _str(obj.userEmail) || _str(obj.UserEmail) || _str(obj.user_email)
+      || _str(obj.userPrincipalName) || _str(obj.UserPrincipalName) || _str(obj.upn)
+      || (typeof obj?.actor === "string" ? obj.actor : undefined);
     const _nestedAction = obj?.event?.action ?? obj?.event?.outcome ?? obj?.action;
     return {
       timestamp: _ts,
@@ -4284,12 +4300,12 @@ function parseJSON(line: string): NormalizedLog | null {
       level: normalizeLevel(_str(obj.level) || _str(obj.severity) || _str(obj.log_level) || _str(obj.s) || "info"),
       category: _houseCategory(obj.category) || _houseCategory(obj.type) || _houseCategory(obj.facility) || _houseCategory(obj?.event?.category) || _houseCategory(obj.c) || "application",
       message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
-      sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _nestedSrcIp),
+      sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _caseSrcIp || _nestedSrcIp),
       destinationIp: safeIp(_str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip) || _nestedDstIp),
       port: safePort(typeof obj.port === "number" ? obj.port : safePort(obj.port ?? obj.dst_port ?? obj.dest_port)),
       protocol: safeProto(_str(obj.protocol) || _str(obj.proto)),
       action: _str(obj.action) || _str(obj.event_action) || _str(_nestedAction),
-      user: safeUser(_str(obj.user) || _str(obj.username) || _str(obj.user_name) || _str(obj.UserName) || _str(_nestedUser)),
+      user: safeUser(_str(obj.user) || _str(obj.username) || _str(obj.user_name) || _str(obj.UserName) || _str(_nestedUser) || _caseUser),
       hostname: _str(obj.hostname) || _str(obj.host) || _str(obj.computer) || _str(obj.MachineName),
       rawLine: line,
       parserUsed: "json",
@@ -5508,6 +5524,13 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7104866)||NG.has(7299699)) && /*lit:librenms,observium*/ /librenms|observium|LibreNMS/i.test(trimmed)) {
     const parsed = parseLibreNMS(trimmed);
     if (parsed) return _memoHit(parseLibreNMS, parsed);
+  }
+
+  // 94b. Oracle E-Business Suite audit. `MODULE=FND_` is EBS's own
+  // applications-object-library namespace and identifies it unambiguously.
+  if (/\bORACLE[- ]?EBS\b/i.test(trimmed) || /\bMODULE=FND_/i.test(trimmed)) {
+    const parsed = parseOracleEBSSyslog(trimmed);
+    if (parsed) return _memoHit(parseOracleEBSSyslog, parsed);
   }
 
   // 95. SAP security audit

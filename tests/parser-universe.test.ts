@@ -4620,11 +4620,26 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  // Back to 0: the debt raised last release (`four-products-have-no-json-parser`)
-  // was paid in the next one, which is the outcome this ratchet is for — the
-  // ceiling made the deferral a visible decision rather than a silent one.
-  const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 137;    // may only grow
+  // Raised 0 -> 1 deliberately. The accepted debt is
+  // `five-products-gated-on-invented-version-markers`: Ironscales, FortiSIEM,
+  // Devo, AT&T USM and BlackBerry UEM each reach no parser because each is
+  // gated on a `<vendor>_version` field no product appears to send. Widening
+  // them from here would mean accepting markers invented for the probe records
+  // themselves — the exact class 3bv measures — so the debt is recorded until a
+  // real schema is available. Last time this ceiling rose it was paid off in
+  // the next release; that is the standard it is held to.
+  //
+  // Raised 1 -> 2. The second entry is
+  // `citrix-sharefile-json-gated-on-invented-product-markers`: the ShareFile
+  // JSON parser keys on `sharefile_audit_event`, `product: "sharefile"` and
+  // `vendor: "citrix"`, none of which the product sends, so a real audit row
+  // falls through to the generic JSON fallback. The fallback now keeps the
+  // actor and the address (3bx), so the record is no longer silently anonymous
+  // — but the parser itself is still unreachable, and inventing a fourth marker
+  // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
+  // debt until a real ShareFile schema is in hand, held to the same standard.
+  const OPEN_CEILING = 2;    // may only shrink
+  const FIXED_FLOOR = 146;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5795,6 +5810,67 @@ const covered = new Set<string>();
 }
 
 
+// ── 3bw. Five products read on their own documented field names ────────────
+// Every fix here keys on a name the vendor's own documentation uses. That
+// distinction matters: three of these products were unparsed, and the tempting
+// fix was to accept the `{vendor: true}` marker my probe records carried — a
+// marker no product sends. That would have added to the fixture-invented-gate
+// class 3bv exists to measure, so each gate keys on a real field instead.
+{
+  // Snowflake QUERY_HISTORY. Volume and a superuser role are what make a query
+  // worth looking at, and neither was read.
+  const sf: any = parseLogLine(JSON.stringify({ snowflake: true, QUERY_ID: "9f2b",
+    QUERY_TYPE: "SELECT", USER_NAME: "SVC_ETL", ROLE_NAME: "ACCOUNTADMIN",
+    WAREHOUSE_NAME: "COMPUTE_WH", DATABASE_NAME: "PROD", SCHEMA_NAME: "FINANCE",
+    ROWS_PRODUCED: 4210000, BYTES_SCANNED: 8400000000,
+    EXECUTION_STATUS: "SUCCESS", CLIENT_IP: "203.0.113.44" }));
+  ok(sf?.user === "SVC_ETL" && sf?.sourceIp === "203.0.113.44",
+    `3bw: Snowflake — USER_NAME and CLIENT_IP are the column names (user=${sf?.user})`);
+  ok(sf?.level === "warn",
+    `3bw: Snowflake — 4.21M rows under ACCOUNTADMIN is not informational (got ${sf?.level})`);
+  ok(/rows=4210000/.test(String(sf?.message ?? "")) && /role=ACCOUNTADMIN/.test(String(sf?.message ?? "")),
+    `3bw: Snowflake — the volume and the role are the record (got ${sf?.message})`);
+  // A small query under a normal role must stay quiet, or the signal is worthless.
+  const small: any = parseLogLine(JSON.stringify({ snowflake: true, QUERY_ID: "9f2c",
+    QUERY_TYPE: "SELECT", USER_NAME: "analyst", ROLE_NAME: "REPORTER",
+    ROWS_PRODUCED: 12, EXECUTION_STATUS: "SUCCESS" }));
+  ok(small?.level === "info",
+    `3bw: Snowflake — an ordinary query stays at info (got ${small?.level})`);
+
+  // Kong's http-log plugin emits request.uri, not request.url.
+  const kong: any = parseLogLine(JSON.stringify({ kong: true,
+    request: { method: "POST", uri: "/api/v1/keys", size: 512 },
+    response: { status: 401, size: 128 }, client_ip: "203.0.113.9",
+    route: { id: "9f2b" }, service: { name: "keys-api" },
+    consumer: { username: "partner-integration" } }));
+  ok(String(kong?.source ?? "") === "kong",
+    `3bw: Kong — request.uri is the plugin's own spelling (got ${kong?.parserUsed})`);
+  ok(/\/api\/v1\/keys/.test(String(kong?.message ?? "")),
+    `3bw: Kong — the path must not render as "undefined" (got ${kong?.message})`);
+
+  // Webex Events API: actorOrgId, not orgId.
+  const wbx: any = parseLogLine(JSON.stringify({ webex: true, eventType: "files.download",
+    actorId: "Y2lzY29", actorEmail: "jrivera@acme.com", actorOrgId: "acme",
+    data: { fileName: "Q4-board-deck.pptx", spaceName: "Board Private",
+      externalShare: true }, ipAddress: "203.0.113.44" }));
+  ok(/webex/i.test(String(wbx?.source ?? "")),
+    `3bw: Webex — the Events API names it actorOrgId (got ${wbx?.parserUsed})`);
+  ok(/Q4-board-deck\.pptx/.test(String(wbx?.message ?? "")) && wbx?.level !== "info",
+    `3bw: Webex — a file leaving a private space externally is the record (got ${wbx?.message})`);
+
+  // Oracle E-Business Suite had no parser at all.
+  const ebs: any = parseLogLine('2026-08-25T10:25:00Z ebs01 ORACLE-EBS: MODULE=FND_USER_PKG ACTION=UPDATE USER_NAME=SYSADMIN RESP=System Administrator TARGET_USER=JRIVERA CHANGE=RESPONSIBILITY_ADDED VALUE="Payables Super User" IP=10.4.2.19');
+  ok(/oracle-ebs/i.test(String(ebs?.source ?? "")),
+    `3bw: Oracle EBS — MODULE=FND_ is its own namespace and identifies it (got ${ebs?.parserUsed})`);
+  ok(/target=JRIVERA/.test(String(ebs?.message ?? "")) && /Payables Super User/.test(String(ebs?.message ?? "")),
+    `3bw: Oracle EBS — the account changed and the privilege granted ARE the record (got ${ebs?.message})`);
+  ok(ebs?.user === "SYSADMIN",
+    `3bw: Oracle EBS — the operator is the actor; the account changed is named in the message, not the user column (got ${ebs?.user})`);
+  ok(ebs?.level !== "info",
+    `3bw: Oracle EBS — granting a finance responsibility is a segregation-of-duties event (got ${ebs?.level})`);
+}
+
+
 // ── 3ba. Event time, not ingest time ───────────────────────────────────────
 // 355 parser bodies write `timestamp: new Date()`. That LOOKS like every one of
 // them stamps ingest time and discards the event's own — which would silently
@@ -5840,6 +5916,77 @@ const covered = new Set<string>();
   ok(offenders.size === 0,
     `3ba: no parser replaces the event's own time with ingest time (${[...offenders.keys()].slice(0, 6).join(", ")})`);
   console.log(`\n  event time: ${probed} dated records probed, ${offenders.size} parsers ingest-stamping`);
+}
+
+// ── 3bx. What the record already said, in a column ─────────────────────────
+// Four defects with one shape: the value was present, spelled the way the
+// vendor spells it, and the code was looking for a different spelling — or for
+// nothing at all. None of these needed a new parser; each needed a field to be
+// read.
+{
+  // A Citrix ShareFile audit row. Its own JSON gate keys on `sharefile_audit_event`
+  // / `product: "sharefile"` / `vendor: "citrix"`, none of which ShareFile emits,
+  // so a real row falls through to the generic JSON fallback. That fallback is
+  // therefore the last chance to keep the actor, and it dropped both the actor
+  // and the address over CASING: it read `ipAddress` but not `IpAddress`, and
+  // `user` but not `UserEmail`.
+  const sf: any = parseLogLine(JSON.stringify({ EventType: "Download",
+    UserEmail: "n.harper@acme.com", FileName: "2026-Q3-forecast.xlsx",
+    IpAddress: "198.51.100.77", CreatorEmail: "n.harper@acme.com",
+    ShareType: "Anonymous", EventDate: "2026-08-20T09:25:00Z" }));
+  ok(sf?.user === "n.harper@acme.com",
+    `3bx: an actor spelled UserEmail is still an actor (got ${sf?.user})`);
+  ok(sf?.sourceIp === "198.51.100.77",
+    `3bx: IpAddress and ipAddress differ by one capital letter, not in meaning (got ${sf?.sourceIp})`);
+  // The Microsoft spelling, same defect, different parser. Log Analytics
+  // flattens SigninLogs / AuditLogs into table columns, and the Azure parser —
+  // which claims this record on operationName — only ever looked inside
+  // `properties`, so the flattened form lost both the account and the address.
+  const upn: any = parseLogLine(JSON.stringify({ operationName: "Consent to application",
+    UserPrincipalName: "svc-integration@acme.com", IPAddress: "203.0.113.7",
+    resultDescription: "granted", eventTime: "2026-08-20T09:30:00Z" }));
+  ok(upn?.user === "svc-integration@acme.com" && upn?.sourceIp === "203.0.113.7",
+    `3bx: UserPrincipalName/IPAddress name the principal and the address (user=${upn?.user} ip=${upn?.sourceIp})`);
+  // An ID is NOT promoted to the user column. A wrong principal is worse than
+  // an absent one: an empty field cannot be counted, a fabricated one is
+  // treated as a real account.
+  const idOnly: any = parseLogLine(JSON.stringify({ EventType: "Download",
+    UserId: "a91f-33e2", AccountId: "0042", FileName: "x.pdf",
+    EventDate: "2026-08-20T09:31:00Z" }));
+  ok(!idOnly?.user,
+    `3bx: an opaque UserId is not an actor name (got ${idOnly?.user})`);
+
+  // `Result=Failed` — the tense every Windows and Hyper-V event writes. The
+  // outcome list named only `failure`, so the failed record carried NO outcome
+  // while its successful sibling carried one.
+  const failed: any = parseLogLine('<134>Aug 20 09:16:41 hv-node-03 Microsoft-Windows-Hyper-V-VMMS: EventID=19060 VirtualMachineName=dc01 Operation=Export Result=Failed');
+  ok(failed?.fields?.outcome === "failure",
+    `3bx: Result=Failed is a failure, not an absence (got ${JSON.stringify(failed?.fields?.outcome)})`);
+  const succeeded: any = parseLogLine('<134>Aug 20 09:15:02 hv-node-03 Microsoft-Windows-Hyper-V-VMMS: EventID=19100 VirtualMachineName=finance-app-02 Operation=Checkpoint Result=Success');
+  ok(succeeded?.fields?.outcome === "success",
+    `3bx: Result=Success still reads as success (got ${JSON.stringify(succeeded?.fields?.outcome)})`);
+  // The value ends at a word boundary. A bare `fail` alternative would have
+  // matched `failover`, turning a healthy HA transition into a failure.
+  const failover: any = parseLogLine('<134>Aug 20 09:14:22 hv-node-03 Microsoft-Windows-Hyper-V-Worker: EventID=18500 VirtualMachineName=prod-failover-db01 GuestOSType=Windows Result=Success');
+  ok(failover?.fields?.outcome === "success",
+    `3bx: a VM named prod-failover-db01 did not fail (got ${JSON.stringify(failover?.fields?.outcome)})`);
+  // Exporting a domain controller is a full offline copy of its disks, and with
+  // them every credential in the domain. The VM being acted on has to be a
+  // field, not a phrase inside the message.
+  ok(String(failed?.fields?.vmName) === "dc01",
+    `3bx: the machine a Hyper-V event acted on is a column (got ${failed?.fields?.vmName})`);
+
+  // GitLab Runner. A rejected poll names neither job nor project, and the
+  // message appended both keys anyway — "forbidden job= project=" reads to a
+  // human as "the job and project are blank" rather than absent.
+  const poll: any = parseLogLine('Aug 20 09:21:03 ci-runner-07 gitlab-runner[2211]: level=error msg="Checking for jobs... forbidden" runner=fd3aXk2q status=403');
+  ok(!/job=\s|job=$|project=\s|project=$/.test(String(poll?.message ?? "")),
+    `3bx: GitLab Runner does not render an empty assignment (got ${poll?.message})`);
+  ok(poll?.fields?.runnerId === "fd3aXk2q" && poll?.fields?.status === 403,
+    `3bx: a 403 from the coordinator names WHICH runner is locked out (got ${JSON.stringify(poll?.fields)})`);
+  const job: any = parseLogLine('Aug 20 09:20:11 ci-runner-07 gitlab-runner[2211]: level=warning msg="Job failed: exit status 1" job=421337 project=1811 runner=fd3aXk2q');
+  ok(job?.fields?.jobId === "421337" && job?.fields?.projectId === "1811",
+    `3bx: the CI job and project are pivotable, not prose (got ${JSON.stringify(job?.fields)})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

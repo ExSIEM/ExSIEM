@@ -3,6 +3,38 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1060.0] - 2026-08-20
+
+### Fixed
+
+- **Generic JSON fallback — the actor and the address, lost to casing.** A Citrix ShareFile audit row carries `UserEmail` and `IpAddress` in plain sight. The fallback read `ipAddress` but not `IpAddress`, and `user` but not `UserEmail`, so an anonymous external download of a forecast workbook landed with no principal and no source address. Products that reach this fallback are by definition the ones with no parser of their own — the actor is either read here or lost. Only unambiguous actor spellings were added (email, UPN, a bare string `actor`); IDs and account keys are deliberately excluded, because an empty user column can be counted while a fabricated one is treated as a real account.
+- **Azure — blind to the flattened shape.** Every spelling the parser knew hangs off `properties`, which is the diagnostic-export shape. Log Analytics flattens SigninLogs and AuditLogs into table columns, and a record in that shape still matched on `operationName` and then dropped both `UserPrincipalName` and `IPAddress`.
+- **`Result=Failed` is a failure, not an absence.** The shared outcome helper's value list named only `failure`, so the past tense every Windows and Hyper-V event writes matched nothing: the failed record carried no outcome while its `Result=Success` sibling carried one. Both tenses are named now, and the value is ended at a word boundary so a bare `fail` can never claim `failover` and read a healthy HA transition as a failure.
+- **Hyper-V — the machine acted on was never a column.** The generic Windows path wins dispatch over the Hyper-V-specific parser for text input and never looked for `VirtualMachineName`. An Export of `dc01` — a full offline copy of a domain controller's disks, and with them every credential in the domain — named the VM only inside free text, where no rule and no pivot can reach it.
+- **GitLab Runner — empty assignments and no CI fields.** `job=` and `project=` were appended unconditionally, so a rejected poll, which names neither, rendered as `forbidden job= project=`. The runner id and the coordinator's HTTP status were dropped too, leaving a revoked-token lockout as an untyped error string naming no CI asset.
+
+### Gates
+
+- parser-universe block **3bx**, eleven assertions run through `parseLogLine`. Each of the five fixes fails it on revert and none crashes on revert; the block also pins the two negatives that make the widenings safe — an opaque `UserId` is still not promoted to the user column, and a VM named `prod-failover-db01` still reads as a success.
+- Ledger: **146 fixed, 2 open**. The `OPEN_CEILING` ratchet rose 1 → 2 deliberately. The new entry is recorded, not fixed: ShareFile's own JSON gate keys on `sharefile_audit_event`, `product: "sharefile"` and `vendor: "citrix"`, none of which the product sends, and inventing a fourth marker would be the same defect wearing a fix's clothes. The fallback now keeps that record's actor either way.
+- **Release tooling.** The README's Latest-banner demotion missed the `v`-prefixed spelling, which is what turned 2.1059.0 red. The gate that should have caught it had pasted a copy of the two patterns into the test; it now lifts them out of the tool source and runs them over every spelling the README has used.
+
+## [2.1059.0] - 2026-08-20
+
+### Parsers
+- **Snowflake** — the QUERY_HISTORY columns are the record and none were read. A SELECT returning **4.21 million rows** from a cardholder table, run under **ACCOUNTADMIN**, arrived as an anonymous key dump at `info` with no user and no client address. Volume and a superuser role are the two things that make a query worth looking at; an ordinary query under a normal role still stays at `info`, so the signal means something.
+- **Kong** — the http-log plugin emits `request.uri`; only `request.url` was accepted, so a 401 on `/api/v1/keys` (an unauthenticated attempt at a key-management endpoint) reached no parser, and once routed rendered the path as the literal word `undefined` for the same reason.
+- **Cisco Webex** — the Events API names it `actorOrgId`; only `orgId` was accepted, so every Webex admin event failed the gate, including a board deck downloaded out of a private space with `externalShare` set. Neither "download" nor "share" was in the risk verb list either.
+- **Oracle E-Business Suite** had **no parser at all**, so its audit records fell to the generic key/value fallback — which reported `action=UPDATE` and the operator, and dropped the two fields that *are* the record: the account the change was made TO, and the privilege granted. Adding "Payables Super User" to a user is a segregation-of-duties event and read as an anonymous update. `MODULE=FND_` identifies EBS unambiguously (FND is its applications-object library). The operator stays the actor and the account changed is named in the message — putting it in `user` would make a groupBy-user rule attribute the change to the person it was done *to*.
+- Every fix above keys on a name the vendor's own documentation uses. Three of these products were unparsed and the tempting fix was to accept the `{vendor: true}` marker the probe records carried, which no product sends; that would have added to the very class gate **3bv** measures.
+
+### Recorded, not papered over
+- Ironscales, FortiSIEM, Devo, AT&T USM and BlackBerry UEM each reach no parser, every one gated on a `<vendor>_version` field that appears to be fixture-invented. Widening them from here would mean accepting markers invented for the probe records themselves. `OPEN_CEILING` rises **0 → 1** deliberately; the last time it rose it was paid off in the next release, which is the standard it is held to.
+
+### Tests
+- Gate **3bw** pins all four fixes, including that an ordinary Snowflake query stays quiet and that Oracle EBS keeps the operator — not the target — in the user column.
+- Defect ledger: 141 fixed, 1 open, 4 dismissed of 146 confirmed.
+
 ## [2.1058.0] - 2026-08-20
 
 ### Ten rules whose name promised more than their pattern could find
