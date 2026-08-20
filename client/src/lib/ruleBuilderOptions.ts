@@ -113,9 +113,15 @@ export const CORRELATION_OPERATORS: OperatorOption[] = [
 
 // Common values offered for enum-like fields. The value control stays free-text
 // (a datalist), so these are hints — a user can always type something else.
+// NOTE: every key here must be a field one of the builders above actually
+// offers. `severity` used to sit between `level` and `action`, and it is not a
+// field in EITHER list — so the only way to reach it was to type `severity` into
+// the free-text field control, at which point this map helpfully offered
+// critical/high/medium/low and confirmed the guess. The suppression engine then
+// rejected the rule at submit time (B53-UI-001). A suggestion for a field that
+// does not exist is not a hint, it is a wrong answer with autocomplete.
 export const FIELD_VALUE_SUGGESTIONS: Record<string, string[]> = {
   level:       ["critical", "error", "warning", "warn", "info", "debug", "notice"],
-  severity:    ["critical", "high", "medium", "low", "info"],
   action:      ["allow", "deny", "block", "drop", "accept", "reject", "alert"],
   protocol:    ["tcp", "udp", "icmp", "http", "https", "dns", "ssh", "smtp"],
   category:    ["authentication", "network", "endpoint", "malware", "firewall", "ids", "dns", "web", "email", "cloud"],
@@ -128,4 +134,60 @@ export const FIELD_VALUE_SUGGESTIONS: Record<string, string[]> = {
 export function valueSuggestionsFor(field: string): string[] {
   if (!field) return [];
   return FIELD_VALUE_SUGGESTIONS[field] ?? [];
+}
+
+// ── Suppression field validation ───────────────────────────────────────────────
+
+// The suppression engine matches against a CLOSED set (SUPPRESSION_ALERT_FIELDS
+// in server/suppressionEngine.ts, mirrored by SUPPRESSION_FIELDS above), and
+// rejects anything else at the door. Correlation is different on purpose — its
+// engine reads log[field] directly, so a custom payload path is a feature there.
+// These helpers exist so the suppression builder can hold its own contract at
+// EDIT time instead of discovering it on submit.
+const SUPPRESSION_FIELD_SET = new Set(SUPPRESSION_FIELDS.map((f) => f.value));
+
+/** True when the suppression engine will accept this field name. */
+export function isSuppressionField(field: string): boolean {
+  return SUPPRESSION_FIELD_SET.has(field);
+}
+
+// Names an operator reasonably reaches for that the engine does not accept, and
+// what to use instead. `severity` is the one the audit found, and it needs more
+// than a redirect: alert severity reads critical/high/medium/low, while `level`
+// carries the LOG level. Silently rewriting `severity equals high` to `level
+// equals high` would build a rule that looks right and can never match, which is
+// worse than the rejection it replaced — so this tells the operator the field
+// AND its vocabulary, and lets them choose the value.
+const SUPPRESSION_FIELD_ALIASES: Record<string, string> = {
+  severity: "level",
+  sev: "level",
+  priority: "level",
+  loglevel: "level",
+  msg: "message",
+  message_text: "message",
+  src_ip: "sourceIp",
+  srcip: "sourceIp",
+  source_ip: "sourceIp",
+  dst_ip: "destinationIp",
+  dstip: "destinationIp",
+  destination_ip: "destinationIp",
+  destinationip: "destinationIp",
+  username: "user",
+  hostname: "source",
+};
+
+/**
+ * Guidance for a suppression field the engine will not accept, or null when the
+ * field is fine. Returned as prose because it is shown to the operator.
+ */
+export function suppressionFieldHint(field: string): string | null {
+  if (!field || isSuppressionField(field)) return null;
+  const suggested = SUPPRESSION_FIELD_ALIASES[field.toLowerCase()];
+  if (suggested === "level") {
+    return `Suppression matches the log's "level", not "${field}". ` +
+      `Use level with error / warn / info / debug — alert severities like "high" never appear there.`;
+  }
+  if (suggested) return `Suppression has no "${field}" field. Use "${suggested}".`;
+  return `Suppression cannot match on "${field}". Choose one of: ` +
+    `${SUPPRESSION_FIELDS.map((f) => f.value).join(", ")}.`;
 }

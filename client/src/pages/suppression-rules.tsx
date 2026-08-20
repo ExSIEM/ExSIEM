@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ComboboxInput } from "@/components/ui/combobox-input";
 import {
   SUPPRESSION_FIELDS, SUPPRESSION_OPERATORS, valueSuggestionsFor,
+  isSuppressionField, suppressionFieldHint,
 } from "@/lib/ruleBuilderOptions";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import {
@@ -392,15 +393,41 @@ export default function SuppressionRules() {
                 </div>
                 {formData.conditions.map((cond, idx) => {
                   const opMeta = OPERATORS.find((o) => o.value === cond.operator);
+                  // The suppression engine matches a CLOSED field set and rejects
+                  // anything else, so this control offers exactly that set rather
+                  // than accepting free text and failing at submit (B53-UI-001).
+                  // An unrecognised field can still ARRIVE here — from an older
+                  // rule, the API, or a suggestion — so it is shown and flagged
+                  // rather than silently blanked into someone else's rule.
+                  const fieldHint = suppressionFieldHint(cond.field);
+                  const fieldBad = !!cond.field && !isSuppressionField(cond.field);
                   return (
-                  <div key={cond._key ?? idx} className="flex items-center gap-2">
-                    <ComboboxInput
-                      placeholder="Field (e.g. sourceIp)"
+                  <div key={cond._key ?? idx} className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Select
                       value={cond.field}
                       onValueChange={(v) => updateCondition(idx, "field", v)}
-                      options={SUPPRESSION_FIELDS}
-                      className="flex-1"
-                    />
+                    >
+                      <SelectTrigger
+                        className={`flex-1${fieldBad ? " border-red-500 text-red-600 dark:text-red-400" : ""}`}
+                        aria-invalid={fieldBad || undefined}
+                        data-testid={`suppression-field-${idx}`}
+                      >
+                        <SelectValue placeholder="Field (e.g. sourceIp)" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {SUPPRESSION_FIELDS.map((f) => (
+                          <SelectItem key={f.value} value={f.value}>
+                            {f.description ? `${f.label} — ${f.description}` : f.label}
+                          </SelectItem>
+                        ))}
+                        {fieldBad && (
+                          <SelectItem value={cond.field} disabled>
+                            {cond.field} — not a suppression field
+                          </SelectItem>
+                        )}
+                      </SelectContent>
+                    </Select>
                     <Select
                       value={cond.operator}
                       onValueChange={(v) => updateCondition(idx, "operator", v)}
@@ -438,6 +465,15 @@ export default function SuppressionRules() {
                       </Button>
                     )}
                   </div>
+                  {fieldHint && (
+                    <p
+                      className="text-xs text-red-600 dark:text-red-400 px-1"
+                      data-testid={`suppression-field-error-${idx}`}
+                    >
+                      {fieldHint}
+                    </p>
+                  )}
+                  </div>
                   );
                 })}
               </div>
@@ -448,7 +484,14 @@ export default function SuppressionRules() {
                     ...formData,
                     conditions: formData.conditions.map(({ _key, ...rest }) => rest),
                   })}
-                  disabled={createMutation.isPending || !formData.name}
+                  disabled={
+                    createMutation.isPending ||
+                    !formData.name ||
+                    // Every condition must name a field the engine accepts. The
+                    // server still rejects the rest fail-closed; this just means
+                    // the operator learns while editing instead of on submit.
+                    formData.conditions.some((c) => !isSuppressionField(c.field))
+                  }
                 >
                   {createMutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
                   Create Rule
