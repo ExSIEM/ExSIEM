@@ -1048,6 +1048,30 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "zscaler-web-feed-client-ip-and-dlp-reason-dropped",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "zscaler-none-placeholder-rendered-as-a-threat-name",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "pgaudit-documented-csv-payload-never-parsed",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "mongodb-auth-failure-carried-no-outcome-and-no-reason",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

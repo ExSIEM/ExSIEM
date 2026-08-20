@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1065.0] - 2026-08-20
+
+### Fixed
+
+- **Zscaler — the web feed's client address was never read.** `cip` is the NSS web feed's own name for it; only the firewall feed's `csip` was in the list, so a blocked web transaction arrived with no source address and could not be tied to the workstation that made it.
+- **Zscaler — the reason a block happened was dropped.** `reason` says why the action was taken, and `dlpdict`/`dlpeng` name which dictionary matched under which engine. On a blocked upload those three are the entire security content, and the record said only that something at a URL had been stopped — no way to tell a malware block from a policy block from a customer-data exfiltration attempt.
+- **`"None"` is Zscaler's spelling of absent, not a name.** It was rendered verbatim, putting the word "None" exactly where a threat name goes on every clean transaction. A real threat name still reports.
+- **pgaudit's payload was never parsed.** The documented format is `AUDIT_TYPE,STATEMENT_ID,SUBSTATEMENT_ID,CLASS,COMMAND,OBJECT_TYPE,OBJECT_NAME,STATEMENT,PARAMETER`, and a `READ,SELECT,TABLE,public.cardholders` — the exact event pgaudit is deployed to produce — arrived as one prose string with no action, so the statement class, the command and the table touched were not queryable and no rule could group by object. Split by hand rather than by regex: the STATEMENT field is quoted and routinely contains commas, and a quote-aware regex over attacker-supplied SQL is the shape this repo keeps a ReDoS gate for.
+- **A MongoDB authentication failure carried no outcome.** mongod grades its severities by log verbosity rather than security — a failed authentication is `I`, the same letter as everything else the server says — so a password spray against the admin database produced a stream of records with no action, no outcome and no reason, the failure stated only inside `msg` as prose and indistinguishable at `info` from a successful login. Failed authentication is one of the few events where allow/deny genuinely IS the outcome, so naming it reads the record rather than inventing a verdict; the mechanism, the authentication database and the server's own error string now travel with it.
+
+### Gates
+
+- parser-universe block **3bz**, fifteen assertions through `parseLogLine`. Each fix fails on revert and none crashes. The block pins what the changes must not cost: a real threat name still survives the placeholder filter, an ordinary PostgreSQL line is still not read as pgaudit, and an ordinary mongod record keeps the server's own severity.
+- Both bounds on the hand-written CSV splitter are held: 200 quoted segments parse in linear time, and a pathological line is refused by the oversized-token guard before any parser reads it.
+- Ledger: **155 fixed, 2 open**.
+
 ## [2.1064.0] - 2026-08-20
 
 ### Eleven more critical rules nothing had ever reached
