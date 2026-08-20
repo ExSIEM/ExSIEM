@@ -2021,7 +2021,21 @@ export function parseDarktrace(obj: any): NormalizedLog | null {
 export function parseNetskope(obj: any): NormalizedLog | null {
   // risk_level_id is only present on enriched events — the REST v2 event
   // stream carries app + appcategory (Netskope-specific spelling) instead.
-  if (!obj?.app || (obj?.risk_level_id === undefined && !obj?.appcategory)) return null;
+  //
+  // An ALERT record carries neither. It is identified by Netskope's own alert
+  // vocabulary: `alert_type`, `ccl` (Cloud Confidence Level — a Netskope
+  // coinage), `dlp_incident_id`, `access_method`, `traffic_type`. Requiring
+  // only the first two spellings meant a DLP alert — a blocked upload of a
+  // customer export, with the rule, the incident id and the source address all
+  // present — was declined here and picked up further down the chain by the
+  // Skyhigh CASB parser, which named a DIFFERENT VENDOR as the source and
+  // dropped `srcip` entirely. Every name below is Netskope's own, not a marker
+  // invented to make a probe record match.
+  const nsMarker = obj?.risk_level_id !== undefined || obj?.appcategory !== undefined
+    || obj?.ccl !== undefined || obj?.alert_type !== undefined
+    || obj?.dlp_incident_id !== undefined || obj?.access_method !== undefined
+    || obj?.traffic_type !== undefined;
+  if (!obj?.app || !nsMarker) return null;
   if (!obj?.type || !["application", "alert", "page", "audit", "network", "nspolicy", "infrastructure"].includes(obj.type)) return null;
   const isBlocked = /block/i.test(obj.action || "");
   return {
@@ -3035,6 +3049,13 @@ export function parseSalesforce(obj: any): NormalizedLog | null {
   const bulkRows = Number(obj.NUMBER_OF_ROWS ?? obj.ROWS_PROCESSED ?? 0);
   const isBulkExport = /^(ReportExport|DataExport|BulkApiRequest)$/i.test(String(obj.EVENT_TYPE))
     && bulkRows >= 10000;
+  // An administrator opening a session AS another user is a privileged
+  // impersonation, and it read at `info` — the same level as that user's own
+  // ordinary login. It is a supported and often legitimate operation, so this
+  // is `warn` and not higher; the point is that it is distinguishable at all.
+  // Requiring the delegated account keeps an ordinary `Login` untouched.
+  const isImpersonation = /^LoginAs$/i.test(String(obj.EVENT_TYPE ?? ""))
+    && Boolean(obj.DELEGATED_USER_NAME || obj.DELEGATED_USER_ID);
   return {
     // TIMESTAMP_DERIVED is the ISO form and TIMESTAMP the compact
     // yyyyMMddHHmmss.SSS one; an EventLogFile export carries either, and only
@@ -3042,7 +3063,7 @@ export function parseSalesforce(obj: any): NormalizedLog | null {
     // Stump Industries, LLC
     timestamp: _flexibleEventTime(obj.TIMESTAMP_DERIVED) ?? _flexibleEventTime(obj.TIMESTAMP) ?? new Date(),
     source: "salesforce",
-    level: isFailure || isBulkExport ? "warn" : "info",
+    level: isFailure || isBulkExport || isImpersonation ? "warn" : "info",
     category: "application",
     // The ROW COUNT is the exfiltration signal — 42,100 contacts leaving is a
     // different event from one — and it was printed only when `isBulkExport`
@@ -3051,13 +3072,30 @@ export function parseSalesforce(obj: any): NormalizedLog | null {
     // event where it matters most.
     message: [`${obj.EVENT_TYPE}`,
               `user=${obj.USER_NAME || obj.USER_ID}`,
-              `status=${obj.LOGIN_STATUS || obj.STATUS || "ok"}`,
+              // `|| "ok"` used to sit here. A ReportExport carries no status
+              // field at all, so every export — including one that failed —
+              // asserted `status=ok`: an outcome the record never stated,
+              // written as fact. An absent status is absent.
+              obj.LOGIN_STATUS || obj.STATUS ? `status=${obj.LOGIN_STATUS || obj.STATUS}` : "",
+              // LoginAs is an administrator authenticating AS another user, and
+              // the account being impersonated is the whole content of the
+              // event. Without it every LoginAs in the org is the identical
+              // string, and "who was the CEO's session opened by, and as whom"
+              // is unanswerable from these records.
+              obj.DELEGATED_USER_NAME || obj.DELEGATED_USER_ID
+                ? `as=${obj.DELEGATED_USER_NAME ?? obj.DELEGATED_USER_ID}` : "",
               (obj.NUMBER_OF_ROWS ?? obj.ROWS_PROCESSED) !== undefined
                 ? `rows=${obj.NUMBER_OF_ROWS ?? obj.ROWS_PROCESSED}` : "",
               obj.REPORT_NAME || obj.REPORT_DESCRIPTION
                 ? `report="${obj.REPORT_NAME ?? obj.REPORT_DESCRIPTION}"` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.CLIENT_IP || obj.SOURCE_IP),
     user: safeUser(obj.USER_NAME || obj.USER_ID),
+    // `targetUser` is the established key for the object of an action, and it
+    // is what lets a rule group by "whose account was entered" rather than only
+    // by who did the entering. The operator stays in the `user` column.
+    fields: obj.DELEGATED_USER_NAME || obj.DELEGATED_USER_ID
+      ? { targetUser: String(obj.DELEGATED_USER_NAME ?? obj.DELEGATED_USER_ID).slice(0, 128) }
+      : undefined,
     // Event-type aware. For a LOGIN, allow/deny genuinely IS the outcome — the
     // attempt either authenticated or it did not — and an earlier invariant
     // rightly pins that. For everything else "allow" says nothing a rule can
