@@ -372,6 +372,24 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "Cobalt Strike Beacon Activity": "Cobalt Strike Beacon Indicator",
   "Cobalt Strike Beacon Detected": "Cobalt Strike Beacon Indicator",
 
+  // ── 2.1062.0 ─────────────────────────────────────────────────────────────
+  // The APT29 consolidation above retired the aliases the library carried AT
+  // THE TIME, and nothing stopped a later pack from adding another. One did:
+  // "Midnight Blizzard Russia-Nexus Credential Attack" shipped in pack12 as a
+  // second enabled threshold-one CRITICAL whose pattern named the same actor —
+  // SUNBURST, TEARDROP, NOBELIUM, APT29, Cozy Bear, Midnight Blizzard — so a
+  // single SUNBURST detection was back to raising two identical criticals
+  // (B52-DET-001). Its name promised credential/OAuth behaviour, but an earlier
+  // fix had already removed those conditions for firing on routine app consent;
+  // what remained was actor identification, which is the survivor's job. Its
+  // six unique indicators were folded into the survivor's pattern first.
+  //
+  // `tools/rule-actor-alias-overlap-audit.mjs` (pnpm rules:aliases) now walks
+  // representative indicators through the compiled library and fails on a
+  // second threshold-one rule for the same actor family, so the next pack that
+  // reintroduces one is caught before release rather than by an auditor.
+  "Midnight Blizzard Russia-Nexus Credential Attack": "APT29 Cozy Bear TTPs Detected",
+
   // ── Sequences written as single-event ANDs (tools/rule-conjunction-audit) ──
   // The engine requires EVERY condition of a rule to hold on ONE log line
   // (realtimePipeline: `rule.conditions.every(...)`), and `ruleType` is not read
