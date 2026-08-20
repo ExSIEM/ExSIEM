@@ -12641,9 +12641,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // told that Russian APT29 AND Scattered Spider were in their network because
   // someone tapped "Deny" on their phone.
   const ob = stripComments(readRuleSource());
-  ok(!/500121/.test(ob.slice(ob.indexOf('name: "Midnight Blizzard Russia-Nexus Credential Attack"'),
-       ob.indexOf("\n  },", ob.indexOf('name: "Midnight Blizzard Russia-Nexus Credential Attack"')))),
-    "outOfBoxRules: the Midnight Blizzard rule no longer attributes a generic MFA-denial code");
+  // The Midnight Blizzard rule this originally guarded was retired in 2.1062.0
+  // (B52-DET-001) — it had become a second threshold-one critical for the actor
+  // "APT29 Cozy Bear TTPs Detected" already covered. Asserting against a rule
+  // that no longer exists passes vacuously (indexOf → -1), so the guard follows
+  // the coverage to the survivor it was folded into: whatever carries the APT29
+  // indicators must still not attribute a generic MFA-denial code.
+  ok(!ob.includes('name: "Midnight Blizzard Russia-Nexus Credential Attack"'),
+    "outOfBoxRules: the duplicate Midnight Blizzard actor rule is gone from source");
+  ok(!/500121/.test(ob.slice(ob.indexOf('name: "APT29 Cozy Bear TTPs Detected"'),
+       ob.indexOf("\n  },", ob.indexOf('name: "APT29 Cozy Bear TTPs Detected"')))),
+    "…and its APT29 survivor does not attribute a generic MFA-denial code either");
   ok(!/500121/.test(ob.slice(ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"'),
        ob.indexOf("\n  },", ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"')))),
     "…nor does the Scattered Spider rule");
