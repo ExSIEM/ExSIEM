@@ -116,19 +116,44 @@ async function tenantIds() {
   } catch { return null; }
 }
 
-// Same catalog-driven delete as tests/_tenant-cleanup.ts: 153 public tables
-// carry a tenant_id, and a hand-written list goes stale the moment one is added.
+// The catalog-driven delete from tests/_tenant-cleanup.ts. 153 public tables
+// carry a tenant_id and a hand-written list goes stale the moment one is added,
+// so the set comes from information_schema — but that returns them in no order,
+// and they reference each other (alerts.offense_id → offenses.id). Each pass
+// therefore skips whatever is still blocked and retries it next time round; a
+// pass that clears nothing raises rather than reporting a purge that did not
+// happen. Kept in step with the TypeScript copy, which this cannot import.
 async function purgeTenant(id) {
   const lit = `'${String(id).replace(/'/g, "''")}'`;
   await tenantClient.query(
     `DO $$
-     DECLARE t text;
+     DECLARE
+       t text;
+       blocked text[] := ARRAY[]::text[];
+       pending text[];
+       pass int := 0;
      BEGIN
-       FOR t IN
-         SELECT table_name FROM information_schema.columns
-         WHERE table_schema = 'public' AND column_name = 'tenant_id'
-       LOOP
-         EXECUTE format('DELETE FROM public.%I WHERE tenant_id = %L', t, ${lit});
+       SELECT array_agg(table_name::text)
+         INTO pending
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND column_name = 'tenant_id';
+       IF pending IS NULL THEN RETURN; END IF;
+
+       WHILE array_length(pending, 1) > 0 LOOP
+         pass := pass + 1;
+         blocked := ARRAY[]::text[];
+         FOREACH t IN ARRAY pending LOOP
+           BEGIN
+             EXECUTE format('DELETE FROM public.%I WHERE tenant_id = %L', t, ${lit});
+           EXCEPTION WHEN foreign_key_violation THEN
+             blocked := array_append(blocked, t);
+           END;
+         END LOOP;
+         IF array_length(blocked, 1) = array_length(pending, 1) THEN
+           RAISE EXCEPTION 'purgeTenant: % table(s) still blocked by foreign keys after % pass(es): %',
+             array_length(blocked, 1), pass, array_to_string(blocked, ', ');
+         END IF;
+         pending := blocked;
        END LOOP;
      END $$;`,
   );
