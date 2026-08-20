@@ -359,12 +359,37 @@ export default function AgentsPage() {
   const { data: agentVersionInfo } = useQuery<{ version: string }>({ queryKey: ["/api/agent-version"] });
   const serverAgentVersion = agentVersionInfo?.version ?? null;
 
+  /**
+   * Every agent-derived query, not just the list.
+   *
+   * The fleet summary is a SEPARATE query (`/api/agents/summary?...`) computed
+   * server-side over all agents, and six mutation handlers each invalidated
+   * `["/api/agents"]` alone. React Query matches by key prefix, and
+   * "/api/agents/summary?staleAfterSecs=300" is a different first element, so
+   * none of them reached it: registering your first agent showed the new agent
+   * card beside "0 Agents, 0 Online, 0 Offline" until the 30-second poll caught
+   * up (B54-UX-002). The product confirmed the agent existed and denied it in
+   * the same view.
+   *
+   * A predicate rather than a list of keys, because the list is what drifted —
+   * six handlers, six chances to forget the second key, and a seventh handler
+   * would have been a seventh. This matches every query whose key starts with
+   * "/api/agents", so per-agent action and query panes refresh too, and
+   * "/api/agent-groups" / "/api/agent-version" (different prefixes) are left
+   * alone and invalidated explicitly where they are actually affected.
+   */
+  const invalidateAgentQueries = useCallback(() => {
+    queryClient.invalidateQueries({
+      predicate: (q) => typeof q.queryKey[0] === "string" && (q.queryKey[0] as string).startsWith("/api/agents"),
+    });
+  }, []);
+
   const assignGroupMutation = useMutation({
     mutationFn: async ({ agentId, groupId }: { agentId: string; groupId: string | null }) => {
       return await apiJson(`/api/agents/${agentId}/group`, "POST", { groupId });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/agents"] });
+      invalidateAgentQueries();
       queryClient.invalidateQueries({ queryKey: ["/api/agent-groups"] });
       toast({ title: "Group updated", description: "The agent will pull its group-resolved config on the next heartbeat." });
     },
@@ -395,7 +420,7 @@ export default function AgentsPage() {
       return await apiRequest('/api/agents', 'POST', agent);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/agents'] });
+      invalidateAgentQueries();
       setIsCreateDialogOpen(false);
       form.reset();
       toast({
@@ -422,7 +447,7 @@ export default function AgentsPage() {
       return await res.json();
     },
     onSuccess: (agent: Agent) => {
-      queryClient.invalidateQueries({ queryKey: ['/api/agents'] });
+      invalidateAgentQueries();
       // Keep whatever OS the operator already chose in the header picker; only
       // fall back to the browser guess. Resetting to "windows" here is what
       // made the dropdown feel like it never took effect.
@@ -446,7 +471,7 @@ export default function AgentsPage() {
       return await apiRequest(`/api/agents/${agentId}/revoke`, 'POST');
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/agents'] });
+      invalidateAgentQueries();
       toast({
         title: "Agent Revoked",
         description: "The agent's access has been revoked and it can no longer send logs.",
@@ -471,7 +496,7 @@ export default function AgentsPage() {
       return { total: ids.length, failed: results.filter((r) => r.status === "rejected").length };
     },
     onSuccess: ({ total, failed }) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/agents"] });
+      invalidateAgentQueries();
       setSelectedIds(new Set());
       setShowBulkRevoke(false);
       toast({
@@ -490,7 +515,7 @@ export default function AgentsPage() {
       return await apiJson(`/api/agents/${agentId}/config`, "PATCH", config);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/agents"] });
+      invalidateAgentQueries();
       setConfigAgent(null);
       setConfigForm(null);
       toast({
