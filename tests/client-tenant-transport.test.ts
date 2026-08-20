@@ -157,5 +157,77 @@ console.log("\ncentral transport helpers:");
     "switching workspace clears the query cache (no cross-tenant cache reuse)");
 }
 
+// ── 4. EventSource is a transport too, and it cannot send headers ───────────
+// The three sections above police fetch/upload/download. SSE was never covered,
+// and it is the one transport that PHYSICALLY cannot carry X-Selected-Tenant:
+// `new EventSource(url)` takes a URL and nothing else. The server resolves a
+// superadmin request with no selector to the DEFAULT tenant, so a bare stream
+// path silently serves Default's data while the shell says another tenant is
+// selected — the Threat World Map rendered one customer's live attacks under
+// another customer's name (B54-UX-003). Live Logs had already solved this with
+// an open-coded `?tenantId`; the map had not, which is exactly what an
+// open-coded fix buys you. Every stream client must now either go through
+// tenantStreamUrl() or be declared global below, with a reason.
+console.log("\nEventSource stream clients:");
+{
+  /**
+   * Streams that carry no tenant-scoped data. A new entry is a claim that the
+   * stream's CONTENT cannot depend on req.tenantId, and that it is admin-gated
+   * — both were verified against the route handler before being listed here.
+   */
+  const GLOBAL_STREAMS: Array<{ path: string; why: string }> = [
+    { path: "/api/stream/ingest-metrics",
+      why: "process/cluster ingest counters (batchLogWriter + getClusterStats), not per-tenant; isAuthenticated + requireAdmin" },
+    { path: "/api/system/update/stream",
+      why: "self-update build output; explicitly gated on roleAtLeast(role, 'admin') in updateService.ts" },
+  ];
+
+  const offenders: string[] = [];
+  let streams = 0;
+  for (const f of files) {
+    const src = readFileSync(f, "utf8");
+    for (const m of src.matchAll(/new EventSource\(\s*([^)]*)\)/g)) {
+      streams++;
+      const arg = m[1];
+      // Routed through the shared helper — correct by construction.
+      if (/tenantStreamUrl\s*\(/.test(arg)) continue;
+      // A declared global stream, named literally at the call site.
+      const literal = /[`"']([^`"']*)[`"']/.exec(arg)?.[1] ?? "";
+      if (GLOBAL_STREAMS.some(g => literal === g.path)) continue;
+      // The URL may legitimately come from a local builder — Live Logs composes
+      // level/category/search filters in a useMemo. Follow ONE level of
+      // indirection: resolve the referenced local symbol and check what it
+      // returns. Deeper than one level is not worth chasing statically; a
+      // reviewer would lose the thread there too, and the offender list below
+      // says exactly what to look at.
+      const ref = /^\s*([A-Za-z_$][\w$]*)\s*\(?\s*\)?\s*$/.exec(arg)?.[1];
+      if (ref) {
+        const defIdx = src.search(new RegExp(`(?:const|let|function)\\s+${ref}\\b`));
+        if (defIdx >= 0 && /tenantStreamUrl\s*\(/.test(src.slice(defIdx, defIdx + 2000))) continue;
+      }
+      offenders.push(`${relative(root, f)}: new EventSource(${arg.trim().slice(0, 80)})`);
+    }
+  }
+  ok(streams > 0, `found ${streams} EventSource client(s) to check`);
+  ok(offenders.length === 0,
+    "every EventSource either uses tenantStreamUrl() or is a declared global stream");
+  for (const o of offenders) console.log(`      ${o}`);
+
+  // The helper itself must produce a selector the server will honour.
+  const qc = readFileSync(join(clientSrc, "lib", "queryClient.ts"), "utf8");
+  const start = qc.indexOf("export function tenantStreamUrl");
+  ok(start >= 0, "tenantStreamUrl exists");
+  const body = qc.slice(start, start + 600);
+  ok(/getSelectedTenant\(\)/.test(body), "tenantStreamUrl reads the selected tenant");
+  ok(/encodeURIComponent/.test(body), "tenantStreamUrl encodes the selector");
+  // A stream URL that already carries filters must not have its query string
+  // broken by the selector — Live Logs appends level/category/search first.
+  ok(/includes\("\?"\)\s*\?\s*"&"\s*:\s*"\?"/.test(body),
+    "tenantStreamUrl appends correctly to a path that already has a query string");
+  // No selection means "my own tenant" — it must NOT invent one.
+  ok(/if \(!sel\) return path;/.test(body),
+    "tenantStreamUrl leaves the path alone when no tenant is selected");
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
