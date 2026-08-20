@@ -2781,12 +2781,28 @@ export function parseSnowflakeExtJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Snowflake",
-      level: mapSeverity(obj.severity || obj.level || "info"),
+      // Snowflake's QUERY_HISTORY is the record, and none of it was read. A
+      // SELECT returning 4.21 MILLION rows from a cardholder table, run under
+      // ACCOUNTADMIN, is the shape of a bulk extraction — and it arrived as an
+      // anonymous key dump at level info. Volume and a superuser role are the
+      // two things that make a query worth looking at.
+      level: (Number(obj.ROWS_PRODUCED ?? 0) >= 1_000_000
+              || /^(?:ACCOUNTADMIN|SECURITYADMIN|ORGADMIN)$/i.test(String(obj.ROLE_NAME ?? "")))
+        ? "warn" : mapSeverity(String(obj.severity ?? obj.level ?? "info")),
       category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      message: obj.QUERY_TYPE || obj.QUERY_ID
+        ? [`Snowflake ${obj.QUERY_TYPE ?? "query"}`,
+           obj.DATABASE_NAME || obj.SCHEMA_NAME
+             ? `on=${[obj.DATABASE_NAME, obj.SCHEMA_NAME].filter(Boolean).join(".")}` : "",
+           obj.ROLE_NAME ? `role=${obj.ROLE_NAME}` : "",
+           obj.WAREHOUSE_NAME ? `warehouse=${obj.WAREHOUSE_NAME}` : "",
+           obj.ROWS_PRODUCED !== undefined ? `rows=${obj.ROWS_PRODUCED}` : "",
+           obj.BYTES_SCANNED !== undefined ? `bytes=${obj.BYTES_SCANNED}` : "",
+           obj.EXECUTION_STATUS ? `status=${obj.EXECUTION_STATUS}` : ""].filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
+      sourceIp: safeIp(obj.src_ip || obj.source_ip || obj.CLIENT_IP),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
+      user: safeUser(obj.user || obj.username || obj.USER_NAME),
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseSnowflakeExtJson",

@@ -4620,11 +4620,16 @@ const covered = new Set<string>();
   ok(fixed + open + dismissed === defects.length,
     "3t: every defect carries exactly one of the three statuses");
 
-  // Back to 0: the debt raised last release (`four-products-have-no-json-parser`)
-  // was paid in the next one, which is the outcome this ratchet is for — the
-  // ceiling made the deferral a visible decision rather than a silent one.
-  const OPEN_CEILING = 0;    // may only shrink
-  const FIXED_FLOOR = 137;    // may only grow
+  // Raised 0 -> 1 deliberately. The accepted debt is
+  // `five-products-gated-on-invented-version-markers`: Ironscales, FortiSIEM,
+  // Devo, AT&T USM and BlackBerry UEM each reach no parser because each is
+  // gated on a `<vendor>_version` field no product appears to send. Widening
+  // them from here would mean accepting markers invented for the probe records
+  // themselves — the exact class 3bv measures — so the debt is recorded until a
+  // real schema is available. Last time this ceiling rose it was paid off in
+  // the next release; that is the standard it is held to.
+  const OPEN_CEILING = 1;    // may only shrink
+  const FIXED_FLOOR = 141;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5792,6 +5797,67 @@ const covered = new Set<string>();
     `3bv: the realistic/synthetic split is meaningful (realistic ${realistic.size}, synthetic-only ${synthetic.size})`);
   console.log(`\n  proven against a real record: ${realistic.size} identities` +
     ` | synthetic probe only: ${synthetic.size} | never run: see gap list`);
+}
+
+
+// ── 3bw. Five products read on their own documented field names ────────────
+// Every fix here keys on a name the vendor's own documentation uses. That
+// distinction matters: three of these products were unparsed, and the tempting
+// fix was to accept the `{vendor: true}` marker my probe records carried — a
+// marker no product sends. That would have added to the fixture-invented-gate
+// class 3bv exists to measure, so each gate keys on a real field instead.
+{
+  // Snowflake QUERY_HISTORY. Volume and a superuser role are what make a query
+  // worth looking at, and neither was read.
+  const sf: any = parseLogLine(JSON.stringify({ snowflake: true, QUERY_ID: "9f2b",
+    QUERY_TYPE: "SELECT", USER_NAME: "SVC_ETL", ROLE_NAME: "ACCOUNTADMIN",
+    WAREHOUSE_NAME: "COMPUTE_WH", DATABASE_NAME: "PROD", SCHEMA_NAME: "FINANCE",
+    ROWS_PRODUCED: 4210000, BYTES_SCANNED: 8400000000,
+    EXECUTION_STATUS: "SUCCESS", CLIENT_IP: "203.0.113.44" }));
+  ok(sf?.user === "SVC_ETL" && sf?.sourceIp === "203.0.113.44",
+    `3bw: Snowflake — USER_NAME and CLIENT_IP are the column names (user=${sf?.user})`);
+  ok(sf?.level === "warn",
+    `3bw: Snowflake — 4.21M rows under ACCOUNTADMIN is not informational (got ${sf?.level})`);
+  ok(/rows=4210000/.test(String(sf?.message ?? "")) && /role=ACCOUNTADMIN/.test(String(sf?.message ?? "")),
+    `3bw: Snowflake — the volume and the role are the record (got ${sf?.message})`);
+  // A small query under a normal role must stay quiet, or the signal is worthless.
+  const small: any = parseLogLine(JSON.stringify({ snowflake: true, QUERY_ID: "9f2c",
+    QUERY_TYPE: "SELECT", USER_NAME: "analyst", ROLE_NAME: "REPORTER",
+    ROWS_PRODUCED: 12, EXECUTION_STATUS: "SUCCESS" }));
+  ok(small?.level === "info",
+    `3bw: Snowflake — an ordinary query stays at info (got ${small?.level})`);
+
+  // Kong's http-log plugin emits request.uri, not request.url.
+  const kong: any = parseLogLine(JSON.stringify({ kong: true,
+    request: { method: "POST", uri: "/api/v1/keys", size: 512 },
+    response: { status: 401, size: 128 }, client_ip: "203.0.113.9",
+    route: { id: "9f2b" }, service: { name: "keys-api" },
+    consumer: { username: "partner-integration" } }));
+  ok(String(kong?.source ?? "") === "kong",
+    `3bw: Kong — request.uri is the plugin's own spelling (got ${kong?.parserUsed})`);
+  ok(/\/api\/v1\/keys/.test(String(kong?.message ?? "")),
+    `3bw: Kong — the path must not render as "undefined" (got ${kong?.message})`);
+
+  // Webex Events API: actorOrgId, not orgId.
+  const wbx: any = parseLogLine(JSON.stringify({ webex: true, eventType: "files.download",
+    actorId: "Y2lzY29", actorEmail: "jrivera@acme.com", actorOrgId: "acme",
+    data: { fileName: "Q4-board-deck.pptx", spaceName: "Board Private",
+      externalShare: true }, ipAddress: "203.0.113.44" }));
+  ok(/webex/i.test(String(wbx?.source ?? "")),
+    `3bw: Webex — the Events API names it actorOrgId (got ${wbx?.parserUsed})`);
+  ok(/Q4-board-deck\.pptx/.test(String(wbx?.message ?? "")) && wbx?.level !== "info",
+    `3bw: Webex — a file leaving a private space externally is the record (got ${wbx?.message})`);
+
+  // Oracle E-Business Suite had no parser at all.
+  const ebs: any = parseLogLine('2026-08-25T10:25:00Z ebs01 ORACLE-EBS: MODULE=FND_USER_PKG ACTION=UPDATE USER_NAME=SYSADMIN RESP=System Administrator TARGET_USER=JRIVERA CHANGE=RESPONSIBILITY_ADDED VALUE="Payables Super User" IP=10.4.2.19');
+  ok(/oracle-ebs/i.test(String(ebs?.source ?? "")),
+    `3bw: Oracle EBS — MODULE=FND_ is its own namespace and identifies it (got ${ebs?.parserUsed})`);
+  ok(/target=JRIVERA/.test(String(ebs?.message ?? "")) && /Payables Super User/.test(String(ebs?.message ?? "")),
+    `3bw: Oracle EBS — the account changed and the privilege granted ARE the record (got ${ebs?.message})`);
+  ok(ebs?.user === "SYSADMIN",
+    `3bw: Oracle EBS — the operator is the actor; the account changed is named in the message, not the user column (got ${ebs?.user})`);
+  ok(ebs?.level !== "info",
+    `3bw: Oracle EBS — granting a finance responsibility is a segregation-of-duties event (got ${ebs?.level})`);
 }
 
 

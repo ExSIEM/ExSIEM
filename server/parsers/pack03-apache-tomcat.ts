@@ -1500,6 +1500,49 @@ export function parseLibreNMS(line: string): NormalizedLog | null {
 // SAP Security Audit Log
 //   Syslog/text: SAP/R3 with AUW|AUF prefix, user=, tcode=, client=
 // ══════════════════════════════════════════════════════════════════════════════
+// Oracle E-Business Suite has no parser at all, so its audit records fell to
+// the generic key/value fallback — which reported `action: UPDATE` and the
+// operator, and dropped the two fields that ARE the record: the account the
+// change was made TO, and the privilege granted. Adding "Payables Super User"
+// to a user is a segregation-of-duties event; it read as an anonymous update.
+//
+// `MODULE=FND_*` identifies EBS unambiguously: FND is its applications-object
+// library, and no other product namespaces its packages that way.
+export function parseOracleEBSSyslog(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/\bORACLE[- ]?EBS\b/i.test(line) && !/\bMODULE=FND_/i.test(line)) return null;
+  const g = (re: RegExp) => re.exec(line)?.[1];
+  const action = g(/\bACTION=([^\s,]+)/i) ?? "";
+  const actor = g(/\bUSER_NAME=([^\s,]+)/i);
+  const targetUser = g(/\bTARGET_USER=([^\s,]+)/i);
+  const change = g(/\bCHANGE=([^\s,]+)/i) ?? "";
+  const value = g(/\bVALUE="([^"]+)"/i) ?? g(/\bVALUE=([^\s,]+)/i);
+  const resp = g(/\bRESP=([^,]+?)(?=\s+[A-Z_]+=|$)/i);
+  // Granting or removing a responsibility changes what an account may do in
+  // the finance system; that is the event worth waking someone for.
+  const privileged = /RESPONSIBILITY_(?:ADDED|REMOVED)|ROLE_(?:GRANT|REVOKE)|PASSWORD_RESET|USER_(?:CREATE|DISABLE)/i
+    .test(change + " " + action);
+  return {
+    timestamp: extractTimestamp(line) ?? new Date(),
+    source: "oracle-ebs",
+    level: privileged ? "warn" : "info",
+    category: "iam",
+    message: [`Oracle EBS ${change || action || "event"}`,
+              targetUser ? `target=${targetUser}` : "",
+              value ? `value="${value}"` : "",
+              resp ? `resp=${resp.trim()}` : "",
+              g(/\bMODULE=([^\s,]+)/i) ? `module=${g(/\bMODULE=([^\s,]+)/i)}` : ""].filter(Boolean).join(" "),
+    // The OPERATOR is the actor; the account changed is named in the message,
+    // because putting it in `user` would make a groupBy-user rule attribute the
+    // change to the person it was done TO.
+    user: safeUser(actor),
+    sourceIp: safeIp(g(/\bIP=([\d.]+)/i)),
+    action: action ? action.toLowerCase() : undefined,
+    rawLine: line,
+    parserUsed: "oracle-ebs-syslog",
+  };
+}
+
 export function parseSAP(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\bSAP\b|R\/3|ABAP|BASIS|SapIDS/i.test(line)) return null;

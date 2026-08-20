@@ -45,7 +45,7 @@ import {
   parseAnsibleTower, parseAristaEOS, parseArtifactory, parseArubaOS, parseAzureAppGW, parseBINDNamed, parseBarracudaWAF, parseBeyondTrust,
   parseBlueCoatProxySG, parseBomgar, parseBroadcomPAM, parseCassandra, parseCatoNetworks, parseCentrify, parseCeph, parseCircleCI,
   parseCiscoACI, parseCiscoCatalyst, parseCiscoDNAC, parseCiscoESA, parseCiscoIosXE, parseCiscoNXOS, parseCiscoSDWAN, parseCiscoSNA,
-  parseCiscoUmbrellaCSV, parseCiscoWebex, parseCloudWatchText, parseCommvault, parseConsul, parseHashiCorpHclogJson, parseContainerRuntimeLogfmt, parseCortexAnalytics, parseDB2,
+  parseCiscoUmbrellaCSV, parseCiscoWebex, parseCloudWatchText, parseCommvault, parseConsul, parseHashiCorpHclogJson, parseOracleEBSSyslog, parseContainerRuntimeLogfmt, parseCortexAnalytics, parseDB2,
   parseDatadogAgent, parseDelinea, parseDovecot, parseDuoText, parseElasticsearchLog, parseEnvoy, parseExchange, parseExim,
   parseExtremeXOS, parseFMC, parseFTP, parseFalcoText, parseForescout, parseForgeRock, parseGitlabRunner, parseGlobalProtect,
   parseGrafana, parseHPEiLO, parseHadoop, parseInfobloxNIOS, parseInsightConnect, parseIvanti, parseIvantiVPN, parseJBoss,
@@ -5508,6 +5508,13 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7104866)||NG.has(7299699)) && /*lit:librenms,observium*/ /librenms|observium|LibreNMS/i.test(trimmed)) {
     const parsed = parseLibreNMS(trimmed);
     if (parsed) return _memoHit(parseLibreNMS, parsed);
+  }
+
+  // 94b. Oracle E-Business Suite audit. `MODULE=FND_` is EBS's own
+  // applications-object-library namespace and identifies it unambiguously.
+  if (/\bORACLE[- ]?EBS\b/i.test(trimmed) || /\bMODULE=FND_/i.test(trimmed)) {
+    const parsed = parseOracleEBSSyslog(trimmed);
+    if (parsed) return _memoHit(parseOracleEBSSyslog, parsed);
   }
 
   // 95. SAP security audit
