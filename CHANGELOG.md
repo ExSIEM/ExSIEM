@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1059.0] - 2026-08-20
+
+### Parsers
+- **Snowflake** — the QUERY_HISTORY columns are the record and none were read. A SELECT returning **4.21 million rows** from a cardholder table, run under **ACCOUNTADMIN**, arrived as an anonymous key dump at `info` with no user and no client address. Volume and a superuser role are the two things that make a query worth looking at; an ordinary query under a normal role still stays at `info`, so the signal means something.
+- **Kong** — the http-log plugin emits `request.uri`; only `request.url` was accepted, so a 401 on `/api/v1/keys` (an unauthenticated attempt at a key-management endpoint) reached no parser, and once routed rendered the path as the literal word `undefined` for the same reason.
+- **Cisco Webex** — the Events API names it `actorOrgId`; only `orgId` was accepted, so every Webex admin event failed the gate, including a board deck downloaded out of a private space with `externalShare` set. Neither "download" nor "share" was in the risk verb list either.
+- **Oracle E-Business Suite** had **no parser at all**, so its audit records fell to the generic key/value fallback — which reported `action=UPDATE` and the operator, and dropped the two fields that *are* the record: the account the change was made TO, and the privilege granted. Adding "Payables Super User" to a user is a segregation-of-duties event and read as an anonymous update. `MODULE=FND_` identifies EBS unambiguously (FND is its applications-object library). The operator stays the actor and the account changed is named in the message — putting it in `user` would make a groupBy-user rule attribute the change to the person it was done *to*.
+- Every fix above keys on a name the vendor's own documentation uses. Three of these products were unparsed and the tempting fix was to accept the `{vendor: true}` marker the probe records carried, which no product sends; that would have added to the very class gate **3bv** measures.
+
+### Recorded, not papered over
+- Ironscales, FortiSIEM, Devo, AT&T USM and BlackBerry UEM each reach no parser, every one gated on a `<vendor>_version` field that appears to be fixture-invented. Widening them from here would mean accepting markers invented for the probe records themselves. `OPEN_CEILING` rises **0 → 1** deliberately; the last time it rose it was paid off in the next release, which is the standard it is held to.
+
+### Tests
+- Gate **3bw** pins all four fixes, including that an ordinary Snowflake query stays quiet and that Oracle EBS keeps the operator — not the target — in the user column.
+- Defect ledger: 141 fixed, 1 open, 4 dismissed of 146 confirmed.
+
 ## [2.1058.0] - 2026-08-20
 
 ### Ten rules whose name promised more than their pattern could find
