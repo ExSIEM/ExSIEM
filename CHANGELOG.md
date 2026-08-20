@@ -3,6 +3,62 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1064.0] - 2026-08-20
+
+### Eleven more critical rules nothing had ever reached
+Same cause as the twelve in 2.1061.0: every one needed the log to state a verdict.
+
+| Rule | Was | Now reads |
+|---|---|---|
+| Backup System Destruction | `backup.*system.*destroy` | a Veeam/Commvault/NetBackup/Rubrik/Cohesity job or repository deleted, `Remove-VBRBackup`, an expiry forced to zero, immutability switched off |
+| Badge Cloning Suspected | `card.*clone.*physical.*access` | a credential called out as cloned, the same card at two readers, impossible travel between sites, a Wiegand facility-code mismatch |
+| BlueKeep CVE-2019-0708 | `BlueKeep.*exploit` | `MS_T120` bound to a non-default channel index — what the exploit does and nothing legitimate does |
+| Bootkit Installation Detected | `bootkit.*detect` | BlackLotus, CosmicStrand, ESPecter, MoonBounce, LoJax, TrickBoot, Bootkitty; a raw write to PhysicalDrive0; `bootmgfw.efi` replaced; Secure Boot or integrity checking turned off |
+| Break-Glass Emergency Account | `break.*glass.*account.*login` | the account naming conventions next to a sign-in, an activation, or a vault checkout |
+| Business Email Compromise Detected | `BEC.*impostor` ×6 | Proofpoint's impostor classification and score, a display-name spoof of an exec, a reply-to that differs from the sender, a payment-detail change carrying urgency |
+| Golden Ticket Attack Detected | `Golden.*Ticket.*lifetime.*10.*years` | mimikatz `kerberos::golden`, Rubeus, `ticketer.py`, a krbtgt double password reset, a ticket lifetime quoted in years |
+| Carbon Black Critical Alert | any `CB_ANALYTICS` line | a severity that is actually 7–10 or critical/high, or a malware/ransomware reason code |
+| Carbon Black/CrowdStrike Sensor Disabled | `CrowdStrike.*sensor.*disabled` | `CSFalconService`/`csagent`/`cbdefense` next to a stop verb, Falcon's reduced-functionality mode, tamper or real-time protection turned off |
+| CI/CD Pipeline Secret Exposure | `password=`, `token=`, `secret=` | a known credential variable assigned an unmasked value, or the runner reporting that masking failed |
+| Windows Boot Configuration Modified | (survivor, unchanged) | — |
+
+### Eight more duplicates the rewrites exposed
+Same mechanism as last release, and it keeps holding: a rule that cannot fire never co-fires, so the multiplicity bench is blind to it until something makes it fire.
+
+- **Boot or Pre-OS Malware (Bootkit)** and **Boot/Pre-OS Bootloader Persistence** → `Bootkit Installation Detected`. Three rules, one event, one vocabulary.
+- **Cached Kerberos Ticket Golden Ticket Indicators** → `Golden Ticket Attack Detected` — the rule rewritten earlier *in this same release*.
+- **Windows Boot Configuration Data (BCD) Modification** → `Windows Boot Configuration Modified`. The survivor is the HIGH one: `bcdedit /set` is also how an administrator troubleshoots a boot problem.
+- **AD AdminSDHolder Modification** → `AdminSDHolder Modification`. The clearest name collision in the library — two criticals on the same AD object, differing by the letters "AD ", mapped to two different ATT&CK techniques.
+- **Badge Cloning/Physical Access Anomaly** → `Badge Cloning Suspected`; **BlackCat/ALPHV Ransomware Precursor** → `ALPHV/BlackCat Ransomware Indicators`; **BEC - Wire Transfer Request** → `Business Email Compromise Detected`.
+
+Three boundaries corrected so one event raises one alert: shadow copies and `wbadmin` belong to `Shadow Copy Deletion`, not the backup-product rule; `bcdedit` belongs to the BCD rule, not `Shadow Copy Deletion`; badge cloning belongs to the rule named for it.
+
+### Two defects the benches caught mid-batch
+**A severity-3 alert raised a CRITICAL.** `Carbon Black Critical Alert` matched any line carrying `CB_ANALYTICS`. The rule's name was the only thing filtering by severity, and names do not filter. Invariant **847** now checks that a severity-9 alert fires it and a severity-3 alert does not.
+
+**The EDR installer tripped the EDR tamper rule.** The rewritten sensor rule read the bare service name `CSFalconService` — which the CrowdStrike installer cycles on every version upgrade. 100 alerts, on a benign template the corpus holds *specifically* to catch this. A stop, delete, unload or uninstall verb now has to be next to the name.
+
+### A rule that could not fire, for a reason worth writing down
+`CI/CD Pipeline Secret Exposure` gated on the parsed `source` field spelling out "GitHub Actions" or "Jenkins", while its message half matched `password=` and `token=` — substrings in the ordinary output of almost any build. The source gate was the only thing holding it back, and it also meant a runner logging through plain syslog was invisible. The message condition now reads a genuinely exposed secret and the gate is gone.
+
+The first draft of the invariant for this said a product name in a `source` gate is always a defect. It is not: **13 parsers emit exactly those strings** — "Jenkins", "GitHub Actions", "GitLab CI Runner", "CircleCI" — so for the records they claim the gate is precise and correct. Two correct rules would have been failed. Number **848** is kept in the file as a retired check with the reasoning intact, rather than reused.
+
+### A gate that catches "reachable in fact, unprovable by the instrument"
+The Carbon Black rewrite used `[^a-z\n]` as a separator class. The reachability generator fills a gap with letters, so it could not construct a satisfying string and the rule graded UNKNOWN — reachable in reality, unprovable by the audit, which for a gate is the same thing. Invariant **849** fails any rule regex using a letter-excluding negated class; spelling the separator out costs nothing. Its first draft failed five rules using `[^)]` and `[^&\s\n]`, which are correct — those still admit letters — so it was narrowed before shipping, and it then caught a rule shipped in the *previous* release.
+
+### Honest limits
+- **1,174 of 1,627 rules (72%) are still UNTESTED** — 364 critical, 610 high. This release moved 17 of them.
+- 2,160 of 5,873 branches (37%) still need a verdict word. Reported every run, not gated.
+- The duplicate clusters keep appearing because the only way to find them is to make a dead rule fire. There is no way to know how many remain without doing that work rule by rule.
+
+### Gates
+- Detection efficacy **544/544**, floor ratcheted 522 → 544. 22 new scenarios, 17 new benign decoys.
+- False-positive rate **0.00%** across 377 benign templates.
+- Alert multiplicity mean **1.45**, worst 4, on 22 more detected events than the previous baseline.
+- Security-regression **3,090** invariants; reachability back to **100%**.
+- Dead-branch, substring-collision, parser claim-gate, healthy-state, repo-integrity: all clean.
+- Rule ledger: PROVEN 443 → **451**, UNTESTED 1,191 → **1,174**, DEAD 0, NOISY 0.
+
 ## [2.1063.0] - 2026-08-20
 
 ### Fixed
