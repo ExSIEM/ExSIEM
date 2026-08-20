@@ -2511,7 +2511,16 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
     /\bdb_name=/i, /\bstatement=/i, /\bdb_type=/i].reduce((n, re) => n + (re.test(line) ? 1 : 0), 0);
   if (_damKeys >= 2 || /\bDAM\b/.test(line)) return null;
   // XML format from ePO syslog: <EPOEvent ...> or contains McAfee/Trellix identifiers
-  const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|ENS |Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line);
+  // `ENS ` was in this alternation with the /i flag and no left boundary, so it
+  // matched the TAIL of any word ending in "ens" followed by a space — tokens,
+  // screens, opens, happens, listens, gardens. An HAProxy access log ending
+  // `"POST /v1/tokens HTTP/2.0"` was therefore claimed by the McAfee parser and
+  // rendered as `McAfee event ` with an empty message, source `mcafee-ens` and
+  // category web_filtering: a load balancer's 401 attributed to an endpoint
+  // security product that may not be in the estate at all. ENS is an
+  // initialism, so it is matched case-sensitively and on both boundaries.
+  const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line)
+    || /\bENS\b/.test(line);
   if (!isMcAfee) return null;
   // Cisco ESA mail logs NAME their AV engine ("verdict using engine: McAfee")
   // — that word made this parser claim the gateway's mail log and file a
@@ -2553,7 +2562,12 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // Determine product type
   let mcProduct = "mcafee-epo";
   const productLower = (product || line).toLowerCase();
-  if (/endpoint security|ens\b|ens_/i.test(productLower)) mcProduct = "mcafee-ens";
+  // Same trap as the entry guard, one line further on: `ens\b` against the
+  // lowercased LINE matches the tail of "tokens"/"screens", so even a genuine
+  // ePO record could be filed under the wrong McAfee product because of an
+  // unrelated word in its message. The initialism is matched case-sensitively
+  // against the raw text; the descriptive spellings stay case-insensitive.
+  if (/endpoint security/i.test(productLower) || /\bENS(?:\b|_)/.test(product || line)) mcProduct = "mcafee-ens";
   else if (/viruscan|vse\b/i.test(productLower)) mcProduct = "mcafee-vse";
   else if (/mvision|edr\b|trellix edr/i.test(productLower)) mcProduct = "trellix-edr";
   else if (/dlp\b|data loss/i.test(productLower)) mcProduct = "trellix-dlp";

@@ -123,6 +123,18 @@ export interface ConsistencyCheckResult {
   latestEventAt: string | null;
   /** Human-readable warnings for the UI. Empty when the zero was a clean true zero. */
   warnings: string[];
+  /**
+   * Why the primary search tier returned zero while evidence existed
+   * (B52-EXQL-001). These are different faults with different remedies and must
+   * never be reported as one another:
+   *   - `indexing-lag`   accepted events are still queued for indexing; the
+   *                      rows are genuinely not searchable yet. Retrying works.
+   *   - `query-rewrite`  the events ARE indexed and searchable — the executed
+   *                      ExQL simply did not match them. Retrying changes
+   *                      nothing; the query text is what has to change.
+   *   - null             no fallback was served.
+   */
+  fallbackReason: "indexing-lag" | "query-rewrite" | null;
 }
 
 // Pending-tier tables exist only under their respective opt-in modes; probe
@@ -151,6 +163,13 @@ export async function zeroResultConsistencyCheck(opts: {
   originalQuery: string;
   exqlQuery: string;
   tenantId: string | null | undefined;
+  /**
+   * True when `exqlQuery` was machine-generated from natural language rather
+   * than typed by the analyst. A rewritten query that misses indexed evidence
+   * is a translation fault, and saying "the search tier is lagging" about it
+   * sends the analyst to wait for an index that is already up to date.
+   */
+  translated?: boolean;
 }): Promise<ConsistencyCheckResult | null> {
   const tenantId = opts.tenantId;
   if (!tenantId) return null;
@@ -210,11 +229,23 @@ export async function zeroResultConsistencyCheck(opts: {
     }
 
     const warnings: string[] = [];
+    // Separate the two faults before writing a word about either. Rows sitting
+    // in a pending tier really are not searchable yet — that is indexing lag.
+    // Rows the evidence store can return on demand ARE searchable, so a zero
+    // from the primary tier means the executed query did not match them.
+    let fallbackReason: ConsistencyCheckResult["fallbackReason"] = null;
     if (fallbackTotal > 0) {
+      fallbackReason = pendingCount > 0 ? "indexing-lag" : "query-rewrite";
+      const matched = `${fallbackTotal} accepted event(s) in this tenant's relational evidence store match ` +
+        `${terms.map(t => `"${t}"`).join(", ")} within the searched window`;
       warnings.push(
-        `Search returned 0 results, but ${fallbackTotal} accepted event(s) in this tenant's relational evidence store match ` +
-        `${terms.map(t => `"${t}"`).join(", ")} within the searched window. The search tier appears to be lagging the ingest ` +
-        `acknowledgement — do not treat this as an absence of evidence.`,
+        fallbackReason === "indexing-lag"
+          ? `Search returned 0 results, but ${matched}. The search tier appears to be lagging the ingest ` +
+            `acknowledgement — do not treat this as an absence of evidence.`
+          : `Search returned 0 results, but ${matched}. Those events are indexed and searchable, so this is not ` +
+            `indexing lag: the executed query — ${opts.translated ? `interpreted as \`${opts.exqlQuery}\`` : `\`${opts.exqlQuery}\``} — ` +
+            `did not match them. Retrying will not change the result; search the exact term in quotes, or use ` +
+            `\`logs | search "<term>"\`, to query it directly.`,
       );
     }
     if (pendingCount > 0) {
@@ -224,7 +255,7 @@ export async function zeroResultConsistencyCheck(opts: {
       );
     }
 
-    return { terms, fallbackRows, fallbackTotal, pendingCount, tenantEventsInWindow, latestEventAt, warnings };
+    return { terms, fallbackRows, fallbackTotal, pendingCount, tenantEventsInWindow, latestEventAt, warnings, fallbackReason };
   } catch (err: any) {
     // The probe is a truth-teller, never a breaker: on failure the original
     // (zero) result stands and we log why the qualification is missing.

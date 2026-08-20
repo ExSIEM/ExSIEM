@@ -391,6 +391,24 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "Cobalt Strike Beacon Activity": "Cobalt Strike Beacon Indicator",
   "Cobalt Strike Beacon Detected": "Cobalt Strike Beacon Indicator",
 
+  // ── 2.1062.0 ─────────────────────────────────────────────────────────────
+  // The APT29 consolidation above retired the aliases the library carried AT
+  // THE TIME, and nothing stopped a later pack from adding another. One did:
+  // "Midnight Blizzard Russia-Nexus Credential Attack" shipped in pack12 as a
+  // second enabled threshold-one CRITICAL whose pattern named the same actor —
+  // SUNBURST, TEARDROP, NOBELIUM, APT29, Cozy Bear, Midnight Blizzard — so a
+  // single SUNBURST detection was back to raising two identical criticals
+  // (B52-DET-001). Its name promised credential/OAuth behaviour, but an earlier
+  // fix had already removed those conditions for firing on routine app consent;
+  // what remained was actor identification, which is the survivor's job. Its
+  // six unique indicators were folded into the survivor's pattern first.
+  //
+  // `tools/rule-actor-alias-overlap-audit.mjs` (pnpm rules:aliases) now walks
+  // representative indicators through the compiled library and fails on a
+  // second threshold-one rule for the same actor family, so the next pack that
+  // reintroduces one is caught before release rather than by an auditor.
+  "Midnight Blizzard Russia-Nexus Credential Attack": "APT29 Cozy Bear TTPs Detected",
+
   // ── Sequences written as single-event ANDs (tools/rule-conjunction-audit) ──
   // The engine requires EVERY condition of a rule to hold on ONE log line
   // (realtimePipeline: `rule.conditions.every(...)`), and `ruleType` is not read
@@ -767,6 +785,45 @@ async function getResolvedRules(): Promise<SeedRule[]> {
 }
 
 
+// ── Per-tenant content fingerprint ───────────────────────────────────────────
+// Seeding used to walk EVERY tenant on EVERY boot: it fetched every
+// correlation_rule of every tenant into memory, compared each against the
+// built-in library, and only then decided there was nothing to do. In steady
+// state that is the entire answer thrown away — and it is paid per boot, scaled
+// by tenant count. The Build 52 audit database reached 68 tenants and 112,526
+// rules, at which point start-up was doing six figures of comparisons to
+// conclude "unchanged" (B52-TEST-001).
+//
+// So record what a tenant was last seeded WITH, and skip the ones that already
+// match. The fingerprint covers the resolved library and the retirement map, so
+// any content change invalidates every tenant at once and the full pass runs;
+// an unchanged library costs one aggregate count query for the whole database.
+//
+// The stored rule count is the second half of the check, and it is what keeps
+// this honest: a fingerprint alone would happily skip a tenant whose rules
+// someone had deleted. A count mismatch — rules removed, or rules added — sends
+// that tenant back through the full pass, which then stores the new count, so
+// the skip re-establishes itself on the following boot rather than being lost
+// for good.
+let _libraryFingerprint: string | null = null;
+async function libraryFingerprint(rules: SeedRule[]): Promise<string> {
+  if (_libraryFingerprint) return _libraryFingerprint;
+  const { createHash } = await import("crypto");
+  const h = createHash("sha256");
+  // Names are unique after resolveRuleLibrary, so sorting by name is a stable
+  // order independent of how the packs happen to be concatenated.
+  for (const r of [...rules].sort((a, b) => a.name.localeCompare(b.name))) {
+    h.update(JSON.stringify([
+      r.name, r.ruleType, r.conditions, r.ruleLogic, r.timeWindowMinutes,
+      r.outputSeverity, r.outputCategory, r.alertTitle, r.description,
+      r.mitreTactics, r.mitreTechniqueIds, r.isEnabled ?? true,
+    ]));
+  }
+  h.update(JSON.stringify(Object.entries(RETIRED_RULE_NAMES).sort()));
+  _libraryFingerprint = h.digest("hex");
+  return _libraryFingerprint;
+}
+
 // ── Seed function (runs on first startup) ────────────────────────────────────
 
 export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: number }> {
@@ -817,10 +874,60 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       // below uses this, never the raw OUT_OF_BOX_RULES, so no strategy is dropped.
       const RESOLVED_RULES = await getResolvedRules();
 
+      // Which tenants actually need work? One aggregate over correlation_rules
+      // plus the fingerprint table answers that for the whole database, and in
+      // the steady state the answer is "none" — at which point everything below
+      // is skipped instead of being computed and discarded (B52-TEST-001).
+      const fingerprint = await libraryFingerprint(RESOLVED_RULES);
+      let tenantIds: string[] = (allTenants as Array<{ id: string; name?: string }>).map(t => t.id);
+      let contentSeedUsable = true;
+      try {
+        await db.execute(sql`
+          CREATE TABLE IF NOT EXISTS tenant_content_seed (
+            tenant_id   VARCHAR PRIMARY KEY,
+            fingerprint TEXT NOT NULL,
+            rule_count  INTEGER NOT NULL,
+            updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )`);
+        const counts: any = await db.execute(sql`
+          SELECT tenant_id, count(*)::int AS n FROM correlation_rules GROUP BY tenant_id`);
+        const actual = new Map<string, number>();
+        for (const r of (counts?.rows ?? counts ?? [])) actual.set(String(r.tenant_id), Number(r.n));
+        const marks: any = await db.execute(sql`
+          SELECT tenant_id, fingerprint, rule_count FROM tenant_content_seed`);
+        const mark = new Map<string, { fingerprint: string; rule_count: number }>();
+        for (const r of (marks?.rows ?? marks ?? [])) {
+          mark.set(String(r.tenant_id), { fingerprint: String(r.fingerprint), rule_count: Number(r.rule_count) });
+        }
+        const stale = tenantIds.filter((id) => {
+          const m = mark.get(id);
+          return !m || m.fingerprint !== fingerprint || m.rule_count !== (actual.get(id) ?? 0);
+        });
+        if (stale.length === 0) {
+          rulesLog.info(`[Seed] Content already current for all ${tenantIds.length} tenant(s) — nothing to do`);
+          return { seeded: 0, skipped: tenantIds.length * RESOLVED_RULES.length };
+        }
+        if (stale.length < tenantIds.length) {
+          rulesLog.info(`[Seed] ${stale.length} of ${tenantIds.length} tenant(s) need content work; the rest are current`);
+        }
+        tenantIds = stale;
+      } catch (e: any) {
+        // The fingerprint is an optimisation, never a gate: if it cannot be read
+        // or written, fall back to processing every tenant exactly as before.
+        contentSeedUsable = false;
+        rulesLog.warn(`[Seed] content fingerprint unavailable (${e?.message ?? String(e)}) — processing all tenants`);
+      }
+
       // ── Apply renames/withdrawals BEFORE anything reads existing names ───────
       // Must run first: the snapshot below decides what each tenant is "missing"
       // by name, so a row renamed after that snapshot would be inserted a second
       // time under its new name while the stale one lived on.
+      //
+      // This is also why the staleness check above runs BEFORE it rather than
+      // after: the retirement map is part of the fingerprint, so "every tenant
+      // is current" already means every retirement in it has been applied.
+      // Leaving this pass ahead of the check cost ~4 statements per retirement
+      // on every boot to re-discover that there was nothing left to retire.
       const retirements = Object.entries(RETIRED_RULE_NAMES);
       if (retirements.length > 0) {
         let renamed = 0, withdrawn = 0, keptTuned = 0;
@@ -902,7 +1009,6 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       // full ~1,800-rule library — the "I only see 50 rules" gap. Now we insert
       // only the rules each tenant is MISSING (matched by name): partially
       // seeded tenants are completed, fully seeded tenants are a no-op.
-      const tenantIds: string[] = (allTenants as Array<{ id: string; name?: string }>).map(t => t.id);
       const existing = await db
         .select({
           id: correlationRules.id,
@@ -1027,7 +1133,8 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         rulesLog.warn(`[Seed] orphaned-variant sweep failed: ${e?.message ?? String(e)}`);
       }
 
-      const ruleValues = (allTenants as Array<{ id: string }>).flatMap(tenant => {
+      const ruleValues = tenantIds.flatMap((tenantId) => {
+        const tenant = { id: tenantId };
         const have = existingByTenant.get(tenant.id) ?? new Set<string>();
         const seen = new Set<string>(); // belt-and-braces: RESOLVED_RULES is already unique-by-name
         const out: any[] = [];
@@ -1063,6 +1170,33 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         seeded = ruleValues.length;
         const toppedTenants = new Set(ruleValues.map((r: any) => r.tenantId)).size;
         rulesLog.info(`[Seed] Seeded/topped-up ${ruleValues.length} correlation rules across ${toppedTenants} tenant(s)`);
+      }
+
+      // Record what each processed tenant now holds, so the next boot can skip
+      // it. Written LAST and only for tenants this pass actually completed — a
+      // mark written before the work would let a failure mid-pass be remembered
+      // as success and never retried.
+      if (contentSeedUsable && tenantIds.length > 0) {
+        try {
+          const finalCounts: any = await db.execute(sql`
+            SELECT tenant_id, count(*)::int AS n FROM correlation_rules
+             WHERE tenant_id IN (${sql.join(tenantIds.map((id) => sql`${id}`), sql`, `)})
+             GROUP BY tenant_id`);
+          const now = new Map<string, number>();
+          for (const r of (finalCounts?.rows ?? finalCounts ?? [])) now.set(String(r.tenant_id), Number(r.n));
+          for (const id of tenantIds) {
+            await db.execute(sql`
+              INSERT INTO tenant_content_seed (tenant_id, fingerprint, rule_count, updated_at)
+              VALUES (${id}, ${fingerprint}, ${now.get(id) ?? 0}, NOW())
+              ON CONFLICT (tenant_id) DO UPDATE
+                SET fingerprint = EXCLUDED.fingerprint,
+                    rule_count  = EXCLUDED.rule_count,
+                    updated_at  = NOW()`);
+          }
+        } catch (e: any) {
+          // Failing to record the mark costs a redundant pass next boot, nothing more.
+          rulesLog.warn(`[Seed] could not record content fingerprint: ${e?.message ?? String(e)}`);
+        }
       }
     } finally {
       try {

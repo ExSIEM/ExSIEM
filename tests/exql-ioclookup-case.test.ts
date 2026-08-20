@@ -83,8 +83,11 @@ async function main() {
   const exact = await applyIOCLookup([{ host: "EvilDomain.COM" }], "host", T);
   ok(exact[0].ioc_match === true, `byte-exact row value still matches (no regression on the old exact path)`);
 
-  // Cleanup.
-  await db.execute(sql`DELETE FROM ioc_entries WHERE tenant_id IN (${T}, ${T_OTHER})`);
+  // Cleanup. Deleting the ioc_entries left the TENANTS behind, and a leaked
+  // tenant is not inert — it carries a full out-of-box rule library and skews
+  // every later test sharing this database (B52-TEST-001). Purge both.
+  const { purgeTenantVia } = await import("./_tenant-cleanup");
+  for (const t of [T, T_OTHER]) await purgeTenantVia((text) => db.execute(sql.raw(text)), t);
 
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  ExQL ioclookup case parity: ${passed} passed, ${failed} failed`);

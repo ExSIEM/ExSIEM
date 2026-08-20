@@ -1117,7 +1117,13 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects tactics, techniques, and procedures associated with APT29 (Cozy Bear/SVR).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bsunburst\\b|\\bteardrop\\b|\\bsunspot\\b|\\braindrop\\b|\\benvyscout\\b|\\bbeatdrop\\b|\\bboombox\\b|\\bgoldfish\\b|avsvmcloud\\.com|solarwinds[^\\n]{0,40}orion|\\bapt\\s?29\\b|cozy[^\\n]{0,20}bear|midnight[^\\n]{0,20}blizzard|\\bnobelium\\b|\\.iso\\b[^\\n]{0,120}\\.lnk\\b|add[^\\n]{0,40}service[^\\n]{0,40}principal[^\\n]{0,40}credential)" },
+      // The trailing alternatives came in from "Midnight Blizzard Russia-Nexus
+      // Credential Attack" (pack12), retired into this rule in 2.1062.0: it was
+      // a second enabled threshold-one critical for the same actor, so one
+      // SUNBURST detection raised two identical criticals (B52-DET-001). Every
+      // indicator it carried that this pattern did not already reach is folded
+      // in here, so the merge costs no coverage — only the duplicate alert.
+      { field: "message", operator: "regex", value: "(?i)(\\bsunburst\\b|\\bteardrop\\b|\\bsunspot\\b|\\braindrop\\b|\\benvyscout\\b|\\bbeatdrop\\b|\\bboombox\\b|\\bgoldfish\\b|avsvmcloud\\.com|solarwinds[^\\n]{0,40}orion|\\bapt\\s?29\\b|cozy[^\\n]{0,20}bear|midnight[^\\n]{0,20}blizzard|\\bnobelium\\b|\\.iso\\b[^\\n]{0,120}\\.lnk\\b|add[^\\n]{0,40}service[^\\n]{0,40}principal[^\\n]{0,40}credential|\\bunc2452\\b|dark[\\s_-]?halo|\\bmagicweb\\b|\\bfoggyweb\\b|\\bgoldmax\\b|\\bgoldfinder\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

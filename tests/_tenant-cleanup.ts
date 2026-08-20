@@ -37,28 +37,90 @@ export interface QueryableClient {
 }
 
 /**
+ * Run one statement, however the caller is connected. Tests reach the database
+ * two ways — a raw `pg` Client, or the drizzle `db` — and a helper that only
+ * spoke `pg` is a helper the drizzle-based tests could not call, which is a
+ * large share of the ones that leak. `purgeTenantVia` takes the statement
+ * runner instead of the connection:
+ *
+ *     import { sql } from "drizzle-orm";
+ *     await purgeTenantVia((text) => db.execute(sql.raw(text)), TENANT);
+ */
+export type ExecuteSql = (text: string) => Promise<unknown>;
+
+/**
+ * The catalog-driven delete, as SQL, for a caller that runs its own statements.
+ *
+ * WHY THE RETRY LOOP. `information_schema` returns the tables in no particular
+ * order, and tenant tables reference each other — `alerts.offense_id` points at
+ * `offenses.id`. A single pass therefore deletes the parent before the child
+ * whenever the catalog happens to list it first, and the whole purge dies on
+ * `alerts_offense_id_offenses_id_fk`. This helper's own comment claimed child
+ * rows went first; nothing made that true, it was luck, and the luck ran out on
+ * the first tenant that owned both an alert and the offense it belonged to.
+ *
+ * Rather than hard-code an order that rots as tables are added — the same
+ * mistake the hand-written table list made — each pass skips the tables that
+ * are still blocked and tries them again on the next one. Every pass that
+ * survives a foreign-key violation has deleted at least one blocking child, so
+ * the blocked set strictly shrinks and the loop terminates; if a pass clears
+ * nothing, the constraint is genuinely unsatisfiable and it raises rather than
+ * reporting a purge that did not happen.
+ */
+export function purgeTenantStatements(tenantId: string): string[] {
+  const lit = `'${tenantId.replace(/'/g, "''")}'`;
+  return [
+    `DO $$
+     DECLARE
+       t text;
+       blocked text[] := ARRAY[]::text[];
+       pending text[];
+       pass int := 0;
+     BEGIN
+       SELECT array_agg(table_name::text)
+         INTO pending
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND column_name = 'tenant_id';
+       IF pending IS NULL THEN RETURN; END IF;
+
+       WHILE array_length(pending, 1) > 0 LOOP
+         pass := pass + 1;
+         blocked := ARRAY[]::text[];
+         FOREACH t IN ARRAY pending LOOP
+           BEGIN
+             EXECUTE format('DELETE FROM public.%I WHERE tenant_id = %L', t, ${lit});
+           EXCEPTION WHEN foreign_key_violation THEN
+             blocked := array_append(blocked, t);
+           END;
+         END LOOP;
+         -- A pass that cleared nothing will clear nothing next time either.
+         IF array_length(blocked, 1) = array_length(pending, 1) THEN
+           RAISE EXCEPTION 'purgeTenant: % table(s) still blocked by foreign keys after % pass(es): %',
+             array_length(blocked, 1), pass, array_to_string(blocked, ', ');
+         END IF;
+         pending := blocked;
+       END LOOP;
+     END $$;`,
+    `DELETE FROM tenants WHERE id = ${lit}`,
+  ];
+}
+
+/** `purgeTenant` for a caller that supplies its own statement runner. */
+export async function purgeTenantVia(exec: ExecuteSql, tenantId: string): Promise<void> {
+  for (const stmt of purgeTenantStatements(tenantId)) await exec(stmt);
+}
+
+/**
  * Delete every row belonging to `tenantId`, across every public table that has a
  * `tenant_id` column, then the tenant itself.
  *
- * Child rows go first so foreign keys do not block the tenant delete. Safe to
- * call when the tenant does not exist.
+ * Foreign keys between tenant tables are resolved by retry, not by a declared
+ * order (see purgeTenantStatements). Safe to call when the tenant does not exist.
  */
 export async function purgeTenant(client: QueryableClient, tenantId: string): Promise<void> {
   // Identifier and literal are both quoted by format(%I/%L), so a tenant id
   // cannot break out of the statement even though this is dynamic SQL.
-  await client.query(
-    `DO $$
-     DECLARE t text;
-     BEGIN
-       FOR t IN
-         SELECT table_name FROM information_schema.columns
-         WHERE table_schema = 'public' AND column_name = 'tenant_id'
-       LOOP
-         EXECUTE format('DELETE FROM public.%I WHERE tenant_id = %L', t, $1);
-       END LOOP;
-     END $$;`.replace("$1", `'${tenantId.replace(/'/g, "''")}'`),
-  );
-  await client.query(`DELETE FROM tenants WHERE id = $1`, [tenantId]);
+  await purgeTenantVia((text) => client.query(text), tenantId);
 }
 
 export interface TenantResidue {

@@ -382,6 +382,65 @@ const _parseCache = new Map<string, ParsedQuery>();
 
 const _MAX_QUERY_LENGTH = 8_000;
 
+// ── Opaque observable protection (B52-EXQL-001) ─────────────────────────────
+// Keyword extraction strips routing words with dozens of \b-anchored global
+// replacements. In JavaScript `-`, `.`, `/`, `\` and `@` are all word
+// boundaries, so `\baudit\b` matches the middle of an observable an analyst
+// copied straight out of a log: `B52-AUDIT-TENANT-B-1787186623648` came back
+// out as `B52--TENANT-B-1787186623648`, a keyword that matches nothing, and
+// the search reported zero rows for an event sitting in the tenant.
+//
+// Underscore-joined identifiers were never exposed — `_` is a \w character, so
+// `\b` does not split on it. That is exactly why the routing-word lists can go
+// on spelling their multi-word entries `brute_force` and `network_flow`
+// untouched by this: only the separators that really are word boundaries need
+// cover, so protecting them costs the routing vocabulary nothing.
+//
+// maskObservables() swaps each such token for a placeholder no strip rule can
+// match and hands back a restore(); the caller unmasks once the strips have
+// run. A value belonging to a `field:value` / `field=value` shortcut is left
+// alone deliberately — those must still be removed by the explicit shortcut
+// rules — so a match never starts immediately after a `:` or `=`.
+const _OBSERVABLE_RX = new RegExp(
+  "(?<![:=])(?:" + [
+    String.raw`[A-Za-z]:[\\/][^\s|"']*`,                            // C:\Windows\System32
+    String.raw`[A-Za-z0-9_.-]+[\\/][^\s|"']*`,                      // /var/log/auth.log, UNC, URL tail
+    String.raw`[\\/][A-Za-z0-9_.-][^\s|"']*`,                       // leading-slash path
+    String.raw`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`,   // email / UPN
+    String.raw`\bCVE-\d{4}-\d{4,7}\b`,                              // CVE id
+    String.raw`\b(?:[A-Fa-f0-9]{32}|[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})\b`, // md5 / sha1 / sha256
+    String.raw`\b(?:[A-Za-z0-9_]+-)+[A-Za-z0-9_]+\b`,               // hyphenated identifier
+    String.raw`\b(?:[A-Za-z0-9_-]+\.)+[A-Za-z]{2,}\b`,              // FQDN / domain / file.ext
+  ].join("|") + ")", "g");
+
+const _OBS_OPEN = "\uE000";
+const _OBS_CLOSE = "\uE001";
+
+// A bare IPv4 or CIDR belongs to the ip:/cidr: filters, which strip it from the
+// keyword text themselves. Masking it would hide it from those rules and leave
+// it behind as a literal keyword, so it stays visible.
+const _BARE_IP_RX = /^\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?$/;
+
+function maskObservables(s: string): { masked: string; restore: (t: string) => string } {
+  const kept: string[] = [];
+  const masked = s.replace(_OBSERVABLE_RX, (tok) =>
+    _BARE_IP_RX.test(tok) ? tok : `${_OBS_OPEN}${kept.push(tok) - 1}${_OBS_CLOSE}`);
+  if (!kept.length) return { masked: s, restore: (t) => t };
+  const rx = new RegExp(`${_OBS_OPEN}(\\d+)${_OBS_CLOSE}`, "g");
+  return { masked, restore: (t: string) => t.replace(rx, (_m, i) => kept[Number(i)] ?? "") };
+}
+
+// A leading token that reads as a copied identifier rather than a source name
+// (hyphen-joined AND carrying a digit, e.g. `AUDIT-B52-TENANT-B-17871866`).
+// Without this, the `^audit\b`-style source-prefix rules below claim the first
+// segment of such an identifier and route the whole search to a virtual source
+// the analyst never asked for. Digit-free compounds like `dns-tunnel` keep
+// their existing routing.
+function startsWithOpaqueIdentifier(baseSegment: string): boolean {
+  const lead = baseSegment.trim().match(/^(?:[A-Za-z0-9_]+-)+[A-Za-z0-9_]+/)?.[0];
+  return !!lead && /\d/.test(lead);
+}
+
 function parseExQL(rawQuery: string): ParsedQuery {
   // Hard cap — reject absurdly long inputs (ReDoS / memory exhaustion)
   if (rawQuery.length > _MAX_QUERY_LENGTH) {
@@ -554,6 +613,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const _skipSingleVirtualRouting = filters.some(f => f.field.startsWith("_virtual_"));
 
   if (_skipSingleVirtualRouting) { /* OR-chain of virtual sources already handled above */ }
+  else if (startsWithOpaqueIdentifier(baseSegment)) { /* copied identifier, not a source name (B52-EXQL-001) */ }
   else if (/^logs?\b/i.test(baseSegment))                { source = "logs"; /* explicit "logs" keyword — already default */ }
   else if (/^alerts?\b/i.test(baseSegment))         { source = "alerts"; }
   else if (/^offenses?\b/i.test(baseSegment))        { source = "offenses"; }
@@ -1446,8 +1506,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // of a keyword OR/AND search (e.g. "mimikatz OR powershell" lost powershell).
       if (!/\w+:[^\s]+|\w+\s*[=!><]+/.test(original)) return structural;
       // Otherwise a surviving routing word is a routing prefix that accompanied
-      // the shortcut (e.g. "logs level:error") and should be removed.
-      return structural
+      // the shortcut (e.g. "logs level:error") and should be removed. Opaque
+      // observables are masked across the word-list strips so a routing word
+      // embedded in a copied identifier survives intact (B52-EXQL-001).
+      const _obs = maskObservables(structural);
+      return _obs.restore(_obs.masked
       // Strip source-routing keywords (same set as keywordPart below)
       .replace(/\b(logs?|alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|tenants?)\b/gi, "")
       .replace(/\b(auth|firewall|web|proxy|dns|endpoint|edr|cloud|email_logs?|email|vpn|database|db|malware|intrusion|ids|ips|phishing)\b/gi, "")
@@ -1481,7 +1544,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       .replace(/\b(misp|opencti|taxii|stix|threatconnect|anomali|recorded_future|virustotal|shodan|greynoise)\b/gi, "")
       .replace(/\b(crowdstrike|falcon|sentinelone|sentinel_one|carbon_black|cylance|cybereason|trellix|cbr|cortex_xdr|jamf|intune|mobile_iron|workspace_one|lenel|genetec|ccure|physical_access|pacs)\b/gi, "")
       .replace(/\b(veeam|commvault|rubrik|cohesity|netapp|pure_storage|dell_emc|emc_isilon|attivo|illusive|canarytokens|zoom|webex|skype)\b/gi, "")
-      .trim();
+      .trim());
     };
     if (/\s+OR\s+/i.test(baseSegment)) {
       const rawTerms = baseSegment.split(/\s+OR\s+/i).map(t => stripShortcuts(t)).filter(t => t.length > 0);
@@ -1498,7 +1561,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
     }
   }
-  const keywordPart = baseSegment
+  const _kwStructural = baseSegment
     // strip field=value / field op value patterns first — before word-level strips eat the value token
     .replace(/\w+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s|]+)/g, "")
     .replace(/\w+\s+(?:contains|not_contains|in|regex|starts_with|ends_with)\s+(?:"[^"]*"|'[^']*'|[^"\s|]+)/gi, "")
@@ -1526,7 +1589,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bsha256:[a-fA-F0-9]+/gi, "")
     .replace(/\bsha1:[a-fA-F0-9]+/gi, "")
     .replace(/\bmd5:[a-fA-F0-9]+/gi, "")
-    .replace(/\bmitre:[A-Z0-9.]+/gi, "")
+    .replace(/\bmitre:[A-Z0-9.]+/gi, "");
+
+  // Every shortcut prefix and field=value pair is gone; what is left is the free
+  // text. Mask the opaque observables in it before the routing-word strips run,
+  // so `\baudit\b` can no longer bite a chunk out of a copied identifier like
+  // `B52-AUDIT-TENANT-B-1787186623648` (B52-EXQL-001).
+  const _kwObs = maskObservables(_kwStructural);
+  const keywordPart = _kwObs.restore(_kwObs.masked
     // strip virtual source keywords (now safe since colon-shortcut prefixes already removed)
     .replace(/\b(logs?|alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|tenants?)\b/gi, "")
     .replace(/\btenant:[\w.\- ]+/gi, "")
@@ -1673,7 +1743,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g, "")
     // strip leftover parentheses (from paren-grouped shortcuts like (level:error OR level:warn))
     .replace(/[()]/g, "")
-    .trim();
+    .trim());
 
   // Strip surrounding quotes from keyword part (quoted phrase search → contains exact phrase)
   const stripKwQuotes = (s: string) => s.replace(/^["'](.+?)["']$/, "$1").trim();

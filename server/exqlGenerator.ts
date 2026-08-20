@@ -326,10 +326,22 @@ export function looksLikeExQL(query: string): boolean {
   // source so prose like "select all failed logins from last week" still
   // routes to the translator.
   if (new RegExp(String.raw`^select\b[\s\S]+?\bfrom\s+(${EXQL_SOURCES})\b`, "i").test(q)) return true;
+  // A query that is nothing but a quoted phrase is the analyst saying "this
+  // exact string" — the engine already turns it into `message contains <phrase>`
+  // verbatim. Routing it through the translator instead spent an AI call to
+  // rewrite an exact identifier the operator had copied out of a log
+  // (B52-EXQL-001). Quotes are the least ambiguous intent in the box; honour them.
+  if (/^"[^"]{2,}"$/.test(q) || /^'[^']{2,}'$/.test(q)) return true;
   if (q.includes("|")) return true;                             // has a pipe
   if (/\bstats\s+\w+\s*\(/i.test(q)) return true;               // stats avg(field)
   if (/\b\w+\s*(=|!=|>=|<=|>|<)\s*\S/.test(q)) return true;     // field op value
-  if (/\b(port|net|cidr|cve|hash|md5|sha1|sha256|asn|process|hostname|user|ip|src|dst|source_ip|src_ip|dest_ip|dst_ip|destination_ip|sourceip|destinationip|severity|category|action|domain|proto|host|file|filename|cmd|url|status|method|mitre|technique|tactic):\S/i.test(q)) return true; // field:value shortcut (incl. explicit source_ip/dest_ip/hash-type aliases)
+  // field:value shortcut (incl. explicit source_ip/dest_ip/hash-type aliases).
+  // `message`/`msg`/`log`/`logtext` belong here as much as any other field: the
+  // engine has always compiled them to `message contains …`, but leaving them
+  // out of the classifier meant `message:"prod-audit-edge-01"` was read as prose
+  // and handed to the translator, which rewrote the exact identifier it names
+  // (B52-EXQL-001). The value may be quoted — `\S` covers the opening quote.
+  if (/\b(port|net|cidr|cve|hash|md5|sha1|sha256|asn|process|hostname|user|ip|src|dst|source_ip|src_ip|dest_ip|dst_ip|destination_ip|sourceip|destinationip|severity|category|action|domain|proto|host|file|filename|cmd|url|status|method|mitre|technique|tactic|message|msg|logtext|log):\S/i.test(q)) return true;
   if (/^blade:(anomalies|profiles|\w+)\b/i.test(q)) return true; // BLADE/UEBA + vendor shortcuts
   if (new RegExp(String.raw`^(${EXQL_SOURCES})\b`, "i").test(q)) return true; // starts with a source
 

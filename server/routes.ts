@@ -804,12 +804,17 @@ async function performAiLogSearch(query: string, filters: {
   // zero is qualified with the tenant's window watermark.
   let consistencyWarnings: string[] = [];
   let fallbackServed = false;
+  // Why the fallback had to serve (B52-EXQL-001): a query the translator
+  // rewrote past its own evidence is not a lagging index, and telling the
+  // analyst it is sends them off to wait for nothing.
+  let fallbackReason: "indexing-lag" | "query-rewrite" | null = null;
   if (result.success && result.totalCount === 0 && !result.aggregation && !result.timechart && tenantId) {
-    const probe = await zeroResultConsistencyCheck({ originalQuery: query, exqlQuery, tenantId });
+    const probe = await zeroResultConsistencyCheck({ originalQuery: query, exqlQuery, tenantId, translated: !isExQL });
     if (probe) {
       consistencyWarnings = probe.warnings;
       if (probe.fallbackTotal > 0) {
         fallbackServed = true;
+        fallbackReason = probe.fallbackReason;
         result.rows = probe.fallbackRows;
         result.totalCount = probe.fallbackTotal;
       } else if (probe.warnings.length === 0) {
@@ -857,8 +862,13 @@ async function performAiLogSearch(query: string, filters: {
     warnings: [...(result.warnings ?? []), ...consistencyWarnings],
     // True when the rows came from the tenant-scoped relational hot-store
     // fallback rather than the search tier (B50-UI-002) — the UI must present
-    // them as fallback evidence with the accompanying indexing-lag warning.
+    // them as fallback evidence with the accompanying warning.
     hotStoreFallback: fallbackServed,
+    // WHICH fault the fallback covered for: "indexing-lag" (events accepted but
+    // not yet searchable — retrying works) or "query-rewrite" (events indexed
+    // and searchable, the executed ExQL missed them — the query has to change).
+    // null when no fallback was served. The UI must not render one as the other.
+    fallbackReason,
   };
 }
 

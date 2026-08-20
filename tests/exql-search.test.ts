@@ -10,6 +10,7 @@ import { db } from "../server/db";
 import { sql } from "drizzle-orm";
 import { executeExQL } from "../server/exqlEngine";
 import { randomUUID } from "crypto";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 const TENANT = "11111111-2222-3333-4444-555555555555";
 let pass = 0, fail = 0;
@@ -232,6 +233,11 @@ async function main() {
   //    never reach SQL). It must not error or crash.
   r = await q("firewall last 24h | boguscommand123 xyz");
   check(r.success && !r.error, "leniency: unknown command ignored (no crash/error)", `err=${r.error ?? ""}`);
+
+  // A test that creates a tenant owns removing it (B52-TEST-001): a leaked
+  // tenant carries a full out-of-box rule library and skews every later test
+  // that shares this database.
+  await purgeTenantVia((text) => db.execute(sql.raw(text)), TENANT);
 
   console.log(`\n═══════════════════════════════════════════════════`);
   console.log(`  ExQL: ${pass} passed, ${fail} failed`);

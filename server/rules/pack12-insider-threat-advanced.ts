@@ -73,26 +73,19 @@ export const RULES_PACK12: SeedRule[] = [
   },
 
   // ── Nation-State Advanced Persistent Threat ───────────────────────────────────
-  {
-    name: "Midnight Blizzard Russia-Nexus Credential Attack",
-    description: "Detects Midnight Blizzard (NOBELIUM/APT29) credential spray and OAuth abuse patterns.",
-    ruleType: "pattern_match",
-    conditions: [
-      // This CRITICAL carried `consent.*to.*application` and `add.*service
-      // .*principal.*credential` — techniques every OAuth-abusing actor uses,
-      // and both routine operations besides. A rule named for ONE actor cannot
-      // key on a technique shared by all of them: it fired on an internal
-      // single-tenant app consent. What is left identifies the actor.
-      { field: "message", operator: "regex", value: "(?i)(midnight[\\s_-]?blizzard|\\bnobelium\\b|\\bAPT29\\b|cozy[\\s_-]?bear|\\bUNC2452\\b|\\bDark[\\s_-]?Halo\\b|SolarWinds[^\\n]{0,20}(SUNBURST|TEARDROP|SUNSPOT)|\\bSUNBURST\\b|\\bTEARDROP\\b|\\bMagicWeb\\b|\\bFOGGYWEB\\b|\\bGoldMax\\b|\\bGoldFinder\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "critical",
-    outputCategory: "APT",
-    alertTitle: "Midnight Blizzard Russia-Nexus APT Activity",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1078"],
-  },
+  // "Midnight Blizzard Russia-Nexus Credential Attack" stood here until
+  // 2.1062.0. An earlier fix had stripped its OAuth/credential conditions —
+  // techniques every OAuth-abusing actor uses — leaving a pattern that did
+  // nothing but name the actor: SUNBURST, TEARDROP, NOBELIUM, APT29, Cozy Bear,
+  // Midnight Blizzard. That is the job "APT29 Cozy Bear TTPs Detected" already
+  // held, so one SUNBURST detection raised two threshold-one criticals for one
+  // group under two of its names (B52-DET-001) — the very duplication the
+  // alias-consolidation map exists to prevent, arriving from a rule the map
+  // predated. Retired into that survivor via RETIRED_RULE_NAMES, with its six
+  // unique indicators (UNC2452, Dark Halo, MagicWeb, FOGGYWEB, GoldMax,
+  // GoldFinder) folded into the survivor's pattern first. Narrowing it back to
+  // behaviour instead would have restored exactly the OAuth conditions the
+  // earlier fix removed for firing on routine single-tenant app consent.
   {
     name: "Sandworm Ukraine Destructive Malware",
     description: "Detects Sandworm (VOODOO BEAR) destructive malware indicators including Industroyer2, CaddyWiper, and HermeticWiper.",
