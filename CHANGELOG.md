@@ -3,6 +3,60 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1061.0] - 2026-08-20
+
+### Twelve critical rules that had never been reached, and what reaching them exposed
+1,205 of the shipped rules had never been touched by a scenario. These twelve were critical, and every one was UNTESTED for the same reason: its pattern needed the log to state a verdict.
+
+| Rule | Was | Now reads |
+|---|---|---|
+| AMSI / ETW Bypass Attempt | `AMSI.*bypass.*detect` | `amsiInitFailed` in a 4104 script block, an `AmsiScanBuffer` patch, `amsi.dll` unhooked, `AmsiEnable` driven to 0 |
+| ADCS ESC1-8 Abuse | `ADCS.*ESC.*exploit` | certipy / Certify.exe / ForgeCert, `ENROLLEE_SUPPLIES_SUBJECT`, `EDITF_ATTRIBUTESUBJECTALTNAME2`, `certfnsh.asp`, a 4886 whose SAN names an account the requester is not |
+| Active Directory Object Attribute Tampering | `AD.*attribute.*tamper.*unauth` | the RBCD attribute, an SPN or `userAccountControl` write in a 5136, unconstrained delegation |
+| Active Directory Replication to Non-DC | `DRS.*GetChanges.*non-controller` | 4662 on the DS-Replication-Get-Changes GUIDs, `lsadump::dcsync`, secretsdump, `DRSGetNCChanges` |
+| AD AdminSDHolder Modification | `AdminSDHolder.*tamper` | the AdminSDHolder object itself, SDProp, a `dsHeuristics` write |
+| AD Schema Modification | `CN=Schema.*modified.*unauthorized` | the schema naming context, `classSchema`/`attributeSchema`, `schemaUpdateNow`, a Schema Admins add |
+| Log4Shell / Log4j Exploit Attempt | `jndi.*callback.*observed` | `${jndi:`, the `${${::-j}}` obfuscation, a JNDI scheme URL, the three CVE ids |
+| Apache Struts RCE Exploitation Attempt | OGNL only | `#_memberAccess`, the Runtime/ProcessBuilder sinks, the `redirect:`/`action:` prefixes, CVE-2023-50164 |
+| Secret Committed to a Source Repository | `secret.*<verdict>` ×5 | GitHub `secret_scanning_alert`, gitleaks, trufflehog, and the key shapes themselves (`AKIA`, `ghp_`, `xox*`, `sk_live_`, a PEM header) |
+| ALPHV/BlackCat Ransomware Indicators | `.alphv.*extension` | the `--access-token` the binary refuses to run without, and the `RECOVER-<random>-FILES` note |
+| ActiveMQ/RocketMQ Deserialization RCE | `activemq.*deserializ.*exploit` | CVE-2023-46604 / CVE-2023-33246, `ClassPathXmlApplicationContext`, `rocketmqHome` injection, an OpenWire unmarshal failure |
+| Adversary-in-the-Middle Phishing (AiTM) | `AiTM.*detect` ×6 | evilginx / Modlishka / Muraena / EvilnoVNC by name, a replayed session cookie, a token replay from a different IP |
+
+`API Key Exposed in Public Repository` was renamed to **Secret Committed to a Source Repository**. Every signal it reads is just as true of a private repository, and suppressing those to fit the name would have been worse than the name.
+
+### Nine rules that were the same detection written more than once
+Making one rule in a cluster fire is what made the rest of the cluster visible — two rules that never fire never co-fire, so the multiplicity bench had nothing to see. One AMSI bypass raised **five** criticals the moment the rewrite landed.
+
+- **AMSI Bypass Attempt**, **AMSI Bypass Detected**, **AMSI Bypass Attempt Detected** and **AMSI Bypass Technique Detected** → folded into `AMSI / ETW Bypass Attempt`, the only one that also covers ETW.
+- **Apache Log4j JNDI Callback Detected** → `Log4Shell / Log4j Exploit Attempt`. Its description claimed to prove a *successful* callback "not just the probe", and then matched the probe.
+- **Sliver C2 Framework Detected** → `Sliver C2 Framework Activity`. The retired rule's pattern was one alternation written out three times in a row.
+- **Linux /etc/passwd Modification** → `/etc/passwd or /etc/shadow Modified`.
+- **Tailgating Incident Reported** → `Tailgating / Piggybacking Detected`.
+- **ALPHV/BlackCat Ransomware Group** and **AiTM Phishing Session Cookie Hijack** → their rewritten twins.
+
+Three more rules were reading things that belong to other rules: `Metasploit Framework Activity` carried `sliver.*implant`, `cobalt.*strike` and `beacon.*staging` — a mis-attributed alert is worse than a duplicate, it sends the responder to the wrong playbook; `Windows Event 4720 - User Account Created` carried a bare `useradd`, a Linux binary; `Unauthorized Data Center Physical Access` carried tailgating, which is a severity opinion about an alert the tailgating rule already raises.
+
+### A silent escape-mangling bug, and the gate that now catches it
+Writing twelve proven patterns out of a JSON file into TypeScript turned every `\\s` into `\s`, `\\D` into `\D` and `\\$` into `\$`. In a TS double-quoted literal those are `s`, `D` and an end-of-line **anchor**. Nothing failed: `tsc` passed, the ReDoS shape gate passed, the rules seeded, and the regexes matched a different language than the one that had been proven.
+
+Invariant **835** already existed for the loud half of this — escapes that produce a control character — and was written after the same class cost eight detections in 2.1028.0. It has been widened: inside a rule's `value:` string the only legitimate backslash is a doubled one, so anything else fails the build regardless of what follows it. That found **26 pre-existing sites** across five packs, all `\.` and `\/`, every one now doubled.
+
+### Windows Hello for Business is not a shadow-credentials attack
+The false-positive bench caught the rewritten attribute rule raising **200 criticals** on `msDS-KeyCredentialLink` — the attribute Windows Hello writes on every passwordless enrolment, and the one thing in the corpus that was put there specifically to hold this rule honest. Shadow credentials now have a single owner: the purpose-named rule, which gained the privileged-user targets it was missing (a key credential on `CN=Administrator` used to fall to the generic rule), and the generic rule no longer reads the attribute at all. Invariant **846** fails the build if any rule fires on a Hello enrolment line.
+
+### Honest limits
+- **1,191 of 1,636 rules (73%) are still UNTESTED.** Nothing has ever reached them. This release moved 14 of them, and that is the honest rate of progress.
+- 2,181 of 5,910 branches (37%) still need a verdict word. Reported every run, deliberately not gated.
+- The multiplicity number is measured on the scenario corpus, not a real estate. Clusters that only duplicate on traffic the corpus does not contain are still invisible.
+
+### Gates
+- Detection efficacy **522/522**, floor ratcheted 498 → 522. 24 new scenarios, 15 new benign decoys.
+- False-positive rate **0.00%** across 360 benign templates.
+- Alert multiplicity mean **1.45**, worst case 5 → **4**, on 23 more detected events than the previous baseline.
+- Security-regression **3,084** invariants (new: 844 wrong-framework attribution, 845 wrong-platform binaries, 846 Windows Hello).
+- Dead-branch, reachability, substring-collision, parser claim-gate, healthy-state, repo-integrity: all clean.
+
 ## [2.1060.0] - 2026-08-20
 
 ### Fixed
