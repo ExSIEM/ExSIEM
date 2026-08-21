@@ -3,6 +3,416 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1078.0] - 2026-08-21
+
+The rest of Build 57's remediation package, and three defects found while
+gating it. 2.1077.0 covered `PKG-001`, `ONB-023/024/025` and `CORE-003`; this is
+`ING-006`, `ING-007`, `AI-008` and `LOCK-001`'s missing half.
+
+### The fix for the install blocker shipped seven packages a day old
+
+2.1077.0 regenerated `package-lock.json`, which the manifest asked for and the
+blocker required. It was regenerated with a plain `npm install
+--package-lock-only` — and **npm has no `minimumReleaseAge`**. pnpm has one and
+this repo declares seven days, so the npm lock resolved onto whatever the
+registry had published that morning: seven entries inside the window,
+`@smithy/core`, `@smithy/node-http-handler` and `@smithy/signature-v4` at
+**~27 hours old**.
+
+That is B54-INST-001 reintroduced by the fix for the npm blocker, and it was
+invisible for the reason it was invisible the first time: `npm run audit:age`
+reads `pnpm-lock.yaml`. It reported clean, correctly, about the other file —
+while `install.sh` installs from the one nobody was checking.
+
+`tools/supply-chain-age-audit.mjs` already named this case in its own header,
+"a lockfile produced by a different package manager", and the code below that
+paragraph did not implement it. It reads both now. The npm lock's `packages`
+keys are install *paths*, so one version legitimately appears at many of them
+and the pnpm parser's shortfall check would fire on every healthy file; the npm
+reader throws on the failure this format can actually have — an entry yielding
+no name or no version. Audited surface: 1,053 → **1,280** entries.
+
+npm cannot express "at least N days old", but it can express "as the registry
+stood at T". `npm run lock:npm` reads `minimumReleaseAge` from
+`pnpm-workspace.yaml` and hands `now - window` to npm as `--before`, so the npm
+side obeys a policy npm has no setting for, from the same declared number. All
+1,280 entries predate the window now.
+
+### Nothing ran `npm ci` against the thing a customer downloads
+
+Every CI job installs in a **checkout**. A customer downloads the release
+archive — `git archive` of the tag — and runs `install.sh`, which runs `npm ci`.
+Four releases shipped a package that could not complete that command, and it took
+an outside auditor to find out.
+
+`release-artifact-installs` builds the exact archive GitHub publishes, extracts
+it to a clean directory with **no warm npm cache**, runs the command `install.sh`
+runs with the flags it uses, and asserts `install.sh`'s own success test — that
+`node_modules/.bin/vite` exists. It greps `install.sh` for both, so the gate
+cannot drift from the script it stands in for. It does not run `install.sh`:
+that needs root, a supported distro and PostgreSQL. It runs its dependency
+stage, and says so.
+
+### A source test wrote a real event and left the card saying nothing happened
+
+The contained test enqueues a synthetic entry through the generic writer, which
+aggregates by source *type* and has no source id to attribute back. So the test
+genuinely wrote a row, reported success, and left the source reading
+**`configuring`, 0 events, no last-event time** — the operator's only evidence
+that ingestion works said it did not. `lastEventAt`, `eventsReceived`,
+`errorMessage` and `status` are updated on the exact row now, through the same
+tenant-checked predicate that loaded it, and an explicit `paused` is preserved:
+an operator may test the writer while deliberately keeping the listener down.
+
+The page then refetched the inventory — into `Cache-Control: private,
+max-age=30, stale-while-revalidate=120`. **A React Query invalidation cannot
+evict an HTTP response from the browser's cache**, so the refresh was answered
+from the pre-test snapshot for the next thirty seconds. `no-store` now: status
+and counters are operational state.
+
+### The gate for that class could not see either half of it
+
+2.1075.0 built a cross-reference — every `/api` key the client invalidates after
+a mutation, against every GET that sets a browser-cacheable directive — and it
+reported clean through all of this. Two blind spots, and the log-source endpoint
+fell into both:
+
+- **Query keys.** The matcher required a double quote. The client writes 122 keys
+  and it read **103**, silently ignoring nineteen single-quoted ones —
+  `/api/siem/log-sources` among them.
+- **Route declarations.** It matched `app.get(...)` only. Routes on an Express
+  Router carry a path *relative* to wherever `routes.ts` mounts them, so
+  `/api/siem/log-sources` is written `router.get("/log-sources", …)`. It saw
+  **none** of the 97 router-declared GET routes.
+
+Both fixed — mount prefixes resolved from `routes.ts` rather than hardcoded, so a
+router whose prefix cannot be resolved fails instead of passing quietly — and the
+widened gate immediately found a **third instance nobody had reported**:
+`GET /api/siem/correlation-rules` is `private, max-age=60,
+stale-while-revalidate=300` and is invalidated by create, edit, delete *and*
+enable/disable. Deleting a correlation rule left it on the page under the toast
+announcing its deletion, for a minute, exactly as the AI-model card did. Now
+`no-store`, with its server-side `CacheService` entry untouched, so dropping the
+browser directive costs no query.
+
+`GET /api/offenses/:id/narrative` is `no-store` too. 2.1077.0 made that card poll
+every five seconds; the poll is worth only as much as the response not being
+cached, and the route set no directive at all — uncacheable today only because
+nothing gives a heuristic a lifetime to compute.
+
+### A local Ollama model could never pass its own connection test
+
+The model form saves Local / Self-Hosted as `modelType: "local"`, so nothing in
+the record said "ollama". Provider detection was by hostname, `"local"` matched
+none of the cloud branches, and the OpenAI-compatible fallback appended its
+standard path to an endpoint that already had one:
+
+```
+POST http://127.0.0.1:11434/api/chat/v1/chat/completions
+```
+
+A perfectly healthy local runtime failed its own test, and the endpoint it
+reported was not the one the operator had configured. `testAiModel` now
+classifies Ollama by declared type, by port 11434, **and by the `/api/chat` path
+the UI actually persists** — the condition that covers a custom port — and sends
+Ollama's native chat payload to the endpoint as given. The branch rewrites only
+the path and never the host, so the SSRF pre-flight still checks the target that
+is requested.
+
+### One Go file, and the gate that never looked at it
+
+`agent-addons/ebpf-linux/abi_test.go` was not gofmt-clean. It stayed that way
+because `ci.yml`'s gofmt gate runs with `working-directory: go-processor`, so
+`gofmt -l .` had never seen the add-on modules. Formatted, comment columns
+realigned for the tab-indented form gofmt produces, and `agent-addons.yml` runs
+the same gate over `agent-addons/` so both sidecar modules are covered.
+
+### Gates
+
+- **`b57-remediation`, 48 assertions.** Reverting the remediation set fails 33 of
+  them, each fix named by the assertion that goes red.
+- **`control-plane-freshness-and-recovery` 34 → 37.** With the log-source fix
+  reverted it names `/api/siem/log-sources at server/routes/productionSiem.ts:289
+  — invalidated by /api/siem/log-sources`, the finding it could not see before.
+- **`dependency-overrides-parity` 32 → 52**, including the npm override rule as
+  arborist implements it, and the requirement that the five release-age pins
+  stay exact versions under whichever legal form is used.
+- `npm-install-contract` **26 / 26** · `onboarding-progress-persistence`
+  **24 / 24** · `security-regression` **3,093 / 3,093** · `repo-integrity`
+  **14 / 14** · `b47-ui-defects` **35 / 35** · `ai-model-ssrf` **6 / 6** ·
+  age audit **1,280 / 1,280** · `npm ci` from the extracted archive **948
+  packages, exit 0** · `tsc`, `npm run build`, `npm test` clean.
+
+### Not verified here
+
+The manifest's runtime acceptance tests — onboarding through Step 8 in a browser,
+a contained source test against a live writer, the narrative timeout against a
+real unreachable provider, a `docker build` — need a PostgreSQL-backed running
+stack this sandbox does not have. Each fix is asserted at the level it was made,
+which is a smaller claim than the manifest's.
+
+Separately: CI has not executed a step on this repository for well over a
+thousand runs. Every job across every workflow fails within two seconds and
+downloads no log, which is a runner/account condition rather than a repository
+defect. The two new jobs were run locally, command for command.
+
+## [2.1077.0] - 2026-08-21
+
+This release comes from an external first-time-installation audit that did
+something the previous five did not: it shipped a **patched source archive**
+rather than a list of findings. Every repair in it was reproduced against
+current main before being taken, and re-authored here with the tests the patch
+did not include.
+
+### The first command in every document failed
+
+```
+$ npm install
+npm error code EOVERRIDE
+npm error Override for @aws-sdk/client-s3@^3.1106.0 conflicts with direct dependency
+```
+
+The supply-chain release-age fix pinned five packages in package.json's
+`overrides` **and** in `pnpm-workspace.yaml`, and left `dependencies` on the
+caret ranges they already had:
+
+| Package | dependency | override |
+|---|---|---|
+| `@aws-sdk/client-s3` | `^3.1106.0` | `3.1110.0` |
+| `uuid` | `^13.0.0` | `13.0.2` |
+| `openid-client` | `^6.6.4` | `6.8.5` |
+| `input-otp` | `^1.4.2` | `1.4.2` |
+| `@types/pg` | `^8.11.10` | `8.21.0` |
+
+npm refuses an override that names a **direct** dependency unless the two specs
+are identical — including the last row, where a caret range and an exact pin
+resolve to the same version and still conflict. `npm ci` failed as well, with
+npm's own message claiming the lockfile is missing or predates lockfileVersion 1;
+the lockfile is present and is version 3.
+
+That is the path `README.md`, `GETTING_STARTED.md` and `DEPLOYMENT.md` document,
+the one both Dockerfile stages run, and the one every CI job begins with. pnpm
+was verified when the pins landed. npm was not.
+
+The five dependencies now carry the exact versions their overrides already
+demanded — the same values as the pnpm release-age pins, so both managers agree
+about what is installed — and `package-lock.json` is regenerated to match. On a
+clean extract `npm ci` installs 948 packages and exits 0; the pnpm path is
+unchanged, with `pnpm install --frozen-lockfile`, `pnpm check` and `pnpm build`
+all still exiting 0 and `pnpm-lock.yaml` untouched.
+
+`tests/npm-install-contract.test.ts` is the gate that was missing. Note what it
+is **not**: `dependency-overrides-parity` already compares the npm and pnpm
+override blocks against each other, and they agreed perfectly — the two managers
+were consistently configured, and one of them could not install the project.
+Nothing asked that question. Now something does, and it fails on the exact
+defect that shipped.
+
+### A wizard that recorded nothing and said it had
+
+`POST /api/onboarding/complete-step` did this:
+
+```ts
+const progress = {
+  id: `onb_${userId}`,
+  currentStep: stepNumber + 1,
+  completedSteps: [stepNumber],
+  startedAt: new Date().toISOString(),
+  …
+};
+res.json(progress);
+```
+
+Every field invented, `completedSteps` claiming exactly one step regardless of
+what came before, and nothing written to `onboarding_progress`. Each step
+answered 200 with a convincing shape, so the wizard advanced. The sibling GET
+reads the real row — so on reload, an operator who had completed seven steps was
+shown that they had completed none, and the eight steps of setup they had typed
+in were gone.
+
+`storage.completeOnboardingStep` had been implemented against the real table the
+whole time, and had **zero callers**. A fabricated response and a working
+implementation, side by side, and no test in the suite that asked which one the
+route used.
+
+Two more defects in the same flow, both reachable only once persistence worked:
+
+- Completing the final step advanced `currentStep` to `totalSteps + 1`, so a
+  finished record rendered **"Step 9 of 8"** over an empty wizard body.
+- **Launch ExSIEM** was `onClick={() => window.location.href = "/"}` — it
+  navigated without completing step 8, so onboarding sat at 7 of 8 permanently
+  on an account that had finished it. It now runs the same completion handler as
+  Next and navigates from the mutation's success path, so a failed save keeps the
+  operator on the wizard instead of stranding the record.
+
+`tests/onboarding-progress-persistence.test.ts` exercises the real completion
+logic against an in-memory row — accumulation, the cap, re-completion,
+per-record `totalSteps` — and pins the route and the button. There was no
+onboarding test of any kind before this, which is how an endpoint that persisted
+nothing survived.
+
+One thing deliberately left undone: the wizard's answers are now stored, but
+still not applied to tenant settings. Nothing reads them today. Wiring that up
+is a separate change with its own schema questions, and inventing it here would
+have been a different feature wearing a bug fix's clothes.
+
+### Generate, and nothing happens
+
+The narrative endpoint only queues background work. The card refetched **once**,
+three seconds later, then fell back to "No narrative yet" — a state
+indistinguishable from never having asked. On an install with no reachable AI
+model, which is every fresh install, an analyst could press Generate repeatedly
+and be told nothing at all.
+
+It now polls while generation is expected to be running, stops the moment the
+narrative arrives, and after a minute says what is actually wrong: generation
+runs against the model assigned to this tenant, the usual cause is that none is
+enabled or its endpoint cannot be reached, here is the link to AI Model
+Management, retry when it is fixed.
+
+### Two things this release does not claim
+
+The audit's Docker finding — "the archive lacks `package-lock.json`, so
+`npm ci` exits EUSAGE" — describes the zip they were given; the lockfile is
+committed here. The Dockerfile *was* broken, for the EOVERRIDE reason above, and
+is fixed by the same change. Docker itself could not be exercised in this
+environment, so that is stated rather than claimed.
+
+And the CI gates referenced throughout this changelog have not been running.
+Every workflow run on `main` has failed within two to three seconds with no
+runner assigned (`runner_id: 0`, no steps executed) — an account-level Actions
+condition, not repository content. The gates exist and pass locally, which is
+where every result in these notes comes from.
+
+## [2.1076.0] - 2026-08-21
+
+### Fixed
+
+- **Check Point's pipe swallowed the whole line.** Log Exporter, the shape every current deployment ships, separates fields with a PIPE and no spaces, and the bare-value class was `\S+`. The first `key=` therefore took the entire remainder: `action` came back as a hundred-character string no verdict vocabulary matches, and `src`, `dst`, `rule_name` and everything after them were never keys at all — a drop of inbound RDP with no source, no destination and no rule. Log Exporter values also legitimately contain spaces (the firewall blade's own product name is "VPN-1 & FireWall-1"), so pipe-delimited lines are split on the pipe and keep each value whole; the whitespace-delimited OPSEC form keeps its original scan.
+- **The firewall blade was filed as a VPN.** Only reachable once `product` began parsing at all: a substring test for "vpn" matched Check Point's own name for the FIREWALL blade, so every ordinary drop landed in the VPN category.
+- **SentinelOne said only the threat's name.** A threat still sitting at `not_mitigated` and one that was quarantined produced the identical message. `not_mitigated` also fell out of the verdict vocabulary — the same trap the Sophos cleanup path hit, where the one status meaning THE MALWARE IS STILL RUNNING sat outside the words a rule can filter on while the harmless successful containment sat inside them. And `agentRealtimeInfo` was read for the hostname three lines above but not for the address, so an ordinary /threats record named the endpoint with no address to join it to.
+- **FortiGate's generic sentence hid the specifics.** FortiGate almost always sends a `msg=`, and on a UTM record it reads "URL belongs to a denied category in policy" while the domain, the category, the URL and the threat name sit in their own keys. The composed fallback that named them was only reached when `msg=` was ABSENT. On every UTM subtype `hostname=` is the DESTINATION domain, so it no longer falls into the column naming the device that did the blocking.
+- **pfSense showed the raw CSV.** Thirty comma-separated tokens in which the parser had already located the interface, the direction, the tracker and both endpoints, and then displayed none of them. The tracker is the id an administrator types into the rule list to find which rule fired.
+- **Wazuh had no parser.** One of the most widely deployed open-source HIDS stacks reached the generic JSON fallback: a level-10 alert — "multiple authentication failures followed by a success", a brute force that SUCCEEDED — arrived at `info` with no action, no user and no rule id. `rule.level` is Wazuh's own 0-15 scale and the whole point of the product's triage.
+
+### Gates
+
+- parser-universe block **3cc**, seventeen assertions through `parseLogLine`. Each fix fails on revert and none crashes. The block pins what the changes must not cost: a quarantined SentinelOne threat is still not reported as allowed, Wazuh's banding still separates a level-13 from a level-3, and a level outside its own 0-15 scale is still not a Wazuh alert.
+- Ledger: **172 fixed, 2 open**.
+
+## [2.1075.0] - 2026-08-21
+
+### The refetch was answered from the browser's own cache
+
+Two findings, one cause. Deleting an AI model showed the toast "Model deleted —
+The model configuration has been removed" and left the card on the page.
+Enrolling the first endpoint rendered the agent's card with the summary above it
+still reading `0 Agents`, `0 Online`, `0 Offline`.
+
+Neither is a server bug. The auditor checked: the `ai_models` row was gone from
+PostgreSQL, `GET /api/agents/summary` with `cache: 'no-store'` returned
+`total: 1`, and the client's React Query invalidation was firing correctly in
+both cases. The responses were simply marked cacheable —
+`private, max-age=300, stale-while-revalidate=900` on `/api/ai-models`,
+`private, max-age=10` on `/api/agents/summary` — and **query invalidation cannot
+evict an HTTP response from the browser's cache**. The refetch is served from
+it. Invalidating a client-side cache in front of a browser cache holding the
+same URL is a no-op for exactly as long as the `max-age` says.
+
+Fixing the two reported endpoints would have left the class open, so the class
+is what was checked: every `/api` query key the client invalidates after a
+mutation, cross-referenced against every GET route that sets a browser-cacheable
+directive. That found **eight**, not two:
+
+| Endpoint | Was | Invalidated by |
+|---|---|---|
+| `/api/ai-models` | `max-age=300, stale-while-revalidate=900` | model create/update/delete |
+| `/api/agents/summary` | `max-age=10` | agent enrollment, revocation, group assignment |
+| `/api/tenants` | `max-age=120, stale-while-revalidate=600` | tenant create/update |
+| `/api/tenants/health` | `max-age=30` | tenant mutations |
+| `/api/dashboard-stats` | `max-age=30` | offense and demo-data mutations |
+| `/api/iocs/count` | `max-age=15` | IOC create/import |
+| `/api/detection-rules` | `max-age=60, stale-while-revalidate=300` | rule create/update/delete |
+| `/api/ueba/anomalies` | `max-age=30` | anomaly triage |
+
+All eight are `no-store, private` now. Their **server-side** caches stay exactly
+as they were, so this costs no extra database work — the change is only that the
+browser must ask. The derived analytics nobody invalidates (MITRE coverage,
+dashboard metrics, the security brief) keep their directives, because nothing
+about them promises to be current the instant after a click.
+
+The cross-reference is now the regression gate: a future route that is both
+invalidated-after-mutation and browser-cacheable fails the suite with both
+halves named.
+
+### A backup that was killed kept claiming to run
+
+The backup row is written as `running` *before* the export starts, and the catch
+that turns a failure into `failed` cannot run when the worker is killed, crashes,
+or is restarted mid-run. The row then stayed `running` forever. The Backup
+Dashboard rendered it with a permanently animated spinner — the audit's 90-route
+UI sweep flagged `/backup-dashboard` as its single finding — and the history
+claimed an operation was in flight that no process was performing.
+
+The only handling anywhere was a concurrency gate that ignored `running` rows
+older than an hour. That let a **new** backup start; it never told the truth
+about the old one.
+
+Running backups now hold a lease. The export renews it between table exports, so
+the bound is on **silence**, not on duration: a large tenant keeps its lease
+alive while a killed worker stops renewing at exactly the right moment. Expired
+leases are reconciled to `failed` — with a reason that says the worker was
+interrupted and no usable file was written — before every history read, before a
+new backup starts, and once at boot, which is the moment right after the crash
+that stranded the row and the moment nobody is looking. One rule now answers
+both "may I start a backup?" and "is that one still running?", where before
+those were separate questions with separate, disagreeing answers.
+
+### A live query offered where nothing would collect it
+
+An endpoint arms its live-query poll loop only when `enableLiveQuery` is set,
+and the capability is `defaultOn: false`. The Agents page offered **View
+Activity** for every active agent anyway, accepted the query, and reported "the
+agent will answer on its next poll" — for a `PENDING` row the endpoint had never
+been asked to look for. It sat there until it expired.
+
+The capability is resolved from the group template merged with the agent's own
+overrides — the same merge the endpoint itself pulls, so an agent that inherits
+the flag from its group counts and one that does not is not punished for its
+group's silence. `GET /api/agents` reports it per agent (one lookup per distinct
+group, not one per agent), the create route refuses with **409** naming the
+switch before any row is written, and the action is disabled in the UI with the
+reason on it. An older server that does not send the flag leaves the action
+available rather than wrongly blocking it.
+
+### Which pnpm may install this repository
+
+The audit's two installation findings did not reproduce here. At 2.1071.0, from
+a workspace that had never seen the repo and a store that had never seen the
+packages, with pnpm 10.33: `pnpm install --frozen-lockfile`, `pnpm check` and
+`pnpm build` all exit 0, `dist/index.js` and `dist/syslogWorker.js` are emitted,
+`pnpm ignored-builds` reports none, and the committed lockfile is untouched.
+There is no `allowBuilds` map in `pnpm-workspace.yaml` and never has been — the
+policy is the `strictDepBuilds` / `onlyBuiltDependencies` /
+`ignoredBuiltDependencies` form the auditor's own remediation recommends, added
+in 2.1068.0.
+
+Both reported failures are version-dependent behaviour of an older pnpm: one
+that does not read the build-script policy from `pnpm-workspace.yaml` (so it
+asks for interactive approval), and that generates a `node_modules/.bin/esbuild`
+shim invoking a **native** binary through `node` — which is where
+`SyntaxError: Invalid or unexpected token` comes from, in the middle of a build,
+from a file nobody wrote.
+
+That is still a real gap on this side: the repository declared a policy without
+declaring which tool must read it. `package.json` now carries `engines.pnpm`,
+which pnpm enforces — an operator on an older version is told to upgrade instead
+of meeting an error that reads as a repository defect. CI installs exactly that
+version rather than "latest 10", runs the locked install, and then typechecks and
+builds, because the second failure only appears after the first is passed. Both
+install documents name the two symptoms, since neither error message points at
+its own cause.
+
 ## [2.1074.0] - 2026-08-20
 
 ### The audit's second tier

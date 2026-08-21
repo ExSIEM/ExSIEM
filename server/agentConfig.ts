@@ -77,3 +77,25 @@ export function effectiveConfigUpdatedAt(
   const maxMs = Math.max(Number.isNaN(a) ? -Infinity : a, Number.isNaN(g) ? -Infinity : g);
   return new Date(maxMs).toISOString();
 }
+
+/**
+ * Is the endpoint's live-query worker actually armed? (B56-AGENT-002)
+ *
+ * The agent arms its query poll loop only when the effective config says so —
+ * `if (config.enableLiveQuery) setManagedInterval("livequery", …)` — and the
+ * capability is `defaultOn: false` (shared/agentCapabilities.ts). So an agent
+ * that has never been configured does NOT collect queries, and a query queued
+ * for it sits pending until it expires. The Agents page offered "View Activity"
+ * for every active agent and reported "the agent will answer on its next poll",
+ * which is a promise the endpoint had not been asked to keep.
+ *
+ * Resolved from the same group-template + agent-override merge the agent itself
+ * pulls, so a group that enables live query counts for its members — the check
+ * must never be made against the agent's own partial config alone.
+ */
+export function isLiveQueryEnabled(
+  groupConfig: Record<string, any> | null | undefined,
+  agentConfig: Record<string, any> | null | undefined,
+): boolean {
+  return resolveAgentConfig(groupConfig, agentConfig).enableLiveQuery === true;
+}

@@ -181,8 +181,79 @@ async function persistPlainBackup(m: BackupMetadata): Promise<void> {
   `);
 }
 
+/**
+ * How long a 'running' backup may go without progress before it is treated as
+ * abandoned (B56-OPS-001).
+ *
+ * The export heartbeats the row between tables, so this is a bound on SILENCE,
+ * not on how long a backup may take: a large tenant keeps its lease alive, and
+ * a worker that was killed stops touching it immediately. Ten minutes is long
+ * enough that a single slow table cannot trip it and short enough that an
+ * operator is not shown a phantom "Running" backup for an hour.
+ */
+export const BACKUP_LEASE_SECONDS = 600;
+
+const BACKUP_ABANDONED_ERROR =
+  "Backup worker was interrupted before completion (no progress for over " +
+  `${Math.round(BACKUP_LEASE_SECONDS / 60)} minutes) — the process was killed, crashed, or restarted mid-run. ` +
+  "No usable backup file was written; start a new backup.";
+
+/**
+ * Move backups whose lease has expired to a terminal state.
+ *
+ * A backup row is written as 'running' BEFORE the export begins, and the catch
+ * that turns a failure into 'failed' cannot run when the worker is killed,
+ * crashes, or is restarted mid-run. The row then stayed 'running' forever: the
+ * Backup Dashboard rendered it with a permanently animated spinner, the history
+ * claimed an operation was in flight that no process was performing, and the
+ * only handling anywhere was a concurrency gate that ignored rows older than an
+ * hour — it let a NEW backup start, but never told the truth about the old one.
+ *
+ * Called before every history read, before starting a new backup, and once at
+ * boot (the moment after a crash when this is most likely to be needed). The
+ * UPDATE is atomic and idempotent, so concurrent workers cannot double-report.
+ */
+export async function reconcileStaleBackups(tenantId?: string): Promise<number> {
+  await ensureBackupTable();
+  try {
+    const res = await db.execute(sql`
+      UPDATE backup_records
+         SET status = 'failed',
+             error = COALESCE(NULLIF(error, ''), ${BACKUP_ABANDONED_ERROR}),
+             updated_at = now()
+       WHERE kind = 'plain'
+         AND status = 'running'
+         AND updated_at < now() - make_interval(secs => ${BACKUP_LEASE_SECONDS})
+         ${tenantId ? sql`AND tenant_id = ${tenantId}` : sql``}
+      RETURNING id
+    `);
+    const n = (res.rows as any[]).length;
+    if (n > 0) {
+      backupLog.warn(`Reconciled ${n} abandoned backup run(s) to failed — a worker did not finish and stopped renewing its lease`);
+    }
+    return n;
+  } catch (e: any) {
+    // Never let reconciliation break a history read; the worst case is the
+    // previous behaviour.
+    backupLog.error(`Backup reconciliation failed: ${e?.message ?? String(e)}`, { stack: e?.stack });
+    return 0;
+  }
+}
+
+/** Renew a running backup's lease. Called between table exports. */
+async function touchBackupLease(backupId: string): Promise<void> {
+  try {
+    await db.execute(sql`UPDATE backup_records SET updated_at = now() WHERE id = ${backupId} AND status = 'running'`);
+  } catch {
+    /* a missed heartbeat only shortens the lease — the export continues */
+  }
+}
+
 export async function getBackupHistory(tenantId?: string): Promise<BackupMetadata[]> {
   await ensureBackupTable();
+  // Reconcile BEFORE reading: history that reports an abandoned run as active
+  // is the specific thing an operator must not be shown during a recovery.
+  await reconcileStaleBackups(tenantId);
   const res = tenantId
     ? await db.execute(sql`SELECT * FROM backup_records WHERE kind='plain' AND tenant_id=${tenantId} ORDER BY created_at DESC LIMIT 200`)
     : await db.execute(sql`SELECT * FROM backup_records WHERE kind='plain' ORDER BY created_at DESC LIMIT 500`);
@@ -193,12 +264,16 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
   if (!tenantId) throw new Error("tenantId is required for backup");
 
   await ensureBackupTable();
-  // In-progress guard is now cluster-wide (shared table). A 'running' row older
-  // than an hour is treated as stale (crashed worker) so it can't block forever.
+  // In-progress guard is cluster-wide (shared table). Expired leases are
+  // reconciled to 'failed' FIRST, so the gate no longer needs a time window of
+  // its own: anything still 'running' after that genuinely is. The old window
+  // let a new backup start but left the abandoned row claiming to be in flight
+  // (B56-OPS-001) — one rule now decides both questions.
+  await reconcileStaleBackups(tenantId);
   const running = await db.execute(sql`
     SELECT 1 FROM backup_records
     WHERE kind='plain' AND tenant_id=${tenantId} AND status='running'
-      AND created_at > now() - interval '1 hour' LIMIT 1
+    LIMIT 1
   `);
   if ((running.rows as any[]).length > 0) {
     throw new Error("A backup is already in progress for this tenant");
@@ -289,6 +364,9 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
         tableExports[name] = sanitized;
         metadata.tables.push(name);
         metadata.totalRecords += sanitized.length;
+        // Renew the lease: a long export must not be mistaken for an abandoned
+        // one, and a killed worker stops renewing at exactly the right moment.
+        await touchBackupLease(backupId);
       } catch (err) {
         backupLog.error(`Error exporting table ${name}: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
         tableExports[name] = [];

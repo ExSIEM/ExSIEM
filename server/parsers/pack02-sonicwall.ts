@@ -87,9 +87,26 @@ export function parsePfSense(line: string): NormalizedLog | null {
   return {
     timestamp: pfTs, source: "pfsense",
     level: action === "block" ? "warn" : "info", category: "firewall",
-    message: line, sourceIp: safeIp(isV6 ? f[15] : f[18]), destinationIp: safeIp(isV6 ? f[16] : f[19]),
+    // `message` was the raw CSV — thirty comma-separated tokens in which the
+    // parser had ALREADY located the interface, the direction, the tracker and
+    // the endpoints, and then showed none of them. The tracker is the id an
+    // administrator types into the pfSense rule list to find which rule fired,
+    // and it was reachable only by counting commas.
+    message: [`${action === "block" ? "block" : "pass"} ${f[7] === "in" ? "inbound" : f[7] === "out" ? "outbound" : (f[7] || "")}`.trim(),
+              f[4] ? `on ${f[4]}` : "",
+              (isV6 ? f[15] : f[18]) && (isV6 ? f[16] : f[19])
+                ? `${isV6 ? f[15] : f[18]}${(isV6 ? f[17] : f[20]) ? ":" + (isV6 ? f[17] : f[20]) : ""} → ${isV6 ? f[16] : f[19]}${(isV6 ? f[18] : f[21]) ? ":" + (isV6 ? f[18] : f[21]) : ""}` : "",
+              (isV6 ? f[12] : f[16]) ? `proto=${isV6 ? f[12] : f[16]}` : "",
+              f[3] ? `tracker=${f[3]}` : "",
+              f[5] && f[5] !== "match" ? `reason=${f[5]}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(isV6 ? f[15] : f[18]), destinationIp: safeIp(isV6 ? f[16] : f[19]),
     port: safePort(isV6 ? f[18] : f[21]), protocol: safeProto(isV6 ? f[12] : f[16]),
     action: action === "block" ? "blocked" : "allowed",
+    fields: {
+      ...(f[3] ? { ruleName: String(f[3]).slice(0, 32) } : {}),
+      ...(f[4] ? { interface: String(f[4]).slice(0, 32) } : {}),
+      ...(f[7] ? { direction: f[7] === "in" ? "inbound" : f[7] === "out" ? "outbound" : String(f[7]).slice(0, 16) } : {}),
+    },
     rawLine: line, parserUsed: "pfsense",
   };
 }
@@ -341,10 +358,28 @@ export function parseSentinelOne(obj: any): NormalizedLog | null {
     source: "sentinelone",
     level,
     category: "edr",
-    message: threat.threatName || threat.classification || JSON.stringify(obj).substring(0, 300),
+    // The message was the threat NAME alone — "mimikatz.exe" — while the record
+    // also stated the classification, the confidence, the path it was found at
+    // and, most of all, whether SentinelOne had actually contained it. A threat
+    // sitting at `not_mitigated` and one that was quarantined produced the
+    // identical string.
+    message: [threat.threatName || threat.classification || "threat",
+              threat.classification && threat.classification !== threat.threatName
+                ? `classification=${threat.classification}` : "",
+              threat.confidenceLevel ? `confidence=${threat.confidenceLevel}` : "",
+              threat.mitigationStatus ? `mitigation=${threat.mitigationStatus}` : "",
+              threat.filePath ? `path=${String(threat.filePath).slice(0, 300)}` : "",
+              (obj.agentRealtimeInfo?.agentComputerName || obj.agentComputerName)
+                ? `on ${obj.agentRealtimeInfo?.agentComputerName || obj.agentComputerName}` : ""]
+             .filter(Boolean).join(" ")
+      || JSON.stringify(obj).substring(0, 300),
     // Cloud Funnel threat exports nest the agent identity/address under
     // agentDetectionInfo (agentIpV4 / agentComputerName / …LoggedInUserName).
-    sourceIp: safeIp(obj.agentIpAddress || obj.agentIpV4 || obj.agentDetectionInfo?.agentIpV4)
+    // `agentRealtimeInfo` was read for the hostname three lines below and not
+    // here, so a v2.1 /threats record — the ordinary shape — named the endpoint
+    // and then had no address to join it to.
+    sourceIp: safeIp(obj.agentIpAddress || obj.agentIpV4 || obj.agentDetectionInfo?.agentIpV4
+        || obj.agentRealtimeInfo?.agentIpV4)
       || obj.networkInterfaces?.[0]?.inet?.[0] || obj.sourceIp || obj.externalIp,
     // `threatInfo.initiatedBy` names WHAT started the detection — "agent_policy",
     // "cloud_detection", "console_user" — not WHO. Falling back to it put the
@@ -366,7 +401,19 @@ export function parseSentinelOne(obj: any): NormalizedLog | null {
     // then the threat classification (Malware / Ransomware / etc.) as the
     // canonical action pivot for detection rules.
     // Raw `mitigationStatus` never reached the canonical buckets — fold it.
-    action: normalizeAction(obj.action ?? threat.mitigationStatus ?? threat.classification ?? (conf || undefined)),
+    // …and `not_mitigated` / `mitigation_failed` fell through as themselves,
+    // words no outcome filter recognises. That is the same trap the Sophos path
+    // hit: the one status meaning THE MALWARE IS STILL RUNNING sat outside the
+    // verdict vocabulary while the harmless successful containment sat inside
+    // it, so a rule asking "what did the endpoint product fail to stop" could
+    // not see the answer. Map it to a recognised not-contained verdict.
+    action: (() => {
+      const ms = String(threat.mitigationStatus ?? "");
+      if (obj.action === undefined && /^(?:not_mitigated|mitigation_failed|failed|unmitigated)$/i.test(ms)) {
+        return "allow";   // detected and NOT contained
+      }
+      return normalizeAction(obj.action ?? threat.mitigationStatus ?? threat.classification ?? (conf || undefined));
+    })(),
     // A `firewallControl` event is a NETWORK event carried on the same parser
     // as the threat exports, and its destination and port were dropped: "Block
     // outbound RDP" to 45.83.64.9:3389 could not be joined to the connection it
@@ -3359,10 +3406,45 @@ export function parseCheckPoint(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/product=|cp_mgmt|FW-\d+/i.test(line) || !/src=|dst=|orig=/i.test(line)) return null;
   const kv: Record<string, string> = {};
-  const re = /(\w+)="([^"]*?)"|(\w+)=(\S+)/g;
-  let m;
-  while ((m = re.exec(line)) !== null) kv[m[1] || m[3]] = m[2] !== undefined ? m[2] : m[4];
+  // The bare-value class excludes `|`. Check Point's Log Exporter — the shape
+  // every current deployment ships — separates fields with a PIPE and no
+  // spaces, so `\S+` swallowed the entire remainder of the line as one value:
+  // `action` came back as
+  //   Drop|origin=10.1.1.1|src=203.0.113.66|dst=10.4.2.20|proto=6|…
+  // a hundred-character string no verdict vocabulary matches, while `src`,
+  // `dst`, `rule_name` and everything after them were never keys at all. A
+  // firewall drop of inbound RDP arrived with no source, no destination and no
+  // rule. Space-separated OPSEC/SmartLog lines are unaffected: their values
+  // contain no pipes.
+  // Log Exporter's delimiter is the pipe, and its values legitimately contain
+  // SPACES — the firewall blade's own product name is "VPN-1 & FireWall-1". So
+  // when the line uses pipes, split on them and keep each value whole; the
+  // whitespace-delimited OPSEC/SmartLog form keeps its original scan.
+  if (/\|\s*\w+=/.test(line)) {
+    for (const part of line.split("|")) {
+      const eq = part.indexOf("=");
+      if (eq <= 0) continue;
+      const rawKey = part.slice(0, eq);
+      // The first segment still carries the syslog header, so take the trailing
+      // word run as the key ("… cp-mgmt CheckPoint: time" → "time").
+      const at = rawKey.search(/\w+$/);
+      const k = at < 0 ? "" : rawKey.slice(at);
+      if (!/^\w+$/.test(k)) continue;
+      kv[k] = part.slice(eq + 1).trim().replace(/^"(.*)"$/, "$1");
+    }
+  } else {
+    const re = /(\w+)="([^"]*?)"|(\w+)=([^\s|]+)/g;
+    let m;
+    while ((m = re.exec(line)) !== null) kv[m[1] || m[3]] = m[2] !== undefined ? m[2] : m[4];
+  }
   const action = kv.action || kv.alert || "";
+  // Check Point's classic name for the FIREWALL blade is "VPN-1 & FireWall-1",
+  // so a substring test for "vpn" filed every ordinary firewall drop under the
+  // VPN category — a mislabel that only became reachable once `product` started
+  // parsing at all. The combined name is the firewall; a genuine VPN product
+  // string ("Mobile Access", "IPSec VPN") has no FireWall in it.
+  const cpProduct = kv.product || "";
+  const cpIsFirewallBlade = /fire\s*wall/i.test(cpProduct);
   // Level is the WORST of two independent signals: (1) Check Point's explicit
   // Threat-Prevention `severity`/`loglevel` field and (2) the action keyword.
   // Deriving level from the action keyword ALONE silently under-alerted every
@@ -3378,17 +3460,35 @@ export function parseCheckPoint(line: string): NormalizedLog | null {
   const level = cpSevLevel ? worstLevel(cpSevLevel, denyLevel) : denyLevel;
   return {
     timestamp: kv.time ? new Date(parseInt(kv.time) * 1000) : new Date(),
-    source: kv.product || kv.orig || "checkpoint",
+    source: cpIsFirewallBlade ? "checkpoint" : (cpProduct || kv.orig || "checkpoint"),
     level,
-    category: /vpn/i.test(kv.product || "") ? "vpn" : "firewall",
-    message: kv.message || kv.rule_name || kv.reason || line.substring(0, 300),
+    category: /vpn/i.test(cpProduct) && !cpIsFirewallBlade ? "vpn" : "firewall",
+    // The message was the raw line whenever `message`/`rule_name`/`reason` were
+    // missing — and under the old split they always were. Name the decision:
+    // what was done, between whom, on which service, under which rule.
+    message: kv.message || kv.reason
+      || [action || "event",
+          kv.src && kv.dst ? `${kv.src} → ${kv.dst}${kv.service ? ":" + kv.service : ""}` : "",
+          kv.rule_name ? `rule=${kv.rule_name}` : "",
+          kv.layer_name ? `layer=${kv.layer_name}` : "",
+          kv.protection_name ? `protection=${kv.protection_name}` : "",
+          kv.ifdir && kv.ifname ? `${kv.ifdir}/${kv.ifname}` : ""].filter(Boolean).join(" ")
+      || line.substring(0, 300),
     sourceIp: safeIp(kv.src),
     destinationIp: safeIp(kv.dst),
     port: safePort(kv.dport ? parseInt(kv.dport) : kv.service ? parseInt(kv.service) : undefined),
     protocol: safeProto(kv.proto),
     action,
     user: safeUser(kv.user || kv.src_user_name),
-    hostname: kv.orig,
+    // `origin` is the gateway's ADDRESS; Log Exporter also states its NAME in
+    // `hostname`, and a name is what an analyst searches the host column for.
+    hostname: kv.hostname || kv.orig,
+    fields: {
+      ...(kv.rule_name ? { ruleName: kv.rule_name.slice(0, 128) } : {}),
+      ...(kv.layer_name ? { policyName: kv.layer_name.slice(0, 128) } : {}),
+      ...(kv.ifdir ? { direction: kv.ifdir.slice(0, 16) } : {}),
+      ...(kv.protection_name ? { threatName: kv.protection_name.slice(0, 200) } : {}),
+    },
     rawLine: line,
     parserUsed: "checkpoint",
   };

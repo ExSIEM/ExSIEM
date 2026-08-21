@@ -13,6 +13,16 @@
  * So this asks the registry directly: for each locked package, when was THIS
  * version published, and is it older than the window the repo declares?
  *
+ * BOTH LOCKFILES, because the repo ships two and the customer installs from the
+ * one this gate was not reading. `install.sh` runs `npm ci` whenever it finds a
+ * package-lock.json, so that file — not pnpm-lock.yaml — is the resolution a
+ * paying customer actually gets, and npm has no `minimumReleaseAge` to hold it
+ * back. The paragraph above already named "a lockfile produced by a different
+ * package manager" as the gap this tool exists to close, and for two builds the
+ * code did not look at one. Regenerating the npm lock to clear the Build 57
+ * EOVERRIDE blocker pulled 21 entries inside the window, three of them 25 hours
+ * old, while `pnpm audit:age` reported clean — correctly, about the other file.
+ *
  * WHAT IT CHECKS BY DEFAULT: EVERYTHING. It used to default to "only what this
  * branch changed", with `--all` available for release artifacts — and that is
  * precisely how Build 54 shipped a lockfile carrying 34 versions younger than
@@ -104,21 +114,100 @@ function lockedVersions(src) {
   return out;
 }
 
-const current = lockedVersions(readFileSync(join(ROOT, "pnpm-lock.yaml"), "utf8"));
+/**
+ * The npm lockfile. Its `packages` keys are install PATHS, not `name@version`:
+ * `node_modules/a/node_modules/b` is one entry for `b`, so the name is the
+ * segment after the LAST `node_modules/` (or the entry's own `name`, which npm
+ * writes for aliased and scoped installs). The root project is the empty key
+ * and `link: true` entries point at workspace directories — neither is a
+ * published version and neither is age-checkable.
+ *
+ * The same version can appear at many paths, so unlike the pnpm parse a smaller
+ * map than the entry count is CORRECT here, and the shortfall check that guards
+ * lockedVersions() would fire on every healthy lockfile. What must not happen
+ * is an entry silently yielding no name or no version — that is the shape of
+ * under-counting this file can actually take, so it throws instead.
+ */
+function lockedVersionsNpm(src) {
+  const out = new Map();
+  const packages = JSON.parse(src).packages;
+  if (!packages) {
+    throw new Error("package-lock.json has no packages section — lockfileVersion < 2?");
+  }
+
+  const unreadable = [];
+  for (const [path, entry] of Object.entries(packages)) {
+    if (path === "" || entry?.link) {
+      continue;
+    }
+    const marker = path.lastIndexOf("node_modules/");
+    const name = entry?.name ?? (marker < 0 ? "" : path.slice(marker + "node_modules/".length));
+    if (!name || !entry?.version) {
+      unreadable.push(path);
+      continue;
+    }
+    out.set(`${name}@${entry.version}`, { name, version: entry.version });
+  }
+
+  if (unreadable.length) {
+    throw new Error(
+      `package-lock.json: ${unreadable.length} entr(ies) yielded no name@version ` +
+      `(${unreadable.slice(0, 3).join(", ")}) — refusing to audit a subset and call it clean. ` +
+      `Fix the path handling in lockedVersionsNpm().`,
+    );
+  }
+  return out;
+}
+
+// Both lockfiles, each parsed in its own format. A version present in both is
+// one subject carrying both filenames, so the registry is asked once and the
+// report still says where it ships.
+const LOCKFILES = [
+  { file: "pnpm-lock.yaml", parse: lockedVersions },
+  { file: "package-lock.json", parse: lockedVersionsNpm },
+];
+
+function lockedEverywhere(read) {
+  const out = new Map();
+  const found = [];
+  for (const { file, parse } of LOCKFILES) {
+    let src;
+    try {
+      src = read(file);
+    } catch {
+      continue; // absent here (or at HEAD, in --changed mode) — not an error
+    }
+    found.push(file);
+    for (const [key, pkg] of parse(src)) {
+      const seen = out.get(key);
+      if (seen) {
+        seen.locks.push(file);
+      } else {
+        out.set(key, { ...pkg, locks: [file] });
+      }
+    }
+  }
+  return { locked: out, found };
+}
+
+const { locked: current, found: lockFilesRead } = lockedEverywhere((f) => readFileSync(join(ROOT, f), "utf8"));
+if (lockFilesRead.length === 0) {
+  console.error("✗ no lockfile found — nothing to audit. Expected pnpm-lock.yaml and/or package-lock.json.");
+  process.exit(2);
+}
+
 let subjects;
 if (checkAll) {
-  subjects = [...current.values()].map((p) => [p.name, p.version]);
+  subjects = [...current.values()].map((p) => [p.name, p.version, p.locks]);
 } else {
-  let baseline = new Map();
-  try {
-    baseline = lockedVersions(execFileSync("git", ["show", "HEAD:pnpm-lock.yaml"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 << 20 }));
-  } catch {
+  const { locked: baseline } = lockedEverywhere((f) =>
+    execFileSync("git", ["show", `HEAD:${f}`], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 << 20 }));
+  if (baseline.size === 0) {
     console.log("  (no committed lockfile to diff against — checking everything)");
-    baseline = new Map();
   }
   subjects = [...current.entries()]
     .filter(([key]) => !baseline.has(key))
-    .map(([, p]) => [p.name, p.version]);
+    .map(([, p]) => [p.name, p.version, p.locks]);
 }
 
 if (subjects.length === 0) {
@@ -128,6 +217,7 @@ if (subjects.length === 0) {
 }
 
 console.log(`\n  Release-age audit — window ${minAgeMinutes} minutes (${(minAgeMinutes / 1440).toFixed(1)} days)`);
+console.log(`  lockfiles: ${lockFilesRead.join(", ")}`);
 console.log(`  ${subjects.length} package version(s)${checkAll ? " (every locked entry)" : " changed against HEAD — PARTIAL"}\n`);
 
 // ── Ask the registry when each was published ─────────────────────────────────
@@ -150,15 +240,15 @@ const now = Date.now();
 let cursor = 0;
 await Promise.all(Array.from({ length: Math.min(CONCURRENCY, subjects.length) }, async () => {
   while (cursor < subjects.length) {
-    const [name, version] = subjects[cursor++];
+    const [name, version, locks] = subjects[cursor++];
     try {
       const { at, versionCount } = await publishedAt(name, version);
       const ageMs = now - at.getTime();
       if (ageMs < windowMs) {
-        findings.push({ name, version, at: at.toISOString(), ageHours: +(ageMs / 3_600_000).toFixed(1), versionCount, excluded: excluded.has(name) });
+        findings.push({ name, version, locks, at: at.toISOString(), ageHours: +(ageMs / 3_600_000).toFixed(1), versionCount, excluded: excluded.has(name) });
       }
     } catch (e) {
-      unknown.push({ name, version, why: e?.message ?? String(e) });
+      unknown.push({ name, version, locks, why: e?.message ?? String(e) });
     }
   }
 }));
@@ -191,6 +281,9 @@ if (!asJson) {
     for (const f of findings) {
       const tag = f.excluded ? "  [excluded — pinned deliberately]" : "";
       console.log(`   ${`${f.name}@${f.version}`.padEnd(42)} ${String(f.ageHours).padStart(7)}h old   ${f.at}${tag}`);
+      // Which artifact ships it decides what to do about it: pnpm-lock.yaml is
+      // fixed by re-resolving, package-lock.json by `npm run lock:npm`.
+      console.log(`      └ in ${f.locks.join(" + ")}`);
       // A package with very few releases, or a long-dormant one waking up, is the
       // shape worth a second look — it is how read-cache 1.0.1 reached Build 52.
       if (f.versionCount <= 5) console.log(`      └ only ${f.versionCount} version(s) ever published — check provenance before accepting`);
@@ -209,6 +302,12 @@ if (blocking.length) {
   console.log(`❌ ${blocking.length} package version(s) are younger than the declared window.`);
   console.log("   Pin to a version that predates it, wait for the window to pass before cutting");
   console.log("   the release, or — if it must ship — record a time-bound exception naming the");
-  console.log("   package, version, integrity hash, dependency path, reviewer and expiry.\n");
+  console.log("   package, version, integrity hash, dependency path, reviewer and expiry.");
+  if (blocking.some((f) => f.locks.includes("package-lock.json"))) {
+    console.log("   For package-lock.json entries: `npm run lock:npm` re-resolves it with npm's");
+    console.log("   own --before set to this window, which is how the npm side obeys a policy");
+    console.log("   npm itself has no setting for.");
+  }
+  console.log("");
 }
 process.exit(blocking.length || unpinnedExclusions.length ? 1 : 0);

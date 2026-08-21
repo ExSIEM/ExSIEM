@@ -1132,6 +1132,48 @@
       "severity": "low",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "checkpoint-log-exporter-pipe-swallowed-the-whole-line",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "checkpoint-firewall-blade-categorised-as-vpn",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sentinelone-message-was-the-threat-name-alone",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "sentinelone-not-mitigated-outside-the-verdict-vocabulary",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "fortigate-utm-msg-hid-the-domain-and-the-category",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "pfsense-message-was-the-raw-filterlog-csv",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "wazuh-alerts-had-no-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
