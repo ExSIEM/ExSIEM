@@ -2686,7 +2686,17 @@ export function parseDelineaJson(obj: any): NormalizedLog | null {
     source: "delinea-secret-server",
     level: lvl,
     category: "identity",
-    message: `Delinea ${eventType} user=${user} secret=${secretId}:${secretName} folder=${folder} ip=${ip} result=${result}`,
+    // Every clause was appended unconditionally, so a record that states no
+    // result — which is most of them, since Delinea only writes one on a
+    // failure — ended in `result=`, an empty assignment a reader takes as "the
+    // result was blank" rather than "there was none". Same for a secret with no
+    // folder or an event with no address.
+    message: [`Delinea ${eventType}`,
+              user ? `user=${user}` : "",
+              secretName || secretId ? `secret=${[secretId, secretName].filter(Boolean).join(":")}` : "",
+              folder ? `folder=${folder}` : "",
+              ip ? `ip=${ip}` : "",
+              result ? `result=${result}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     sourceIp: safeIp(ip),
     action: eventType,

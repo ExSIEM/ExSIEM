@@ -2131,11 +2131,48 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
   }
   timestamp ??= new Date(extractTimestamp(line));
 
+  // THREAT/TRAFFIC columns past the ones already read positionally below. Each
+  // is VALIDATED before it is used rather than trusted by index alone: if a
+  // firmware revision shifts the layout, the field is omitted instead of being
+  // labelled as something it is not. `severity` must be one of PAN-OS's own
+  // five words; `threatid` must not be a bare number (that would be a port or
+  // a count from a shifted column).
+  const panMisc = fields[31]?.trim() || "";
+  const panThreatRaw = fields[32]?.trim() || "";
+  const panThreat = panThreatRaw && !/^\d+$/.test(panThreatRaw) ? panThreatRaw : "";
+  const panSevRaw = fields[34]?.trim().toLowerCase() || "";
+  const panSev = /^(?:critical|high|medium|low|informational)$/.test(panSevRaw) ? panSevRaw : "";
+
   const base = {
     timestamp,
     source: "paloalto",
-    message: `PAN-OS ${logType}/${subType}: ${fields[fields.length - 1] || ""}`,
-    hostname: fields[2],
+    // The message was `PAN-OS TYPE/SUBTYPE: ` plus the LAST CSV field. Real
+    // PAN-OS records end in a run of empty padding columns, so that field is
+    // the empty string and the message stopped at the colon: a critical Apache
+    // Struts OGNL injection, reset by the firewall, said only "PAN-OS
+    // THREAT/vulnerability:" while the threat name, the severity, the URI and
+    // the verdict all sat unread in the same line.
+    message: [`PAN-OS ${logType}/${subType}:`,
+              panThreat, panSev ? `severity=${panSev}` : "",
+              panMisc ? `uri=${panMisc}` : "",
+              fields[30]?.trim() ? `action=${fields[30].trim()}` : "",
+              fields[7]?.trim() && fields[8]?.trim() ? `${fields[7].trim()} → ${fields[8].trim()}` : "",
+              // Fall back to the old behaviour only when nothing above matched,
+              // so a record in a layout this does not recognise is no worse off.
+              (panThreat || panSev || panMisc) ? "" : (fields[fields.length - 1] || "")]
+             .filter(Boolean).join(" "),
+    // fields[2] is the SERIAL NUMBER, and it was going into `hostname` — so a
+    // search for the firewall by the name it is known by (`pa-fw1`, right there
+    // in the syslog header) returned nothing, and the hostname column held a
+    // twelve-digit number. The header name wins; the serial keeps its own field.
+    hostname: line.match(/^<\d{1,3}>\s*(?:\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T[\d:.]{8,18}\S*)\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s/)?.[1]
+      || fields[2],
+    fields: {
+      ...(fields[2]?.trim() ? { deviceSerial: fields[2].trim().slice(0, 64) } : {}),
+      ...(panThreat ? { threatName: panThreat.slice(0, 200) } : {}),
+      ...(panSev ? { statedSeverity: panSev } : {}),
+      ...(panMisc ? { requestUrl: panMisc.slice(0, 500) } : {}),
+    },
     rawLine: line,
     parserUsed: "paloalto",
   };
