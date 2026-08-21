@@ -257,7 +257,14 @@ export function parseCyberArkAuditSyslog(line: string): NormalizedLog | null {
 export function parseCyberArkAuditJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (obj.product !== "CyberArk" && obj.source !== "CyberArkAudit" && !obj.cyberArkAuditEvent && !obj.SafeName && !obj.PolicyID) return null;
+    // `PolicyID` was in this list and is not CyberArk's — it is a field name
+    // Cloudflare, Zscaler, Netskope and every cloud policy engine also use. A
+    // Cloudflare Gateway HTTP log carrying `PolicyID` was therefore claimed
+    // here and reported as a CyberArk privileged-access audit event: a blocked
+    // request to a C2 domain arrived at `info` with the message "block" and no
+    // user, no address and no policy. `SafeName` stays — a Safe is CyberArk's
+    // own container concept and nothing else names one.
+    if (obj.product !== "CyberArk" && obj.source !== "CyberArkAudit" && !obj.cyberArkAuditEvent && !obj.SafeName) return null;
     return {
       timestamp: obj.timestamp ?? obj.Time ?? new Date().toISOString(),
       source: "CyberArk Audit",

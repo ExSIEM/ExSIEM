@@ -1102,6 +1102,36 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "cyberark-json-gate-claimed-any-record-with-a-policyid",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cloudflare-gateway-http-had-no-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "mssql-gate-claimed-an-appliance-writing-the-same-words-unquoted",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "panos-message-built-from-the-trailing-empty-padding-column",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "delinea-rendered-an-absent-result-as-an-empty-assignment",
+      "severity": "low",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

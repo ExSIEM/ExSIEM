@@ -349,7 +349,7 @@ import {
   _GENERIC_JSON_KEYS, _buildGenericJsonResult, _houseCategory, parseA10NetworksB205Json, parseA10NetworksB205Syslog, parseAbbAbilityJson, parseAbbAbilitySyslog, parseAbnormalSecurity,
   parseAppDynamics, parseAquaRuntimeJson, parseAquaRuntimeSyslog, parseArborDDoSB205Json, parseArborDDoSB205Syslog, parseArcSightB202Json, parseArcSightB202Syslog, parseArea1,
   parseAtlassian, parseAuth0Log, parseAzureADB201Json, parseAzureADB201Syslog, parseBarracudaWebGateway, parseBioCatchB208Json, parseBioCatchB208Syslog, parseCaddyAccess,
-  parseCatoJson, parseChronicle, parseCiscoSecureX, parseCiscoWebexJson, parseCloudflareAccessAudit, parseCloudflareGatewayDns, parseCribl, parseDatadog,
+  parseCatoJson, parseChronicle, parseCiscoSecureX, parseCiscoWebexJson, parseCloudflareAccessAudit, parseCloudflareGatewayDns, parseCloudflareGatewayHttp, parseCribl, parseDatadog,
   parseDockerEngineEvent, parseDropbox, parseElasticECS, parseElasticSecurity, parseEmersonDeltaVB209Json, parseEmersonDeltaVB209Syslog, parseExabeamB207Json, parseExabeamB207Syslog,
   parseF5AFMB205Json, parseF5AFMB205Syslog, parseFalcoB210Json, parseFalcoB210Syslog, parseFeaturespaceAricJson, parseFeaturespaceAricSyslog, parseFireEyeHX, parseForescoutJson,
   parseForgeRockB201Json, parseForgeRockB201Syslog, parseGlobalProtectJson, parseGoogleDrive, parseGurucuB207Json, parseGurucuB207Syslog, parseHoneywellForgeB209Json, parseHoneywellForgeB209Syslog,
@@ -4193,6 +4193,10 @@ function parseJSON(line: string): NormalizedLog | null {
     // Cloudflare Gateway DNS — needs QueryName + ResolverDecision
     const cfGatewayDns = parseCloudflareGatewayDns(obj);
     if (cfGatewayDns) return cfGatewayDns;
+
+    // Cloudflare Gateway HTTP — needs HTTPHost + URL + an Action or policy
+    const cfGatewayHttp = parseCloudflareGatewayHttp(obj);
+    if (cfGatewayHttp) return cfGatewayHttp;
 
     // Docker Engine event — needs Type + Action + Actor + timeNano/scope
     const dockerEvent = parseDockerEngineEvent(obj);

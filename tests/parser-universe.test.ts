@@ -4639,7 +4639,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 160;    // may only grow
+  const FIXED_FLOOR = 165;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6237,6 +6237,76 @@ const covered = new Set<string>();
     message: "some other product's record" }));
   ok(String(notA0?.source ?? "") !== "auth0",
     `3ca: a bare two-letter type is not an Auth0 record (got ${notA0?.parserUsed})`);
+}
+
+// ── 3cb. Two wrong vendors, an empty message, and an empty assignment ──────
+{
+  // Cloudflare Gateway's DNS half had a parser and its HTTP half did not, so a
+  // blocked request reached no Cloudflare parser — and was claimed instead by
+  // the CyberArk audit gate, which accepted ANY record carrying a `PolicyID`.
+  // `PolicyID` belongs to every cloud policy engine there is; `SafeName` is
+  // CyberArk's own container concept and is what the gate keeps.
+  const cf: any = parseLogLine(JSON.stringify({ Datetime: "2026-08-20T12:22:00Z",
+    Action: "block", PolicyName: "Block Uncategorized", PolicyID: "9f2b",
+    Email: "n.okafor@acme.com", SourceIP: "10.4.9.22", DestinationIP: "203.0.113.66",
+    HTTPHost: "kj3x9nals.duckdns.org", HTTPMethod: "POST",
+    URL: "https://kj3x9nals.duckdns.org/u", UserAgent: "curl/7.68.0",
+    DeviceName: "LAPTOP-4471", URLCategoryNames: ["Newly Seen Domains"], HTTPStatusCode: 403 }));
+  ok(!/cyberark/i.test(String(cf?.source ?? "") + String(cf?.parserUsed ?? "")),
+    `3cb: a PolicyID is not a CyberArk Safe (got ${cf?.parserUsed}/${cf?.source})`);
+  ok(String(cf?.source ?? "") === "cloudflare-gateway" && cf?.user === "n.okafor@acme.com"
+     && cf?.sourceIp === "10.4.9.22",
+    `3cb: Gateway's HTTP half states the actor and the address (got ${cf?.parserUsed} user=${cf?.user})`);
+  ok(cf?.level === "warn" && /Newly Seen Domains/.test(String(cf?.message ?? "")),
+    `3cb: a policy block names the category it blocked on (got ${cf?.level} ${cf?.message})`);
+  // A genuine CyberArk record still parses — the gate was narrowed, not removed.
+  const ca: any = parseLogLine(JSON.stringify({ product: "CyberArk", Action: "Retrieve password",
+    SafeName: "Windows-Domain-Admins", UserName: "jrivera", Time: "2026-08-20T12:31:00Z" }));
+  ok(/cyberark/i.test(String(ca?.source ?? "")),
+    `3cb: a record naming a CyberArk Safe is still CyberArk (got ${ca?.parserUsed})`);
+
+  // Citrix NetScaler writes SQL Server's exact words without SQL Server's
+  // quotes. The MSSQL gate's own comment named the quoted form and the regex
+  // stopped one character short of it.
+  const adc: any = parseLogLine('<134>Aug 20 12:32:00 ns1 08/20/2026:12:32:00 GMT ns1 0-PPE-0 : default AAA Message 4412 0 :  "Login failed for user jrivera. Reason: Invalid credentials. Client IP 203.0.113.90"');
+  ok(String(adc?.parserUsed ?? "") !== "mssql" && adc?.category === "authentication",
+    `3cb: an ADC login failure is not a SQL Server database event (got ${adc?.parserUsed}/${adc?.category})`);
+  ok(adc?.user === "jrivera",
+    `3cb: the rejected account carries no trailing full stop (got ${adc?.user})`);
+  const sql: any = parseLogLine("2026-08-20 12:32:00.11 Logon       Login failed for user 'sa'. Reason: Password did not match that for the login provided. [CLIENT: 203.0.113.90]");
+  ok(String(sql?.parserUsed ?? "") === "mssql",
+    `3cb: SQL Server's own quoted phrasing still reaches MSSQL (got ${sql?.parserUsed})`);
+
+  // PAN-OS records end in a run of empty padding columns, and the message was
+  // built from the LAST of them — so it stopped at the colon while the threat
+  // name, the severity, the URI and the verdict sat unread in the same line.
+  const pan: any = parseLogLine('1,2026/08/20 12:24:00,013201001231,THREAT,vulnerability,2561,2026/08/20 12:24:00,203.0.113.7,10.4.2.20,0.0.0.0,0.0.0.0,allow-web,jrivera,,web-browsing,vsys1,untrust,trust,ethernet1/1,ethernet1/2,LOG-Profile,2026/08/20 12:24:00,12345,1,44231,443,0,0,0x2000,tcp,reset-both,"/cgi-bin/.%2e/",Apache Struts OGNL Injection(30801),any,critical,client-to-server,987654,0x0,US,10.0.0.0-10.255.255.255,,,0,,,,,,,,');
+  ok(/Apache Struts OGNL Injection/.test(String(pan?.message ?? "")),
+    `3cb: the threat PAN-OS named is in the message (got ${pan?.message})`);
+  ok(/severity=critical/.test(String(pan?.message ?? "")) && /reset-both/.test(String(pan?.message ?? "")),
+    `3cb: the severity PAN-OS stated and the action it took are in the message (got ${pan?.message})`);
+  ok(pan?.fields?.threatName === "Apache Struts OGNL Injection(30801)"
+     && pan?.fields?.statedSeverity === "critical",
+    `3cb: …and are columns, not only prose (got ${JSON.stringify(pan?.fields)})`);
+  ok(pan?.fields?.deviceSerial === "013201001231",
+    `3cb: the firewall's serial is its own field (got ${pan?.fields?.deviceSerial})`);
+  ok(pan?.user === "jrivera",
+    `3cb: the source-user column is still read (got ${pan?.user})`);
+  // The positional reads are VALIDATED, so a record whose layout does not match
+  // omits the field rather than labelling a port as a severity.
+  const panShift: any = parseLogLine('1,2026/08/20 12:24:00,013201001231,TRAFFIC,end,2561,2026/08/20 12:24:00,10.4.2.20,10.4.2.21,0.0.0.0,0.0.0.0,allow-int,,,ssl,vsys1,trust,trust,eth1,eth2,LOG,2026/08/20 12:24:00,12346,1,5001,443,0,0,0x0,tcp,allow,,,,,,,,,,,,,,,,,,,,,,,,,,,,,');
+  ok(!panShift?.fields?.statedSeverity,
+    `3cb: an empty severity column is not invented (got ${panShift?.fields?.statedSeverity})`);
+
+  // Delinea appended every clause unconditionally, so a record that states no
+  // result — most of them — ended in `result=`, read as "blank" not "absent".
+  const dl: any = parseLogLine(JSON.stringify({ EventTime: "2026-08-20T12:38:00Z", Action: "VIEW",
+    SecretName: "prod-db-root", SecretId: 4412, FolderPath: "\\Production\\Databases",
+    UserName: "jrivera", UserId: 91, IpAddress: "10.4.9.31", ItemType: "Secret", Notes: "" }));
+  ok(!/result=\s*$/.test(String(dl?.message ?? "")) && !/\w+=\s(?:\w+=|$)/.test(String(dl?.message ?? "")),
+    `3cb: an absent result is not an empty assignment (got ${dl?.message})`);
+  ok(/prod-db-root/.test(String(dl?.message ?? "")) && dl?.user === "jrivera",
+    `3cb: the secret read and who read it survive the change (got ${dl?.message})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
