@@ -201,8 +201,17 @@ console.log("\n=== 6. no root override conflicts with a direct dependency (B57-I
     ok(typeof target === "string" && /^\d+\.\d+\.\d+(-[\w.]+)?$/.test(target),
       `"${ref}" is pinned to an exact version (${target ?? "unresolved"}) — a range here would leave the tree-wide pin naming a range`);
   }
-  ok(refs.length >= 5,
-    `the five packages that were both pinned and direct still use the reference form (${refs.length} found)`);
+  // Either legal form is accepted, because npm accepts either: an identical
+  // literal spec on both sides, or a `$name` reference. What must not vary is
+  // that the five packages which are BOTH release-age pinned and direct
+  // dependencies stay pinned to an exact version — a range on either side
+  // un-pins the guard while still satisfying npm.
+  const pinnedAndDirect = ["@aws-sdk/client-s3", "uuid", "openid-client", "input-otp", "@types/pg"];
+  for (const name of pinnedAndDirect) {
+    const spec = directSpecs[name];
+    ok(typeof spec === "string" && /^\d+\.\d+\.\d+$/.test(spec),
+      `${name} is pinned to an exact version (${spec ?? "absent"}) — the release-age pin is only a pin if it names one`);
+  }
 }
 
 console.log("\n=== 7. the npm lockfile carries the pins, and is age-gated like pnpm's ===");

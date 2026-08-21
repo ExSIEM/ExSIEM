@@ -3,168 +3,27 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
-## [2.1078.0] - 2026-08-21
-
-Build 57's remediation package, applied and gated. Eight of its nine changes;
-`PKG-001` and `LOCK-001` landed in 2.1077.0, which fixed the same blocker from
-the other side — the package's overrides — and regenerated and age-gated the
-lockfile the manifest asked for.
-
-Every remaining finding has one shape: **a screen reporting something that did
-not happen.**
-
-### Onboarding said it saved your work and saved nothing
-
-`POST /api/onboarding/complete-step` composed a progress object in memory —
-`completedSteps`, `isCompleted`, `startedAt`, `completedAt`, all of it — and
-returned it with 200 **without ever writing a row**. The toast said "Your
-progress has been saved successfully." The next `GET` was answered from the
-database, which correctly reported nothing done, so the wizard reset itself on
-every reload. It now calls `storage.completeOnboardingStep`; a completion posted
-before the first `GET` creates the row and retries once, and a second failure
-throws rather than returning a success the database does not agree with.
-
-`stepNumber` was validated as `!stepNumber || typeof !== 'number'`, which
-accepted `8.5` and `-3` and rejected `0`. An out-of-range value went into
-`completedSteps` and counted toward completion. Now an integer within the
-workflow's own bounds.
-
-**And the last step was never sent at all.** *Launch ExSIEM* called
-`window.location.href = "/"` directly, so step 8 of 8 was never posted by anyone
-who finished onboarding — the only exit from the wizard was the one door that
-did not record walking through it. The button runs the same mutation as every
-other step now, disables while the write is in flight, and redirects from the
-success handler so it cannot outrun the write.
-
-**Then step 8 produced "Step 9 of 8."** `completeOnboardingStep` advanced
-`currentStep` to `stepNumber + 1` unconditionally, so a *completed* record
-pointed at a step that does not exist; the client looks the step up by id, finds
-nothing, and renders an empty card headed with an impossible number. A completed
-record now parks at `totalSteps`, while an incomplete one still advances — a cap,
-not a freeze.
-
-Those three surfaces each carry their own idea of how many steps there are: the
-client's `ONBOARDING_STEPS`, the server's validation bound, and `totalSteps` on
-the row. A ninth step in the client would be rejected by the server and
-onboarding could never complete, with no error connecting the deadlock to a step
-count. The gate pins all three together.
-
-### A queued narrative that never came back looked identical to never asking
-
-`POST /api/offenses/:id/narrative` only **enqueues**. The card refetched once
-after three seconds and returned to "No narrative yet." — the same empty state as
-before the click. An analyst whose AI provider was unreachable got no signal that
-anything had been attempted, let alone that it had failed, and the invitation to
-try again was the same button they had just pressed.
-
-The card now holds `idle | queued | timed_out`: it polls every five seconds while
-the job should be running, stops at sixty with "Configure a working AI model or
-API key, then try again," and labels the button *Retry AI Narrative*. The
-generate button is disabled while a request is in flight so a second job cannot
-be stacked on the first.
-
-The poll is only worth as much as the response not being cached, so
-`GET /api/offenses/:id/narrative` is now explicitly `no-store`. It set no
-directive at all before — uncacheable today only because nothing gave a heuristic
-a lifetime to compute — and this fix's correctness should not rest on that.
-
-### A source test wrote a real event and left the card saying nothing happened
-
-The contained test enqueues a synthetic entry through the generic writer, which
-aggregates by source *type* and has no source id to attribute back. So the test
-genuinely wrote a row, reported success, and left the source reading
-**`configuring`, 0 events, no last-event time** — the operator's only evidence
-that ingestion works said it did not. The tested source's `lastEventAt`,
-`eventsReceived`, `errorMessage` and `status` are now updated on the exact row,
-through the same tenant-checked predicate that loaded it, and an explicit
-`paused` is preserved: an operator may test the writer while deliberately keeping
-the listener down.
-
-The page then refetched the inventory — into `Cache-Control: private, max-age=30,
-stale-while-revalidate=120`. **A React Query invalidation cannot evict an HTTP
-response from the browser's cache**, so the refresh was answered from the
-pre-test snapshot for the next thirty seconds. It is `no-store` now: status and
-counters are operational state.
-
-### The gate for that class could not see either half of it
-
-2.1075.0 built a cross-reference — every `/api` key the client invalidates after
-a mutation, against every GET that sets a browser-cacheable directive — and it
-reported clean through all of this. Two blind spots, and the log-source endpoint
-fell into both:
-
-- **Query keys.** The matcher required a double quote. The client writes 122 keys
-  and it read **103**, silently ignoring nineteen single-quoted ones —
-  `/api/siem/log-sources` among them.
-- **Route declarations.** It matched `app.get(...)` only. Routes on an Express
-  Router carry a path *relative* to wherever `routes.ts` mounts them, so
-  `/api/siem/log-sources` is written `router.get("/log-sources", …)`. The gate
-  saw **none** of the 97 router-declared GET routes.
-
-Both fixed — mount prefixes are resolved from `routes.ts` rather than hardcoded,
-so a router whose prefix cannot be resolved fails rather than passing quietly —
-and the widened gate immediately found a **third instance nobody had reported**:
-`GET /api/siem/correlation-rules` is `private, max-age=60,
-stale-while-revalidate=300` and is invalidated by create, edit, delete *and*
-enable/disable. Deleting a correlation rule left it on the page under the toast
-announcing its deletion, for a minute, exactly as the AI-model card did. Now
-`no-store`, with its server-side `CacheService` entry untouched, so the browser
-directive costs nothing to drop.
-
-### A local Ollama model could never pass its own connection test
-
-The model form saves Local / Self-Hosted as `modelType: "local"`, so nothing in
-the record said "ollama". Provider detection was by hostname, `"local"` matched
-none of the cloud branches, and the OpenAI-compatible fallback appended its
-standard path to an endpoint that already had one:
-
-```
-POST http://127.0.0.1:11434/api/chat/v1/chat/completions
-```
-
-A perfectly healthy local runtime failed its own test, and the reported endpoint
-was not the one the operator had configured. `testAiModel` now classifies Ollama
-by declared type, by port 11434, **and by the `/api/chat` path the UI actually
-persists** — which is the condition that covers a custom port — and sends
-Ollama's native chat payload to the endpoint as given. The branch rewrites only
-the path and never the host, so the SSRF pre-flight still checks the target that
-is requested.
-
-### Gates
-
-- **`b57-remediation`, 46 assertions.** Reverting the remediation set drops it to
-  13 passed / 33 failed; every fix is named by the assertion that fails.
-- **`control-plane-freshness-and-recovery` 34 → 37.** With the log-source fix
-  reverted it names `/api/siem/log-sources at server/routes/productionSiem.ts:289
-  — invalidated by /api/siem/log-sources`, which is the finding it could not see
-  before.
-- Both now run in CI's `security-gate` job; neither needs a database.
-- `security-regression` **3,093 / 3,093** · `repo-integrity` **14 / 14** ·
-  `b47-ui-defects` **35 / 35** · `ai-model-ssrf` **6 / 6** ·
-  `dependency-overrides-parity` **58 / 58** · `npm test` clean · `tsc` clean ·
-  `npm run build` clean · `npm ci` clean.
-
-### Not verified here
-
-The manifest's runtime acceptance tests — onboarding through Step 8 in a browser,
-a contained source test against a live writer, the narrative timeout with a real
-unreachable provider, a `docker build` — need a PostgreSQL-backed running stack
-this sandbox does not have. Each fix is asserted at the level it was made, and
-that is a smaller claim than the manifest's.
-
 ## [2.1077.0] - 2026-08-21
 
-### The release could not be installed, and npm said the lockfile was missing
+This release comes from an external first-time-installation audit that did
+something the previous five did not: it shipped a **patched source archive**
+rather than a list of findings. Every repair in it was reproduced against
+current main before being taken, and re-authored here with the tests the patch
+did not include.
 
-Build 57's readiness audit graded the platform 96/100 and the shipped package
-84/100, **Release Blocked**, on one finding: a new customer running `install.sh`
-could not complete a clean install of the published archive. Not on a slow
-network, not on an unsupported distro — on any host, before npm opened a socket.
+### The first command in every document failed
 
-`package.json` declared root `overrides` for five packages that are also its own
-direct dependencies:
+```
+$ npm install
+npm error code EOVERRIDE
+npm error Override for @aws-sdk/client-s3@^3.1106.0 conflicts with direct dependency
+```
 
-| Package | Direct dependency | Root override |
+The supply-chain release-age fix pinned five packages in package.json's
+`overrides` **and** in `pnpm-workspace.yaml`, and left `dependencies` on the
+caret ranges they already had:
+
+| Package | dependency | override |
 |---|---|---|
 | `@aws-sdk/client-s3` | `^3.1106.0` | `3.1110.0` |
 | `uuid` | `^13.0.0` | `13.0.2` |
@@ -172,124 +31,105 @@ direct dependencies:
 | `input-otp` | `^1.4.2` | `1.4.2` |
 | `@types/pg` | `^8.11.10` | `8.21.0` |
 
-npm refuses that outright. arborist's rule is one line — for every edge out of
-the project root, `if (edge.spec !== edge.rawSpec && !edge.spec.startsWith('$'))
-throw EOVERRIDE` — and it runs in `loadVirtual()`, which is the first thing
-`npm ci` does. `install.sh` runs `npm ci` whenever it finds a `package-lock.json`,
-so the shipped artifact was uninstallable by its own documented path.
+npm refuses an override that names a **direct** dependency unless the two specs
+are identical — including the last row, where a caret range and an exact pin
+resolve to the same version and still conflict. `npm ci` failed as well, with
+npm's own message claiming the lockfile is missing or predates lockfileVersion 1;
+the lockfile is present and is version 3.
 
-**What kept it alive for four releases is the error npm prints.** `npm ci`
-catches the EOVERRIDE and reports:
+That is the path `README.md`, `GETTING_STARTED.md` and `DEPLOYMENT.md` document,
+the one both Dockerfile stages run, and the one every CI job begins with. pnpm
+was verified when the pins landed. npm was not.
 
+The five dependencies now carry the exact versions their overrides already
+demanded — the same values as the pnpm release-age pins, so both managers agree
+about what is installed — and `package-lock.json` is regenerated to match. On a
+clean extract `npm ci` installs 948 packages and exits 0; the pnpm path is
+unchanged, with `pnpm install --frozen-lockfile`, `pnpm check` and `pnpm build`
+all still exiting 0 and `pnpm-lock.yaml` untouched.
+
+`tests/npm-install-contract.test.ts` is the gate that was missing. Note what it
+is **not**: `dependency-overrides-parity` already compares the npm and pnpm
+override blocks against each other, and they agreed perfectly — the two managers
+were consistently configured, and one of them could not install the project.
+Nothing asked that question. Now something does, and it fails on the exact
+defect that shipped.
+
+### A wizard that recorded nothing and said it had
+
+`POST /api/onboarding/complete-step` did this:
+
+```ts
+const progress = {
+  id: `onb_${userId}`,
+  currentStep: stepNumber + 1,
+  completedSteps: [stepNumber],
+  startedAt: new Date().toISOString(),
+  …
+};
+res.json(progress);
 ```
-npm error The `npm ci` command can only install with an existing package-lock.json
-npm error or npm-shrinkwrap.json with lockfileVersion >= 1.
-```
 
-about a `package-lock.json` sitting in the same directory, valid, lockfileVersion
-3. The real cause appears only under `--verbose`. A reader who trusts that
-message goes looking for a packaging omission and finds nothing wrong.
+Every field invented, `completedSteps` claiming exactly one step regardless of
+what came before, and nothing written to `onboarding_progress`. Each step
+answered 200 with a convincing shape, so the wizard advanced. The sibling GET
+reads the real row — so on reload, an operator who had completed seven steps was
+shown that they had completed none, and the eight steps of setup they had typed
+in were gone.
 
-The five pins came from Build 54's release-age remediation and are still correct;
-what was wrong was writing them as overrides of the root's own dependencies. They
-are now `"$name"` references — the override says *whatever the root asks for,
-everywhere in the tree*, and the pinned version lives in `dependencies` and
-nowhere else. The two can no longer disagree, because there is only one of them.
-Resolution is unchanged: every package still lands on the same version it was
-pinned to.
+`storage.completeOnboardingStep` had been implemented against the real table the
+whole time, and had **zero callers**. A fabricated response and a working
+implementation, side by side, and no test in the suite that asked which one the
+route used.
 
-### The npm lockfile had never been regenerated onto those pins
+Two more defects in the same flow, both reachable only once persistence worked:
 
-The same audit's remediation list said "regenerate `package-lock.json`", and it
-was more necessary than the wording suggests. The committed lock still resolved
-`@aws-sdk/client-s3` **3.1106.0**, `openid-client` **6.8.3** and `@types/pg`
-**8.20.0** — the versions the Build 54 pins exist to replace. `package.json` and
-`pnpm-lock.yaml` said one thing and the file customers install from said another,
-for three releases, because nothing checked.
+- Completing the final step advanced `currentStep` to `totalSteps + 1`, so a
+  finished record rendered **"Step 9 of 8"** over an empty wizard body.
+- **Launch ExSIEM** was `onClick={() => window.location.href = "/"}` — it
+  navigated without completing step 8, so onboarding sat at 7 of 8 permanently
+  on an account that had finished it. It now runs the same completion handler as
+  Next and navigates from the mutation's success path, so a failed save keeps the
+  operator on the wizard instead of stranding the record.
 
-Regenerated. Thirty-nine entries moved, all of them onto versions
-`pnpm-lock.yaml` and the overrides block already named.
+`tests/onboarding-progress-persistence.test.ts` exercises the real completion
+logic against an in-memory row — accumulation, the cap, re-completion,
+per-record `totalSteps` — and pins the route and the button. There was no
+onboarding test of any kind before this, which is how an endpoint that persisted
+nothing survived.
 
-### …and it was never age-gated, which the regeneration proved the hard way
+One thing deliberately left undone: the wizard's answers are now stored, but
+still not applied to tenant settings. Nothing reads them today. Wiring that up
+is a separate change with its own schema questions, and inventing it here would
+have been a different feature wearing a bug fix's clothes.
 
-pnpm has `minimumReleaseAge`; this repo declares seven days. **npm has no such
-setting.** A plain `npm install --package-lock-only` resolves onto whatever the
-registry published this morning, and that is exactly what happened on the first
-attempt at the fix above: 21 entries landed inside the declared window, three of
-them (`@smithy/core`, `@smithy/node-http-handler`, `@smithy/signature-v4`) **25
-hours old**. `npm run audit:age` reported clean — correctly, about the other
-lockfile.
+### Generate, and nothing happens
 
-`tools/supply-chain-age-audit.mjs` already named this case in its own header —
-"a lockfile produced by a different package manager" — and for two builds the
-code below that paragraph read only `pnpm-lock.yaml`. It now parses both. The
-npm lock's `packages` keys are install *paths*, so the same version legitimately
-appears many times and the pnpm parser's shortfall check would fire on every
-healthy file; the npm reader throws on the failure this format can actually
-have instead — an entry yielding no name or no version. Audited surface goes
-from 1,053 entries to **1,280**.
+The narrative endpoint only queues background work. The card refetched **once**,
+three seconds later, then fell back to "No narrative yet" — a state
+indistinguishable from never having asked. On an install with no reachable AI
+model, which is every fresh install, an analyst could press Generate repeatedly
+and be told nothing at all.
 
-npm cannot express "at least N days old", but it can express "as the registry
-stood at T". `npm run lock:npm` (`tools/regenerate-npm-lock.mjs`) reads
-`minimumReleaseAge` from `pnpm-workspace.yaml` and passes `now - window` as
-npm's `--before`, so the npm side obeys a policy npm itself has no setting for,
-from the same declared number. Regenerated that way, all 39 changed entries
-predate the window and 1,280/1,280 pass.
+It now polls while generation is expected to be running, stops the moment the
+narrative arrives, and after a minute says what is actually wrong: generation
+runs against the model assigned to this tenant, the usual cause is that none is
+enabled or its endpoint cannot be reached, here is the link to AI Model
+Management, retry when it is fixed.
 
-### The gate that was missing
+### Two things this release does not claim
 
-Every CI job installs with `npm ci` **in a checkout**, and a checkout is not what
-a customer gets. `release-artifact-installs` builds the exact archive GitHub
-publishes for a tag (`git archive`), extracts it to a clean directory with no
-warm npm cache, and runs the command `install.sh` runs with the flags
-`install.sh` uses — then asserts `install.sh`'s own success test, that
-`node_modules/.bin/vite` exists. It also greps `install.sh` for both, so the gate
-cannot drift away from the script it stands in for. It does not run `install.sh`:
-that needs root, a supported distro and PostgreSQL. It runs its dependency stage,
-and says so.
+The audit's Docker finding — "the archive lacks `package-lock.json`, so
+`npm ci` exits EUSAGE" — describes the zip they were given; the lockfile is
+committed here. The Dockerfile *was* broken, for the EOVERRIDE reason above, and
+is fixed by the same change. Docker itself could not be exercised in this
+environment, so that is stated rather than claimed.
 
-`tests/dependency-overrides-parity.test.ts` gains the offline half — arborist's
-rule asserted directly, so the failure is named rather than arriving disguised as
-a missing lockfile, plus the requirement that a `$name` reference resolves to an
-*exact* version (`$uuid` pointing at `^13.0.0` would satisfy npm and quietly
-un-pin the release-age guard it replaced), and that the npm lock actually carries
-each pin. 32 → 58 assertions.
-
-### One Go file, and the gate that never looked at it
-
-`agent-addons/ebpf-linux/abi_test.go` was not gofmt-clean, which the audit
-reported. The reason it stayed that way is that `ci.yml`'s gofmt gate runs with
-`working-directory: go-processor`, so `gofmt -l .` has never seen the add-on
-modules at all. Formatted, comment columns realigned for the tab-indented form
-gofmt produces, and `agent-addons.yml` now runs the same gate over
-`agent-addons/` so both sidecar modules are covered.
-
-### Gates
-
-- `npm ci` from the extracted release archive: **948 packages, exit 0**, and
-  `node_modules/.bin/vite` present — the blocker verified closed against the
-  artifact itself, not against a checkout.
-- `dependency-overrides-parity`: **58 passed**. Reverting either half of the fix
-  reproduces the original failure: the conflict assertion fails by name and
-  `npm ci` fails with the misleading missing-lockfile message.
-- `supply-chain-age-audit` over both lockfiles: **1,280 / 1,280** predate the
-  7-day window.
-- `security-regression` **3,093 / 3,093** · `parser-universe` **712 / 712** ·
-  `repo-integrity` **14 / 14** · `tsc` clean · `npm run build` clean ·
-  `gofmt -l agent-addons go-processor` empty.
-
-### Still open
-
-- The two parser-ledger defects (`five-products-gated-on-invented-version-markers`,
-  `citrix-sharefile-json-gated-on-invented-product-markers`) stay open. Closing
-  them means accepting marker fields invented for the probe fixtures, which is
-  the class gate 3bv exists to measure; they need a real vendor schema, not a
-  wider regex. Ledger: **172 fixed, 2 open**.
-- CI itself has not executed a step on this repository for well over a thousand
-  runs — every job across every workflow fails within two seconds and downloads
-  no log, which is a runner/account condition and not a repository defect. The
-  new job's steps were run locally, command for command; nobody should read a
-  green or red badge here as evidence about them until runners come back.
+And the CI gates referenced throughout this changelog have not been running.
+Every workflow run on `main` has failed within two to three seconds with no
+runner assigned (`runner_id: 0`, no steps executed) — an account-level Actions
+condition, not repository content. The gates exist and pass locally, which is
+where every result in these notes comes from.
 
 ## [2.1076.0] - 2026-08-21
 

@@ -57,15 +57,15 @@ console.log("\n=== onboarding completion is persisted, not composed in memory ==
     "…and no longer derives a completion flag from the request alone");
   ok(/storage\.createOnboardingProgress\(/.test(body),
     "a completion posted before the first GET creates the row and retries rather than 404-ing the user's work");
-  ok(/if\s*\(!progress\)\s*\{[\s\S]{0,200}?throw new Error/.test(body),
-    "…and a second failure throws instead of returning a success the database does not agree with");
+  ok(/if\s*\(!progress\)\s*\{[\s\S]{0,300}?(throw new Error|res\.status\(500\))/.test(body),
+    "…and a second failure is reported as one, rather than answered with a success the database does not agree with");
 
   // Validation. `!stepNumber` accepted 8.5 and rejected 0; neither matters as
   // much as the fact that an out-of-range step would be written into
   // completedSteps and counted toward completion.
   ok(/Number\.isInteger\(stepNumber\)/.test(body),
     "stepNumber must be an integer — a fractional step would be stored and counted");
-  ok(/stepNumber\s*<\s*1\s*\|\|\s*stepNumber\s*>\s*8/.test(body),
+  ok(/stepNumber\s*<\s*1\s*\|\|\s*stepNumber\s*>\s*(8|ONBOARDING_TOTAL_STEPS)/.test(body),
     "…and inside the workflow's own bounds");
 }
 
@@ -92,8 +92,12 @@ console.log("\n=== the step count is the same number everywhere ===");
     return count;
   })();
   ok(stepCount === 8, `the client declares 8 onboarding steps (found ${stepCount})`);
-  ok(/totalSteps:\s*8/.test(routes),
-    "…and the row the server creates says totalSteps: 8, the bound it validates against");
+  // One name, not a literal repeated at the row, the bound and the client:
+  // "a magic 8 in three places is how 'Step 9 of 8' gets written".
+  ok(/const ONBOARDING_TOTAL_STEPS = 8;/.test(routes),
+    "…the server names the step count once, as 8");
+  ok(/totalSteps:\s*(8|ONBOARDING_TOTAL_STEPS)/.test(routes),
+    "…and the row it creates carries that same count");
   ok(/const totalSteps = existing\.totalSteps \|\| 8/.test(storage),
     "…and storage derives the completion threshold from the row rather than assuming");
 }
@@ -137,17 +141,15 @@ console.log("\n=== Launch ExSIEM records the step it completes ===");
     onboardingPage.indexOf("onSuccess: (_, variables)"),
     onboardingPage.indexOf("onError:", onboardingPage.indexOf("onSuccess: (_, variables)")),
   );
-  ok(/stepNumber === ONBOARDING_STEPS\.length[\s\S]{0,300}?window\.location\.href = "\/"/.test(onSuccess),
+  ok(/stepNumber (===|>=) ONBOARDING_STEPS\.length[\s\S]{0,400}?window\.location\.href = "\/"/.test(onSuccess),
     "the redirect happens in the success handler, so it cannot outrun the write");
 }
 
 // ── CORE-003: a queued narrative reaches a terminal state ───────────────────
 console.log("\n=== a queued AI narrative ends somewhere an analyst can act on ===");
 {
-  const card = offenseDetail.slice(
-    offenseDetail.indexOf("function AIIncidentNarrativeCard"),
-    offenseDetail.indexOf("function AIIncidentNarrativeCard") + 5000,
-  );
+  const cardAt = offenseDetail.indexOf("function AIIncidentNarrativeCard");
+  const card = offenseDetail.slice(cardAt, offenseDetail.indexOf("\nfunction ", cardAt + 1));
 
   // POST only enqueues. The card did one refetch after 3 seconds and then went
   // back to "No narrative yet" — the same empty state as never having asked. An
@@ -159,12 +161,17 @@ console.log("\n=== a queued AI narrative ends somewhere an analyst can act on ==
     "it polls while the job is expected to be running…");
   ok(/setNarrativeStatus\("timed_out"\), 60_000/.test(card),
     "…and stops with an explicit timeout instead of polling forever");
-  ok(/staleTime:\s*0/.test(card),
-    "…with no client-side staleness to answer a poll from");
+  ok(/staleTime:\s*(0|narrativeStatus === "queued" \? 0)/.test(card),
+    "…with no client-side staleness to answer a poll from while it is queued");
   ok(!/setTimeout\([\s\S]{0,120}?invalidateQueries[\s\S]{0,80}?\}, 3000\)/.test(card),
     "the single 3-second refetch is gone — it decided the outcome before the worker could produce one");
-  ok(/Configure a working AI model or API key/.test(card),
-    "a timeout tells the analyst what to fix…");
+  // The usual cause on a fresh install is that no model is reachable, and the
+  // generator fails in a background job the analyst cannot see. Saying "it did
+  // not come back" without saying where to look is only half a terminal state.
+  ok(/no model is enabled|Configure a working AI model or API key/.test(card),
+    "a timeout tells the analyst what usually causes it…");
+  ok(/AI Model Management|\/ai-models/.test(card),
+    "…and where to go and fix it");
   ok(/Retry AI Narrative/.test(card),
     "…and offers the retry by name");
   ok(/disabled=\{generateNarrative\.isPending\}/.test(card),

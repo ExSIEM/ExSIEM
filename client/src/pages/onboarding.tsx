@@ -142,13 +142,17 @@ export default function OnboardingWizard() {
       }
 
       queryClient.invalidateQueries({ queryKey: ["/api/onboarding/progress"] });
-      if (stepNumber === ONBOARDING_STEPS.length) {
-        // Launch used to navigate directly to the dashboard, leaving the final
-        // required step unrecorded forever. Persist first, then redirect only
-        // after the completion mutation succeeds.
+
+      // The final step is completed by launching, so leaving for the dashboard
+      // IS its success path — no "Step Completed" toast on a page the operator
+      // is already leaving. Navigating only from here, after the completion
+      // succeeded, is what makes the record say 8 of 8: the launch button used
+      // to redirect on its own and the eighth step was never recorded at all.
+      if (stepNumber >= ONBOARDING_STEPS.length) {
         window.location.href = "/";
         return;
       }
+
       toast({
         title: "Step Completed",
         description: "Your progress has been saved successfully.",
@@ -489,6 +493,11 @@ function StepContent({ step, data, onDataChange, onComplete, onPrevious, canProc
                 <ArrowRight className="h-4 w-4 ml-2" />
               </Button>
             ) : (
+              // Launch is the completion of the LAST step, not an escape from
+              // it. Redirecting on its own left the eighth step unrecorded
+              // permanently — onboarding sat at 7 of 8 forever, on an account
+              // that had finished it. Same handler as Next: persist, then the
+              // mutation's success path navigates.
               <Button
                 onClick={handleNext}
                 disabled={isLoading}
@@ -496,7 +505,7 @@ function StepContent({ step, data, onDataChange, onComplete, onPrevious, canProc
                 data-testid="button-launch"
               >
                 <Rocket className="h-4 w-4 mr-2" />
-                {isLoading ? "Launching..." : "Launch ExSIEM"}
+                {isLoading ? "Finishing setup..." : "Launch ExSIEM"}
               </Button>
             )}
           </div>

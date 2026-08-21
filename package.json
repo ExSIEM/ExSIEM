@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.1078.0",
+  "version": "2.1077.0",
   "engines": {
     "node": ">=20.0.0",
     "pnpm": ">=10.33.0"
@@ -250,12 +250,12 @@
     "read-cache": "1.0.0",
     "is-unsafe": "2.0.0",
     "electron-to-chromium": "1.5.405",
-    "@aws-sdk/client-s3": "$@aws-sdk/client-s3",
-    "uuid": "$uuid",
-    "openid-client": "$openid-client",
-    "input-otp": "$input-otp",
+    "@aws-sdk/client-s3": "3.1110.0",
+    "uuid": "13.0.2",
+    "openid-client": "6.8.5",
+    "input-otp": "1.4.2",
     "utilium": "3.5.0",
-    "@types/pg": "$@types/pg",
+    "@types/pg": "8.21.0",
     "baseline-browser-mapping": "2.11.14",
     "get-tsconfig": "4.14.2",
     "fast-xml-parser": "5.10.1",

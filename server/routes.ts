@@ -15240,6 +15240,14 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Onboarding API routes
+  //
+  // The wizard client (client/src/pages/onboarding.tsx) renders a fixed list of
+  // steps; the row records `totalSteps` so a record written under an older
+  // wizard keeps its own count. This is the value NEW rows get, and the bound
+  // the completion route validates against — a magic 8 in three places is how
+  // "Step 9 of 8" gets written.
+  const ONBOARDING_TOTAL_STEPS = 8;
+
   app.get("/api/onboarding/progress", isAuthenticated, apiLimiter, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
@@ -15261,7 +15269,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           userId,
           tenantId: req.user?.claims?.tenantId || (req as any).tenantId || null,
           currentStep: 1,
-          totalSteps: 8,
+          totalSteps: ONBOARDING_TOTAL_STEPS,
           completedSteps: [],
           stepData: {},
           isCompleted: false,
@@ -15284,32 +15292,43 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const { stepNumber, stepData } = req.body;
 
-      if (!Number.isInteger(stepNumber) || stepNumber < 1 || stepNumber > 8) {
-        return res.status(400).json({ message: "stepNumber must be an integer between 1 and 8" });
+      // `!stepNumber || typeof !== 'number'` accepted 3.5, 99 and -1 while
+      // rejecting 0. A step number indexes a fixed wizard: it is an integer in
+      // range or it is nothing.
+      if (!Number.isInteger(stepNumber) || stepNumber < 1 || stepNumber > ONBOARDING_TOTAL_STEPS) {
+        return res.status(400).json({ message: `stepNumber must be an integer between 1 and ${ONBOARDING_TOTAL_STEPS}` });
       }
 
-      // Persist rather than returning a hand-built success shape. The prior
-      // implementation reported a successful completion but never wrote to
-      // onboarding_progress, so every refetch correctly returned zero completed
-      // steps and the final launch screen claimed the user had done nothing.
+      // This used to build a progress object in memory and return it — every
+      // field of it invented, `completedSteps: [stepNumber]` claiming exactly
+      // one step regardless of what came before, and NOTHING written to
+      // onboarding_progress. So each step answered 200 with a convincing shape,
+      // the wizard advanced, and the next GET (which reads the real row) came
+      // back empty: an operator who completed seven steps was shown 0 of 8, and
+      // the eight steps of configuration they typed went nowhere.
+      //
+      // storage.completeOnboardingStep has been implemented against the real
+      // table the whole time and had no callers. Use it.
       let progress = await storage.completeOnboardingStep(userId, stepNumber, stepData);
       if (!progress) {
-        // Be resilient if a client posts a completion before its first GET
-        // progress request has created the row.
+        // The row is normally created by the first GET /api/onboarding/progress.
+        // A client that posts a completion before ever loading progress (or a
+        // row lost to a tenant reset) must not silently record nothing.
         await storage.createOnboardingProgress({
           userId,
           tenantId: req.user?.claims?.tenantId || (req as any).tenantId || null,
           currentStep: 1,
-          totalSteps: 8,
+          totalSteps: ONBOARDING_TOTAL_STEPS,
           completedSteps: [],
           stepData: {},
           isCompleted: false,
         } as any);
         progress = await storage.completeOnboardingStep(userId, stepNumber, stepData);
       }
-
       if (!progress) {
-        throw new Error("Unable to persist onboarding progress");
+        // Report the failure rather than a fabricated success — reporting a
+        // success that was never written is the defect this whole handler had.
+        return res.status(500).json({ message: "Failed to record onboarding progress" });
       }
 
       res.json(progress);
