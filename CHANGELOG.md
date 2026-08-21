@@ -3,6 +3,134 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1077.0] - 2026-08-21
+
+This release comes from an external first-time-installation audit that did
+something the previous five did not: it shipped a **patched source archive**
+rather than a list of findings. Every repair in it was reproduced against
+current main before being taken, and re-authored here with the tests the patch
+did not include.
+
+### The first command in every document failed
+
+```
+$ npm install
+npm error code EOVERRIDE
+npm error Override for @aws-sdk/client-s3@^3.1106.0 conflicts with direct dependency
+```
+
+The supply-chain release-age fix pinned five packages in package.json's
+`overrides` **and** in `pnpm-workspace.yaml`, and left `dependencies` on the
+caret ranges they already had:
+
+| Package | dependency | override |
+|---|---|---|
+| `@aws-sdk/client-s3` | `^3.1106.0` | `3.1110.0` |
+| `uuid` | `^13.0.0` | `13.0.2` |
+| `openid-client` | `^6.6.4` | `6.8.5` |
+| `input-otp` | `^1.4.2` | `1.4.2` |
+| `@types/pg` | `^8.11.10` | `8.21.0` |
+
+npm refuses an override that names a **direct** dependency unless the two specs
+are identical — including the last row, where a caret range and an exact pin
+resolve to the same version and still conflict. `npm ci` failed as well, with
+npm's own message claiming the lockfile is missing or predates lockfileVersion 1;
+the lockfile is present and is version 3.
+
+That is the path `README.md`, `GETTING_STARTED.md` and `DEPLOYMENT.md` document,
+the one both Dockerfile stages run, and the one every CI job begins with. pnpm
+was verified when the pins landed. npm was not.
+
+The five dependencies now carry the exact versions their overrides already
+demanded — the same values as the pnpm release-age pins, so both managers agree
+about what is installed — and `package-lock.json` is regenerated to match. On a
+clean extract `npm ci` installs 948 packages and exits 0; the pnpm path is
+unchanged, with `pnpm install --frozen-lockfile`, `pnpm check` and `pnpm build`
+all still exiting 0 and `pnpm-lock.yaml` untouched.
+
+`tests/npm-install-contract.test.ts` is the gate that was missing. Note what it
+is **not**: `dependency-overrides-parity` already compares the npm and pnpm
+override blocks against each other, and they agreed perfectly — the two managers
+were consistently configured, and one of them could not install the project.
+Nothing asked that question. Now something does, and it fails on the exact
+defect that shipped.
+
+### A wizard that recorded nothing and said it had
+
+`POST /api/onboarding/complete-step` did this:
+
+```ts
+const progress = {
+  id: `onb_${userId}`,
+  currentStep: stepNumber + 1,
+  completedSteps: [stepNumber],
+  startedAt: new Date().toISOString(),
+  …
+};
+res.json(progress);
+```
+
+Every field invented, `completedSteps` claiming exactly one step regardless of
+what came before, and nothing written to `onboarding_progress`. Each step
+answered 200 with a convincing shape, so the wizard advanced. The sibling GET
+reads the real row — so on reload, an operator who had completed seven steps was
+shown that they had completed none, and the eight steps of setup they had typed
+in were gone.
+
+`storage.completeOnboardingStep` had been implemented against the real table the
+whole time, and had **zero callers**. A fabricated response and a working
+implementation, side by side, and no test in the suite that asked which one the
+route used.
+
+Two more defects in the same flow, both reachable only once persistence worked:
+
+- Completing the final step advanced `currentStep` to `totalSteps + 1`, so a
+  finished record rendered **"Step 9 of 8"** over an empty wizard body.
+- **Launch ExSIEM** was `onClick={() => window.location.href = "/"}` — it
+  navigated without completing step 8, so onboarding sat at 7 of 8 permanently
+  on an account that had finished it. It now runs the same completion handler as
+  Next and navigates from the mutation's success path, so a failed save keeps the
+  operator on the wizard instead of stranding the record.
+
+`tests/onboarding-progress-persistence.test.ts` exercises the real completion
+logic against an in-memory row — accumulation, the cap, re-completion,
+per-record `totalSteps` — and pins the route and the button. There was no
+onboarding test of any kind before this, which is how an endpoint that persisted
+nothing survived.
+
+One thing deliberately left undone: the wizard's answers are now stored, but
+still not applied to tenant settings. Nothing reads them today. Wiring that up
+is a separate change with its own schema questions, and inventing it here would
+have been a different feature wearing a bug fix's clothes.
+
+### Generate, and nothing happens
+
+The narrative endpoint only queues background work. The card refetched **once**,
+three seconds later, then fell back to "No narrative yet" — a state
+indistinguishable from never having asked. On an install with no reachable AI
+model, which is every fresh install, an analyst could press Generate repeatedly
+and be told nothing at all.
+
+It now polls while generation is expected to be running, stops the moment the
+narrative arrives, and after a minute says what is actually wrong: generation
+runs against the model assigned to this tenant, the usual cause is that none is
+enabled or its endpoint cannot be reached, here is the link to AI Model
+Management, retry when it is fixed.
+
+### Two things this release does not claim
+
+The audit's Docker finding — "the archive lacks `package-lock.json`, so
+`npm ci` exits EUSAGE" — describes the zip they were given; the lockfile is
+committed here. The Dockerfile *was* broken, for the EOVERRIDE reason above, and
+is fixed by the same change. Docker itself could not be exercised in this
+environment, so that is stated rather than claimed.
+
+And the CI gates referenced throughout this changelog have not been running.
+Every workflow run on `main` has failed within two to three seconds with no
+runner assigned (`runner_id: 0`, no steps executed) — an account-level Actions
+condition, not repository content. The gates exist and pass locally, which is
+where every result in these notes comes from.
+
 ## [2.1076.0] - 2026-08-21
 
 ### Fixed
