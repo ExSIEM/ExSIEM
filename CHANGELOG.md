@@ -3,6 +3,99 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1071.0] - 2026-08-21
+
+### The harness was green because nothing had advice for it
+
+The AI Harness page computed its own health like this:
+
+```tsx
+{recs.length === 0 ? (
+  <Card>… No pending recommendations. The harness is performing well.</Card>
+) : (…)}
+```
+
+Directly above that card, on the same screen, its own Performance Metrics read
+**9 inferences in 24h, 9 failed, 0 valid results, 0.0% average confidence**.
+
+The two are not in tension by accident. Recommendations are generated from
+patterns in *successful* routing — this task would do better on a stronger
+model — and nothing produces one from a total inference failure. So the emptier
+the failure, the more confidently the page reported health. A new administrator
+opening the page that exists to answer "is AI working" was told yes by a system
+with no working inference path at all.
+
+`shared/aiHarnessHealth.ts` now answers that question from the numbers:
+
+| State | Verdict |
+|---|---|
+| No enabled model | **unconfigured** — nothing could serve a request |
+| No inferences at all | **idle** — nothing to judge yet, which is *not* the same as well |
+| Every recent inference failed | **failing** |
+| Past a 25% failure rate | **degraded** |
+| Otherwise | **healthy** |
+
+It is a pure function, so the metrics endpoint attaches the verdict and the page
+renders it — the API and the UI cannot disagree about it, and it is testable
+without a database, a browser or a model. An empty recommendation list is not an
+input; it never was evidence of health. A CPU-only node running GPU-tier task
+policies is named in the explanation rather than left as "check your endpoint".
+The recommendations card now says only what it means: no pending *tuning*
+recommendations.
+
+### A model with no name, saved successfully
+
+`ai_models.name` is the identifier sent to the provider — `{"model": name, …}`.
+The column is `text().notNull().unique()`, and every part of that is satisfied by
+the empty string: NOT NULL accepts it, UNIQUE accepts one of it, and the insert
+schema derived from the table accepted it too. A create whose name arrived blank
+was persisted, answered **201**, and produced "AI model added successfully" for a
+record that can never be invoked.
+
+Two things made it reachable rather than theoretical:
+
+- The custom-model-name input rendered on the condition `field.value === ""`,
+  and its own `onChange` set `field.value`. The first keystroke falsified its own
+  render condition and the input unmounted from under the cursor. Which input is
+  showing is a mode the operator selected; it cannot also be a function of what
+  they have typed so far.
+- The create route mirrored `name ?? displayName ?? modelName`. `??` treats `""`
+  as a supplied value, so a blank name skipped the fallback that would have saved
+  it. It is `||` now.
+
+The invariant lives in the insert schema, where every path that writes a model
+goes through it — trimmed, so `"   "` is refused as well. Two related fixes came
+with it: a local provider no longer persists a `cloud_api` deployment, and a new
+model starts **disabled**, because an untested model that is immediately
+routable is precisely how a tenant ends up with 9 failed inferences out of 9.
+Test is no longer gated on `isEnabled` — testing before enabling was the point.
+
+An unreachable model also reported, in full: `Model test failed: Connection
+failed:`. Undici raises a bare `TypeError: fetch failed` and hangs the real
+cause — ECONNREFUSED, the address, the port — off `error.cause`, so the least
+informative string in the chain is the one that was shown. Failures are now
+described from the chain, name the endpoint that was tested, distinguish DNS,
+timeout and TLS, and tell a refused local runtime what to start. No credential
+is interpolated into any of it.
+
+### Nothing could be deleted
+
+The model card offered a toggle, a test and a configure. `DELETE
+/api/ai-models/:id` did not exist, so it fell through to the SPA catch-all and
+answered 404 — which meant a malformed, superseded, duplicated or
+audit-created model was permanent. Disabling is not retiring: the record stays
+selectable in task assignment, keeps its metadata, and sits one accidental
+toggle away from live.
+
+The route exists now, guarded exactly like its siblings (admin + `manage:ai` +
+tenant ownership), and it refuses to strand a running task: a model still
+referenced by task assignments returns **409 naming them**, so reassignment is
+deliberate rather than discovered at inference time, with `?force=true` for when
+removing both is the intent. Every cache that could keep offering the model is
+invalidated, and the deletion is audited — which model reads a tenant's security
+logs is a security-relevant configuration. The card has a Delete action behind a
+confirmation that names what is being removed.
+
 ## [2.1070.0] - 2026-08-21
 
 ### Fixed
