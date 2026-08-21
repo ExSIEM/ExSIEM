@@ -3,6 +3,119 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1075.0] - 2026-08-21
+
+### The refetch was answered from the browser's own cache
+
+Two findings, one cause. Deleting an AI model showed the toast "Model deleted —
+The model configuration has been removed" and left the card on the page.
+Enrolling the first endpoint rendered the agent's card with the summary above it
+still reading `0 Agents`, `0 Online`, `0 Offline`.
+
+Neither is a server bug. The auditor checked: the `ai_models` row was gone from
+PostgreSQL, `GET /api/agents/summary` with `cache: 'no-store'` returned
+`total: 1`, and the client's React Query invalidation was firing correctly in
+both cases. The responses were simply marked cacheable —
+`private, max-age=300, stale-while-revalidate=900` on `/api/ai-models`,
+`private, max-age=10` on `/api/agents/summary` — and **query invalidation cannot
+evict an HTTP response from the browser's cache**. The refetch is served from
+it. Invalidating a client-side cache in front of a browser cache holding the
+same URL is a no-op for exactly as long as the `max-age` says.
+
+Fixing the two reported endpoints would have left the class open, so the class
+is what was checked: every `/api` query key the client invalidates after a
+mutation, cross-referenced against every GET route that sets a browser-cacheable
+directive. That found **eight**, not two:
+
+| Endpoint | Was | Invalidated by |
+|---|---|---|
+| `/api/ai-models` | `max-age=300, stale-while-revalidate=900` | model create/update/delete |
+| `/api/agents/summary` | `max-age=10` | agent enrollment, revocation, group assignment |
+| `/api/tenants` | `max-age=120, stale-while-revalidate=600` | tenant create/update |
+| `/api/tenants/health` | `max-age=30` | tenant mutations |
+| `/api/dashboard-stats` | `max-age=30` | offense and demo-data mutations |
+| `/api/iocs/count` | `max-age=15` | IOC create/import |
+| `/api/detection-rules` | `max-age=60, stale-while-revalidate=300` | rule create/update/delete |
+| `/api/ueba/anomalies` | `max-age=30` | anomaly triage |
+
+All eight are `no-store, private` now. Their **server-side** caches stay exactly
+as they were, so this costs no extra database work — the change is only that the
+browser must ask. The derived analytics nobody invalidates (MITRE coverage,
+dashboard metrics, the security brief) keep their directives, because nothing
+about them promises to be current the instant after a click.
+
+The cross-reference is now the regression gate: a future route that is both
+invalidated-after-mutation and browser-cacheable fails the suite with both
+halves named.
+
+### A backup that was killed kept claiming to run
+
+The backup row is written as `running` *before* the export starts, and the catch
+that turns a failure into `failed` cannot run when the worker is killed, crashes,
+or is restarted mid-run. The row then stayed `running` forever. The Backup
+Dashboard rendered it with a permanently animated spinner — the audit's 90-route
+UI sweep flagged `/backup-dashboard` as its single finding — and the history
+claimed an operation was in flight that no process was performing.
+
+The only handling anywhere was a concurrency gate that ignored `running` rows
+older than an hour. That let a **new** backup start; it never told the truth
+about the old one.
+
+Running backups now hold a lease. The export renews it between table exports, so
+the bound is on **silence**, not on duration: a large tenant keeps its lease
+alive while a killed worker stops renewing at exactly the right moment. Expired
+leases are reconciled to `failed` — with a reason that says the worker was
+interrupted and no usable file was written — before every history read, before a
+new backup starts, and once at boot, which is the moment right after the crash
+that stranded the row and the moment nobody is looking. One rule now answers
+both "may I start a backup?" and "is that one still running?", where before
+those were separate questions with separate, disagreeing answers.
+
+### A live query offered where nothing would collect it
+
+An endpoint arms its live-query poll loop only when `enableLiveQuery` is set,
+and the capability is `defaultOn: false`. The Agents page offered **View
+Activity** for every active agent anyway, accepted the query, and reported "the
+agent will answer on its next poll" — for a `PENDING` row the endpoint had never
+been asked to look for. It sat there until it expired.
+
+The capability is resolved from the group template merged with the agent's own
+overrides — the same merge the endpoint itself pulls, so an agent that inherits
+the flag from its group counts and one that does not is not punished for its
+group's silence. `GET /api/agents` reports it per agent (one lookup per distinct
+group, not one per agent), the create route refuses with **409** naming the
+switch before any row is written, and the action is disabled in the UI with the
+reason on it. An older server that does not send the flag leaves the action
+available rather than wrongly blocking it.
+
+### Which pnpm may install this repository
+
+The audit's two installation findings did not reproduce here. At 2.1071.0, from
+a workspace that had never seen the repo and a store that had never seen the
+packages, with pnpm 10.33: `pnpm install --frozen-lockfile`, `pnpm check` and
+`pnpm build` all exit 0, `dist/index.js` and `dist/syslogWorker.js` are emitted,
+`pnpm ignored-builds` reports none, and the committed lockfile is untouched.
+There is no `allowBuilds` map in `pnpm-workspace.yaml` and never has been — the
+policy is the `strictDepBuilds` / `onlyBuiltDependencies` /
+`ignoredBuiltDependencies` form the auditor's own remediation recommends, added
+in 2.1068.0.
+
+Both reported failures are version-dependent behaviour of an older pnpm: one
+that does not read the build-script policy from `pnpm-workspace.yaml` (so it
+asks for interactive approval), and that generates a `node_modules/.bin/esbuild`
+shim invoking a **native** binary through `node` — which is where
+`SyntaxError: Invalid or unexpected token` comes from, in the middle of a build,
+from a file nobody wrote.
+
+That is still a real gap on this side: the repository declared a policy without
+declaring which tool must read it. `package.json` now carries `engines.pnpm`,
+which pnpm enforces — an operator on an older version is told to upgrade instead
+of meeting an error that reads as a repository defect. CI installs exactly that
+version rather than "latest 10", runs the locked install, and then typechecks and
+builds, because the second failure only appears after the first is passed. Both
+install documents name the two symptoms, since neither error message points at
+its own cause.
+
 ## [2.1074.0] - 2026-08-20
 
 ### The audit's second tier
