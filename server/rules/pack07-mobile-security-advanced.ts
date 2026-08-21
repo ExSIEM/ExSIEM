@@ -138,21 +138,6 @@ export const RULES_PACK07: SeedRule[] = [
 
   // ── Credential Phishing & Harvesting ─────────────────────────────────────
   {
-    name: "Evilginx2 Reverse Proxy Phishing",
-    description: "Detects Evilginx2-style reverse proxy phishing that steals session cookies bypassing MFA.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(evilginx.*proxy.*phish|session.*cookie.*steal.*proxy|MFA.*bypass.*reverse.*proxy.*phish|AiTM.*session.*cookie.*harvest|session.*token.*phish.*steal)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "AiTM Reverse Proxy Phishing - Session Cookie Theft",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1557"],
-  },
-  {
     name: "Kerberoastable Service Account Targeted",
     description: "Detects Kerberoasting attacks requesting TGS tickets for service accounts.",
     ruleType: "threshold",
@@ -430,7 +415,14 @@ export const RULES_PACK07: SeedRule[] = [
       // that did not run. This IS that union, written out -- same pattern, same
       // highest-of severity, same unioned technique ids -- so behaviour is
       // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(WMI.*event.*subscription.*create|__EventFilter.*__EventConsumer.*bind|CommandLineEventConsumer.*WMI.*new|WMI.*fileless.*persistence|WMIC.*subscription.*suspicious))|(?:(WMI.*EventFilter.*created|__EventFilter.*Name|WMI.*event.*subscription.*persist|persistence.*WMI.*subscription|WMI.*EventConsumer|WMI.*EventFilter.*BotPersist))" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+            // Survivor of a name-collision pair found by `npm run rules:names`.
+      // CommandLineTemplate and the WmiEventConsumer spelling are folded in: a
+      // Sysmon line uses those, not the __EventFilter/__EventConsumer pair, and
+      // the efficacy gate caught that scenario going dark on the first merge.
+      { field: "message", operator: "regex", value: "(?i)(__EventFilter[^\\n]{0,60}__EventConsumer|CommandLineEventConsumer|CommandLineTemplate|Wmi[\\s_-]?Event(Filter|Consumer)|ActiveScriptEventConsumer|__FilterToConsumerBinding|WMI[^\\n]{0,30}(event[\\s_-]?subscription|permanent[\\s_-]?event)[^\\n]{0,40}(creat|persist|new|anomal)|wmic[^\\n]{0,30}(eventfilter|eventconsumer)[^\\n]{0,30}creat|(^|\\D)(19|20|21)\\D[^\\n]{0,60}WMI[\\s_-]?Activity)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -586,21 +578,6 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTechniqueIds: ["T1190"],
   },
   {
-    name: "Protocol Anomaly - Non-Standard Port Usage",
-    description: "Detects well-known protocols communicating over non-standard ports for covert channels.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HTTP.*non-standard.*port|SSH.*port.*non.*22.*detect|HTTPS.*port.*unusual|protocol.*mismatch.*port|covert.*channel.*protocol.*port)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Command and Control",
-    alertTitle: "Protocol Using Non-Standard Port - Possible Covert Channel",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1571"],
-  },
-  {
     name: "Low-Volume Periodic Beaconing",
     description: "Detects low-volume periodic outbound connections at regular intervals (C2 beaconing).",
     ruleType: "aggregation",
@@ -724,21 +701,6 @@ export const RULES_PACK07: SeedRule[] = [
   },
 
   // ── Advanced Network Attacks ──────────────────────────────────────────────
-  {
-    name: "ARP Spoofing / Cache Poisoning",
-    description: "Detects ARP cache poisoning attacks used for man-in-the-middle interception.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ARP.*spoof.*detect|ARP.*cache.*poison|gratuitous.*ARP.*suspicious|ARP.*flood.*detect|duplicate.*IP.*ARP.*different.*MAC)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "src_mac" },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "ARP Spoofing/Cache Poisoning Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1557.002"],
-  },
   {
     name: "SSL Stripping Attack Detected",
     description: "Detects SSL stripping attacks downgrading HTTPS connections to HTTP for interception.",
@@ -1422,7 +1384,12 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects indicators of evil maid attacks involving unauthorized physical disk access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(evil.*maid.*attack|physical.*disk.*boot.*unauth|cold.*boot.*attack.*detect|disk.*accessed.*unauth.*physical|boot.*media.*unauthorized.*disk)" },
+      // Was `evil.*maid.*attack` — nothing logs that phrase. What a machine
+      // actually reports when someone has been at it physically: BitLocker or
+      // FileVault demanding recovery because the boot configuration changed, a
+      // TPM PCR mismatch so the key will not unseal, a Secure Boot violation, a
+      // chassis intrusion switch, or a boot from unauthorised removable media.
+      { field: "message", operator: "regex", value: "(?i)(evil[\\s_-]?maid|cold[\\s_-]?boot[\\s_-]?attack|(BitLocker|FileVault)[^\\n]{0,60}recovery[^\\n]{0,40}(boot[\\s_-]?(config|order)|firmware|\\bTPM\\b|unexpected)|\\bTPM\\b[^\\n]{0,40}\\bPCR\\d?\\b[^\\n]{0,30}(mismatch|changed|unseal)|secure[\\s_-]?boot[^\\n]{0,30}violation|(chassis|case)[^\\n]{0,20}intrusion[^\\n]{0,20}detect|boot\\w{0,3}[^\\n]{0,30}from[^\\n]{0,20}(usb|removable|external)[^\\n]{0,40}(unauthoriz|unexpected))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1711,21 +1678,6 @@ export const RULES_PACK07: SeedRule[] = [
 
   // ── Endpoint Telemetry - Process Behavior ─────────────────────────────────
   {
-    name: "Process Spawned from Unusual Parent",
-    description: "Detects processes spawned from unexpected parent processes indicating malware execution.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(explorer\\.exe.*spawn.*powershell.*unusual|svchost.*spawn.*cmd.*suspicious|services\\.exe.*spawn.*unusual.*child|system.*spawn.*unknown.*process|unusual.*parent.*child.*process.*chain)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "Process Spawned from Unusual Parent Process",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059"],
-  },
-  {
     name: "High CPU Usage by Unknown Process",
     description: "Detects unknown processes consuming high CPU, possible crypto miner or exploit activity.",
     ruleType: "pattern_match",
@@ -1827,43 +1779,6 @@ export const RULES_PACK07: SeedRule[] = [
     alertTitle: "Connection to Bulletproof Hosting Provider",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1583.003"],
-  },
-  {
-    name: "Domain Generation Algorithm Traffic Detected",
-    description: "Detects DNS queries to DGA-generated domains used by botnets for C2 resilience.",
-    ruleType: "pattern_match",
-    conditions: [
-      // The consonant bar stays at seven. It was briefly raised to eight
-      // because the substring-collision audit reported this rule firing on
-      // `srvSSLv3node7.example.com` — but that carrier SPLICES a token into
-      // `srv…node7`, manufacturing a consonant run no real hostname has, and
-      // any four-consonant token clears eight just as easily. Raising the
-      // bar was chasing the audit's artifact, and it costs real coverage:
-      // Conficker-style labels sit at exactly seven. The audit now
-      // distinguishes a token collision from a shape match instead.
-      //
-      // This remains a heuristic and is worth saying so: no consonant bar
-      // separates generated labels from abbreviation-heavy ones cleanly,
-      // which is why the internal-zone negation below carries real weight.
-      // Same defect as above — it hunted for the words "domain generation
-      // algorithm"/"consonant cluster", i.e. the analysis, not the traffic.
-      // Now it tests the actual shape: a run of consonants no human-chosen
-      // name has, inside a DNS lookup.
-      { field: "message", operator: "regex", value: "(?i)(\\bdns\\b|\\bnamed|\\bquery\\b|\\bresolver|\\bnxdomain)" },
-      { field: "message", operator: "regex", value: "(?i)[bcdfghjklmnpqrstvwxz]{7,}" },
-      // The 7-consecutive-consonant test is a reasonable entropy proxy and it
-      // cannot tell a generated label from an abbreviation-heavy INTERNAL
-      // hostname — wkstnprdsql01 has eleven. A DGA callback resolves a public
-      // domain by definition, so the private zones are excluded outright.
-      { field: "message", operator: "not_regex", value: "(?i)\\.(internal|local|lan|corp|intranet|home\\.arpa|localdomain)\\b" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "Domain Generation Algorithm (DGA) Traffic Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1568.002"],
   },
   {
     name: "Passive DNS Similarity to Known Bad Domain",

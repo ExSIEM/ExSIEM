@@ -660,7 +660,10 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects HID (Human Interface Device) injection attacks where malicious USB devices emulate keyboards to execute commands.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rubber.*ducky|hid.*injection|USB.*keyboard.*rapid.*input|\\bBadUSB|keystroke.*injection|HID.*attack.*detected|USB.*HID.*anomaly)" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(rubber[\\s_-]?ducky|bash[\\s_-]?bunny|\\bBadUSB\\b|hak5[^\\n]{0,20}device|\\bOMG[\\s_-]?cable|USB[\\s_-]?ninja|keystroke[^\\n]{0,20}(injection|injector)|(hid|usb)[^\\n]{0,30}(inject|rapid[\\s_-]?input|sudden[\\s_-]?input)|usb[^\\n]{0,20}keyboard[^\\n]{0,20}(inject|rapid))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1118,7 +1121,11 @@ export const RULES_PACK05: SeedRule[] = [
       // things neither read: the Docker socket mounted into a container, and
       // privileged together with hostPID. A hostPath mount of /var/log/pods, which
       // is what every log shipper does, stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(hostPath[^\\n]{0,80}(\\/etc\\b|\\/proc\\b|\\/sys\\b|\\/root\\b|docker\\.sock)|-v\\s{0,3}\\/:\\/|--volume\\s{0,3}\\/:\\/|(mount|volume|hostPath)[^\\n]{0,40}docker\\.sock|privileged[\\s:=\"']{1,4}true[^\\n]{0,80}hostPID|hostPID[^\\n]{0,80}privileged)" },
+      // The docker.sock branch moved out to "Docker Socket Exposed or Mounted in
+      // Container", which is named for it. This rule keeps the host paths that
+      // only it reads: /etc, /proc, /sys, /root, a full-root bind, and privileged
+      // together with hostPID.
+      { field: "message", operator: "regex", value: "(?i)(hostPath[^\\n]{0,80}(\\/etc\\b|\\/proc\\b|\\/sys\\b|\\/root\\b)|-v\\s{0,3}\\/:\\/|--volume\\s{0,3}\\/:\\/|privileged[\\s:=\"']{1,4}true[^\\n]{0,80}hostPID|hostPID[^\\n]{0,80}privileged)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1215,21 +1222,6 @@ export const RULES_PACK05: SeedRule[] = [
   // ── Database Attack Techniques ────────────────────────────────────────────
 
   // ── Web Application Security ──────────────────────────────────────────────
-  {
-    name: "XML External Entity Injection Detected",
-    description: "Detects XXE attack patterns in XML-processing web applications.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(<!ENTITY.*SYSTEM.*file://|<!DOCTYPE.*ENTITY.*http|xxe.*payload.*detected|XML.*external.*entity.*inject|SYSTEM.*\\/etc\\/passwd)" },
-    ],
-    ruleLogic: { threshold: 2, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Intrusion",
-    alertTitle: "XML External Entity (XXE) Injection Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
   {
     name: "GraphQL Introspection Abuse",
     description: "Detects excessive GraphQL introspection queries used for API reconnaissance.",

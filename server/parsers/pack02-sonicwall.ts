@@ -1232,7 +1232,14 @@ export function parseMSSQLAudit(line: string): NormalizedLog | null {
   // so a VPN authentication failure was recorded as a SQL Server event with the
   // username dropped. MSSQL's own phrasing is "Login failed for user '<name>'".
   // Require that, or an unambiguous product token.
-  if (!/Login failed for user/i.test(line) && !/\baction_id\b/.test(line)
+  // …and the guard stopped one character short of the phrasing it names. SQL
+  // Server always QUOTES the login — `Login failed for user 'sa'.` — while
+  // Citrix NetScaler writes `Login failed for user jrivera. Reason: Invalid
+  // credentials.` with no quotes. The prefix alone therefore still claimed an
+  // ADC authentication failure as a SQL Server event, filed under `database`,
+  // with the username captured as `jrivera.` — the sentence's full stop welded
+  // on, a value that joins to no account anywhere. Require the opening quote.
+  if (!/Login failed for user\s+'/i.test(line) && !/\baction_id\b/.test(line)
       && !/\b(?:sqlserver|mssql|MS SQL)\b/i.test(line)) {
     return null;
   }

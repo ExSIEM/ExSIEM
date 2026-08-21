@@ -1102,6 +1102,62 @@ export function parseCloudflareAccessAudit(obj: any): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// Cloudflare Gateway HTTP log (Zero Trust web filtering)
+//    { "Datetime": "...", "Action": "block", "PolicyName": "...", "Email": "...",
+//      "SourceIP": "...", "DestinationIP": "...", "HTTPHost": "...", "URL": "...",
+//      "HTTPMethod": "...", "DeviceName": "...", "URLCategoryNames": [...] }
+//
+// The DNS half of Gateway had a parser and the HTTP half did not, so a blocked
+// request reached no Cloudflare parser at all — and was picked up instead by
+// the CyberArk audit gate, which accepted any record carrying a `PolicyID`.
+// A POST to a command-and-control domain, blocked by policy, was reported as a
+// privileged-access audit event at `info` with the message "block".
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseCloudflareGatewayHttp(obj: any): NormalizedLog | null {
+  // `HTTPHost`+`URL` together are Gateway's own HTTP-log spelling. Requiring an
+  // Action or a policy alongside them keeps this from claiming any record that
+  // merely mentions a URL.
+  if (typeof obj?.HTTPHost !== "string" || typeof obj?.URL !== "string") return null;
+  if (obj?.Action === undefined && obj?.PolicyName === undefined) return null;
+  const act = String(obj.Action ?? "");
+  const isBlocked = /block|isolate/i.test(act);
+  const cats = Array.isArray(obj.URLCategoryNames) ? obj.URLCategoryNames
+    : Array.isArray(obj.Categories) ? obj.Categories : [];
+  return {
+    timestamp: obj.Datetime ? new Date(obj.Datetime) : new Date(),
+    source: "cloudflare-gateway",
+    level: isBlocked ? "warn" : "info",
+    category: "proxy",
+    message: [act || "http",
+              obj.HTTPMethod ? String(obj.HTTPMethod) : "",
+              obj.URL,
+              obj.Email ? `user=${obj.Email}` : "",
+              obj.DeviceName ? `device=${obj.DeviceName}` : "",
+              obj.PolicyName ? `policy=${obj.PolicyName}` : "",
+              cats.length ? `category=${cats.join(",")}` : "",
+              // A file stopped on the way out names itself and says why.
+              obj.BlockedFileName ? `file=${obj.BlockedFileName}` : "",
+              obj.BlockedFileReason ? `reason=${obj.BlockedFileReason}` : ""]
+             .filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.SourceIP ?? obj.SourceInternalIP),
+    destinationIp: safeIp(obj.DestinationIP),
+    user: safeUser(obj.Email),
+    hostname: typeof obj.DeviceName === "string" ? obj.DeviceName : undefined,
+    action: act || undefined,
+    fields: {
+      ...(obj.PolicyName ? { policyName: String(obj.PolicyName).slice(0, 128) } : {}),
+      ...(cats.length ? { category: cats.join(",").slice(0, 200) } : {}),
+      ...(typeof obj.UserAgent === "string" ? { userAgent: obj.UserAgent.slice(0, 300) } : {}),
+      ...(typeof obj.HTTPMethod === "string" ? { httpMethod: obj.HTTPMethod.slice(0, 16) } : {}),
+      ...(typeof obj.URL === "string" ? { requestUrl: obj.URL.slice(0, 500) } : {}),
+      ...(typeof obj.BlockedFileHash === "string" ? { fileHash: obj.BlockedFileHash.slice(0, 128) } : {}),
+    },
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cloudflare-gateway-http",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // Cloudflare Gateway DNS log (Zero Trust DNS filtering)
 //    { "Datetime": "...", "QueryName": "...", "ResolverDecision": "blockedError",
 //      "SrcIP": "...", "DstIP": "...", "Action": "block", "Email": "...", "PolicyName": "..." }

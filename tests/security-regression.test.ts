@@ -11690,9 +11690,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers openvpn: the AUTH-PAM / TLS-Auth-Error credential-failure shapes reach the VPN parser");
   ok(/AUTH-PAM is the shape that carries the REJECTED username/.test(raw),
     "…and the quoted rejected account is extracted, so the attempt can be attributed");
-  // "Login failed" is Pulse/Ivanti wording too; MSSQL's own phrasing names the user.
-  ok(/Login failed for user\/i\.test\(line\)/.test(lp),
-    "logParsers mssql: the gate requires SQL Server's own phrasing, not the bare words 'Login failed'");
+  // "Login failed" is Pulse/Ivanti wording too; MSSQL's own phrasing names the
+  // user AND QUOTES it. This was pinned by matching the gate's regex TEXT,
+  // which broke the moment the gate was made stricter — a source-text
+  // invariant fails hardest on the change that strengthens the rule it guards.
+  // Run the two lines instead: the claim is about which parser gets them.
+  {
+    const sqlLine = "2026-08-20 12:32:00.11 Logon       Login failed for user 'sa'. Reason: Password did not match that for the login provided. [CLIENT: 203.0.113.90]";
+    const adcLine = '<134>Aug 20 12:32:00 ns1 08/20/2026:12:32:00 GMT ns1 0-PPE-0 : default AAA Message 4412 0 :  "Login failed for user jrivera. Reason: Invalid credentials. Client IP 203.0.113.90"';
+    const sqlOut: any = parseLogLine(sqlLine);
+    const adcOut: any = parseLogLine(adcLine);
+    ok(String(sqlOut?.parserUsed ?? "") === "mssql",
+      `logParsers mssql: SQL Server's own quoted phrasing still reaches the MSSQL parser (got ${sqlOut?.parserUsed})`);
+    ok(String(adcOut?.parserUsed ?? "") !== "mssql" && String(adcOut?.source ?? "") !== "mssql",
+      `logParsers mssql: an appliance that writes the same words unquoted is not a SQL Server event (got ${adcOut?.parserUsed})`);
+    ok(String(adcOut?.user ?? "") === "jrivera",
+      `logParsers: the rejected account is attributable, without the sentence's full stop (got ${adcOut?.user})`);
+  }
   ok(/The native Pulse\/Ivanti syslog format is POSITIONAL/.test(raw),
     "logParsers pulse-secure: the positional username is read, not only the kv field");
   // Four Cisco shapes each name the actor and nothing else does.
@@ -16887,11 +16901,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "839: …and the literal-presence control, so a rule matching a SHAPE rather than the token is not reported either");
   ok(/positive control/.test(src) && /proves nothing/.test(src),
     "839: …and refuses to report a clean result when its own control cannot flag a deliberately unanchored token");
-  // The tokens that were actually found unanchored stay anchored.
+  // The tokens that were actually found unanchored stay anchored — pinned by
+  // BEHAVIOUR, not by spelling. The literal-substring form failed in 2.1070.0
+  // when three ADCS rules were folded into one and `\bESC8\b` became
+  // `\bESC[1-8]\b`: the same token, both boundaries intact, spelled as a range.
+  // Grading the spelling failed a rule that is correct. What matters is that no
+  // shipped regex fires on the token buried inside a longer word.
   const rules = readRuleSource();
-  for (const t of ["ESC8", "APT28", "BYOVD", "zmap", "xmrig", "SSLv3", "b374k"])
-    ok(new RegExp("\\\\\\\\b" + t + "\\\\\\\\b", "i").test(rules),
-      `839: \`${t}\` is anchored on both sides, not just the left`);
+  const shipped = [...rules.matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)]
+    .map((m) => m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, ""))
+    .filter((v) => { try { new RegExp(v, "i"); return true; } catch { return false; } })
+    .map((v) => new RegExp(v, "i"));
+  for (const t of ["ESC8", "APT28", "BYOVD", "zmap", "xmrig", "SSLv3", "b374k"]) {
+    const buried = `svc-x${t.toLowerCase()}1042-node7 completed a routine task`;
+    ok(!shipped.some((re) => re.test(buried)),
+      `839: \`${t}\` is anchored on both sides, so nothing fires on it inside a longer word`);
+  }
 }
 
 // ── 840. A parser may not claim a line it cannot read ────────────────────────
@@ -16976,7 +17001,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "841: …while the broad rule still covers the rest of the privileged set");
   ok(/19\|2\[0-3\]/.test(bodyOf("Admin Account Created Outside Business Hours")),
     "841: the out-of-hours rule actually reads a clock");
-  ok(/uniqueField: "user"/.test(bodyOf("Phishing Link Clicked - Multiple Users")),
+  // Repointed in 2.1070.0: "Phishing Link Clicked - Multiple Users" was retired
+  // into the rule below. It matched `url.*clicked` and `proxy.*allow` — every
+  // allowed web request with a click in it — while the survivor requires the
+  // message to say the URL was a phish. The distinct-user property moved with it.
+  ok(/uniqueField: "user"/.test(bodyOf("Phishing Link Clicked by Multiple Users")),
     "841: the multiple-users rule counts DISTINCT users, not repeated clicks by one");
 }
 

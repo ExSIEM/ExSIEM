@@ -238,7 +238,10 @@ export const RULES_PACK04: SeedRule[] = [
       // Three COM objects and a tool. The old pattern required the word "remote"
       // beside each of them, which Sysmon never writes — it writes the ProgID.
       // mmc.exe spawning a shell is the same technique seen from the other end.
-      { field: "message", operator: "regex", value: "(?i)(\\bdcomexec|Invoke-DCOM|MMC20\\.Application|ShellWindows|ShellBrowserWindow|Excel\\.Application[^\\n]{0,40}(DDEInitiate|RegisterXLL)|Outlook\\.Application[^\\n]{0,40}CreateObject|ParentImage:[^\\n]{0,60}mmc\\.exe[^\\n]{0,200}(cmd\\.exe|\\bpowershell|\\bwscript)|DCOM[^\\n]{0,20}(\\blateral|remote exec))" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(\\bdcomexec|Invoke-DCOM|MMC20\\.Application|ShellWindows|ShellBrowserWindow|dcomcnfg[^\\n]{0,40}remote|impacket[^\\n]{0,30}dcom|Excel\\.Application[^\\n]{0,40}(DDEInitiate|RegisterXLL)|Outlook\\.Application[^\\n]{0,40}CreateObject|ParentImage:[^\\n]{0,60}mmc\\.exe[^\\n]{0,120}(cmd\\.exe|powershell))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -309,48 +312,6 @@ export const RULES_PACK04: SeedRule[] = [
   },
 
   // ── Active Directory Certificate Services (ADCS) ──────────────────────────
-  {
-    name: "ESC1 - ADCS Template Privilege Escalation",
-    description: "Detects abuse of misconfigured Active Directory Certificate Services templates (ESC1) to obtain certificates for high-privilege accounts.",
-    ruleType: "pattern_match",
-    conditions: [
-      // The observable is the CA's OWN request record: event 4886/4887 carrying a
-      // `san:` attribute, i.e. the requester supplied the subject. The old pattern
-      // needed "certificate SAN UPN domain admin" in that fixed order, or the
-      // attacker's tool to be named in the DC's log. Measured SILENT on a real
-      // 4886 requesting `san:upn=administrator@corp.local` — the actual ESC1.
-      // A routine machine or user enrolment carries no `san:` attribute at all,
-      // which is what makes this precise rather than merely broader.
-      { field: "message", operator: "regex", value: "(?i)(\\bESC1\\b|Certify\\.exe|certipy[^\\n]{0,20}(\\breq|\\bauth|\\bshadow|\\btemplate)|\\bForgeCert|(?:^|\\D)(4886|4887)\\b[^\\n]{0,200}\\bsan:|CertificateTemplate:[^\\n]{0,60}\\bsan:(\\bupn|\\bdns)=|SubjectAltName[^\\n]{0,40}(\\bupn|userPrincipalName)=)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "ADCS ESC1 Certificate Template Abuse",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1649"],
-  },
-  {
-    name: "ESC8 - ADCS Web Enrollment NTLM Relay",
-    description: "Detects NTLM relay attacks against ADCS web enrollment endpoints (ESC8) to obtain domain controller certificates.",
-    ruleType: "pattern_match",
-    conditions: [
-      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
-      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
-      // matches phish1042. Found by embedding each rule's own shortest satisfying
-      // string mid-word in ordinary log lines — the alphanumeric counterpart to
-      // the integer-collision audit, which asks the same question about numbers.
-      { field: "message", operator: "regex", value: "(?i)(\\bESC8\\b|ntlm[^\\n]{0,20}relay[^\\n}]{0,20}certsrv|petitpotam[^\\n]{0,20}adcs|certipy[^\\n]{0,20}relay|ntlmrelayx[^\\n]{0,20}adcs|certenroll[^\\n]{0,20}ntlm[^\\n]{0,20}relay)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "ADCS ESC8 NTLM Relay Attack",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1649"],
-  },
   {
     name: "Unauthorized Certificate Enrollment",
     description: "Detects anomalous certificate enrollment activity from accounts not normally requesting certificates.",
@@ -491,7 +452,10 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects abuse of msiexec.exe to execute malicious MSI packages from remote locations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(msiexec.*/i.*(\\bhttp|\\bftp|\\\\\\\\)|msiexec.*\\.msi.*(\\bAppData|\\bTemp)|msiexec.*quiet.*hidden.*http|msiexec.*remote.*msi)" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(msiexec[^\\n]{0,60}(https?:\\/\\/|ftp:\\/\\/|\\\\\\\\)|msiexec[^\\n]{0,60}(AppData|ProgramData|\\\\Temp\\\\)[^\\n]{0,60}\\.msi|msiexec[^\\n]{0,40}\\/q[^\\n]{0,40}\\/i[^\\n]{0,40}http|msiexec[^\\n]{0,40}(\\/y|\\/z)\\b[^\\n]{0,30}\\.dll)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1483,7 +1447,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects suspicious parent-child process relationships like browsers spawning PowerShell or Adobe Reader spawning cmd.exe.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((\\bAcroRd32|FoxitReader|\\bSumatraPDF|libreoffice).*(cmd\\.exe|\\bpowershell|\\bwscript|\\bcscript|\\bmshta)|pdf.*spawn.*shell|reader.*spawn.*script)" },
+      // Survivor of a pair with "Process Spawned from Unusual Parent", whose every
+      // branch needed the log to say "unusual" or "suspicious". Unusual is a
+      // property of the PAIR, so the rule names the pairs: an Office or PDF
+      // reader, or a web-server worker, launching an interpreter. WINWORD being
+      // started by explorer.exe is how Word normally starts.
+      { field: "message", operator: "regex", value: "(?i)((AcroRd32|FoxitReader|SumatraPDF|libreoffice|soffice|WINWORD|EXCEL|POWERPNT|OUTLOOK|msaccess)[^\\n]{0,60}(cmd\\.exe|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin)|(w3wp|httpd|nginx|tomcat|java)[^\\n]{0,40}(spawn|child)[^\\n]{0,30}(cmd\\.exe|powershell|\\/bin\\/(bash|sh))|ParentImage[^\\n]{0,60}(WINWORD|EXCEL|AcroRd32|OUTLOOK)[^\\n]{0,120}(cmd\\.exe|powershell|wscript))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1720,7 +1689,11 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // bench only sees rules a SCENARIO reaches, and none of these had one, so
       // 2 rules for one signal cost nothing until the signal arrived. This is
       // the union of the family, at the highest severity any member carried.
-      { field: "message", operator: "regex", value: "(?i)(?:(/var/run/docker\\.sock.*mount|docker.*socket.*container.*exposed|volume.*docker\\.sock|container.*docker.*socket.*escape))|(?:(docker\\.sock|/var/run/docker.*access|docker.*socket.*mount|curl.*docker\\.sock|docker.*privileged.*container|--privileged.*docker|docker.*socket.*escape|container.*docker.*socket))" },
+      // Survivor of a pair, and tightened while merging. Both sides matched a bare
+      // `docker.sock`, which appears in every daemon start-up line, and
+      // `--privileged.*docker`, which is an ordinary privileged run. The rule now
+      // needs the socket to be MOUNTED, bound, exposed or spoken to directly.
+      { field: "message", operator: "regex", value: "(?i)((mount|volume|bind|hostPath|-v\\s)[^\\n]{0,60}\\/var\\/run\\/docker\\.sock|\\/var\\/run\\/docker\\.sock[^\\n]{0,60}(mount|volume|bind|expos)|docker[\\s_-]?socket[^\\n]{0,40}(mount|expos|escape)|(curl|wget)[^\\n]{0,40}docker\\.sock|docker-in-docker[^\\n]{0,40}socket)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

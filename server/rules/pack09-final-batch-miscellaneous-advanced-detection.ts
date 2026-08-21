@@ -194,21 +194,6 @@ export const RULES_PACK09: SeedRule[] = [
 
   // ── 1000-Rule Milestone Batch ─────────────────────────────────────────────
   {
-    name: "Named Pipe Impersonation for Privilege Escalation",
-    description: "Detects named pipe impersonation attacks used for local privilege escalation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(named.*pipe.*impersonation|CreateNamedPipe.*impersonate|ConnectNamedPipe.*token.*steal|pipe.*impersonate.*SYSTEM|PrintSpoofer.*named.*pipe)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Named Pipe Impersonation Privilege Escalation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1134.001"],
-  },
-  {
     name: "Windows DCOM Lateral Movement",
     description: "Detects DCOM-based lateral movement executing code on remote hosts.",
     ruleType: "pattern_match",
@@ -317,21 +302,6 @@ export const RULES_PACK09: SeedRule[] = [
     alertTitle: "Office VBA Macro Executing External Shell Command",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1137.001"],
-  },
-  {
-    name: "Credential Access via Windows Credential Manager",
-    description: "Detects access to Windows Credential Manager to extract stored credentials.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CredEnumerate.*credential.*manager|Windows.*Credential.*Manager.*dump|vaultcmd.*list.*extract|credential.*manager.*harvest|cmdkey.*list.*credentials)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Windows Credential Manager Credential Theft",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1555.004"],
   },
   {
     name: "Persistence via Netlogon Script",
@@ -698,7 +668,13 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects exploitation of vulnerabilities in third-party software components (Struts, Log4j style).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(third.*party.*component.*exploit|vulnerable.*library.*RCE|open.*source.*component.*exploit|dependency.*CVE.*active.*exploit|framework.*vulnerability.*exploit)" },
+      // Was `third.*party.*component.*exploit`. Now reads the ecosystem plus a
+      // CVE or an exploit verb, a dependency described as actively exploited, and
+      // the named supply-chain incidents (xz-utils, polyfill.io, event-stream,
+      // ua-parser-js, node-ipc, colors.js). log4j and Struts are deliberately
+      // absent — their own rules own them, and duplicating here would put two
+      // criticals on one request.
+      { field: "message", operator: "regex", value: "(?i)((npm|pypi|maven|nuget|rubygems|packagist|crates\\.io)[^\\n]{0,60}(CVE-\\d{4}-\\d{4,7}|exploit|malicious)|(dependency|transitive|third[\\s_-]?party|vendored)[^\\n]{0,40}(librar|component|package|module)[^\\n]{0,60}(exploit|\\bRCE\\b|actively[\\s_-]?exploit)|(xz-utils|liblzma|polyfill\\.io|event-stream|ua-parser-js|node-ipc|colors\\.js)[^\\n]{0,60}(exploit|backdoor|malicious|compromis))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -851,21 +827,6 @@ export const RULES_PACK09: SeedRule[] = [
     alertTitle: "Windows Screensaver Hijacked for Persistence",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1546.002"],
-  },
-  {
-    name: "Image File Execution Options Injection",
-    description: "Detects IFEO debugger key abuse for persistence or privilege escalation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IFEO.*debugger.*malicious|Image.*File.*Execution.*Options.*inject|HKLM.*IFEO.*Debugger.*new|GlobalFlag.*IFEO.*silent.*process|Image.*File.*Execution.*backdoor)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Image File Execution Options (IFEO) Injection",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.012"],
   },
   {
     name: "Browser Extension Persistence Installation",
@@ -1375,7 +1336,11 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects attempts to destroy firmware on network devices or endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(firmware.*destroy.*attack|flash.*firmware.*erase|device.*firmware.*wipe.*malicious|BIOS.*firmware.*destroy|firmware.*overwrite.*destroy)" },
+      // Was `firmware.*destroy.*attack`. Firmware is destroyed with specific
+      // tools — flashrom -w, afuwin, fptw64, chipsec — or through a BMC/iDRAC/iLO
+      // flash, or by clearing the EFI variable store. A firmware UPDATE completing
+      // stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(\\bflashrom\\b[^\\n]{0,40}-w\\b|\\bafuwin|\\bfptw?64|\\bchipsec\\b[^\\n]{0,40}(write|overwrit)|(BIOS|UEFI|firmware)[^\\n]{0,40}(erase|wipe|overwrit|corrupt|brick)|(BMC|iDRAC|iLO|IPMI)[^\\n]{0,40}firmware[^\\n]{0,30}(write|flash|downgrade)[^\\n]{0,30}(unauthoriz|unsigned)|EFI[^\\n]{0,20}variable[^\\n]{0,30}(delet|wipe|clear))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

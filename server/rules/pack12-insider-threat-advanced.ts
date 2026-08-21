@@ -673,21 +673,6 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTechniqueIds: ["T1565"],
   },
   {
-    name: "DICOM Medical Imaging System Unauthorized Access",
-    description: "Detects unauthorized access to DICOM medical imaging systems containing patient scans.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DICOM.*unauthorized.*access|medical.*imaging.*DICOM.*breach|PACS.*unauthorized.*access|radiology.*system.*unauthorized|DICOM.*patient.*data.*exfil|DICOM.*study.*unauthorized.*download)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Unauthorized Access",
-    alertTitle: "DICOM Medical Imaging System Unauthorized Access",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
-  {
     name: "EHR System Unauthorized Bulk Export",
     description: "Detects bulk export of Electronic Health Records beyond normal clinical workflow patterns.",
     ruleType: "threshold",
@@ -1323,7 +1308,10 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects ARP spoofing attacks that can enable man-in-the-middle attacks on local networks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ARP.*spoof.*detect|ARP.*cache.*poison|gratuitous.*ARP.*anomaly|ARP.*MAC.*mismatch.*conflict|ARP.*poison.*MitM|duplicate.*IP.*ARP.*anomaly|ARP.*flood.*detect)" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(ARP[^\\n]{0,20}spoof|ARP[^\\n]{0,20}cache[^\\n]{0,20}poison|ARP[^\\n]{0,20}poison[^\\n]{0,20}MitM|gratuitous[^\\n]{0,20}ARP[^\\n]{0,30}(suspicious|anomal|flood)|ARP[^\\n]{0,20}flood|duplicate[^\\n]{0,20}IP[^\\n]{0,40}(different[^\\n]{0,10}MAC|anomal|conflict)|ARP[^\\n]{0,20}MAC[^\\n]{0,20}(mismatch|conflict))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1677,21 +1665,6 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTechniqueIds: ["T1053.005"],
   },
   {
-    name: "WMI Event Subscription Persistence",
-    description: "Detects WMI permanent event subscriptions used for stealthy persistence on Windows systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WMI.*event.*subscription.*persist|WMI.*permanent.*event.*anomaly|__EventFilter.*__EventConsumer.*bind|WMI.*CommandLineEventConsumer.*exec|wmic.*eventfilter.*create.*persist|WMI.*subscription.*lateral)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "WMI Permanent Event Subscription Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.003"],
-  },
-  {
     name: "Group Policy Object Modification for Persistence",
     description: "Detects unauthorized GPO modifications used to push malicious configurations or scripts across a domain.",
     ruleType: "pattern_match",
@@ -1919,7 +1892,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects compromise of OT/ICS engineering workstations used to configure industrial control systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(engineering.*workstation.*malware|EWS.*compromise.*ICS|PLC.*programming.*workstation.*malware|SCADA.*engineering.*workstation.*breach|Step7.*workstation.*malware|TIA.*portal.*workstation.*unauthorized)" },
+      // Was `engineering.*workstation.*malware`. An EWS is identifiable by what
+      // runs on it — TIA Portal, Step 7, RSLogix, Studio 5000, CODESYS, WinCC —
+      // so the rule reads one of those spawning a shell or being injected into.
+      // An engineer saving a project stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((TIA[\\s_-]?Portal|Step[\\s_-]?7|RSLogix|Studio[\\s_-]?5000|Unity[\\s_-]?Pro|CODESYS|WinCC|SIMATIC)[^\\n]{0,60}(cmd\\.exe|powershell|spawn|inject|unauthoriz|malware|beacon)|engineering[\\s_-]?workstation[^\\n]{0,60}(malware|compromis|beacon|\\bc2\\b|unauthoriz|ransomware)|\\bEWS\\b[^\\n]{0,40}(malware|compromis|beacon|unauthoriz))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

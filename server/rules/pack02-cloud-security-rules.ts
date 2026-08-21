@@ -165,34 +165,6 @@ export const RULES_PACK02: SeedRule[] = [
 
   // ── Email / Phishing Detection Rules ──────────────────────────────────────
   {
-    name: "Phishing Link Clicked - Multiple Users",
-    description: "Detects when multiple users click on the same suspicious URL within a short time window, indicating a phishing campaign.",
-    ruleType: "threshold",
-    conditions: [
-      // The category `equals "phishing"` condition was inert: no log parser emits
-      // category "phishing" (web/proxy gateways emit "web" or "proxy", email tools
-      // emit "email"), and conditions are AND-ed with no message fallback, so this
-      // rule could never fire. The message regex (web/proxy "allow" of a clicked
-      // link/URL) + groupBy:url + threshold 3 is the real detection; dropping the
-      // dead category equality lets it fire on the matching web/proxy events. A
-      // single category value can't cover both "web" and "proxy" here, so removal
-      // (not reassignment) is correct.
-      { field: "message", operator: "regex", value: "(?i)(url.*clicked|link.*followed|proxy.*allow|web.*filter.*allowed)" },
-    ],
-    // `threshold: 3, groupBy: "url"` counted three CLICKS on one URL, so one
-    // person clicking the same link three times satisfied a rule whose name and
-    // alert title both say "Multiple Users". Counting DISTINCT users is what the
-    // name promises and a far stronger signal: one person clicking three times is
-    // one person being careless, three people clicking is a campaign landing.
-    ruleLogic: { threshold: 3, groupBy: "url", uniqueField: "user" },
-    timeWindowMinutes: 15,
-    outputSeverity: "high",
-    outputCategory: "Phishing Campaign",
-    alertTitle: "Phishing URL Clicked by Multiple Users",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.002"],
-  },
-  {
     name: "Email Attachment Malware Detected",
     description: "Detects when an email gateway or endpoint security solution identifies a malicious attachment.",
     ruleType: "pattern_match",
@@ -206,21 +178,6 @@ export const RULES_PACK02: SeedRule[] = [
     alertTitle: "Malicious Email Attachment Detected",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1566.001"],
-  },
-  {
-    name: "Executive Email Impersonation",
-    description: "Detects emails impersonating executives (CEO, CFO, CISO) with suspicious sender domains, commonly used in BEC attacks.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(from.*(\\bceo|\\bcfo|\\bciso|\\bpresident|\\bdirector).*(\\bgmail|\\byahoo|\\bhotmail|outlook\\.com|\\bproton)|display.*name.*(\\bceo|\\bcfo|\\bciso).*mismatch)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Phishing",
-    alertTitle: "Executive Email Impersonation Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.003"],
   },
   {
     name: "Email Forwarding Rule Created to External Domain",
@@ -736,7 +693,11 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects known exploitation patterns targeting Fortinet FortiGate/SSL-VPN vulnerabilities for pre-auth RCE.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2022-40684|CVE-2023-27997|/api/v2/cmdb/.*api_key=|fortigate.*api.*unauthorized|sslvpn.*webmode.*exploit)" },
+      // Added the four CVEs the original missed, including CVE-2018-13379, whose
+      // artefact — /remote/fgt_lang?lang= with a traversal — is still the most
+      // commonly seen Fortinet exploit attempt on the internet. A normal
+      // /api/v2/cmdb read stays quiet: the rule needs a key or token in the URL.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2022-40684|CVE-2023-27997|CVE-2024-21762|CVE-2018-13379|CVE-2022-42475|\\/remote\\/fgt_lang\\?lang=|\\/api\\/v2\\/cmdb\\/[^\\n]{0,60}(api_key=|access_token=)|(forti(gate|os|proxy)|sslvpn)[^\\n]{0,60}(auth\\w{0,10}[\\s_-]?bypass|path[\\s_-]?travers|heap[\\s_-]?overflow|pre-?auth[\\s_-]?rce))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1930,7 +1891,12 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects Windows token impersonation attacks using tools like Incognito, Juicy Potato, or direct API calls to steal access tokens.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ImpersonateLoggedOnUser|DuplicateTokenEx|token.*impersonation|juicy.*potato|rotten.*potato|sweet.*potato|printspoofer|incognito.*tokens)" },
+      // Survivor of THREE token rules; "Token Impersonation for Privilege
+      // Escalation" and "Windows Token Impersonation/Theft" said the same thing at
+      // lower severity. Folded in SeImpersonatePrivilege abuse and the rest of the
+      // potato family. Named-pipe impersonation deliberately stays with its own
+      // rule — the two are different techniques and the boundary is kept clean.
+      { field: "message", operator: "regex", value: "(?i)(ImpersonateLoggedOnUser|DuplicateTokenEx|SeImpersonatePrivilege[^\\n]{0,40}(exploit|abuse|unexpected)|token[^\\n]{0,20}(impersonation|theft|steal)|juicy[\\s_-]?potato|rotten[\\s_-]?potato|sweet[\\s_-]?potato|hot[\\s_-]?potato|printspoofer|incognito[^\\n]{0,20}token)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1945,7 +1911,11 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects named pipe creation and impersonation techniques used to steal authentication tokens from connecting clients.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CreateNamedPipe.*ImpersonateNamedPipeClient|named.*pipe.*impersonat|\\bpipePotato|pipe.*token.*steal)" },
+      // Survivor of a pair with "Named Pipe Impersonation for Privilege
+      // Escalation". Folded in the ConnectNamedPipe token-theft form. The potato
+      // family stays with the token rule; a JuicyPotato line raises one alert,
+      // not two.
+      { field: "message", operator: "regex", value: "(?i)(CreateNamedPipe[^\\n]{0,60}Impersonate|ImpersonateNamedPipeClient|named[\\s_-]?pipe[^\\n]{0,30}impersonat|\\bpipePotato\\b|ConnectNamedPipe[^\\n]{0,40}token[^\\n]{0,20}(steal|theft)|pipe[^\\n]{0,20}token[^\\n]{0,20}steal)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

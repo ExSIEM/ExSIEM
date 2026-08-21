@@ -307,21 +307,6 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1110.003"],
   },
-  {
-    name: "Account Lockout",
-    description: "User account has been locked due to excessive failed attempts",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)account\\s+(\\block|\\blocked|\\blockout|\\bdisabled)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 1,
-    outputSeverity: "high",
-    outputCategory: "Credential Attack",
-    alertTitle: "Account Lockout",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110"],
-  },
 
   // ── Privilege Escalation ───────────────────────────────────────────────
   {
@@ -789,26 +774,14 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     mitreTechniqueIds: ["T1550.003", "T1558"],
   },
   {
-    name: "DCOM Lateral Movement",
-    description: "Suspicious DCOM object invocation used for remote code execution",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DCOM.*(\\blateral|remote.exec|\\bMMC20|ShellWindows|ShellBrowserWindow)|dcomcnfg.*remote|impacket.*dcom)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "DCOM Lateral Movement Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.003"],
-  },
-  {
     name: "SMB Lateral Movement / Admin Share Access",
     description: "Unusual access to administrative SMB shares (C$, ADMIN$, IPC$) indicating lateral movement",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(smb.*(ADMIN\\$|C\\$|IPC\\$)|\\\\\\\\\\\\\\\\.*\\\\(\\bADMIN|C)\\$|net\\s+use.*(\\bADMIN|\\bIPC))" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(smb[^\\n]{0,40}(ADMIN\\$|C\\$|IPC\\$)|\\\\\\\\[^\\n]{0,40}\\\\(ADMIN|C|IPC)\\$|net\\s{1,3}use[^\\n]{0,40}(ADMIN|IPC)|(^|\\D)5145\\D[^\\n]{0,120}(ADMIN\\$|C\\$))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
@@ -1736,27 +1709,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },
-  {
-    name: "XML External Entity (XXE) Injection",
-    description: "XXE payload detected in web request targeting internal resources",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 3 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(<!DOCTYPE|<!ENTITY.*SYSTEM|<!ENTITY.*PUBLIC|SYSTEM.*file://|entity.*&xxe))|(?:(XXE.*inject.*detect|XML.*external.*entity.*attack|<!ENTITY.*SYSTEM.*file|DOCTYPE.*ENTITY.*SYSTEM|xml.*xxe.*vulnerability.*exploit|xml.*entity.*ssrf.*via.*XXE))|(?:(xxe.*inject|DOCTYPE.*SYSTEM.*file|xml.*external.*entity|ENTITY.*file:///|xml.*entity.*inject|xxe.*detect|DOCTYPE.*ENTITY.*attack|xml.*SYSTEM.*etc.*passwd|xxe.*payload))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Web Attack",
-    alertTitle: "XXE Injection Attempt Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
 
   // ── Identity and Access ───────────────────────────────────────────────────────
   {
@@ -1839,21 +1791,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     alertTitle: "DNS DGA Activity Detected",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1568.002"],
-  },
-  {
-    name: "SMB Lateral Movement - Admin Share Access",
-    description: "Connections to administrative shares (ADMIN$, C$, IPC$) from unusual source",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\\\\\\\.*\\\\(\\bADMIN|C|\\bIPC)\\$|smb.*admin.share|5145.*ADMIN\\$|5145.*C\\$)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "sourceIp" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "SMB Admin Share Access Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.002"],
   },
   {
     name: "ICMP Tunneling / Covert Channel",

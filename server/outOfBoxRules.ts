@@ -129,6 +129,62 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1074.0 ─────────────────────────────────────────────────────────────
+  // The name-collision audit's second tier. The 1.00-score band is exhausted, so
+  // these come from 0.75-0.99: names that differ by a real word rather than by
+  // "Detected". In every pair one side was built out of verdict vocabulary and
+  // could not fire, which is why none of them had ever co-fired in the bench.
+  "AWS EC2 Instance Metadata Service v1 Abuse": "AWS EC2 Instance Metadata Service Abuse",
+  "Image File Execution Options Injection": "Windows Image File Execution Options Injection",
+  "Known Tor Exit Node Communication": "Tor Exit Node Communication",
+  "XML External Entity (XXE) Injection": "XXE Injection Attack",
+  "XML External Entity Injection Detected": "XXE Injection Attack",
+  "Credential Access via Windows Credential Manager": "Credential Manager / Windows Vault Access",
+  "Domain Generation Algorithm Traffic Detected": "Domain Generation Algorithm (DGA) Traffic",
+  "Kubernetes Node Compromise via kubelet": "Kubernetes Node Compromise via Kubelet API",
+  "Process Spawned from Unusual Parent": "Child Process Spawned from Unusual Parent",
+  "Protocol Anomaly - Non-Standard Port Usage": "Protocol on Non-Standard Port (Protocol Anomaly)",
+  "Docker Socket Mounted in Container": "Docker Socket Exposed or Mounted in Container",
+  // ── 2.1070.0 ─────────────────────────────────────────────────────────────
+  // The largest consolidation yet: FIVE clusters at once — three ADCS rules,
+  // three token-impersonation rules, three FIN7 rules, two executive-impersonation
+  // rules and a named-pipe pair. Found the same way as all the others: the
+  // library was listed by name and the collisions were read off it. That is a
+  // cheaper instrument than making each dead rule fire, and it should have been
+  // run four releases ago.
+  "ESC1 - ADCS Template Privilege Escalation": "Active Directory Certificate Services (ADCS) ESC1-8 Abuse",
+  "ESC8 - ADCS Web Enrollment NTLM Relay": "Active Directory Certificate Services (ADCS) ESC1-8 Abuse",
+  "Evilginx2 Reverse Proxy Phishing": "Adversary-in-the-Middle Phishing (AiTM)",
+  "Executive Email Impersonation": "Business Email Compromise Detected",
+  "Executive Impersonation Email Detected": "Business Email Compromise Detected",
+  "FIN7 Carbanak Payment Card Attack": "FIN7 Carbanak Activity Detected",
+  "FIN7 POS Malware Activity": "FIN7 Carbanak Activity Detected",
+  "Token Impersonation for Privilege Escalation": "Token Impersonation / Token Theft",
+  "Windows Token Impersonation/Theft": "Token Impersonation / Token Theft",
+  "Named Pipe Impersonation for Privilege Escalation": "Named Pipe Impersonation",
+  // Fourteen more, all found by the new name-collision audit in a single pass.
+  // Every one is the same detection under two names that differ only by a filler
+  // word — "Detected", "Attempt", a slash instead of a hyphen. None of them had
+  // ever appeared in the multiplicity bench, because the bench can only see a
+  // pair once BOTH sides fire on the same corpus event, and most of these were
+  // built out of verdict vocabulary that never fires at all.
+  "Account Lockout": "Account Lockout Detected",
+  "DCOM Lateral Movement": "DCOM Lateral Movement Detected",
+  "SMB Lateral Movement - Admin Share Access": "SMB Lateral Movement / Admin Share Access",
+  "XXE Injection Attempt Detected": "XXE Injection Attack",
+  "HTML Smuggling Email Attachment": "HTML Smuggling via Email Attachment",
+  "Havoc C2 Framework Detected": "Havoc C2 Framework Activity",
+  "USB Rubber Ducky/HID Attack": "USB Rubber Ducky / HID Attack",
+  "USB HID Attack (Rubber Ducky)": "USB Rubber Ducky / HID Attack",
+  "Hypervisor Escape Attempt Detected": "Hypervisor Escape Attempt",
+  "ARP Spoofing / Cache Poisoning": "ARP Spoofing / ARP Cache Poisoning",
+  "WMI Event Subscription Persistence": "WMI Event Subscription for Persistence",
+  "Signed Binary Proxy Execution - Msiexec": "Signed Binary Proxy Execution via msiexec",
+  "DICOM Medical Imaging System Unauthorized Access": "DICOM Medical Imaging System Access",
+  // The retired phishing rule matched `url.*clicked` and `proxy.*allow`, which is
+  // every allowed web request with a click in it. The survivor needs the message
+  // to say the URL was a phish.
+  "Phishing Link Clicked - Multiple Users": "Phishing Link Clicked by Multiple Users",
   // ── 2.1067.0 ─────────────────────────────────────────────────────────────
   // Three rules for one deepfake. All three were built from `deepfake.*detect`
   // phrasings, so none of them fired and the triplication never showed up in the

@@ -1,7 +1,7 @@
 {
   "eventsPerHour": 60,
   "windowHours": 1,
-  "thresholdRules": 273,
+  "thresholdRules": 267,
   "exercisedRules": 20,
   "firedRules": 0,
   "policyFiredRules": 1,

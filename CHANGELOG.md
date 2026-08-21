@@ -3,6 +3,138 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1074.0] - 2026-08-20
+
+### The audit's second tier
+The 1.00-score band of `npm run rules:names` is exhausted — there are no remaining pairs whose names are identical after the filler words come out. This batch works the **0.75–0.99** band: names that differ by a real word rather than by *Detected*.
+
+In every one of these pairs, one side was built out of verdict vocabulary and could not fire. That is why none of them had ever co-fired in the multiplicity bench, and it is the same reason the backlog was invisible for so long.
+
+| Retired | Into |
+|---|---|
+| AWS EC2 Instance Metadata Service v1 Abuse | AWS EC2 Instance Metadata Service Abuse |
+| Image File Execution Options Injection | Windows Image File Execution Options Injection |
+| Known Tor Exit Node Communication | Tor Exit Node Communication |
+| XML External Entity (XXE) Injection | XXE Injection Attack |
+| XML External Entity Injection Detected | XXE Injection Attack |
+| Credential Access via Windows Credential Manager | Credential Manager / Windows Vault Access |
+| Domain Generation Algorithm Traffic Detected | Domain Generation Algorithm (DGA) Traffic |
+| Kubernetes Node Compromise via kubelet | Kubernetes Node Compromise via Kubelet API |
+| Process Spawned from Unusual Parent | Child Process Spawned from Unusual Parent |
+| Protocol Anomaly - Non-Standard Port Usage | Protocol on Non-Standard Port (Protocol Anomaly) |
+| Docker Socket Mounted in Container | Docker Socket Exposed or Mounted in Container |
+
+XXE is now a **four-way** consolidation: two rules folded here, on top of the pair merged one release earlier.
+
+### Six survivors rewritten, not merely unioned
+- **IFEO persistence is a registry write**, so the rule reads the key path and its `Debugger`, `GlobalFlag`, `MonitorProcess` and `ReportingMode` values — not `IFEO.*debugger.*malicious`. Enumerating the key stays quiet.
+- **"Unusual parent" is a property of the pair**, not a word in the log. The rule now names the pairs: an Office application or PDF reader, or a web-server worker, launching an interpreter. `WINWORD.EXE` started by `explorer.exe` is how Word normally starts.
+- **The Docker rule was tightened while merging.** Both sides matched a bare `docker.sock` — which appears in every daemon start-up line — and `--privileged.*docker`, which is an ordinary privileged run. It now requires the socket to be mounted, bound, exposed, or spoken to directly.
+- The kubelet rule's anonymous/unauthenticated test is **bidirectional**, because a real line puts that word before the port as often as after it, and gained the read-only port 10255 and `kubeletctl` by name.
+
+Two boundaries corrected: the `docker.sock` branch moved out of `Container Escape via Host Mount` to the rule named for it, and the DGA merge became a union of *all* conditions.
+
+### A merge is a union of conditions, not of first conditions
+That DGA merge is the **third time this session** a retirement has quietly lost a detection by folding in only `condition[0]`.
+
+The retired DGA rule's real work was in its **second** condition — a run of seven consonants — and in a **third** the survivor never had: an exclusion for internal domains. That exclusion is what keeps the consonant test off `srv-sqlcluster.corp.internal`, which is exactly as consonant-dense as a DGA label. Retiring the rule and copying one condition took the consonant-dense scenario dark.
+
+The efficacy gate caught it, as it caught the `san:upn=` case and the `WmiEventConsumer` case in the previous release. Three for three — the gate is doing its job. But the lesson is procedural rather than mechanical, and worth stating plainly: **the union has to be of everything the retired rule matched on, including its negations.** There is no cheap source-level check for this after the rule is deleted, so no gate has been invented for it; the honest control is the corpus.
+
+### Honest limits
+- **1,104 of 1,582 rules (70%) are still UNTESTED** — 312 critical, 593 high.
+- 36% of rule branches still need a verdict word. Reported every run, not gated.
+- **136 name-collision pairs remain, 72 sharing a technique** — down from 167 / 103 when the audit was written two releases ago. The number moves visibly now, which is the point of having built it. It remains a floor: the audit cannot see a duplicate whose names differ.
+
+### Gates
+- Detection efficacy **612/612**.
+- False-positive rate **0.00%** across 426 benign templates.
+- Alert multiplicity **improved**: 1.44 → **1.43**, worst 4.
+- Security-regression 3,093 invariants. Reachability **100%**. Rule ledger DEAD 0, NOISY 0.
+- Dead-branch, substring-collision, parser claim-gate, healthy-state, repo-integrity: all clean.
+- UNTESTED 1,111 → **1,104**; shipped rules 1,593 → **1,582**.
+
+## [2.1073.0] - 2026-08-20
+
+### The duplicate backlog is measurable now
+Five releases have folded duplicate rules, and every one was found the expensive way: rewrite a rule that could not fire, watch it start firing, and see the multiplicity bench light up with the rules it had silently duplicated for years. That works — but it only finds a cluster once something in it fires, so the backlog had no size. Each release could report "N more folded" and nothing at all about how many were left.
+
+`npm run rules:names` is the cheap route. It lists the library by name, drops the words that carry no meaning in a detection name — *Detected*, *Attempt*, *Activity*, *Suspicious*, *Unauthorized* — and reads the collisions off what remains. Its first run:
+
+```
+rules audited         1548
+candidate pairs        167   name overlap >= 0.60 after filler words dropped
+ · same technique      103   strongest signal — judge these first
+```
+
+That is the first actual measurement of this backlog in the project's history. After this release's merges it reports **147 pairs, 83 same-technique**.
+
+It reports **leads, and it is not a gate**. Two rules can share most of a name and read completely different evidence — `AWS Root Account Login` and `AWS Root Account Created` differ by one word and by everything that matters. And the reverse is worse: it cannot see a duplicate whose names differ, and several folded this session were exactly that. `Credential Dumping Tool Signatures` being a strict *subset* of `Credential Dumping Tool Detected` needed the patterns compared, not the names.
+
+### Twenty-four rules retired
+Ten found by reading the library index during the batch:
+
+| Retired | Into |
+|---|---|
+| ESC1 - ADCS Template Privilege Escalation | Active Directory Certificate Services (ADCS) ESC1-8 Abuse |
+| ESC8 - ADCS Web Enrollment NTLM Relay | Active Directory Certificate Services (ADCS) ESC1-8 Abuse |
+| Evilginx2 Reverse Proxy Phishing | Adversary-in-the-Middle Phishing (AiTM) |
+| Executive Email Impersonation | Business Email Compromise Detected |
+| Executive Impersonation Email Detected | Business Email Compromise Detected |
+| FIN7 Carbanak Payment Card Attack | FIN7 Carbanak Activity Detected |
+| FIN7 POS Malware Activity | FIN7 Carbanak Activity Detected |
+| Token Impersonation for Privilege Escalation | Token Impersonation / Token Theft |
+| Windows Token Impersonation/Theft | Token Impersonation / Token Theft |
+| Named Pipe Impersonation for Privilege Escalation | Named Pipe Impersonation |
+
+Fourteen more from the audit's first run: **Account Lockout**, **DCOM Lateral Movement**, **SMB Lateral Movement - Admin Share Access**, **XXE Injection Attempt Detected**, **HTML Smuggling Email Attachment**, **Havoc C2 Framework Detected**, **USB Rubber Ducky/HID Attack**, **USB HID Attack (Rubber Ducky)**, **Hypervisor Escape Attempt Detected**, **ARP Spoofing / Cache Poisoning**, **WMI Event Subscription Persistence**, **Signed Binary Proxy Execution - Msiexec**, **DICOM Medical Imaging System Unauthorized Access**, and **Phishing Link Clicked - Multiple Users** — which matched `url.*clicked` and `proxy.*allow`, meaning every allowed web request with a click in it.
+
+Every survivor absorbed the union of what both sides read, so nothing was lost to a merge.
+
+### Nine more critical rules nothing had ever reached
+Engineering workstations (now read via TIA Portal, Step 7, RSLogix and WinCC spawning shells), EternalBlue and its family, evil-maid boot tampering (BitLocker recovery after a boot-config change, a TPM PCR mismatch, chassis intrusion), third-party component exploitation, GxP/FDA record tampering, FedRAMP boundary violations, FIN8, firmware destruction (flashrom, chipsec, BMC flashes, EFI variable clears), and Fortinet SSL-VPN — including CVE-2018-13379, whose `/remote/fgt_lang?lang=` traversal is still the most-seen Fortinet exploit attempt on the internet.
+
+### Two merges quietly lost a detection, and the gate caught both
+A 4886 certificate-request event writes the attribute as lowercase `san:upn=`. Folding only `SubjectAltName ... upn=` into the ADCS survivor looked equivalent and was not, and the ESC1 scenario went dark the moment the old rule was retired.
+
+A Sysmon WMI line writes `WmiEventConsumer` and `CommandLineTemplate`, not the `__EventFilter`/`__EventConsumer` pair. Same shape of mistake, same gate, same afternoon.
+
+Both are the reason a merge is not a free operation: the union has to be the union of what the rules *matched*, not of what their names suggested.
+
+### Two invariants were grading spelling
+Invariant **839** asserted the literal string `\bESC8\b` appears in the rule source. Folding three ADCS rules into one turned it into `\bESC[1-8]\b` — the same token, both boundaries intact, spelled as a range — and the check failed a rule that is correct. It now tests the actual property: no shipped regex fires on a token buried inside a longer word.
+
+Invariant **841** pinned the distinct-user property on a rule that was retired; it moved to the survivor.
+
+### Honest limits
+- **1,111 of 1,593 rules (70%) are still UNTESTED** — 314 critical, 597 high. Six releases have moved 76.
+- 2,069 of 5,718 branches (36%) still need a verdict word. Reported every run, not gated.
+- **83 same-technique name pairs remain.** That number is now real, and it will shrink visibly. It is still a floor: the audit cannot see duplicates whose names differ.
+
+### Gates
+- Detection efficacy **612/612**, floor ratcheted 592 → 612. 20 new scenarios, 14 new benign decoys.
+- False-positive rate **0.00%** across 426 benign templates.
+- Alert multiplicity mean **1.44**, worst 4.
+- Security-regression 3,091 invariants. Reachability **100%**. Rule ledger DEAD 0, NOISY 0.
+- Dead-branch, substring-collision, parser claim-gate, healthy-state, repo-integrity: all clean.
+- PROVEN 471 → **480**, UNTESTED 1,144 → **1,111**, shipped rules 1,617 → **1,593**.
+
+## [2.1072.0] - 2026-08-21
+
+### Fixed
+
+- **A Cloudflare Gateway block reported as a CyberArk audit event.** Gateway's DNS half had a parser and its HTTP half did not, so a blocked request reached no Cloudflare parser and fell to the CyberArk gate, whose marker list included `PolicyID` — a name Cloudflare, Zscaler, Netskope, AWS and Azure all use. A POST to a command-and-control domain arrived at `info` with the message "block" and no user, no address and no policy. `SafeName` stays in the gate; a Safe is CyberArk's own container concept and nothing else names one.
+- **Cloudflare Gateway HTTP now has the parser its DNS sibling always had**, reading the actor, the device, the policy, the URL category and a blocked file's name, hash and reason.
+- **A Citrix NetScaler login failure filed as SQL Server.** The MSSQL gate's own comment named SQL Server's phrasing — `Login failed for user '<name>'` — and the regex stopped one character short of the quote. NetScaler writes those exact words unquoted, so an ADC authentication failure was recorded under `database` with the username captured as `jrivera.`, the sentence's full stop welded on: a value that joins to no account anywhere. Requiring the quote sends the line to the Citrix parser, which reads it correctly.
+- **PAN-OS said nothing.** Its records end in a run of empty padding columns and the message was built from the LAST of them, so it stopped at the colon — a critical Apache Struts OGNL injection, reset by the firewall, read as "PAN-OS THREAT/vulnerability:" with the threat name, the stated severity, the URI and the verdict all unread in the same line. Those columns are now the message and fields, each VALIDATED before use rather than trusted by index, so a record whose layout does not match omits the field instead of labelling a port as a severity. The device serial keeps its own field rather than only occupying the hostname column.
+- **Delinea rendered an absent result as a blank one.** Every message clause was appended unconditionally, so a record that states no result — most of them, since Delinea writes one only on failure — ended in `result=`.
+
+### Gates
+
+- parser-universe block **3cb**, fifteen assertions through `parseLogLine`. Each fix fails on revert and none crashes. The block pins what the narrowings must not cost: a record naming a CyberArk Safe is still CyberArk, SQL Server's own quoted phrasing still reaches MSSQL, an empty PAN-OS severity column is still not invented, and the secret read and who read it survive the Delinea change.
+- The MSSQL change broke a security-regression invariant that pinned the gate's regex **text** — a source-text invariant fails hardest on the change that strengthens the rule it guards. It now runs both lines through `parseLogLine` and asserts which parser gets each, which is the claim it was always making.
+- Ledger: **165 fixed, 2 open**.
+
 ## [2.1071.0] - 2026-08-21
 
 ### The harness was green because nothing had advice for it

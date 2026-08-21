@@ -1,5 +1,5 @@
 # Parser identities with NO corpus line exercising them.
-# 1286 of 3877 as of the last run of tests/parser-universe.test.ts.
+# 1287 of 3878 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
@@ -9,6 +9,7 @@ beyondtrust-pm
 cisco-fmc
 cisco-ios-xe
 cisco-nxos
+cloudflare-gateway-http
 cortex-xdr-json
 cortex-xsoar-syslog
 csv-header

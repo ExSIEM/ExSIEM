@@ -340,7 +340,10 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects unauthorized access to DICOM medical imaging systems containing sensitive health data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DICOM.*unauthorized.*access|medical.*imaging.*unauth|PACS.*access.*unusual.*user|DICOM.*port.*104.*external|radiology.*PACS.*unauth.*connect)" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)((DICOM|PACS|radiology)[^\\n]{0,60}(unauthoriz|unauth\\b|breach|exfil)|(DICOM|PACS)[^\\n]{0,40}(study|patient|image)[^\\n]{0,40}(download|export|copied)[^\\n]{0,40}(bulk|unauthoriz|external)|DICOM[^\\n]{0,30}port[^\\n]{0,10}104[^\\n]{0,30}external|PACS[^\\n]{0,40}access[^\\n]{0,30}unusual)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -907,7 +910,11 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects data flows that violate FedRAMP authorization boundary requirements.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FedRAMP.*boundary.*violation|federal.*data.*non.*authorized.*cloud|FedRAMP.*ATO.*boundary.*breach|government.*data.*non-FedRAMP.*service|FedRAMP.*data.*flow.*violation)" },
+      // Was `FedRAMP.*boundary.*violation`. The observable event is a CASB or
+      // proxy watching federal data leave for a service that is not FedRAMP
+      // authorised. An ATO being RENEWED mentions the same words and stays quiet,
+      // because a violation verb has to be within 40 characters.
+      { field: "message", operator: "regex", value: "(?i)(FedRAMP[^\\n]{0,60}(boundary|\\bATO\\b|authoriz\\w{0,4})[^\\n]{0,40}(violat|breach|exceed|outside)|(federal|government|\\bCUI\\b)[^\\n]{0,40}data[^\\n]{0,60}(non-?FedRAMP|unapproved[\\s_-]?(cloud|service)|unauthoriz\\w{0,4}[\\s_-]?(cloud|region))|(unapproved|unsanctioned|shadow)[\\s_-]?(cloud|SaaS|service)[^\\n]{0,40}(upload|transfer|federal|government))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

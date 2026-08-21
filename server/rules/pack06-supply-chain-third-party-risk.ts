@@ -305,21 +305,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
 
   // ── Social Engineering & Human Factor ────────────────────────────────────
   {
-    name: "Executive Impersonation Email Detected",
-    description: "Detects emails impersonating C-suite executives to conduct Business Email Compromise.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BEC.*executive.*impersonation|CEO.*fraud.*email.*detect|CFO.*wire.*transfer.*request.*external|executive.*display.*name.*spoof|reply-to.*mismatch.*executive)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "Business Email Compromise - Executive Impersonation",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.003"],
-  },
-  {
     name: "Pretexting Call to Help Desk Detected",
     description: "Detects pattern of multiple password reset requests following suspicious pretext calls.",
     ruleType: "sequence",
@@ -889,38 +874,8 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1561"],
   },
-  {
-    name: "FIN7 POS Malware Activity",
-    description: "Detects FIN7 financial crime group activity targeting Point-of-Sale systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FIN7.*POS.*malware|Carbanak.*detect|BATELEUR.*js.*backdoor|FIN7.*restaurant.*target|Anchor.*DNS.*FIN7|FIN7.*payment.*card.*scrape)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Collection",
-    alertTitle: "FIN7 POS Malware Activity Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1505"],
-  },
 
   // ── Virtualization & Hypervisor Attacks ───────────────────────────────────
-  {
-    name: "Hypervisor Escape Attempt Detected",
-    description: "Detects attempts to escape virtual machine boundaries and access the hypervisor.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VM.*escape.*exploit|hypervisor.*breakout|CVE.*VMSA.*escape|guest.*to.*host.*escape|vSphere.*VM.*escape.*attempt|hypervisor.*vulnerability.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Hypervisor VM Escape Attempt Detected",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
   {
     name: "vSphere/ESXi Unauthorized Management API Access",
     description: "Detects unauthorized access to VMware vSphere or ESXi management APIs.",
@@ -1538,36 +1493,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTechniqueIds: ["T1134.004"],
   },
   {
-    name: "Token Impersonation for Privilege Escalation",
-    description: "Detects Windows token impersonation attacks to escalate privileges.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(token.*impersonation.*privesc|ImpersonateLoggedOnUser.*elevate|DuplicateTokenEx.*impersonate|token.*steal.*SYSTEM|Incognito.*token.*impersonate)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Windows Token Impersonation Privilege Escalation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1134.001"],
-  },
-  {
-    name: "Signed Binary Proxy Execution - Msiexec",
-    description: "Detects abuse of msiexec.exe to execute malicious MSI packages or DLLs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(msiexec.*http.*msi.*exec|msiexec.*/quiet.*/i.*remote|msiexec.*DLL.*register|msiexec.*malicious.*package|msiexec.*LOLBin.*abuse)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Msiexec Signed Binary Proxy Execution",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218.007"],
-  },
-  {
     name: "Suspicious Certutil Usage",
     description: "Detects certutil used for downloading files or decoding payloads (LOLBin abuse).",
     ruleType: "pattern_match",
@@ -1678,27 +1603,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
   },
 
   // ── Container Security Advanced ───────────────────────────────────────────
-  {
-    name: "Docker Socket Mounted in Container",
-    description: "Detects containers with the Docker socket mounted, allowing full Docker daemon control.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(docker.*socket.*mount.*container|/var/run/docker\\.sock.*volume|docker.*socket.*privileged.*container|docker-in-docker.*socket.*mount|container.*docker.*socket.*escape))|(?:(docker.*socket.*mount.*container|/var/run/docker\\.sock.*mount|container.*docker.*socket.*expose|docker.*socket.*privilege.*container|k8s.*pod.*docker.*socket.*mount))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Docker Socket Mounted in Container - Host Escape Risk",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
   {
     name: "Container Running as Root User",
     description: "Detects containers running as root user, violating container security best practices.",
