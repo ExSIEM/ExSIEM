@@ -223,7 +223,11 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects EternalBlue SMB exploitation (used by WannaCry, NotPetya) against unpatched systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EternalBlue|exploit.*EternalBlue|MS17-010.*SMB|CVE-2017-0144.*SMB|ET.*EternalBlue|EternalBlue.*SMBv1|MS17.*010.*exploit)" },
+      // Kept the name and CVE and added the rest of the family (EternalRomance,
+      // EternalChampion, EternalSynergy), the DoublePulsar implant that follows a
+      // successful run, and the Trans2 SESSION_SETUP artefact the exploit leaves
+      // on the wire. SMB1 being DISABLED by policy stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(EternalBlue|Eternal[\\s_-]?(Romance|Champion|Synergy)|DoublePulsar|MS17-010|CVE-2017-014[3-8]|\\bSMBv?1\\b[^\\n]{0,60}(Trans2|exploit|buffer[\\s_-]?overflow|overflow)|Trans2[^\\n]{0,40}(SESSION_SETUP|exploit))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -424,7 +428,10 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects FIN8 financially-motivated threat actor malware including Badhatch and Sardonic.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FIN8.*badhatch|sardonic.*malware.*detect|FIN8.*threat.*actor|badhatch.*RAT.*detect|FIN8.*POS.*attack|sardonic.*backdoor.*detect)" },
+      // Was `FIN8.*badhatch` and four more orderings of the same two words. The
+      // family names alone are the evidence — BADHATCH, PUNCHTRACK, PUNCHBUGGY,
+      // ShellTea. Sardonic is qualified because it is an ordinary English word.
+      { field: "message", operator: "regex", value: "(?i)(\\bFIN8\\b|BADHATCH|\\bSardonic\\b[^\\n]{0,30}(backdoor|malware|implant|shell|\\bC2\\b)|PUNCHTRACK|PUNCHBUGGY|\\bShellTea\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1179,7 +1186,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects FIN7/Carbanak financially motivated threat actor indicators.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FIN7.*detect|Carbanak.*detect|BATELEUR.*malware|HALFBAKED.*detect|PILLOWMINT.*detect|BOOSTWRITE.*detect|FIN7.*spear.*phish|fin7.*point.*of.*sale)" },
+      // Survivor of THREE rules — "FIN7 Carbanak Payment Card Attack" and "FIN7
+      // POS Malware Activity" named the same actor and the same families. Union
+      // of all three malware names. GRIFFON is the one that needs qualifying: it
+      // is a plausible hostname, so it must sit next to script, implant or
+      // backdoor.
+      { field: "message", operator: "regex", value: "(?i)(\\bFIN7\\b|\\bCarbanak\\b|\\bAnunak\\b|BATELEUR|HALFBAKED|PILLOWMINT|BOOSTWRITE|POWERSOURCE|TEXTMATE|\\bGRIFFON\\b[^\\n]{0,30}(script|\\bjs\\b|implant|malware|backdoor))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

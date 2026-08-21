@@ -305,21 +305,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
 
   // ── Social Engineering & Human Factor ────────────────────────────────────
   {
-    name: "Executive Impersonation Email Detected",
-    description: "Detects emails impersonating C-suite executives to conduct Business Email Compromise.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BEC.*executive.*impersonation|CEO.*fraud.*email.*detect|CFO.*wire.*transfer.*request.*external|executive.*display.*name.*spoof|reply-to.*mismatch.*executive)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "Business Email Compromise - Executive Impersonation",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.003"],
-  },
-  {
     name: "Pretexting Call to Help Desk Detected",
     description: "Detects pattern of multiple password reset requests following suspicious pretext calls.",
     ruleType: "sequence",
@@ -889,38 +874,8 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1561"],
   },
-  {
-    name: "FIN7 POS Malware Activity",
-    description: "Detects FIN7 financial crime group activity targeting Point-of-Sale systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FIN7.*POS.*malware|Carbanak.*detect|BATELEUR.*js.*backdoor|FIN7.*restaurant.*target|Anchor.*DNS.*FIN7|FIN7.*payment.*card.*scrape)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Collection",
-    alertTitle: "FIN7 POS Malware Activity Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1505"],
-  },
 
   // ── Virtualization & Hypervisor Attacks ───────────────────────────────────
-  {
-    name: "Hypervisor Escape Attempt Detected",
-    description: "Detects attempts to escape virtual machine boundaries and access the hypervisor.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VM.*escape.*exploit|hypervisor.*breakout|CVE.*VMSA.*escape|guest.*to.*host.*escape|vSphere.*VM.*escape.*attempt|hypervisor.*vulnerability.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Hypervisor VM Escape Attempt Detected",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
   {
     name: "vSphere/ESXi Unauthorized Management API Access",
     description: "Detects unauthorized access to VMware vSphere or ESXi management APIs.",
@@ -1536,36 +1491,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "PPID Spoofing Process Parent Manipulation",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1134.004"],
-  },
-  {
-    name: "Token Impersonation for Privilege Escalation",
-    description: "Detects Windows token impersonation attacks to escalate privileges.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(token.*impersonation.*privesc|ImpersonateLoggedOnUser.*elevate|DuplicateTokenEx.*impersonate|token.*steal.*SYSTEM|Incognito.*token.*impersonate)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Windows Token Impersonation Privilege Escalation",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1134.001"],
-  },
-  {
-    name: "Signed Binary Proxy Execution - Msiexec",
-    description: "Detects abuse of msiexec.exe to execute malicious MSI packages or DLLs.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(msiexec.*http.*msi.*exec|msiexec.*/quiet.*/i.*remote|msiexec.*DLL.*register|msiexec.*malicious.*package|msiexec.*LOLBin.*abuse)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Msiexec Signed Binary Proxy Execution",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218.007"],
   },
   {
     name: "Suspicious Certutil Usage",

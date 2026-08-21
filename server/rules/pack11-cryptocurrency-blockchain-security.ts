@@ -263,7 +263,17 @@ export const RULES_PACK11: SeedRule[] = [
       // template flags themselves (ENROLLEE_SUPPLIES_SUBJECT,
       // EDITF_ATTRIBUTESUBJECTALTNAME2), the ESC8 relay endpoint certfnsh.asp, and
       // a 4886/4887 request whose SAN names an account the requester is not.
-      { field: "message", operator: "regex", value: "(?i)(\\bcertipy\\b|Certify\\.exe|\\bForgeCert\\b|\\bPassTheCert\\b|EDITF_ATTRIBUTESUBJECTALTNAME2|ENROLLEE_SUPPLIES_SUBJECT|msPKI-Certificate-Name-Flag|certfnsh\\.asp|\\bESC[1-8]\\b[^\\n]{0,40}(template|certificat|AD[\\s_-]?CS)|certificate[\\s_-]?request[^\\n]{0,80}\\bSAN\\b[^\\n]{0,60}(administrator|domain[\\s_-]?admin|krbtgt))" },
+      // Survivor of THREE ADCS rules. "ESC1 - ADCS Template Privilege Escalation"
+      // and "ESC8 - ADCS Web Enrollment NTLM Relay" each covered one technique
+      // this rule already spanned. Folded in what they had and this did not:
+      // PetitPotam coercion, ntlmrelayx against certsrv, and a SubjectAltName
+      // carrying a UPN. The ESC8 rule also carried a typo — `[^\n}]` — that
+      // silently excluded a closing brace from a gap it never needed to.
+      // The `san:upn=` attribute form is folded in explicitly. Matching only
+      // `SubjectAltName ... upn=` looked equivalent and was not: a 4886 event
+      // writes the lowercase attribute spelling, and the efficacy gate caught the
+      // scenario going dark the moment the ESC1 rule was retired.
+      { field: "message", operator: "regex", value: "(?i)(\\bcertipy\\b|Certify\\.exe|\\bForgeCert\\b|\\bPassTheCert\\b|\\bPetitPotam\\b|ntlmrelayx[^\\n]{0,30}(adcs|certsrv|http)|EDITF_ATTRIBUTESUBJECTALTNAME2|ENROLLEE_SUPPLIES_SUBJECT|msPKI-Certificate-Name-Flag|certfnsh\\.asp|\\bESC[1-8]\\b[^\\n]{0,40}(template|certificat|AD[\\s_-]?CS|relay|enroll)|certificate[\\s_-]?request[^\\n]{0,80}\\bSAN\\b[^\\n]{0,60}(administrator|domain[\\s_-]?admin|krbtgt)|\\bsan:(upn|dns)=|SubjectAltName[^\\n]{0,40}(upn|userPrincipalName)=)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -772,21 +782,6 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1566"],
   },
-  {
-    name: "HTML Smuggling Email Attachment",
-    description: "Detects HTML smuggling techniques in email attachments used to bypass email security gateways.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HTML.*smuggling.*attach|html.*email.*blob.*decode|email.*html.*attachment.*smuggle|html.*base64.*blob.*download|HTML.*msSaveOrOpenBlob.*email|html.*smuggl.*payload.*email)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "HTML Smuggling Email Attachment Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1027.006"],
-  },
 
   // ── Physical & Facility Security ─────────────────────────────────────────────
   {
@@ -1111,7 +1106,10 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects attempts to escape from virtual machine hypervisor isolation using VM escape vulnerabilities.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(hypervisor.*escape|VM.*escape.*exploit|VMware.*escape.*detect|KVM.*hypervisor.*exploit|QEMU.*escape.*guest|hypervisor.*guest.*host.*escape|VirtualBox.*escape.*CVE)" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(hypervisor[^\\n]{0,30}(escape|breakout)|\\bVM[^\\n]{0,20}escape|guest[^\\n]{0,20}to[^\\n]{0,20}host[^\\n]{0,20}escape|(VMware|vSphere|KVM|QEMU|VirtualBox|Hyper-V)[^\\n]{0,40}(escape|breakout)|VMSA-\\d{4}-\\d{4}|CVE-\\d{4}-\\d{4,7}[^\\n]{0,40}(hypervisor|vm[\\s_-]?escape))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1630,21 +1628,6 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1059.001"],
   },
-  {
-    name: "Havoc C2 Framework Detected",
-    description: "Detects Havoc open-source C2 framework indicators on endpoints or network traffic.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(havoc.*C2.*detect|havoc.*framework.*daemon|havoc.*agent.*implant|havoc.*teamserver|havoc.*C2.*beacon|HavocFramework.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Havoc C2 Framework Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
 
   // ── Network Traffic Analysis Advanced ────────────────────────────────────────
   {
@@ -1788,21 +1771,6 @@ export const RULES_PACK11: SeedRule[] = [
     alertTitle: "Bring Your Own Vulnerable Driver (BYOVD) Attack",
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1068"],
-  },
-  {
-    name: "Windows Token Impersonation/Theft",
-    description: "Detects token impersonation and theft used to run processes with stolen user privileges.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(token.*impersonation.*steal|SeImpersonatePrivilege.*exploit|ImpersonateLoggedOnUser.*malicious|token.*theft.*privilege|potato.*attack.*token|PrintSpoofer.*token|juicy.*potato.*token)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Windows Token Impersonation/Theft Detected",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1134"],
   },
   {
     name: "Antivirus Process Tampering",

@@ -538,7 +538,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized modification of FDA regulatory submission documents or validation data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FDA.*submission.*tamper|regulatory.*document.*unauthorized.*modify|NDA.*data.*alteration|IND.*submission.*tamper|clinical.*data.*integrity.*violation|GxP.*data.*unauthorized.*modify|validation.*data.*tamper)" },
+      // Was `FDA.*submission.*tamper`. A GxP system reports this as an audit
+      // trail being switched off, a locked eCTD document changed afterwards, a
+      // record deleted without a reason code, or an electronic signature bypassed
+      // — all of which are 21 CFR Part 11 events. An audit trail being ENABLED is
+      // the control working.
+      { field: "message", operator: "regex", value: "(?i)(21[\\s_-]?CFR[\\s_-]?Part[\\s_-]?11|audit[\\s_-]?trail[^\\n]{0,40}(disabl|delet|purg|turned?[\\s_-]?off)|(GxP|GMP|GLP)[^\\n]{0,60}(modif|delet|alter)[^\\n]{0,40}(unauthoriz|without)|(eCTD|submission)[^\\n]{0,50}(document|dataset|record)[^\\n]{0,40}(modif|alter|tamper|delet)|(electronic[\\s_-]?signature|e-?signature)[^\\n]{0,30}(bypass|forged|reused))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1439,21 +1444,6 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTechniqueIds: ["T1657"],
   },
   {
-    name: "FIN7 Carbanak Payment Card Attack",
-    description: "Detects FIN7/Carbanak group attack patterns targeting point-of-sale systems and payment card data.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FIN7.*carbanak|carbanak.*malware|FIN7.*POS.*attack|carbanak.*anunak|FIN7.*restaurant.*hospitality|carbanak.*financial.*APT|FIN7.*GRIFFON.*script)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "APT",
-    alertTitle: "FIN7/Carbanak Payment Card Attack Pattern",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1056.001"],
-  },
-  {
     name: "TA453 Charming Kitten Spearphishing",
     description: "Detects TA453 (Charming Kitten/APT35) spearphishing campaigns targeting journalists, researchers, and government officials.",
     ruleType: "pattern_match",
@@ -1733,21 +1723,6 @@ export const RULES_PACK10: SeedRule[] = [
     alertTitle: "Hardware Keylogger Device Detected",
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1056.004"],
-  },
-  {
-    name: "USB Rubber Ducky/HID Attack",
-    description: "Detects USB HID injection attacks using tools like Rubber Ducky, USB Ninja, or O.MG cable.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rubber.*ducky.*HID|USB.*HID.*inject|keystroke.*injection.*USB|BadUSB.*attack|USB.*ninja.*attack|HID.*attack.*USB.*anomaly|OMG.*cable.*HID|USB.*payload.*inject)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 2,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "USB HID Injection Attack (Rubber Ducky)",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1200"],
   },
 
   // ── CI/CD Pipeline & DevOps Security ─────────────────────────────────────────

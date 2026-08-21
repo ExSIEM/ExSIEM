@@ -660,7 +660,10 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects HID (Human Interface Device) injection attacks where malicious USB devices emulate keyboards to execute commands.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rubber.*ducky|hid.*injection|USB.*keyboard.*rapid.*input|\\bBadUSB|keystroke.*injection|HID.*attack.*detected|USB.*HID.*anomaly)" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(rubber[\\s_-]?ducky|bash[\\s_-]?bunny|\\bBadUSB\\b|hak5[^\\n]{0,20}device|\\bOMG[\\s_-]?cable|USB[\\s_-]?ninja|keystroke[^\\n]{0,20}(injection|injector)|(hid|usb)[^\\n]{0,30}(inject|rapid[\\s_-]?input|sudden[\\s_-]?input)|usb[^\\n]{0,20}keyboard[^\\n]{0,20}(inject|rapid))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

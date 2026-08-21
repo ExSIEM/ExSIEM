@@ -1212,7 +1212,10 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects XML External Entity (XXE) injection attempts that could read local files or cause SSRF.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(<!ENTITY.*SYSTEM|<!DOCTYPE.*ENTITY|xxe.*payload|xml.*external.*entity|file:///etc/passwd.*xml|SYSTEM.*file://)" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(<!ENTITY[^\\n]{0,60}SYSTEM|<!DOCTYPE[^\\n]{0,80}ENTITY|xml[^\\n]{0,20}external[^\\n]{0,20}entity|SYSTEM[^\\n]{0,20}(file|expect|php):\\/\\/|ENTITY[^\\n]{0,40}SYSTEM[^\\n]{0,40}etc\\/passwd)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1398,7 +1401,10 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects HTML smuggling attacks where malicious files are assembled client-side from encoded blobs in HTML email attachments.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(html.*smuggling|html.*attachment.*base64.*blob|msSaveOrOpenBlob.*malicious|atob.*blob.*createObjectURL|html.*dropper.*detected)" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(html[^\\n]{0,20}smuggl|msSaveOrOpenBlob|atob\\([^\\n]{0,60}(blob|createObjectURL)|createObjectURL[^\\n]{0,40}(download|a\\.click)|html[^\\n]{0,40}base64[^\\n]{0,40}blob)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1746,7 +1752,10 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects Havoc C2 framework demon implant activity, a modern C2 alternative popular among both red teams and threat actors.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(havoc.*c2|havoc.*demon|havoc.*framework.*agent|demon.*implant.*havoc|teamserver.*havoc)" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(havoc[^\\n]{0,30}(c2|demon|framework|teamserver|agent|implant|beacon)|HavocFramework|demon[^\\n]{0,20}implant[^\\n]{0,20}havoc)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

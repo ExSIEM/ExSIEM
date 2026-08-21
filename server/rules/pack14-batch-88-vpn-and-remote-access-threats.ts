@@ -173,21 +173,6 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1200"],
   },
-  {
-    name: "USB HID Attack (Rubber Ducky)",
-    description: "Detects USB HID device attacks like Rubber Ducky or Bash Bunny",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rubber.*ducky|bash.*bunny|usb.*hid.*attack|keystroke.*injector|hak5.*device|malicious.*hid|usb.*keyboard.*inject|automated.*keystroke|usb.*script.*inject|HID.*device.*sudden.*input)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "USB HID Attack Device (Rubber Ducky) Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1200"],
-  },
 
   // ── Batch 92: Application Layer Attacks ───────────────────────────────────────
   {
@@ -1987,21 +1972,6 @@ export const RULES_PACK14: SeedRule[] = [
 
   // ── Batch 127 – Web App Attacks & Database ────────────────────────────────
   {
-    name: "XXE Injection Attempt Detected",
-    description: "Detects XML External Entity injection attempts in web application requests.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(XXE.*injection|xml.*external.*entity|<!DOCTYPE.*<!ENTITY|ENTITY.*SYSTEM.*etc.*passwd|xxe.*detect|xml.*entity.*injection)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Web Attack",
-    alertTitle: "XXE Injection Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Suspicious HTTP Method on Admin Endpoint",
     description: "Detects unusual HTTP methods (DELETE, PUT, PATCH) on admin or sensitive endpoints.",
     ruleType: "pattern_match",
@@ -2204,7 +2174,11 @@ export const RULES_PACK14: SeedRule[] = [
       // mail gateways actually emit — Proofpoint's impostor classification and
       // score, a display-name spoof of an exec, a reply-to that differs from the
       // sender, and a payment-detail change carrying urgency.
-      { field: "message", operator: "regex", value: "(?i)(impostorScore|classification[^\\n]{0,20}impostor|\\bimpostor\\b[^\\n]{0,30}(score|classif|verdict)|(display[\\s_-]?name|from)[^\\n]{0,40}spoof[^\\n]{0,40}(exec|\\bceo\\b|\\bcfo\\b|president)|reply[\\s_-]?to[^\\n]{0,60}(differ|mismatch|external)[^\\n]{0,30}(from|sender|domain)|(wire[\\s_-]?transfer|payment|invoice|bank[\\s_-]?account)[^\\n]{0,40}(chang|updat|redirect|new)[^\\n]{0,60}(urgent|confidential|do not (call|contact)))" },
+      // Survivor of THREE rules. "Executive Email Impersonation" and "Executive
+      // Impersonation Email Detected" both described a spoofed exec, which this
+      // rule already read. Folded in the one thing they had that it did not: an
+      // exec title in the From line arriving from a freemail domain.
+      { field: "message", operator: "regex", value: "(?i)(impostorScore|classification[^\\n]{0,20}impostor|\\bimpostor\\b[^\\n]{0,30}(score|classif)|(display[\\s_-]?name|from)[^\\n]{0,40}spoof[^\\n]{0,40}(exec|ceo|cfo|president)|from[^\\n]{0,40}(\\bceo\\b|\\bcfo\\b|\\bciso\\b)[^\\n]{0,40}(gmail|yahoo|hotmail|outlook\\.com|proton)|reply[\\s_-]?to[^\\n]{0,60}(differ|mismatch)[^\\n]{0,30}(sender|domain)|(wire[\\s_-]?transfer|payment|invoice|bank[\\s_-]?acc)[^\\n]{0,40}(chang|updat|redirect|new)[^\\n]{0,60}(urgent|confidential|do not call))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
