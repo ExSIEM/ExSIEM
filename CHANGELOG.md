@@ -3,6 +3,53 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1067.0] - 2026-08-21
+
+### A failed backup was an HTTP success, announced as "Backup Created"
+`createDatabaseBackup()` does not throw when it fails. It records the failure as a persisted metadata row — `status: "failed"`, `sizeBytes: 0`, an `error` string — and returns it. The route answered `res.json(backup)`, so the transport said 200; the dashboard, which distinguished only 2xx from non-2xx, showed **"Backup Created — A new backup has been initiated successfully."**
+
+An administrator pressing the recovery control on a clean self-hosted install got that message for a backup that does not exist on disk. Nothing else on that page contradicted it in the moment.
+
+- Only a `completed` backup is a 200. Failed, running and absent records are **422** — the request was well-formed, the artifact could not be produced — with the reason in `message`/`error` and the failed record still returned under `backup` so the attempt stays auditable.
+- The audit event records the outcome: a failed attempt is `backup_failed`, not `backup_created`.
+- The dashboard judges `backup.status`, not the HTTP status. A 200 carrying a failed record cannot reach the success toast even if a server regresses.
+
+### The default backup path was unusable on the install the docs describe
+`install.sh` creates `/var/lib/exsiem/backups` owned by the service user and writes `BACKUP_DIR` into `.env`. A from-source or container deployment does neither, and `BACKUP_DIR` appeared in no template, no README and no setup checklist. The dashboard read the default from `/api/storage-info`, rendered it as "Backup Storage" as though it were provisioned, and offered **Create Backup** beside it.
+
+So the first indication that recovery had never been configured was a failed backup — discovered at the moment it was needed.
+
+- `checkBackupDirReadiness()` answers the question before the operator presses anything: writable, unwritable, missing-but-creatable, or not a directory. It is **non-mutating** — a GET an admin may refresh must not create directories as a side effect — so a missing destination is judged by whether its nearest existing ancestor can be written, not by creating it.
+- `/api/storage-info` carries `backupDirReady` / `backupDirProblem` / `backupDirRemediation`. The dashboard shows **Recovery readiness: blocked** with a copyable command and disables Create Backup while it holds.
+- `BACKUP_DIR` is documented in `.env.example`, `docs/CONFIGURATION.md` and `GETTING_STARTED.md`, with the 0700 provisioning an unprivileged install needs. 0700 is not cosmetic: the file is the whole tenant with only field-level redaction of auth columns.
+
+The permission cases are tested against the real filesystem, re-run with the uid dropped to `nobody` when the suite runs as root — otherwise "unwritable" passes vacuously, since root writes a 0500 directory happily.
+
+### The published API contract named a build nobody was running
+Build 54 ran as v2.1062.0. `/docs/openapi-spec.yaml` declared `info.version: 2.1011.0` and the downloadable Markdown reference was headed "Version 2.1011.0" — fifty releases of drift in the two artifacts integrators generate clients from, on a page whose generator states in its own header that the docs "can never drift from reality".
+
+The generator was never at fault: it reads the canonical `VERSION`. The release workflow was. The generator's route inventory comes from a **live** instance (`GET /api/meta/routes`), so a version cut has no server to ask, and every cut left the committed artifacts on whatever number they were last generated with.
+
+- `tools/stamp-docs-version.mjs` stamps `VERSION` into both artifacts; `--check` fails on drift. It touches only the version lines — regenerating route content from a source scan would publish a *less* complete contract than the server actually serves.
+- `tools/release-notes.mjs` writes them alongside the other five version surfaces, so a cut cannot leave them behind again. This release is the first cut by it.
+- CI fails on any disagreement between `VERSION`, `package.json` and the two artifacts.
+- `GET /api/meta/api-docs` reports `appVersion`, `specVersion`, `referenceVersion` and `inSync` — an unreadable artifact reports *not* in sync, never agreement — and the API Documentation page states which build the artifacts it links to describe, warning plainly when they are not this one.
+
+### A QR code that sends the phone to itself
+The Mobile App page built its destination as `${window.location.origin}/mobile` with no branch for what that origin was. For the administrator who set the instance up — at `http://127.0.0.1:5003` — it advertised, displayed and encoded exactly that. A phone scanning it resolves `127.0.0.1` to itself. The page then instructed the operator to enable offense push alerts, which phone browsers withhold outside a secure context whatever the address.
+
+Two questions were being conflated, and are now separated:
+
+| | Question | Answer for `http://127.0.0.1:5003` | for `http://192.168.1.10:5000` | for `https://siem.example.com` |
+|---|---|---|---|---|
+| Reachability | can another device route here? | no — never leaves the machine | yes, from that network | yes |
+| Secure context | will the phone grant service workers, install, push? | no | no | yes |
+
+- No QR code is generated for a loopback, unspecified or unparseable address — the page says what the phone actually does with it and what to use instead.
+- The page prefers the deployment's configured `PUBLIC_BASE_URL` (new `GET /api/mobile/install-config`, which also reports the reverse-proxy forwarded origin) over the browser's guess, and lets the operator enter the address their phone can reach, with a reachability test and a copy button.
+- Reachable but plain HTTP is its own state: openable, not installable — said up front, and the "Enable Offense Alerts" instruction is withheld until push can work.
+- The mobile dashboard preflights the secure context before requesting notification permission, and explains an unavailable state instead of hiding the section as though the feature did not exist.
+
 ## [2.1066.0] - 2026-08-20
 
 ### Thirteen more critical rules nothing had ever reached
