@@ -5495,6 +5495,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
 
       const revokedAgent = await storage.revokeAgent(id, userId);
+      auditLog(SecurityEvents.AGENT_REVOKED, {
+        action: "agent_revoked",
+        agentId: id,
+        tenantId: (agent as any).tenantId,
+        userId,
+        resourceType: "agent",
+        resourceId: id,
+        description: `Agent credential revoked: ${(agent as any).name ?? id}`,
+      }, req);
       res.json(maskAgent(revokedAgent));
     } catch (error: any) {
       routeLog.error(`POST /api/agents/:id/revoke failed: ${error?.message ?? String(error)}`, { stack: error?.stack });

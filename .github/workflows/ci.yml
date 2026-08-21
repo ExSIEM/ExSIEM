@@ -95,6 +95,8 @@ jobs:
         run: npx tsx tests/rule-ledger-baseline-freshness.test.ts
       - name: Pipeline field extraction (a producer's address pair survives, whichever spelling and transport)
         run: npx tsx tests/pipeline-field-extraction.test.ts
+      - name: Audit attribution (durable rows name the actor, tenant and affected object)
+        run: npx tsx tests/audit-attribution-durability.test.ts
       - name: Notification chat-injection guards (mrkdwn / markdown escaping)
         run: npx tsx tests/notification-injection.test.ts
       - name: Notification dedup identity / severity mapping / Slack header length

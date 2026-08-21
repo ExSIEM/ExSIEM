@@ -3,6 +3,107 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1084.0] - 2026-08-21
+
+Build 57's adversarial authorization and auditability audit. Both findings are
+real, and both were verified against a live server and PostgreSQL 16 — the
+revocation performed through the authenticated route, the audit rows read back
+out of the database.
+
+### The audit table could not say who did it
+
+`AUDIT-001`: the durable dual-write took the indexed `user_id` and `tenant_id`
+columns from `req.user` alone. Handlers that derive the caller server-side and
+pass it inside `details` **without** the Request wrote rows with a populated JSON
+blob and blank indexed columns — and audit filtering, investigation and
+compliance reporting all key on those columns. "Who changed this log source" was
+unanswerable without reading JSON.
+
+The manifest presents this as a legacy-call-site problem. It is **31 call sites**:
+log sources, alerts, correlation rules, compliance reports, integrations, SLA
+configs, AI task assignments and Sigma rules — every one a configuration or
+alert mutation an auditor would expect to attribute.
+
+`resource_id` had the matching defect. It fell back to `details.userId` before
+`sourceId`, `agentId`, `ruleId` or `iocId`, so a source-creation row pointed its
+resource at the **actor** instead of the source that changed.
+
+Proven live on one of those request-less sites — creating a log source through
+`POST /api/siem/log-sources`:
+
+```
+event_type   config_change          action        log_source_created
+user_id      aaaaaaaa-…-444444444444   (was blank)
+tenant_id    default                   (was blank)
+resource_id  0767def8-…-6af9ca165cc8   the SOURCE, not the actor
+```
+
+### Revoking a machine credential left no record
+
+`AUDIT-002`: `POST /api/agents/:id/revoke` invalidated an agent's credential and
+wrote no durable audit event at all — a credential lifecycle action with no
+queryable evidence. It emits one now, after the tenant check, so a refused
+revoke cannot write a success record.
+
+Proven live end to end: revoke returned 200, the former key's next heartbeat
+returned **401 "Agent access revoked or suspended"**, and the event store held
+
+```
+event_type agent_revoked · user_id <the admin> · tenant_id default
+resource_type agent · resource_id <the revoked agent> · outcome success
+description "Agent credential revoked: Adversarial Audit Agent"
+```
+
+The event type is a named `SecurityEvents.AGENT_REVOKED` constant rather than the
+bare string the patch used: the durable-audit allowlist is keyed on that exact
+value, so a call-site typo would have made the event silently non-durable — the
+very failure being fixed.
+
+The audit's authorization checks reproduced as reported: `GET /api/agents`,
+`GET /api/security-audit-logs`, `POST /api/response/block-ip` and
+`POST /api/backups/secure/create` all return **401** unauthenticated.
+
+### The fallback is only safe while `details.userId` means the actor
+
+This is the part worth stating plainly, because the fix reads an actor identity
+out of a caller-supplied object and writes it into the one column that exists to
+say who did something.
+
+It is safe **today**: at all 31 request-less sites `userId` is a bare
+`{ userId, … }` shorthand for a local the handler derived from the session
+(`req.user?.claims?.sub || req.user?.id`), and the only two explicit assignments
+are the OIDC login paths, where the subject *is* the actor and — on a failure —
+is the only identity there is. The request-derived value still wins wherever a
+Request is passed.
+
+It would stop being safe the moment a handler wrote
+`auditLog(EVENT, { userId: req.params.id })` with no request: that records the
+**target** of an action as the actor who performed it, a forged attribution in
+the audit table. `tests/audit-attribution-durability.test.ts` scans every
+`auditLog` call in `server/` and fails on exactly that shape — verified by
+introducing it and watching the gate name the file and line.
+
+### Gates
+
+- **`audit-attribution-durability`, 21 assertions**, in CI's `security-gate`.
+  Reverting the two fixes fails 18 of them; introducing a target-as-actor call
+  site fails the scan by name.
+- `security-regression` **3,093 / 3,093** · `parser-universe` **725 / 725** ·
+  `pipeline-field-extraction` **33 / 33** · `rule-ledger-baseline-freshness`
+  **7 / 7** · `b57-extended-tenant-ioc` **28 / 28** ·
+  `tenant-workspace-predicate` **17 / 17** · `b57-remediation` **48 / 48** ·
+  `control-plane-freshness` **37 / 37** · `repo-integrity` **14 / 14** ·
+  `npm test`, `tsc`, `npm run build` clean.
+
+### Noted, not fixed
+
+`resource_type` stays null on those 31 sites — they pass a resource *id* but no
+type, and it is not inferable from the call. The rows are attributable and point
+at the right object; typing them is a separate pass across 31 handlers.
+
+The audit's own note stands: the log-source tenant-list finding it saw is the one
+already fixed in 2.1081.0, against a newer baseline than the archive it tested.
+
 ## [2.1083.0] - 2026-08-21
 
 Build 57's pipeline, field-extraction and agent audit. Both findings are real,
