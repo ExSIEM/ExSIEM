@@ -734,11 +734,61 @@ async function testAiModel(model: any) {
     const responseTime = Date.now() - startTime;
     return {
       success: false,
-      message: `Connection failed: ${error instanceof Error ? error.message : String(error)}`,
+      message: describeModelTestFailure(error, model),
       responseTime,
+      testedEndpoint: (model as any)?.endpoint,
       error: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+/**
+ * Turn a transport exception into something an administrator can act on
+ * (B55-CONFIG-005).
+ *
+ * The catch used to render `Connection failed: ${error.message}`. For a refused
+ * local provider that is the least informative string in the chain: undici
+ * raises a bare `TypeError: fetch failed` and hangs the real cause — ECONNREFUSED,
+ * the address, the port — off `error.cause`, and when the message is empty the
+ * operator is shown the literal "Model test failed: Connection failed:" and
+ * nothing else. That is what the Build 55 audit saw. The endpoint they need to
+ * check was known to us the whole time.
+ *
+ * So: walk the cause chain for the code and address, name the endpoint tested,
+ * and for a local runtime say what to start. No secrets — the endpoint and the
+ * OS error code only; the API key never appears in either.
+ */
+function describeModelTestFailure(error: any, model: any): string {
+  const endpoint = model?.endpoint ? String(model.endpoint) : null;
+  // Unwrap: fetch → TypeError("fetch failed") → cause: Error("connect ECONNREFUSED 127.0.0.1:11434")
+  let cause: any = error;
+  const seen = new Set<any>();
+  while (cause?.cause && !seen.has(cause.cause)) { seen.add(cause.cause); cause = cause.cause; }
+  const code: string | undefined = cause?.code ?? error?.code;
+  const where = [cause?.address, cause?.port].filter(Boolean).join(":");
+  const isLocal = endpoint ? isLoopbackEndpoint(endpoint) : false;
+
+  const target = endpoint ? `at ${endpoint}` : "at the configured endpoint";
+  const detail = code ? ` (${code}${where ? ` ${where}` : ""})` : "";
+
+  if (error?.name === "AbortError" || code === "UND_ERR_CONNECT_TIMEOUT" || code === "ETIMEDOUT") {
+    return `Timed out reaching ${model?.displayName ?? "the model"} ${target}${detail}. The host may be unreachable or blocked by a firewall.`;
+  }
+  if (code === "ECONNREFUSED") {
+    return isLocal
+      ? `Cannot reach the local model runtime ${target}${detail}. Nothing is listening there — start the runtime (e.g. \`ollama serve\`) or point the endpoint at the host and port it is actually running on.`
+      : `Connection refused ${target}${detail}. Verify the host and port, and that the service is running.`;
+  }
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    return `Cannot resolve the hostname ${target}${detail}. Check the endpoint URL and this host's DNS.`;
+  }
+  if (code === "CERT_HAS_EXPIRED" || code === "DEPTH_ZERO_SELF_SIGNED_CERT" || code === "UNABLE_TO_VERIFY_LEAF_SIGNATURE") {
+    return `TLS verification failed ${target}${detail}. The provider's certificate is not trusted by this host.`;
+  }
+  // Anything else: still name the endpoint and whatever the chain did give us,
+  // rather than an empty tail after a colon.
+  const raw = (cause?.message || error?.message || "").toString().trim();
+  return `Could not reach ${model?.displayName ?? "the model"} ${target}${detail}${raw ? `: ${raw}` : ""}.`;
 }
 
 // AI Log Search Implementation — powered by ExQL
@@ -8476,12 +8526,18 @@ Be specific, actionable, and concise. Use security terminology.`;
       // displayName↔name keeps both populated; provider→modelType handles
       // OpenAI-SDK-shaped payloads; apiEndpoint→endpoint handles UI forms.
       const b = req.body;
+      // `||`, not `??`: a field that arrived as an EMPTY STRING is missing, not
+      // supplied. With `??` a `name: ""` skipped the displayName fallback and
+      // went on to satisfy a NOT NULL column, which is how a model with no
+      // identifier was persisted and reported as added (B55-CONFIG-005). The
+      // schema now refuses a blank name outright; this makes the mirroring do
+      // its job first, so a caller that sent only displayName still succeeds.
       const _normalisedModelBody = {
         ...b,
-        name: b.name ?? b.displayName ?? b.modelName,
-        displayName: b.displayName ?? b.name ?? b.modelName,
-        modelType: b.modelType ?? b.provider,
-        endpoint: b.endpoint ?? b.apiEndpoint ?? b.baseUrl,
+        name: b.name || b.displayName || b.modelName,
+        displayName: b.displayName || b.name || b.modelName,
+        modelType: b.modelType || b.provider,
+        endpoint: b.endpoint || b.apiEndpoint || b.baseUrl,
       };
       const _modelDataParsed = insertAiModelSchema.safeParse({
         ..._normalisedModelBody,
@@ -8558,6 +8614,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (deploymentType !== undefined && !new Set(["cloud_api", "local_server", "docker", "native", "serverless", "ori_gpu"]).has(deploymentType)) {
         return res.status(400).json({ message: "deploymentType must be one of cloud_api|local_server|docker|native|serverless|ori_gpu" });
       }
+      // The same non-blank invariant the create path enforces (B55-CONFIG-005):
+      // an update may not empty out the identifier an inference request is built
+      // from, and " " is as unusable as "".
+      for (const [field, value] of [["name", name], ["displayName", displayName]] as const) {
+        if (value !== undefined && String(value).trim() === "") {
+          return res.status(400).json({ message: `${field} cannot be blank` });
+        }
+      }
       const updateData: Record<string, any> = {};
       const safe = { name, displayName, modelType, endpoint, apiKey, headers, maxTokens,
         temperature, isEnabled, priority, capabilities, costPerToken, description, modelPath,
@@ -8579,6 +8643,67 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error updating AI model: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to update model" });
+    }
+  });
+
+  /**
+   * Retire a model configuration (B55-CONFIG-006).
+   *
+   * There was no delete route and no delete action on the card — only a toggle,
+   * a test and a configure — so an invalid, replaced, duplicated or
+   * audit-created model could be persisted and never removed through a
+   * supported path; `DELETE /api/ai-models/:id` answered 404 from the SPA
+   * catch-all. Disabling is not the same thing: the record stays selectable in
+   * task assignment, keeps its metadata, and can be re-enabled by accident.
+   *
+   * Guarded exactly like the other mutating model routes (admin + manage:ai +
+   * tenant ownership), and it refuses to strand a running task: a model still
+   * referenced by task assignments returns 409 naming them, so the operator
+   * reassigns deliberately instead of discovering the gap at inference time.
+   * `?force=true` deletes both, for the case where that IS the intent — the
+   * assignment rows cascade with the model.
+   */
+  app.delete("/api/ai-models/:id", isAuthenticated, apiLimiter, requireAdmin, requireScope("manage:ai"), enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      const model = await storage.getAiModel(id);
+      if (!model) return res.status(404).json({ message: "Model not found" });
+      if (!assertTenantAccess(req, res, (model as any).tenantId, "Model")) return;
+
+      const assignments = (await storage.getAiTaskAssignments(tenantId))
+        .filter((a: any) => a.modelId === id);
+      const force = String(req.query.force ?? "") === "true";
+      if (assignments.length > 0 && !force) {
+        return res.status(409).json({
+          message:
+            `"${(model as any).displayName ?? (model as any).name}" is still assigned to ` +
+            `${assignments.length} task${assignments.length === 1 ? "" : "s"}. Reassign ${assignments.length === 1 ? "it" : "them"} first, ` +
+            `or delete with ?force=true to remove the assignments too.`,
+          assignedTasks: assignments.map((a: any) => a.taskType),
+        });
+      }
+
+      await storage.deleteAiModel(id);
+      // Every surface that caches a model list or a routing decision — the list
+      // endpoint's query cache, the provider-routing cache — must forget it, or
+      // a deleted model keeps being offered and selected until a process restart.
+      CacheService.getInstance().delete('query', `ai-models:${tenantId}`);
+      invalidateAiModelCache(tenantId);
+      // Model lifecycle is a configuration change with security weight: the
+      // model that reads a tenant's security logs is who processes their data.
+      auditLog(SecurityEvents.AI_CONFIG_CHANGE, {
+        action: "ai_model_deleted",
+        modelId: id,
+        modelName: (model as any).name,
+        deploymentType: (model as any).deploymentType,
+        assignmentsRemoved: force ? assignments.length : 0,
+        tenantId,
+      }, req);
+      res.json({ success: true, id, assignmentsRemoved: force ? assignments.length : 0 });
+    } catch (error: any) {
+      routeLog.error(`Error deleting AI model: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to delete model" });
     }
   });
 

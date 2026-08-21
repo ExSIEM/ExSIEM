@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1068.0 · 1077 endpoints · generated from the live route table.
+> Version 2.1068.0 · 1078 endpoints · generated from the live route table.
 
 Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.
 
@@ -17,7 +17,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [ai-analyst](#ai-analyst) (2)
 - [ai-cache-stats](#ai-cache-stats) (1)
 - [ai-model-status](#ai-model-status) (1)
-- [ai-models](#ai-models) (5)
+- [ai-models](#ai-models) (6)
 - [ais](#ais) (13)
 - [alerts](#alerts) (6)
 - [api-keys](#api-keys) (7)
@@ -324,6 +324,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 |--------|------|-------------|
 | `GET` | `/api/ai-models` | List ai models |
 | `POST` | `/api/ai-models` | Create ai model |
+| `DELETE` | `/api/ai-models/:id` | Delete ai model by id |
 | `GET` | `/api/ai-models/:id` | Get ai model by id |
 | `PATCH` | `/api/ai-models/:id` | Update ai model |
 | `POST` | `/api/ai-models/:id/test` | Test test |

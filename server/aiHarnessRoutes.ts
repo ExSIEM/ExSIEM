@@ -24,6 +24,8 @@ import {
 } from "./aiFeedbackService";
 import { createChildLogger } from "./logger";
 import { requireAnalyst } from "./rbac";
+import { aiModels } from "@shared/schema";
+import { assessHarnessHealth } from "@shared/aiHarnessHealth";
 
 const log = createChildLogger("ai-harness-routes");
 
@@ -160,15 +162,55 @@ export function registerAiHarnessRoutes(
 
       const total = totalRow?.total ?? 0;
       const escalated = escalatedRow?.cnt ?? 0;
+      const failed = failuresRow?.cnt ?? 0;
+
+      // A verdict on the numbers, computed here so the API and the page cannot
+      // disagree about them (B55-CONFIG-007). The page used to decide its own
+      // health from whether the recommendation list was empty — which is not
+      // evidence of health, and was green while every inference on the same
+      // screen had failed.
+      let enabledModelCount: number | null = null;
+      try {
+        const [enabledRow] = await db
+          .select({ cnt: count() })
+          .from(aiModels)
+          .where(and(eq(aiModels.tenantId, tenantId), eq(aiModels.isEnabled, true)));
+        enabledModelCount = enabledRow?.cnt ?? 0;
+      } catch {
+        // Advisory input only — a metrics response is still worth serving
+        // without it, and `null` means "unknown", never "fine".
+      }
+      let hardwareTier: string | null = null;
+      let requiredTiers: string[] | null = null;
+      try {
+        hardwareTier = (await getHardwareProfile())?.recommendedTier ?? null;
+        requiredTiers = (await getAllTaskPolicies())
+          .filter((p: any) => p.isEnabled !== false)
+          .map((p: any) => p.minimumTier)
+          .filter(Boolean);
+      } catch {
+        /* explanation only — never decides the status */
+      }
+
+      const health = assessHarnessHealth({
+        totalInferences24h: total,
+        failedInferences24h: failed,
+        avgConfidence: Number(avgRow?.avgConf ?? 0),
+        enabledModelCount,
+        hardwareTier,
+        requiredTiers,
+      });
 
       res.json({
         totalInferences24h: total,
         escalations24h: escalated,
         escalationRate: total > 0 ? escalated / total : 0,
         selfHealRecoveries24h: selfHealRow?.cnt ?? 0,
-        failedInferences24h: failuresRow?.cnt ?? 0,
+        failedInferences24h: failed,
         avgConfidence: Number(avgRow?.avgConf ?? 0),
         avgLatencyMs: Number(avgRow?.avgLatency ?? 0),
+        enabledModelCount,
+        health,
         byTask,
         recent,
       });

@@ -5,7 +5,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
-import { Cpu, Zap, RefreshCw, CheckCircle, XCircle, AlertTriangle, TrendingUp, Wand2, RotateCcw } from "lucide-react";
+import { Cpu, Zap, RefreshCw, CheckCircle, XCircle, AlertTriangle, TrendingUp, Wand2, RotateCcw, ShieldAlert } from "lucide-react";
+import { assessHarnessHealth, type HarnessHealth } from "@shared/aiHarnessHealth";
+import { Link } from "wouter";
 import { RoleGuard } from "@/components/RoleGuard";
 import SIEMNavigation from "@/components/SIEMNavigation";
 
@@ -123,6 +125,20 @@ export default function AiHarnessPage() {
   const metrics = metricsQuery.data;
   const recs: any[] = recsQuery.data ?? [];
   const fbStats = fbStatsQuery.data;
+
+  // Whether the harness is working is a question about inferences, not about
+  // how many tuning recommendations happen to be pending (B55-CONFIG-007).
+  // The server sends the verdict with the metrics; recompute locally only if an
+  // older server did not, so this page can never fall back to the green check
+  // it used to show while every inference was failing.
+  const health: HarnessHealth | null = metrics
+    ? (metrics.health ?? assessHarnessHealth({
+        totalInferences24h: metrics.totalInferences24h ?? 0,
+        failedInferences24h: metrics.failedInferences24h ?? 0,
+        avgConfidence: metrics.avgConfidence ?? 0,
+        enabledModelCount: metrics.enabledModelCount ?? null,
+      }))
+    : null;
 
   if (hwQuery.isError || configQuery.isError || metricsQuery.isError) return (
     <div className="p-6">
@@ -263,6 +279,61 @@ export default function AiHarnessPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* ── Harness health ──────────────────────────────────────────────
+          Directly above the metrics it is derived from, so the conclusion and
+          the numbers behind it can never be read separately — which is how a
+          green check sat above 9 failed inferences out of 9. */}
+      {health && (
+        <Card
+          data-testid="harness-health"
+          data-health-status={health.status}
+          className={
+            health.status === "failing" || health.status === "unconfigured"
+              ? "border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30"
+              : health.status === "degraded"
+                ? "border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30"
+                : ""
+          }
+        >
+          <CardContent className="pt-6">
+            <div className="flex items-start gap-3">
+              {health.ok ? (
+                <CheckCircle className={`h-5 w-5 mt-0.5 shrink-0 ${health.status === "idle" ? "text-muted-foreground" : "text-green-500"}`} />
+              ) : health.status === "degraded" ? (
+                <AlertTriangle className="h-5 w-5 mt-0.5 shrink-0 text-amber-600" />
+              ) : (
+                <ShieldAlert className="h-5 w-5 mt-0.5 shrink-0 text-red-600" />
+              )}
+              <div className="space-y-2">
+                <p className={`text-sm font-semibold ${
+                  health.status === "failing" || health.status === "unconfigured"
+                    ? "text-red-700 dark:text-red-300"
+                    : health.status === "degraded"
+                      ? "text-amber-700 dark:text-amber-300"
+                      : ""
+                }`}>
+                  {health.headline}
+                </p>
+                {health.detail && (
+                  <p className="text-sm text-muted-foreground max-w-3xl">{health.detail}</p>
+                )}
+                {health.actions.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {health.actions.map((a) => (
+                      <Link key={a.href} href={a.href}>
+                        <Button size="sm" variant="outline" data-testid={`harness-health-action-${a.href.replace(/\W+/g, "-")}`}>
+                          {a.label}
+                        </Button>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {/* ── Section 3: Performance Metrics ─────────────────────────────── */}
       <div>
@@ -421,8 +492,15 @@ export default function AiHarnessPage() {
           {recs.length === 0 ? (
             <Card>
               <CardContent className="pt-6 flex items-center gap-2 text-muted-foreground text-sm">
-                <CheckCircle className="h-4 w-4 text-green-500" />
-                No pending recommendations. The harness is performing well.
+                {/* An empty recommendation list is a statement about TUNING
+                    advice, and nothing else. Recommendations are derived from
+                    patterns in successful routing, so a harness that fails
+                    every inference generates none of them — which is exactly
+                    when this card used to render a green check and "the
+                    harness is performing well" (B55-CONFIG-007). The health
+                    verdict above is the only place that judges health. */}
+                <CheckCircle className="h-4 w-4 text-muted-foreground" />
+                No pending tuning recommendations.
               </CardContent>
             </Card>
           ) : (

@@ -10,6 +10,10 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
@@ -17,7 +21,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { insertAiModelSchema, type AiModel, type InsertAiModel, type AiModelStatus } from "@shared/schema";
 import { apiJson } from "@/lib/queryClient";
-import { Brain, Plus, Settings, Activity, Clock, Zap, ArrowLeft, Server, CheckCircle, XCircle, AlertTriangle, Check } from "lucide-react";
+import { Brain, Plus, Settings, Activity, Clock, Zap, ArrowLeft, Server, CheckCircle, XCircle, AlertTriangle, Check, Trash2 } from "lucide-react";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import ModelRecommendation from "@/components/ModelRecommendation";
@@ -110,6 +114,16 @@ export default function AiModelsPage() {
   const [editCapabilities, setEditCapabilities] = useState<string[]>([]);
   const [selectedProvider, setSelectedProvider] = useState("openai");
   const [customModelName, setCustomModelName] = useState("");
+  // Whether the operator chose "Custom model name…" for the add form.
+  //
+  // B55-CONFIG-005: the custom-name input used to render on the condition
+  // `field.value === ""`, and its own onChange set field.value — so the first
+  // keystroke made its render condition false and the input unmounted from
+  // under the cursor. Everything typed after that went nowhere, and the model
+  // could be saved with a blank identifier. Which input is showing is a mode
+  // the operator selected; it cannot also be a function of what they have
+  // typed so far.
+  const [useCustomModelName, setUseCustomModelName] = useState(false);
   const [editProvider, setEditProvider] = useState("openai");
   const [editCustomModelName, setEditCustomModelName] = useState("");
   const { toast } = useToast();
@@ -137,7 +151,12 @@ export default function AiModelsPage() {
       apiKey: "",
       maxTokens: 4096,
       temperature: 0.7,
-      isEnabled: true,
+      // A model that has never been tested starts OFF (B55-CONFIG-005). The
+      // dialog defaulted to enabled, so an operator who left the switch alone
+      // — reasonably reading an untouched switch as "not yet on" — created a
+      // model that was immediately routable, and an unreachable one then
+      // failed every inference sent to it. Enable it after the test passes.
+      isEnabled: false,
       priority: 1,
       capabilities: ["threat_detection", "log_analysis"],
       costPerToken: 0,
@@ -168,6 +187,8 @@ export default function AiModelsPage() {
       });
       setOpen(false);
       form.reset();
+      setCustomModelName("");
+      setUseCustomModelName(false);
     },
     onError: (error: any) => {
       toast({
@@ -175,6 +196,37 @@ export default function AiModelsPage() {
         description: error?.message || 'Operation failed',
         variant: "destructive",
       });
+    },
+  });
+
+  // Retiring a model configuration (B55-CONFIG-006). The card used to offer a
+  // toggle, a test and a configure — so an invalid or superseded model could be
+  // created and never removed. Disabling is not retiring: the record stays
+  // selectable for task assignment and one accidental toggle away from live.
+  const [deletingModel, setDeletingModel] = useState<AiModel | null>(null);
+  const deleteModelMutation = useMutation({
+    mutationFn: async ({ id, force }: { id: string; force?: boolean }) =>
+      apiJson<{ success: boolean; assignmentsRemoved: number }>(
+        `/api/ai-models/${id}${force ? "?force=true" : ""}`, "DELETE"),
+    onSuccess: (result) => {
+      // Everything that lists or routes to a model has to forget it: the list,
+      // the status panel, and the task assignments it may have been serving.
+      queryClient.invalidateQueries({ queryKey: ["/api/ai-models"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/ai-model-status"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/siem/ai-task-assignments"] });
+      toast({
+        title: "Model deleted",
+        description: result?.assignmentsRemoved
+          ? `Removed the model and ${result.assignmentsRemoved} task assignment(s) that referenced it.`
+          : "The model configuration has been removed.",
+      });
+      setDeletingModel(null);
+    },
+    onError: (error: any) => {
+      // A 409 carries the tasks still pointing at this model — show that
+      // sentence rather than a generic failure, so the operator knows what to
+      // reassign.
+      toast({ title: "Delete failed", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -457,6 +509,13 @@ export default function AiModelsPage() {
                             form.setValue('endpoint', provider.endpoint);
                           }
                           setCustomModelName("");
+                          setUseCustomModelName(false);
+                          form.setValue('name', '');
+                          // A local provider is not a cloud deployment. The form
+                          // used to submit the cloud_api default whatever the
+                          // operator picked, so a local/self-hosted model was
+                          // persisted as a cloud deployment (B55-CONFIG-005).
+                          form.setValue('deploymentType', value === 'local' ? 'local_server' : 'cloud_api');
                         }}>
                           <SelectTrigger className="mt-2" data-testid="select-provider">
                             <SelectValue placeholder="Select provider" />
@@ -480,11 +539,13 @@ export default function AiModelsPage() {
                             <FormLabel>Model Name</FormLabel>
                             {currentProvider && currentProvider.models.length > 0 ? (
                               <Select 
-                                value={field.value || customModelName} 
+                                value={useCustomModelName ? "__custom__" : (field.value || "")} 
                                 onValueChange={(value) => {
                                   if (value === "__custom__") {
-                                    field.onChange("");
+                                    setUseCustomModelName(true);
+                                    field.onChange(customModelName);
                                   } else {
+                                    setUseCustomModelName(false);
                                     field.onChange(value);
                                     setCustomModelName("");
                                   }
@@ -513,9 +574,10 @@ export default function AiModelsPage() {
                                 />
                               </FormControl>
                             )}
-                            {field.value === "" && currentProvider && currentProvider.models.length > 0 && (
+                            {useCustomModelName && currentProvider && currentProvider.models.length > 0 && (
                               <Input 
                                 className="mt-2"
+                                autoFocus
                                 placeholder="Enter custom model name"
                                 value={customModelName}
                                 onChange={(e) => {
@@ -752,7 +814,9 @@ export default function AiModelsPage() {
                           <div className="space-y-0.5">
                             <FormLabel className="text-base">Enable Model</FormLabel>
                             <FormDescription>
-                              Allow this model to process security logs
+                              Allow this model to process security logs. New models start disabled —
+                              add it, run <span className="font-medium">Test</span>, then enable it, so a
+                              model that cannot be reached is never routed to.
                             </FormDescription>
                           </div>
                           <FormControl>
@@ -877,7 +941,13 @@ export default function AiModelsPage() {
                         size="sm" 
                         variant="outline"
                         onClick={() => handleTestModel(model.id)}
-                        disabled={testingModel === model.id || !model.isEnabled}
+                        // Testing a DISABLED model is the whole point of the
+                        // order this page now recommends: add, test, then
+                        // enable. Gating the test on isEnabled meant the only
+                        // way to check a configuration was to make it live
+                        // first — which is how an unreachable model ends up
+                        // enabled and failing every inference.
+                        disabled={testingModel === model.id}
                       >
                         {testingModel === model.id ? (
                           <>
@@ -901,6 +971,17 @@ export default function AiModelsPage() {
                       >
                         <Settings className="h-4 w-4" />
                       </Button>
+
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/40"
+                        onClick={() => setDeletingModel(model)}
+                        data-testid={`button-delete-model-${model.id}`}
+                        aria-label={`Delete ${model.displayName}`}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
                     </div>
                   </div>
                 </CardContent>
@@ -908,6 +989,36 @@ export default function AiModelsPage() {
             );
           })}
         </div>
+
+        {/* Delete confirmation. Deleting a model is not undoable and can pull
+            task assignments with it, so it is confirmed explicitly and names
+            what is being removed rather than asking "are you sure?". */}
+        <AlertDialog open={deletingModel !== null} onOpenChange={(o) => { if (!o) setDeletingModel(null); }}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete {deletingModel?.displayName || deletingModel?.name}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This removes the model configuration <span className="font-mono">{deletingModel?.name}</span> permanently.
+                It disappears from AI Task Assignments and can no longer be selected for inference.
+                If any task is still assigned to it, the delete is refused and tells you which — reassign those first.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={deleteModelMutation.isPending}>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                className="bg-red-600 hover:bg-red-700 text-white"
+                data-testid="confirm-delete-model"
+                disabled={deleteModelMutation.isPending}
+                onClick={(e) => {
+                  e.preventDefault(); // keep the dialog open until the request settles
+                  if (deletingModel) deleteModelMutation.mutate({ id: deletingModel.id });
+                }}
+              >
+                {deleteModelMutation.isPending ? "Deleting…" : "Delete model"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         {/* Edit Model Dialog */}
         <Dialog open={editOpen} onOpenChange={setEditOpen}>
