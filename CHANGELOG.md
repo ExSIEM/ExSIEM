@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1072.0] - 2026-08-21
+
+### Fixed
+
+- **A Cloudflare Gateway block reported as a CyberArk audit event.** Gateway's DNS half had a parser and its HTTP half did not, so a blocked request reached no Cloudflare parser and fell to the CyberArk gate, whose marker list included `PolicyID` — a name Cloudflare, Zscaler, Netskope, AWS and Azure all use. A POST to a command-and-control domain arrived at `info` with the message "block" and no user, no address and no policy. `SafeName` stays in the gate; a Safe is CyberArk's own container concept and nothing else names one.
+- **Cloudflare Gateway HTTP now has the parser its DNS sibling always had**, reading the actor, the device, the policy, the URL category and a blocked file's name, hash and reason.
+- **A Citrix NetScaler login failure filed as SQL Server.** The MSSQL gate's own comment named SQL Server's phrasing — `Login failed for user '<name>'` — and the regex stopped one character short of the quote. NetScaler writes those exact words unquoted, so an ADC authentication failure was recorded under `database` with the username captured as `jrivera.`, the sentence's full stop welded on: a value that joins to no account anywhere. Requiring the quote sends the line to the Citrix parser, which reads it correctly.
+- **PAN-OS said nothing.** Its records end in a run of empty padding columns and the message was built from the LAST of them, so it stopped at the colon — a critical Apache Struts OGNL injection, reset by the firewall, read as "PAN-OS THREAT/vulnerability:" with the threat name, the stated severity, the URI and the verdict all unread in the same line. Those columns are now the message and fields, each VALIDATED before use rather than trusted by index, so a record whose layout does not match omits the field instead of labelling a port as a severity. The device serial keeps its own field rather than only occupying the hostname column.
+- **Delinea rendered an absent result as a blank one.** Every message clause was appended unconditionally, so a record that states no result — most of them, since Delinea writes one only on failure — ended in `result=`.
+
+### Gates
+
+- parser-universe block **3cb**, fifteen assertions through `parseLogLine`. Each fix fails on revert and none crashes. The block pins what the narrowings must not cost: a record naming a CyberArk Safe is still CyberArk, SQL Server's own quoted phrasing still reaches MSSQL, an empty PAN-OS severity column is still not invented, and the secret read and who read it survive the Delinea change.
+- The MSSQL change broke a security-regression invariant that pinned the gate's regex **text** — a source-text invariant fails hardest on the change that strengthens the rule it guards. It now runs both lines through `parseLogLine` and asserts which parser gets each, which is the claim it was always making.
+- Ledger: **165 fixed, 2 open**.
+
 ## [2.1071.0] - 2026-08-21
 
 ### The harness was green because nothing had advice for it
