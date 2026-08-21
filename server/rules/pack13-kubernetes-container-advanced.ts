@@ -439,7 +439,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects DarkSide or BlackMatter ransomware indicators including the Colonial Pipeline attack pattern.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DarkSide.*ransomware|BlackMatter.*ransomware.*detect|\\.darkside.*extension|DarkSide.*affiliate.*detect|BlackMatter.*encrypt.*detect|Colonial.*Pipeline.*attack.*pattern)" },
+      // Dropped `Colonial.*Pipeline.*attack.*pattern`: that phrase exists in news
+      // coverage, not in any log. What DarkSide actually leaves is a ransom note
+      // named README.<8-char-id>.TXT, and the group names appear in TI feeds next
+      // to a ransom word. A wiki page about "the darkside of DevOps" stays quiet
+      // because a ransom, encrypt or affiliate word has to be within 40 chars.
+      { field: "message", operator: "regex", value: "(?i)((\\bDarkSide\\b|\\bBlackMatter\\b)[^\\n]{0,40}(ransom|encrypt|affiliate|leak|payload|note)|\\.darkside\\b|README\\.[A-Za-z0-9]{6,10}\\.TXT|(darkside|blackmatter)[^\\n]{0,30}(extension|binary|encryptor))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

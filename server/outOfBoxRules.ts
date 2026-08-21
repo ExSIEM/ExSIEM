@@ -129,6 +129,12 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1067.0 ─────────────────────────────────────────────────────────────
+  // Three rules for one deepfake. All three were built from `deepfake.*detect`
+  // phrasings, so none of them fired and the triplication never showed up in the
+  // multiplicity bench — the same blind spot every cluster this session has had.
+  "DeepFake Audio/Video Used in Social Engineering": "AI-Generated Deepfake for Fraud",
+  "Voice Cloning / Deepfake Audio Attack": "AI-Generated Deepfake for Fraud",
   // ── 2.1065.0 ─────────────────────────────────────────────────────────────
   // Two more, and the second is the plainest kind: "Credential Dumping Tool
   // Signatures" named five tools, and the survivor already named all five. A

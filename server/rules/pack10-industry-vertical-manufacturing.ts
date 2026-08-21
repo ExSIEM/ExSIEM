@@ -595,7 +595,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects potential exfiltration of ITAR-controlled technical data from defense contractor systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ITAR.*data.*exfil|export.*controlled.*data.*unauthorized.*transfer|defense.*technical.*data.*upload|controlled.*technical.*information.*exfil|EAR.*controlled.*data.*transfer|defense.*contractor.*data.*leak|munitions.*data.*exfil)" },
+      // Was `ITAR.*data.*exfil`. The marking is what appears in a real log —
+      // ITAR, CUI, NOFORN, export-controlled — and it has to be next to a
+      // movement verb. ITAR COMPLIANCE TRAINING mentions the same marking and
+      // stays quiet, which the old form would also have caught by luck rather
+      // than by design.
+      { field: "message", operator: "regex", value: "(?i)((\\bITAR\\b|\\bEAR99\\b|export[\\s_-]?controlled|\\bCUI\\b|controlled[\\s_-]?unclassified|\\bNOFORN\\b|technical[\\s_-]?data[\\s_-]?package)[^\\n]{0,80}(upload|exfil|transfer|email|copied|\\bUSB\\b|external|shared)|(upload|exfil|transfer|email)[^\\n]{0,60}(\\bITAR\\b|\\bCUI\\b|export[\\s_-]?controlled|\\bNOFORN\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

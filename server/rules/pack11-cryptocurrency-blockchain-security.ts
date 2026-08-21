@@ -46,7 +46,11 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects flash loan attacks against DeFi protocols used to manipulate prices and drain liquidity pools.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(flash.*loan.*attack|DeFi.*flash.*loan.*exploit|price.*manipulation.*flash.*loan|liquidity.*pool.*drain.*flash.*loan|flash.*loan.*arbitrage.*attack|AAVE.*compound.*flash.*loan.*exploit)" },
+      // Kept the flash-loan wording and added the two things that make it an
+      // attack rather than a product feature: the flashLoan( call itself, and
+      // oracle or price manipulation against a pool. A flash loan repaid in the
+      // same transaction is what the instrument is FOR.
+      { field: "message", operator: "regex", value: "(?i)(flash[\\s_-]?loan[^\\n]{0,60}(attack|exploit|drain|manipulat|arbitrage)|(attack|exploit|drain)[^\\n]{0,40}flash[\\s_-]?loan|flashLoan\\(|(oracle|price)[^\\n]{0,30}manipulat\\w{0,4}[^\\n]{0,40}(pool|liquidit|swap))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 2,
@@ -909,7 +913,12 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Triggers SOAR data exfiltration containment playbook when confirmed exfiltration is detected.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(data.*exfiltration.*confirmed|confirmed.*exfil.*large.*transfer|DLP.*exfil.*confirmed.*action|data.*loss.*confirmed.*exfil|exfiltration.*detected.*block|confirmed.*data.*exfil.*trigger)" },
+      // Was six phrasings of `exfiltration.*confirmed` — the word "confirmed" is
+      // an analyst's conclusion, not something a DLP writes. What a DLP writes is
+      // an action and a policy: Forcepoint, Netskope, Digital Guardian and
+      // Purview all emit block/quarantine next to the policy that fired. An
+      // ALLOWED upload under the same policy is the normal case and stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((\\bDLP\\b|forcepoint|symantec[\\s_-]?dlp|netskope|digital[\\s_-]?guardian|\\bCASB\\b|purview)[^\\n]{0,80}(action[\\s:=\"']{1,4}(block|quarantine|prevent)|\\bblocked\\b|quarantined)[^\\n]{0,80}(polic|classif|sensitiv|confidential|\\bPII\\b|\\bPCI\\b|\\bPHI\\b)|(exfiltrat\\w{0,4}|data[\\s_-]?loss)[^\\n]{0,40}(block|prevent|quarantin)\\w{0,3})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -971,7 +980,10 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects resolution of DNS canary tokens embedded in documents, email, or code to detect exfiltration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DNS.*canary.*token.*resolve|canarytokens.*DNS.*query|canary.*token.*domain.*query|DNS.*canary.*triggered|honey.*token.*DNS.*detect|canarytokens\\.com.*query)" },
+      // Was `DNS.*canary.*token.*resolve`. A canary token is a domain: seeing
+      // canarytokens.com or a .canary.tools name in a DNS query IS the event, and
+      // no further wording is needed. That is the whole point of the control.
+      { field: "message", operator: "regex", value: "(?i)(canarytokens?\\.(com|org|net|io)|\\.canary\\.tools\\b|(canary|honey)[\\s_-]?token[^\\n]{0,40}(resolv|trigger|query|fired|alert))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,

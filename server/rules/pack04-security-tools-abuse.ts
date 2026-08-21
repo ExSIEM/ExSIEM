@@ -989,7 +989,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects attempted exploitation of smart contract vulnerabilities such as reentrancy attacks and integer overflow.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reentrancy.*attack|smart.*contract.*exploit|flash.*loan.*attack|oracle.*manipulation|integer.*overflow.*contract|price.*manipulation.*defi)" },
+      // The `flash.*loan.*attack` and `oracle.*manipulation` branches moved out to
+      // "DeFi Flash Loan Attack", which is named for them — carrying both meant
+      // one drained pool raised two criticals. What is left is what only this
+      // rule reads: reentrancy, integer overflow, delegatecall injection,
+      // selfdestruct, and an unprotected initializer or upgrade path.
+      { field: "message", operator: "regex", value: "(?i)(reentrancy[^\\n]{0,30}(attack|exploit|guard)|smart[\\s_-]?contract[^\\n]{0,40}(exploit|vulnerab|attack|drain)|integer[\\s_-]?(overflow|underflow)[^\\n]{0,30}contract|delegatecall[^\\n]{0,30}(inject|hijack|arbitrary)|selfdestruct[^\\n]{0,30}(call|invoked)|(unchecked|unprotected)[^\\n]{0,20}(external[\\s_-]?call|initializer|upgrade))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1777,7 +1782,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects spoofed DNP3 unsolicited responses injected into SCADA communications to falsify sensor data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DNP3.*unsolicited.*spoof|DNP3.*fake.*response|DNP3.*replay.*attack|DNP3.*authentication.*bypass|DNP3.*data.*integrity.*fail)" },
+      // Was `DNP3.*unsolicited.*spoof`. An unsolicited response is a normal DNP3
+      // feature, so the rule needs what makes one an attack: it arrives from an
+      // outstation not configured for it, is spoofed or replayed, or the secure
+      // authentication that should protect it failed. Unsolicited responses
+      // enabled BY DESIGN stay quiet.
+      { field: "message", operator: "regex", value: "(?i)(DNP3[^\\n]{0,50}unsolicited[^\\n]{0,40}(spoof|unexpected|not[\\s_-]?configured|flood|replay)|unsolicited[^\\n]{0,30}response[^\\n]{0,40}(spoof|unexpected|rogue|replay)|DNP3[^\\n]{0,40}(secure[\\s_-]?auth\\w{0,10}[^\\n]{0,20}fail|authentication[^\\n]{0,20}fail|replay))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1809,7 +1819,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects threat intelligence alerts indicating corporate credentials, data, or infrastructure mentioned on darkweb forums or markets.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(darkweb.*company.*credentials|dark.*web.*corporate.*data|threat.*intel.*darknet.*mention|credential.*leak.*dark.*forum|company.*data.*sale.*darkweb)" },
+      // Deliberately scoped AWAY from credentials, which "Corporate Credentials
+      // Found on Dark Web" already owns. This rule is for the other half of the
+      // underground economy: an access broker advertising RDP or VPN into the
+      // estate, a database dump or source tree listed for sale. A combo-list
+      // finding stays with the credential rule and raises ONE alert, not two.
+      { field: "message", operator: "regex", value: "(?i)((dark[\\s_-]?web|darknet|\\.onion|underground[\\s_-]?forum|access[\\s_-]?broker)[^\\n]{0,80}(source[\\s_-]?code|repositor|database[\\s_-]?dump|customer[\\s_-]?(list|data)|network[\\s_-]?access|for[\\s_-]?sale|auction|listing)|access[\\s_-]?broker[^\\n]{0,60}(listing|advertis|sale))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
