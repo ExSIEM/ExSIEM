@@ -120,13 +120,30 @@ type LockResult = 'taken' | 'held-by-live-process' | 'cannot-lock';
 
 function tryClaimLock(lockPath: string): LockResult {
   for (let attempt = 0; attempt < 2; attempt++) {
+    // Write the pid FIRST, then publish the name with link() — which is atomic
+    // and fails EEXIST if someone beat us to it. `open(…, 'wx')` is atomic too,
+    // but it makes the lock VISIBLE while still empty: between the open and the
+    // write there is a window where another starter reads a pid-less file. That
+    // reader then has to decide what an unreadable pid means, and "stale, take
+    // it over" is the answer that deletes a live process's lock — after which
+    // both processes hold slot 0 and write the same log file, which is the
+    // entire failure this lock exists to prevent. Measured, not theorised: with
+    // the open/write form, two children racing under a loaded 645-file suite
+    // both claimed the canonical name and the symlinks; standalone, the window
+    // was too narrow to ever lose. link() closes it — the file never exists
+    // without its pid in it.
+    const tmp = `${lockPath}.${process.pid}.tmp`;
     try {
-      // O_CREAT|O_EXCL — atomic, so two processes starting together cannot both win.
-      const fd = fs.openSync(lockPath, 'wx');
-      try { fs.writeSync(fd, String(process.pid)); } finally { fs.closeSync(fd); }
-      _heldLockPaths.push(lockPath);
-      return 'taken';
+      fs.writeFileSync(tmp, String(process.pid));
+      try {
+        fs.linkSync(tmp, lockPath);
+        _heldLockPaths.push(lockPath);
+        return 'taken';
+      } finally {
+        try { fs.unlinkSync(tmp); } catch { /* the link, if made, is what matters */ }
+      }
     } catch (e: any) {
+      try { fs.unlinkSync(tmp); } catch { /* may never have been created */ }
       if (e?.code !== 'EEXIST') return 'cannot-lock';   // EACCES, EROFS, ENOENT …
       let holder = NaN;
       try { holder = parseInt(fs.readFileSync(lockPath, 'utf8').trim(), 10); } catch { return 'held-by-live-process'; }
@@ -135,10 +152,18 @@ function tryClaimLock(lockPath: string): LockResult {
         // the process is alive and owned by someone else — still alive.
         try { process.kill(holder, 0); return 'held-by-live-process'; }
         catch (k: any) { if (k?.code === 'EPERM') return 'held-by-live-process'; }
+      } else if (!Number.isFinite(holder)) {
+        // A lock with no readable pid. With link() this should not happen, so it
+        // means genuine corruption rather than a race — and the safe reading of
+        // "I cannot tell who holds this" is that someone does. Treated as held,
+        // this process simply takes the next slot: a distinct filename, which is
+        // all the lock was protecting. Treating it as stale is what let two
+        // writers onto one file.
+        return 'held-by-live-process';
       }
-      // Holder is gone (or the pid is unreadable): the lock is stale. Clear it
-      // and retry once — the retry keeps the atomic open as the arbiter, so two
-      // processes reclaiming the same stale lock still cannot both succeed.
+      // The holder is genuinely gone: the lock is stale. Clear it and retry
+      // once — link() remains the arbiter, so two processes reclaiming the same
+      // stale lock still cannot both succeed.
       try { fs.unlinkSync(lockPath); } catch { return 'held-by-live-process'; }
     }
   }

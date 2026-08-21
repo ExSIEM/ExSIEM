@@ -5,6 +5,7 @@ import {
   createDatabaseBackup, getBackupHistory, downloadBackup,
   exportTableData, getStorageInfo
 } from './backupService';
+import { checkBackupDirReadiness, backupOutcomeHttpStatus } from './backupStorage';
 import { storage } from './storage';
 import { requireAdmin } from './rbac';
 import { auditLog, SecurityEvents } from './security';
@@ -30,10 +31,29 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       const userId = req.user?.claims?.sub;
       const tenantId = req.tenantId;
       const backup = await createDatabaseBackup(userId, tenantId);
+      const status = (backup as any)?.status;
       // Audit: a backup snapshots the tenant's entire dataset (incl. the audit
       // trail itself). Bulk export/snapshot must leave a record — these routes
       // were previously the one privileged data-egress path with no audit event.
-      auditLog(SecurityEvents.DATA_EXPORT, { action: "backup_created", backupId: (backup as any)?.id, truncated: (backup as any)?.truncated === true, tenantId }, req);
+      // Record the OUTCOME: a failed attempt exported nothing, and an audit
+      // trail that logs it as "backup_created" misstates the recovery history.
+      auditLog(SecurityEvents.DATA_EXPORT, { action: status === 'completed' ? "backup_created" : "backup_failed", backupId: (backup as any)?.id, status, truncated: (backup as any)?.truncated === true, tenantId }, req);
+      // A backup that did not complete is NOT a 200 (B54-OPS-007). The service
+      // records preflight/export failure as a persisted metadata row with
+      // status:'failed' rather than throwing, and this route used to hand that
+      // row back as `res.json(backup)` — an HTTP success. The dashboard read
+      // the 200 and told the operator "Backup Created" for a zero-byte record
+      // that does not exist on disk, which is the worst possible lie to tell
+      // during a recovery-control action. Report the transport truth: 422
+      // (the request was well-formed, the backup could not be produced), with
+      // the failure reason as `error`/`message` — the shape the client's
+      // error extractor reads — and the record itself under `backup` so the
+      // caller can still see and audit the failed attempt.
+      const httpStatus = backupOutcomeHttpStatus(backup as any);
+      if (httpStatus !== 200) {
+        const reason = (backup as any)?.error || 'Backup failed';
+        return res.status(httpStatus).json({ error: reason, message: reason, backup });
+      }
       // `backup` carries `truncated` + `truncatedTables` (additive, item #235)
       // so the response distinguishes a partial (row-capped) backup from a
       // complete one instead of reporting a clean "completed" either way.
@@ -110,11 +130,26 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       // timestamp, record count, byte size). Scope like the sibling routes.
       const info = await getStorageInfo();
       const history = await getBackupHistory(tenantId); // newest-first, tenant-scoped
+      // Storage readiness, computed BEFORE the operator presses Create Backup
+      // (B54-OPS-004). The dashboard renders `backupDir` as the "Backup
+      // Storage" card and offered the create action next to it whether or not
+      // the service user could write there — on a from-source install nothing
+      // creates the default /var/lib/exsiem/backups, so the first signal was a
+      // failed backup. Non-mutating: this is a GET an admin may refresh at
+      // will, so it never creates the directory as a side effect.
+      const readiness = await checkBackupDirReadiness();
       const mine = history.filter((b: any) => b.status === 'completed');
       const last = mine[0];
       const safeInfo = {
         storageBackend: info.storageBackend,
         backupDir: (info as any).backupDir, // the dashboard's "Backup Storage" card reads this
+        // Additive: everything the dashboard needs to block the create action
+        // and tell the operator exactly what to run. Paths/commands here are
+        // already admin-only information (backupDir has always been returned).
+        backupDirReady: readiness.ready,
+        backupDirConfigured: readiness.configured,
+        backupDirProblem: readiness.problem,
+        backupDirRemediation: readiness.remediation,
         backupCount: mine.length,
         totalBackupSize: mine.reduce((s: number, b: any) => s + (b.sizeBytes || 0), 0),
         lastBackup: last ? {

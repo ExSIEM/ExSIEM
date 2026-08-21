@@ -99,5 +99,53 @@ ok(pnpmOverrides["read-cache"] === "1.0.0",
 ok(pnpmOverrides["is-unsafe"] === "2.0.0",
   "is-unsafe is pinned to 2.0.0 — it sits in the RUNTIME graph via @google-cloud/storage > fast-xml-parser, and 2.0.2 was a day old at release");
 
+console.log("\n=== 5. the release-age gate can actually see the whole lockfile ===");
+// B54-INST-001. Build 54 shipped 34 lockfile entries younger than the declared
+// window while `pnpm audit:age` reported clean, for two compounding reasons:
+// the gate defaulted to "only what changed against HEAD", and its lockfile
+// parser silently skipped every scoped package (pnpm QUOTES keys beginning with
+// `@`) and collapsed multi-version packages by keying on name alone. It read
+// 569 of 1,065 entries and called the remainder clean.
+//
+// These assertions are the offline half — they cannot ask the registry how old
+// anything is, but they can prove the gate is pointed at the whole artifact.
+// Without them the network check remains free to grade a subset.
+{
+  const auditSrc = readFileSync(new URL("../tools/supply-chain-age-audit.mjs", import.meta.url), "utf8");
+  const lock = readFileSync(new URL("../pnpm-lock.yaml", import.meta.url), "utf8");
+
+  ok(/const checkChangedOnly = process\.argv\.includes\("--changed"\)/.test(auditSrc) &&
+     /const checkAll = !checkChangedOnly/.test(auditSrc),
+    "the age gate checks every locked entry by default (--changed is opt-in, not the default)");
+
+  // The parser must not be able to under-count in silence.
+  ok(/refusing to audit a subset and call it clean/.test(auditSrc),
+    "the lockfile parser fails loudly when it finds fewer packages than the file declares");
+  ok(/out\.set\(`\$\{m\[1\]\}@\$\{version\}`/.test(auditSrc),
+    "the parser keys by name@version, so a package locked at several versions is fully checked");
+
+  // Reproduce the parse here and hold it against the file's own count. This is
+  // the assertion that would have caught the original defect on its own.
+  const start = lock.indexOf("\npackages:");
+  const snapAt = lock.indexOf("\nsnapshots:", start);
+  const section = lock.slice(start, snapAt > 0 ? snapAt : undefined);
+  const keys = new Set<string>();
+  for (const m of section.matchAll(/^ {2}'?((?:@[^/\s']+\/)?[^@\s'/][^@\s']*)@([^:\s']+)'?:$/gm)) {
+    keys.add(`${m[1]}@${m[2].replace(/\(.*$/, "")}`);
+  }
+  const declared = (section.match(/^ {4}resolution: \{/gm) ?? []).length;
+  ok(declared > 500, `the lockfile has a plausible number of entries (${declared})`);
+  ok(keys.size >= declared,
+    `the audit's key matcher sees every locked entry (${keys.size} parsed vs ${declared} declared)`);
+  // Scoped packages are the class that was invisible; assert one is reachable.
+  ok([...keys].some(k => k.startsWith("@aws-sdk/")),
+    "scoped packages (pnpm quotes their keys) are parsed, not skipped");
+
+  // An exclusion is a hole in the policy. None is the goal; any that exists
+  // must at least be pinned, which section 4 already asserts.
+  ok(excluded.length === 0,
+    `the release-age policy has no exclusions (${excluded.length ? excluded.join(", ") : "none"})`);
+}
+
 console.log(`\n=== dependency-overrides-parity: ${passed} passed, ${failed} failed ===`);
 if (failed) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }

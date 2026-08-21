@@ -137,6 +137,8 @@ cd exsiem
 npm install
 ```
 
+**Using pnpm instead?** `pnpm install --no-frozen-lockfile` is supported and needs no manual `pnpm approve-builds` step: the dependency build-script policy (`strictDepBuilds`, `onlyBuiltDependencies`, `ignoredBuiltDependencies`) is committed in `pnpm-workspace.yaml`, which approves `bcrypt`, `bufferutil` and `esbuild` and explicitly refuses `es5-ext` and `puppeteer`. See GETTING_STARTED.md → "Installing with pnpm" for the reasoning behind each entry.
+
 ### Configure Environment
 ```bash
 cp .env.example .env

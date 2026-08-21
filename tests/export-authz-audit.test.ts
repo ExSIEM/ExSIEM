@@ -75,7 +75,6 @@ ok(
 );
 
 for (const [action, label] of [
-  ["backup_created", "backup creation is audited"],
   ["backup_downloaded", "backup download is audited"],
   ["table_exported", "per-table export is audited"],
 ] as const) {
@@ -83,6 +82,18 @@ for (const [action, label] of [
     new RegExp(`auditLog\\(\\s*SecurityEvents\\.DATA_EXPORT\\s*,[\\s\\S]{0,160}?action:\\s*["']${action}["']`).test(backup),
     label,
   );
+}
+
+// Backup creation audits its OUTCOME, not the attempt. The action used to be
+// the literal "backup_created" for every call, including the ones that wrote
+// nothing — a preflight failure is recorded by the service as a failed row and
+// was still returned as HTTP 200 (B54-OPS-007), so the audit trail read as a
+// successful full-tenant snapshot where none existed. Both spellings must be
+// present, under one DATA_EXPORT call.
+{
+  const auditCall = backup.match(/auditLog\(\s*SecurityEvents\.DATA_EXPORT\s*,[\s\S]{0,300}?action:[^,]+,/);
+  ok(!!auditCall && /backup_created/.test(auditCall[0]) && /backup_failed/.test(auditCall[0]),
+    "backup creation is audited by outcome — 'backup_created' only when it completed, 'backup_failed' otherwise");
 }
 
 // The download audit must fire only after the ownership-scoped resolve (not on a 404).

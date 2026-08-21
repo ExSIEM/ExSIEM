@@ -4,6 +4,7 @@ import { Link, useLocation } from "wouter";
 import { useAuth } from "@/hooks/useAuth";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, queryClient } from "@/lib/queryClient";
+import { copyText } from "@/lib/copyText";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,11 +32,21 @@ import {
   CheckCircle,
   XCircle,
   Loader2,
+  ShieldAlert,
+  Copy,
 } from "lucide-react";
 
 interface StorageInfo {
   storageBackend: string;
   backupDir: string;
+  // Storage readiness computed by the server BEFORE a backup is attempted
+  // (B54-OPS-004). Optional so an older server that doesn't send them leaves
+  // the page in its previous (unblocked) behaviour rather than blocking on
+  // `undefined`.
+  backupDirReady?: boolean;
+  backupDirConfigured?: boolean;
+  backupDirProblem?: string | null;
+  backupDirRemediation?: string | null;
   backupCount: number;
   totalBackupSize: number;
   // The server sends lastBackup as an object (or null), not a bare timestamp.
@@ -147,16 +158,53 @@ export default function BackupDashboard() {
   });
 
   const createBackupMutation = useMutation({
-    mutationFn: () => apiJson<BackupMetadata>("/api/backups", "POST"),
-    onSuccess: () => {
+    mutationFn: async () => {
+      const backup = await apiJson<BackupMetadata>("/api/backups", "POST");
+      // B54-OPS-007. A backup that did not complete must never reach the
+      // success path. The server now answers 422 for it (so apiJson throws
+      // before we get here), but the confirmation an operator reads during a
+      // recovery-control action is too important to rest on the transport
+      // status alone: the service records preflight failure as a persisted
+      // metadata row — status "failed", zero bytes, nothing on disk — and any
+      // caller that only distinguishes 2xx from non-2xx will announce that
+      // record as a backup. Judge the artifact, not the envelope.
+      if (!backup || backup.status !== "completed") {
+        throw new Error(
+          backup?.error ||
+            `Backup did not complete (status: ${backup?.status ?? "unknown"}). No recovery artifact was written.`,
+        );
+      }
+      return backup;
+    },
+    onSuccess: (backup) => {
       queryClient.invalidateQueries({ queryKey: ["/api/backups"] });
       queryClient.invalidateQueries({ queryKey: ["/api/storage-info"] });
-      toast({ title: "Backup Created", description: "A new backup has been initiated successfully." });
+      toast(
+        backup?.truncated
+          ? {
+              title: "Backup Created — PARTIAL",
+              description: `Completed with ${formatBytes(backup.sizeBytes)} written, but rows were withheld at the per-table cap (${(backup.truncatedTables ?? []).map((t) => t.table).join(", ")}). This backup is incomplete.`,
+            }
+          : {
+              title: "Backup Created",
+              description: `Completed — ${formatBytes(backup.sizeBytes)}, ${backup.totalRecords.toLocaleString()} records written.`,
+            },
+      );
     },
     onError: (error: any) => {
+      // Refresh both surfaces on failure too: the failed row belongs in the
+      // history table where the operator is now looking, and the storage card
+      // carries the readiness state that most likely explains the failure.
+      queryClient.invalidateQueries({ queryKey: ["/api/backups"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/storage-info"] });
       toast({ title: "Backup Failed", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
+
+  // Recovery readiness. `false` only when the server actively reported the
+  // destination unusable — an older server (or a load still in flight) leaves
+  // this undefined and the action stays enabled.
+  const storageBlocked = storageInfo?.backupDirReady === false;
 
   const sortedBackups = backups
     ? [...backups].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
@@ -208,7 +256,11 @@ export default function BackupDashboard() {
           </div>
           <Button
             onClick={() => createBackupMutation.mutate()}
-            disabled={createBackupMutation.isPending}
+            // Blocked destinations disable the action rather than letting the
+            // operator discover the problem by pressing it (B54-OPS-004).
+            disabled={createBackupMutation.isPending || storageBlocked}
+            title={storageBlocked ? "Backup storage requires configuration — see the readiness card below" : undefined}
+            data-testid="create-backup"
           >
             {createBackupMutation.isPending ? (
               <Loader2 className="h-4 w-4 mr-2 animate-spin" />
@@ -221,6 +273,60 @@ export default function BackupDashboard() {
       </div>
 
       <main className="container mx-auto px-6 py-6 space-y-6">
+        {/*
+          Recovery readiness (B54-OPS-004). The dashboard used to present the
+          default backup path as if it were provisioned and offer Create Backup
+          beside it; on a from-source install nothing creates
+          /var/lib/exsiem/backups for the service user, so the first indication
+          that recovery was never configured was a failed backup at the moment
+          it was needed. State it up front, with the exact command to run.
+        */}
+        {storageBlocked && (
+          <Card className="border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/40" data-testid="backup-readiness-blocked">
+            <CardHeader className="pb-2">
+              <CardTitle className="flex items-center gap-2 text-red-700 dark:text-red-300 text-base">
+                <ShieldAlert className="h-5 w-5" />
+                Recovery readiness: blocked — backup storage requires configuration
+              </CardTitle>
+              <CardDescription className="text-red-700/80 dark:text-red-300/80">
+                {storageInfo?.backupDirProblem ||
+                  `Backups cannot be written to ${storageInfo?.backupDir ?? "the configured destination"}.`}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {storageInfo?.backupDirRemediation && (
+                <div className="flex items-start gap-2">
+                  <code className="flex-1 rounded bg-gray-900 text-gray-100 text-xs px-3 py-2 overflow-x-auto whitespace-pre-wrap break-all">
+                    {storageInfo.backupDirRemediation}
+                  </code>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    data-testid="copy-backup-remediation"
+                    onClick={async () => {
+                      const copied = await copyText(storageInfo.backupDirRemediation as string);
+                      toast(
+                        copied
+                          ? { title: "Command copied" }
+                          : { title: "Copy failed", description: "Select the command and copy it manually.", variant: "destructive" },
+                      );
+                    }}
+                  >
+                    <Copy className="h-4 w-4 mr-1" />
+                    Copy
+                  </Button>
+                </div>
+              )}
+              <p className="text-xs text-red-700/80 dark:text-red-300/80">
+                {storageInfo?.backupDirConfigured
+                  ? "BACKUP_DIR is set explicitly — point it at a directory the ExSIEM service user can write, or fix that directory's ownership."
+                  : "BACKUP_DIR is unset, so the built-in default is in use. Set BACKUP_DIR in .env (see .env.example) to choose a destination the ExSIEM service user owns."}{" "}
+                Creating a backup is disabled until the destination is writable.
+              </p>
+            </CardContent>
+          </Card>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
             <CardHeader className="pb-2 flex flex-row items-center justify-between space-y-0">
@@ -235,6 +341,11 @@ export default function BackupDashboard() {
               </div>
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                 {storageInfo?.storageBackend === 'cloud' ? 'Cloud Storage' : 'Local Filesystem'}
+                {storageBlocked
+                  ? " — not writable"
+                  : storageInfo?.backupDirReady === true
+                    ? " — writable"
+                    : ""}
               </p>
             </CardContent>
           </Card>
@@ -358,10 +469,25 @@ export default function BackupDashboard() {
                           </Badge>
                         )}
                         {backup.status === "failed" && (
-                          <Badge className="bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400 border-red-200 dark:border-red-500/30">
-                            <XCircle className="h-3 w-3 mr-1" />
-                            Failed
-                          </Badge>
+                          <div className="space-y-1">
+                            <Badge className="bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400 border-red-200 dark:border-red-500/30">
+                              <XCircle className="h-3 w-3 mr-1" />
+                              Failed
+                            </Badge>
+                            {/* The reason, not just the state. A "Failed" badge
+                                alone sends the operator back to the server logs
+                                for what the record already knows — usually the
+                                destination and the permission that stopped it. */}
+                            {backup.error && (
+                              <p
+                                className="text-xs text-red-600 dark:text-red-400 max-w-md break-words"
+                                title={backup.error}
+                                data-testid="backup-failure-reason"
+                              >
+                                {backup.error}
+                              </p>
+                            )}
+                          </div>
                         )}
                       </TableCell>
                       <TableCell>

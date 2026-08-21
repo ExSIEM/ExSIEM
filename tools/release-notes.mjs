@@ -151,6 +151,24 @@ const insertAt = readmeVersioned.search(/^> \*\*(?:Latest \(|\d+\.\d+\.\d+\*\*)/
 if (insertAt < 0) { console.error("README.md: no release banner to insert above"); process.exit(1); }
 out.set("README.md", readmeVersioned.slice(0, insertAt) + banner + "\n\n" + readmeVersioned.slice(insertAt));
 
+// The published API artifacts are a SIXTH and SEVENTH version surface, and
+// they drifted furthest of all: Build 54 shipped as 2.1062.0 while
+// docs/openapi-spec.yaml and docs/API_DOCUMENTATION.md still advertised
+// 2.1011.0 — fifty releases of an API contract that named the wrong build
+// (B54-DOC-005). They carry only their version line here; the route content
+// comes from scripts/generate-openapi.ts run against a live route table, which
+// is exactly why they cannot be regenerated at cut time and why they were left
+// behind by every release that did not think to touch them. Same rule as the
+// other five: written atomically by this tool, not by hand.
+for (const { file, pattern, what } of [
+  { file: "docs/openapi-spec.yaml", pattern: /^(info:\n(?:[ \t]+.*\n)*?[ \t]{2}version:[ \t]+)(\d+\.\d+\.\d+)$/m, what: "openapi info.version" },
+  { file: "docs/API_DOCUMENTATION.md", pattern: /^(> Version )(\d+\.\d+\.\d+)(?= ·)/m, what: "API reference header version" },
+]) {
+  const raw = readFileSync(file, "utf8");
+  if (!pattern.test(raw)) { console.error(`${file}: no ${what} line to stamp — update tools/stamp-docs-version.mjs alongside the generator`); process.exit(1); }
+  out.set(file, raw.replace(pattern, `$1${next}`));
+}
+
 const changelog = readFileSync("CHANGELOG.md", "utf8");
 const clAt = changelog.search(/^## \[/m);
 if (clAt < 0) { console.error("CHANGELOG.md: no '## [' entry to insert above"); process.exit(1); }
