@@ -483,7 +483,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized DNP3 control commands on industrial networks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DNP3.*unauthorized.*control|DNP3.*direct.*operate.*command|DNP3.*function.*code.*129|ICS.*DNP3.*anomaly|SCADA.*DNP3.*attack)" },
+      // Was `DNP3.*function.*code.*129`, which is the UNSOLICITED RESPONSE code
+      // and belongs to the other DNP3 rule — this rule is named for commands.
+      // Now reads the control function names and codes an operate actually uses
+      // (DIRECT_OPERATE, SELECT-BEFORE-OPERATE, COLD/WARM RESTART). A poll cycle
+      // stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(DNP3[^\\n]{0,60}(DIRECT[\\s_-]?OPERATE|SELECT[\\s_-]?BEFORE[\\s_-]?OPERATE|COLD[\\s_-]?RESTART|WARM[\\s_-]?RESTART|func(tion)?[\\s_-]?code[\\s:=\"']{1,4}(0x0?[3456dD]|13|14)\\b)|(DIRECT[\\s_-]?OPERATE|COLD[\\s_-]?RESTART)[^\\n]{0,40}DNP3|DNP3[^\\n]{0,40}(unauthoriz|unexpected[\\s_-]?master|rogue))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -1072,6 +1072,36 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "sophos-tenant-id-in-the-user-column",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "squid-proxy-authenticated-user-never-captured",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "f5-asm-violation-signature-and-support-id-unqueryable",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "jenkins-audit-trail-actor-and-script-console-unread",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "auth0-tenant-log-had-no-parser",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

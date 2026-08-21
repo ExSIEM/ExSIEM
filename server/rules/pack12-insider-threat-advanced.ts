@@ -709,7 +709,14 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects indicators of AI-generated deepfake audio or video used for CEO fraud or identity verification bypass.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(deepfake.*CEO.*fraud|AI.*voice.*clone.*fraud|deepfake.*video.*verify.*bypass|AI.*generated.*voice.*impersonate|synthetic.*voice.*detect|deepfake.*audio.*fraud.*detect|AI.*face.*swap.*verify.*bypass)" },
+      // Survivor of THREE rules — "DeepFake Audio/Video Used in Social
+      // Engineering" and "Voice Cloning / Deepfake Audio Attack" described the
+      // same event in the same vocabulary. Union of all three, plus the two
+      // things none of them read: an identity-verification liveness failure and
+      // the detection vendors by name. A deepfake AWARENESS TRAINING record stays
+      // quiet, which the bare `deepfake` token could not manage — a fraud,
+      // attack, impersonation or spoof word has to be within 60 characters.
+      { field: "message", operator: "regex", value: "(?i)((deep[\\s_-]?fake|synthetic[\\s_-]?(voice|media|audio|video)|voice[\\s_-]?clon\\w{0,3}|face[\\s_-]?swap)[^\\n]{0,60}(fraud|attack|attempt|impersonat|scam|suspect|detect|bypass|spoof)|(liveness|voice[\\s_-]?biometric)[^\\n]{0,40}(fail|spoof|mismatch|reject|presentation[\\s_-]?attack)|(reality[\\s_-]?defender|pindrop|sensity)[^\\n]{0,40}(detect|flag|score))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1032,7 +1039,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects attempts to bypass column-level database encryption controls to access plaintext sensitive data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(column.*encrypt.*bypass|database.*decrypt.*unauthorized.*column|always.*encrypted.*bypass.*SQL|TDE.*bypass.*decrypt|database.*encryption.*key.*steal|column.*level.*encrypt.*circumvent)" },
+      // Was `column.*encrypt.*bypass`. Column encryption is bypassed with
+      // specific SQL: OPEN SYMMETRIC KEY and DECRYPTBYKEY, a read of the column
+      // master/encryption key metadata, ALTER DATABASE SET ENCRYPTION OFF,
+      // pgp_sym_decrypt. TDE being enabled stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(DECRYPTBYKEY|OPEN\\s{1,3}SYMMETRIC\\s{1,3}KEY|column_master_key|column_encryption_key|ALTER\\s{1,3}DATABASE[^\\n]{0,60}SET\\s{1,3}ENCRYPTION\\s{1,3}OFF|ALTER\\s{1,3}TABLE[^\\n]{0,60}DROP\\s{1,3}ENCRYPTED|pgp_sym_decrypt|always[\\s_-]?encrypted[^\\n]{0,40}(disabl|bypass|plaintext))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1780,7 +1791,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects ransomware encrypting database files including MDF, LDF, MYD, IBD file types.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\.mdf.*encrypt.*ransomware|database.*file.*encrypt.*bulk|\\.ldf.*encrypt.*ransomware|mysql.*ibd.*file.*encrypt|\\.myd.*file.*encrypt|postgres.*base.*file.*encrypt|database.*ransomware.*encrypt)" },
+      // Was `.mdf.*encrypt.*ransomware` — the log has to volunteer the word
+      // "ransomware". A database being encrypted looks like a rename: the data
+      // files (.mdf, .ldf, .ibd, .myd) gaining an extension, or a ransom note
+      // dropped in the data directory. A backup of the same .mdf stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((\\.mdf|\\.ldf|\\.ndf|\\.ibd|\\.frm|\\.myd|\\.dbf)[^\\n]{0,40}(renamed|encrypted|\\.locked|\\.crypt)|(renam|encrypt)\\w{0,4}[^\\n]{0,40}(\\.mdf|\\.ldf|\\.ibd|\\.myd)|ransom[\\s_-]?note[^\\n]{0,60}(MSSQL|data[\\s_-]?director|PGDATA|mysql)|mass[\\s_-]?(rename|encrypt)[^\\n]{0,40}database)" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 5,

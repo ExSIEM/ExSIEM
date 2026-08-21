@@ -393,7 +393,11 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects unauthorized transfer of data between different classification levels (e.g., SECRET to UNCLASS).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cross.*domain.*solution.*bypass|classification.*transfer.*unauth|SECRET.*to.*UNCLASS.*transfer|data.*spillage.*detect|classification.*level.*violation.*data)" },
+      // Was `SECRET.*to.*UNCLASS.*transfer` and four more verdicts. Now reads the
+      // vocabulary the systems use: spillage, a cross-domain guard rejecting a
+      // transfer, a classification label downgraded or stripped. A label being
+      // APPLIED is the control working.
+      { field: "message", operator: "regex", value: "(?i)(data[\\s_-]?spillage|cross[\\s_-]?domain[^\\n]{0,30}(solution|guard)[^\\n]{0,40}(reject|violat|bypass|deny)|(SECRET|CONFIDENTIAL)[^\\n]{0,40}(to|->)[^\\n]{0,20}(UNCLASS|PUBLIC|INTERNAL)|classification[^\\n]{0,30}(downgrade|violation|mismatch)|(label|marking)[^\\n]{0,30}(removed|downgraded|stripped))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1364,7 +1368,11 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects connections from DMZ hosts to internal network segments bypassing firewall.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DMZ.*to.*internal.*unauthorized|DMZ.*host.*internal.*network.*breach|DMZ.*bypass.*internal.*segment|DMZ.*server.*access.*internal.*lan|DMZ.*jump.*internal.*network)" },
+      // Was `DMZ.*to.*internal.*unauthorized`. A firewall states this in fields,
+      // not prose: srczone=DMZ with dstzone=Trust is the whole event. Direction
+      // matters and is enforced — Trust to DMZ is normal, DMZ to Untrust is
+      // normal, DMZ to Trust is the breach.
+      { field: "message", operator: "regex", value: "(?i)((srczone|src[\\s_-]?zone|from[\\s_-]?zone)[\\s:=\"']{1,4}\\w{0,4}dmz[^\\n]{0,80}(dstzone|dst[\\s_-]?zone|to[\\s_-]?zone)[\\s:=\"']{1,4}(trust|internal|lan|corp)|dmz[^\\n]{0,40}(host|server|jump)[^\\n]{0,40}(internal|trust|corporate)[^\\n]{0,30}(lan|network|segment|access)|(lateral|pivot)[^\\n]{0,40}\\bdmz\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1500,21 +1508,6 @@ export const RULES_PACK08: SeedRule[] = [
     outputSeverity: "high",
     outputCategory: "Initial Access",
     alertTitle: "AI-Generated Phishing Email Campaign Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566"],
-  },
-  {
-    name: "Voice Cloning / Deepfake Audio Attack",
-    description: "Detects indicators of deepfake audio used in vishing attacks impersonating executives.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(voice.*clone.*attack|deepfake.*audio.*call|CEO.*voice.*fake.*call|AI.*voice.*impersonate.*executive|vishing.*voice.*synthesis.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "Deepfake Voice Cloning Attack Detected",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1566"],
   },

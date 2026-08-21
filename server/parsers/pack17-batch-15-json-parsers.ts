@@ -2018,6 +2018,78 @@ export function parseDarktrace(obj: any): NormalizedLog | null {
 // Netskope CASB / SSE
 //    { "timestamp": epoch, "type": "application", "app": "...", "action": "blocked", "user": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════════════════════════════════════════
+// Auth0 tenant log
+//   { "date": "...", "type": "fp", "description": "Wrong email or password.",
+//     "connection": "...", "client_name": "...", "ip": "...", "user_name": "...",
+//     "user_agent": "...", "log_id": "..." }
+//
+// Auth0 had no parser at all, so a tenant's authentication stream reached the
+// generic JSON fallback: a failed password attempt arrived at `info` with no
+// action, and the message was the record printed back as JSON. Auth0 states the
+// event in `type`, a short code — `fp` is "failed login: wrong password",
+// `limit_wc` is "blocked account, too many attempts from this IP" — and nothing
+// downstream can read a two-letter code it has never been told about, so
+// credential stuffing against the tenant was indistinguishable from ordinary
+// traffic on every field a rule keys on.
+// ══════════════════════════════════════════════════════════════════════════════
+const AUTH0_TYPE: Record<string, string> = {
+  s: "success login", ssa: "success silent auth", seacft: "success exchange authorization code",
+  slo: "success logout", sepft: "success passwordless login", scoa: "success cross-origin auth",
+  sapi: "success API operation", sdu: "success delete user", signup: "success signup",
+  f: "failed login", fp: "failed login — wrong password", fu: "failed login — invalid user",
+  fc: "failed by connector", fco: "failed cross-origin request", fcoa: "failed cross-origin auth",
+  feacft: "failed exchange authorization code", fepft: "failed passwordless login",
+  fapi: "failed API operation", fsa: "failed silent auth",
+  limit_wc: "blocked account — too many attempts from this IP",
+  limit_ui: "blocked account — too many failed logins for this user",
+  limit_mu: "blocked IP address — suspicious traffic",
+  limit_sul: "blocked account — suspicious login",
+  pwd_leak: "breached password used", w: "warning", depnote: "deprecation notice",
+};
+export function parseAuth0TenantLog(obj: any): NormalizedLog | null {
+  const t = typeof obj?.type === "string" ? obj.type : undefined;
+  if (!t || !AUTH0_TYPE[t]) return null;
+  if (obj?.date === undefined) return null;
+  // A two-letter `type` is common enough on its own that the code alone would
+  // be an over-broad gate. Require it alongside a field only Auth0's tenant log
+  // carries under these names.
+  if (typeof obj?.log_id !== "string"
+      && typeof obj?.client_name !== "string" && typeof obj?.client_id !== "string"
+      && typeof obj?.connection !== "string") return null;
+  // `limit_*` means Auth0 STOPPED serving this principal or address — the state
+  // an abuse rule exists to find — and `pwd_leak` means the credential is known
+  // breached. Both are above an ordinary failure.
+  const blocked = t.startsWith("limit_") || t === "pwd_leak";
+  const failed = t.startsWith("f") || t === "w";
+  return {
+    timestamp: _flexibleEventTime(obj.date) ?? new Date(),
+    source: "auth0",
+    level: blocked ? "error" : failed ? "warn" : "info",
+    category: "authentication",
+    message: [AUTH0_TYPE[t],
+              typeof obj.description === "string" && obj.description ? `"${obj.description}"` : "",
+              obj.user_name ? `user=${obj.user_name}` : "",
+              obj.client_name ? `client=${obj.client_name}` : "",
+              obj.connection ? `connection=${obj.connection}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.ip),
+    // Authentication is one of the few event classes where allow/deny genuinely
+    // IS the outcome — the attempt either authenticated or it did not.
+    action: blocked ? "block" : failed ? "deny" : "allow",
+    user: safeUser(obj.user_name ?? obj.user_id),
+    hostname: typeof obj.hostname === "string" ? obj.hostname : undefined,
+    fields: {
+      auth0Type: t,
+      outcome: failed || blocked ? "failure" : "success",
+      ...(typeof obj.connection === "string" ? { connection: obj.connection.slice(0, 128) } : {}),
+      ...(typeof obj.client_name === "string" ? { clientName: obj.client_name.slice(0, 128) } : {}),
+      ...(typeof obj.user_agent === "string" ? { userAgent: obj.user_agent.slice(0, 300) } : {}),
+    },
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "auth0",
+  };
+}
+
 export function parseNetskope(obj: any): NormalizedLog | null {
   // risk_level_id is only present on enriched events — the REST v2 event
   // stream carries app + appcategory (Netskope-specific spelling) instead.

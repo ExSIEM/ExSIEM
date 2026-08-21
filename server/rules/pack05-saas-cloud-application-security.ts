@@ -1018,21 +1018,6 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTechniqueIds: ["T1567"],
   },
   {
-    name: "DeepFake Audio/Video Used in Social Engineering",
-    description: "Detects reported or detected incidents of deepfake audio or video used to impersonate executives in social engineering attacks.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(deepfake.*detected|synthetic.*voice.*fraud|AI.*voice.*clone.*fraud|video.*deepfake.*executive|voice.*spoofing.*executive.*call)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 60,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Deepfake Social Engineering Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1656"],
-  },
-  {
     name: "Adversarial AI Prompt Injection in Business Application",
     description: "Detects prompt injection attacks embedded in data processed by AI-powered business applications (email summarizers, code reviewers).",
     ruleType: "pattern_match",
