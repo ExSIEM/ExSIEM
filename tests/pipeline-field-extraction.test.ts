@@ -1,0 +1,151 @@
+/**
+ * A structured producer's fields must survive the pipeline, whichever spelling
+ * it uses and whichever transport it arrives on.
+ *
+ * WHAT WAS WRONG. `pick()` in the normalizer is CASE-SENSITIVE — getNestedValue
+ * does a plain `obj[path]` — so every spelling has to be listed literally. The
+ * source list carried camelCase `sourceIp`; the destination list carried
+ * `dst`, `dst_ip`, `dstip`, `destination_ip`, `dest_ip` and NO camelCase form,
+ * and neither port list carried one. A JSON producer using the obvious
+ * camelCase pair therefore had its source address extracted and its destination
+ * address and port silently left in raw_payload.
+ *
+ * Measured end to end against a live server and PostgreSQL 16, same event, same
+ * webhook route:
+ *
+ *   shipped   source_ip 198.51.100.10   destination_ip (empty)   port (empty)
+ *   fixed     source_ip 198.51.100.10   destination_ip 203.0.113.80   port 8443
+ *
+ * That reads as a search bug — `sourceIp:` works, `destinationIp:` returns
+ * nothing — and it is an ingest one.
+ *
+ * WHY THE FIX IS IN THE NORMALIZER. Build 57's pipeline audit (PIPE-001) found
+ * it and repaired the two webhook mappers. The asymmetry is in
+ * server/logNormalizer.ts, which syslog, OTLP, HEC, the agent path and both
+ * webhook paths all share — so repairing two call sites left every other path
+ * losing the same field. The mapper-level fallbacks are kept as
+ * defence-in-depth; the list is the fix.
+ *
+ * Usage: npx tsx tests/pipeline-field-extraction.test.ts
+ */
+import { readFileSync } from "fs";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
+import { randomBytes } from "crypto";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
+
+process.env.SESSION_SECRET ||= randomBytes(48).toString("hex");
+process.env.FIELD_ENCRYPTION_KEY ||= randomBytes(32).toString("hex");
+process.env.EXSIEM_OFFLINE ||= "true";
+// The normalizer's module graph reaches server/db, which throws on an unset
+// DATABASE_URL at import time. Nothing here queries; no connection is opened.
+process.env.DATABASE_URL ||= "postgresql://unused:unused@127.0.0.1:1/unused";
+
+let passed = 0, failed = 0;
+const fails: string[] = [];
+const ok = (cond: any, msg: string) => {
+  if (cond) { passed++; console.log(`  ✓ ${msg}`); }
+  else { failed++; fails.push(msg); console.log(`  ✗ FAIL: ${msg}`); }
+};
+
+async function main(): Promise<void> {
+  const { normalizeLog } = await import("../server/logNormalizer");
+
+  console.log("\n=== every spelling of an address pair extracts BOTH ends ===");
+  {
+    // The defect was an asymmetry, so the assertion is symmetric: a producer
+    // that spells its source one way spells its destination the same way, and
+    // both must land. Testing only one end is how the gap survived.
+    const pairs: Array<[string, string, string]> = [
+      ["camelCase",     "sourceIp",   "destinationIp"],
+      ["snake_case",    "source_ip",  "destination_ip"],
+      ["short",         "src",        "dst"],
+      ["short_ip",      "src_ip",     "dst_ip"],
+      ["squashed",      "srcip",      "dstip"],
+      ["abbreviated",   "sourceIp",   "destIp"],
+      ["abbrev_snake",  "source_ip",  "dest_ip"],
+    ];
+    for (const [name, srcKey, dstKey] of pairs) {
+      const r: any = normalizeLog({ [srcKey]: "198.51.100.10", [dstKey]: "203.0.113.80" });
+      ok(r.sourceIp === "198.51.100.10" && r.destinationIp === "203.0.113.80",
+        `${name} (${srcKey}/${dstKey}) → src ${r.sourceIp ?? "—"}, dst ${r.destinationIp ?? "—"}`);
+    }
+  }
+
+  console.log("\n=== and every spelling of a port ===");
+  {
+    const ports: Array<[string, string]> = [
+      ["camelCase",   "destinationPort"],
+      ["snake_case",  "destination_port"],
+      ["short",       "dpt"],
+      ["dst_port",    "dst_port"],
+    ];
+    for (const [name, key] of ports) {
+      const r: any = normalizeLog({ sourceIp: "198.51.100.10", destinationIp: "203.0.113.80", [key]: 8443 });
+      ok(r.port === 8443, `${name} (${key}) → port ${r.port ?? "—"}`);
+    }
+    const src: any = normalizeLog({ sourcePort: 51000 });
+    ok(src.port === 51000, `camelCase sourcePort still resolves when there is no destination port  [${src.port ?? "—"}]`);
+  }
+
+  console.log("\n=== the fix is in the shared normalizer, not only at two call sites ===");
+  {
+    const norm = read("server/logNormalizer.ts");
+    const srcList = /const sourceIp = str\(pick\(raw, \[([^\]]*)\]/.exec(norm)?.[1] ?? "";
+    const dstList = /const destinationIp = str\(pick\(raw, \[([^\]]*)\]/.exec(norm)?.[1] ?? "";
+    ok(srcList.includes('"sourceIp"'), "the source alias list carries the camelCase spelling");
+    ok(dstList.includes('"destinationIp"'), "…and so does the destination list, which is what was missing");
+    ok(dstList.includes('"destIp"'), "…including the abbreviated camelCase form");
+    // pick() is a literal property read, so a missing spelling is a silent miss
+    // rather than a near-match. Keep that fact next to the lists.
+    ok(/pick\(\) is CASE-SENSITIVE/.test(norm),
+      "…and the reason a spelling has to be listed literally is recorded where the lists are");
+  }
+
+  console.log("\n=== the webhook mappers keep their own fallbacks (defence in depth) ===");
+  {
+    const siem = read("server/routes/productionSiem.ts");
+    const hits = siem.match(/destinationIp:\s*norm\.destinationIp \?\?/g) ?? [];
+    ok(hits.length >= 2,
+      `both structured webhook mappers fall back to the raw destination aliases (${hits.length} found)`);
+  }
+
+  console.log("\n=== the agent transport carries its structured fields into the shared writer ===");
+  {
+    const routes = read("server/routes.ts");
+    // The agent mapper forwarded only sourceIp and raw metadata, so an analyst
+    // could search the message marker but not destination, user, action,
+    // protocol, port or process — the fields an agent is uniquely able to
+    // report. Verified live: an agent event now persists all of them plus
+    // normalized_payload->process->name.
+    const iface = routes.slice(routes.indexOf("export interface IngestableLog"), routes.indexOf("export interface IngestableLog") + 1200);
+    for (const f of ["port?: number", "protocol?: string", "action?: string", "normalizedPayload?: any"]) {
+      ok(iface.includes(f), `IngestableLog carries ${f.split("?")[0]} from a structured transport`);
+    }
+
+    const agentPush = routes.slice(routes.indexOf("const preLogId = randomUUID();"), routes.indexOf("const preLogId = randomUUID();") + 3000);
+    for (const f of ["destinationIp", "user", "action", "protocol", "port", "normalizedPayload"]) {
+      ok(new RegExp(`\\b${f}\\b`).test(agentPush), `the agent mapper maps ${f}`);
+    }
+    ok(/metadata\?\.process/.test(agentPush),
+      "…and preserves process metadata into the ECS tree, which is what makes process: searchable");
+
+    // A transport value must never overwrite a parser-derived one: the parser
+    // read the actual message, the transport only declared a field.
+    const writer = routes.slice(routes.indexOf("sourceIp: gate.parsedFields.sourceIp"), routes.indexOf("sourceIp: gate.parsedFields.sourceIp") + 1500);
+    for (const f of ["destinationIp", "user", "action", "port"]) {
+      ok(new RegExp(`${f}: gate\\.parsedFields\\.${f} \\?\\?`).test(writer),
+        `the writer prefers the parser's ${f} and falls back to the transport's, not the other way round`);
+    }
+    ok(/\.\.\.\(log\.normalizedPayload[\s\S]{0,160}\.\.\.\(gate\.normalizedPayload/.test(writer),
+      "…and merges the ECS trees with the parser's winning on conflict");
+  }
+
+  console.log(`\n${failed === 0 ? "✅" : "❌"} pipeline-field-extraction: ${passed} passed, ${failed} failed`);
+  if (failed) console.log("FAILURES:\n - " + fails.join("\n - "));
+  process.exit(failed === 0 ? 0 : 1);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

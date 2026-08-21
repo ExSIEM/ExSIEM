@@ -7317,7 +7317,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/normalizedPayload = normalizeParsedLine\(p as any, undefined, syslog\.raw\)/.test(sw),
     "syslogWorker: the parse-ok branch must build the ECS tree worker-side");
   const rt = read("server/routes.ts");
-  ok((rt.match(/normalizedPayload: gate\.normalizedPayload/g) || []).length >= 2,
+  // Two shapes attach it, and both must keep the GATE's tree: the direct
+  // assignment, and the merge processIngestedLogs uses so a structured
+  // transport's own ECS fields (agent destination, process) survive alongside
+  // the parser's — the parser's spread last, so it wins on conflict (B57
+  // AGENT-001). The requirement is unchanged: both ingest paths attach it. Only
+  // the accepted spelling is widened, and the gate tree is still required inside
+  // each — a path that drops it matches neither shape.
+  ok((rt.match(/normalizedPayload: (gate\.normalizedPayload|\{[\s\S]{0,240}?gate\.normalizedPayload)/g) || []).length >= 2,
     "routes: processIngestedLogs AND /api/logs/ingest must attach gate.normalizedPayload to the entry");
   const ss = read("server/syslogServer.ts");
   ok((ss.match(/normalizedPayload: e\.normalizedPayload/g) || []).length >= 2,

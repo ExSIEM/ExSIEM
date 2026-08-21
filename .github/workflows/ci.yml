@@ -93,6 +93,8 @@ jobs:
       # defines, from source alone.
       - name: Rule ledger baseline is not stale (bounded by the library that ships)
         run: npx tsx tests/rule-ledger-baseline-freshness.test.ts
+      - name: Pipeline field extraction (a producer's address pair survives, whichever spelling and transport)
+        run: npx tsx tests/pipeline-field-extraction.test.ts
       - name: Notification chat-injection guards (mrkdwn / markdown escaping)
         run: npx tsx tests/notification-injection.test.ts
       - name: Notification dedup identity / severity mapping / Slack header length

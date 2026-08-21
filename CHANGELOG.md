@@ -3,6 +3,103 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1083.0] - 2026-08-21
+
+Build 57's pipeline, field-extraction and agent audit. Both findings are real,
+and this is the first release verified by **running the product** — a live server
+against PostgreSQL 16, events pushed through the real HTTP routes, columns read
+back from the database.
+
+### A producer that spelled its fields the obvious way lost half of them
+
+`PIPE-001`: a webhook event carrying camelCase `destinationIp` stored the value
+only in `raw_payload`. `security_logs.destination_ip` stayed empty and
+`destinationIp:` in ExQL returned nothing — while `sourceIp:` on the same event
+worked. Snake-case input happened to work, so the behaviour depended on which
+spelling the producer chose.
+
+Measured, same event, same route, same server:
+
+| | `source_ip` | `destination_ip` | `port` |
+|---|---|---|---|
+| shipped 2.1082.0 | 198.51.100.10 | **(empty)** | **(empty)** |
+| with the fix | 198.51.100.10 | 203.0.113.80 | 8443 |
+
+**The cause is one line, not two call sites.** `pick()` in the normalizer is
+case-sensitive — `getNestedValue` does a plain `obj[path]` — so every spelling
+must be listed literally, and the two lists had drifted apart:
+
+```
+source      : src, src_ip, srcip, source_ip, sourceIp, host.ip, c-ip, remote_addr
+destination : dst, dst_ip, dstip, destination_ip, dest_ip
+```
+
+The source list carries the camelCase spelling. The destination list never did,
+and neither port list did either. The audit found the symptom and repaired the
+two webhook mappers; `server/logNormalizer.ts` is shared by **syslog, OTLP, HEC,
+the agent path and both webhook paths**, so repairing two call sites left every
+other path losing the same field. The list is fixed now — which is also why
+`port` recovers above, a field the supplied patch does not touch at all. The
+mapper-level fallbacks are kept as defence in depth.
+
+### An agent could report fields nothing downstream could search
+
+`AGENT-001`: `POST /api/agents/logs` accepted destination, user, action,
+protocol, port and process metadata, then forwarded only `sourceIp` and raw
+metadata into the shared writer. An analyst could search the message marker and
+nothing else — on the transport uniquely able to report process detail.
+
+`IngestableLog` carries transport-normalized fields now, the agent mapper maps
+them and builds an ECS tree from its metadata, and the shared writer prefers the
+**parser's** value with the transport's as fallback — the parser read the actual
+message, the transport only declared a field. The ECS trees merge with the
+parser's winning on conflict.
+
+Verified live, one agent event through the real bearer-authenticated route:
+
+```
+source_ip 198.51.100.20   destination_ip 203.0.113.251   port 443
+protocol https   user agent.audit.user   action process_start
+source_agent_type agent   source_agent_id 99999999-…
+normalized_payload->process->name  agent-audit-proc
+```
+
+### How this was verified
+
+PostgreSQL 16, schema pushed with `drizzle-kit`, a tenant seeded, `npm run build`
+and the production server started — then a log source created with a hashed
+webhook token and an agent enrolled with a hashed API key, and events pushed
+through `POST /api/siem/log-sources/:id/webhook` and `POST /api/agents/logs`.
+The before/after table above is two runs of the same event against the same
+server, rebuilt in between: **the shipped build genuinely loses those columns.**
+
+### Gates
+
+- **`pipeline-field-extraction`, 33 assertions**, in CI's `security-gate`. Most
+  are behavioural: seven source/destination spelling pairs and five port
+  spellings through `normalizeLog`, asserted at both ends — testing one end is
+  how the asymmetry survived. Against the shipped code it fails 22 of 33.
+- One security-regression invariant needed its accepted **shape** widened, not
+  its requirement: it counted the literal `normalizedPayload: gate.normalizedPayload`
+  and the merge form replaced one of the two. It now matches either spelling and
+  still requires the gate's tree inside each — checked by deleting one and
+  watching it fail.
+- `security-regression` **3,093 / 3,093** · `parser-universe` **725 / 725** ·
+  `rule-ledger-baseline-freshness` **7 / 7** · `b57-extended-tenant-ioc`
+  **28 / 28** · `tenant-workspace-predicate` **17 / 17** · `b57-remediation`
+  **48 / 48** · `control-plane-freshness` **37 / 37** · `repo-integrity`
+  **14 / 14** · `npm test`, `tsc`, `npm run build` clean.
+
+### The audit's own limits, unchanged
+
+Arbitrary vendor JSON stays in `raw_payload` and is deliberately not promoted to
+a first-class searchable field — that needs an explicit mapping or a governed
+field definition, and the audit's recommendation against unbounded schema growth
+stands. No OS-specific endpoint installer was executed; this is the server-side
+enrollment and delivery contract. A live AI model is still unconfigured, so AI
+Log Search continues to disclose its keyword/ExQL fallback. The two-tenant
+agent-key negative test was not repeated.
+
 ## [2.1082.0] - 2026-08-21
 
 Build 57's rule-engine audit. Its one code change is here — and running the gate
