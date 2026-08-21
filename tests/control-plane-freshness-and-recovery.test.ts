@@ -59,34 +59,86 @@ function walk(dir: string, exts: string[]): string[] {
 console.log("\n=== no read the client invalidates may be answered from the browser cache ===");
 {
   // 1. Every /api key the client explicitly invalidates after a mutation.
+  //
+  // BOTH quote styles. The first version of this matcher required a double
+  // quote and therefore read 103 of the 122 keys in the client, reporting clean
+  // about the other 19 — among them `/api/siem/log-sources`, which is the exact
+  // key the B57 log-source finding (ING-007) turned on. A gate that grades a
+  // subset reads identically to one that grades everything; the count assertion
+  // below is what makes that visible.
   const invalidated = new Set<string>();
   for (const f of walk(join(ROOT, "client", "src"), [".ts", ".tsx"])) {
     const src = readFileSync(f, "utf8");
-    for (const m of src.matchAll(/invalidateQueries\(\s*\{[^}]{0,200}?queryKey:\s*\[\s*"(\/api\/[^"]+)"/gs)) {
-      invalidated.add(m[1]);
+    for (const m of src.matchAll(/invalidateQueries\(\s*\{[^}]{0,200}?queryKey:\s*\[\s*(["'])(\/api\/[^"']+)\1/gs)) {
+      invalidated.add(m[2]);
     }
     // The agents page invalidates a whole prefix via a predicate.
-    for (const m of src.matchAll(/startsWith\("(\/api\/[^"]+)"\)/g)) invalidated.add(m[1]);
+    for (const m of src.matchAll(/startsWith\((["'])(\/api\/[^"']+)\1\)/g)) invalidated.add(m[2]);
   }
   ok(invalidated.size > 10, `found ${invalidated.size} query keys the client invalidates after mutations`);
+  ok(invalidated.size >= 120,
+    `…and the matcher sees single-quoted keys too (${invalidated.size} found; it read 103 of 122 while it required a double quote)`);
 
   // 2. Every GET route that sets a browser-cacheable directive.
-  const offenders: string[] = [];
-  const cacheable: string[] = [];
-  for (const f of walk(join(ROOT, "server"), [".ts"])) {
-    const lines = readFileSync(f, "utf8").split("\n");
-    let current: { paths: string[]; line: number } | null = null;
-    for (let i = 0; i < lines.length; i++) {
-      const route = lines[i].match(/app\.get\(\s*(\[[^\]]*\]|["'][^"']+["'])/);
-      if (route) current = { paths: [...route[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]), line: i + 1 };
-      if (current && lines[i].includes("Cache-Control") && lines[i].includes("max-age")) {
-        const rel = f.slice(ROOT.length + 1);
-        cacheable.push(`${current.paths.join("|")} (${rel}:${current.line})`);
-        const hit = [...invalidated].filter((k) => current!.paths.some((p) => k === p || k.startsWith(p) || p.startsWith(k)));
-        if (hit.length) offenders.push(`${current.paths.join("|")} at ${rel}:${current.line} — invalidated by ${hit.join(", ")}`);
+  //
+  // `router.get` as well as `app.get`. Routes declared on an Express Router in
+  // server/routes/*.ts carry a path RELATIVE to wherever routes.ts mounts them,
+  // so `/api/siem/log-sources` is written `router.get("/log-sources", …)` in
+  // productionSiem.ts — invisible to a matcher looking for `app.get("/api/…")`.
+  // That was the second reason ING-007 shipped: neither half of the
+  // cross-reference could see the endpoint it was about.
+  //
+  // Mounts are resolved from routes.ts rather than hardcoded: an import binds a
+  // module path to an identifier, and `app.use('<prefix>', …, <identifier>)`
+  // binds that identifier to one or more prefixes.
+  const routesSrc = readFileSync(join(ROOT, "server", "routes.ts"), "utf8");
+  const identToModule = new Map<string, string>();
+  for (const m of routesSrc.matchAll(/^import\s+(\w+)\s+from\s+["']\.\/(routes\/[\w-]+)["']/gm)) {
+    identToModule.set(m[1], m[2]);
+  }
+  const modulePrefixes = new Map<string, string[]>();
+  for (const m of routesSrc.matchAll(/app\.use\(\s*(["'])(\/api[^"']*)\1\s*,\s*([^)]*)\)/g)) {
+    const prefix = m[2];
+    for (const [ident, mod] of identToModule) {
+      if (new RegExp(`\\b${ident}\\b`).test(m[3])) {
+        modulePrefixes.set(mod, [...(modulePrefixes.get(mod) ?? []), prefix]);
       }
     }
   }
+  ok(modulePrefixes.size > 0,
+    `resolved mount prefixes for ${modulePrefixes.size} router module(s) — a router whose prefix cannot be resolved is a blind spot, not a pass`);
+
+  const offenders: string[] = [];
+  const cacheable: string[] = [];
+  let routerRoutesSeen = 0;
+  for (const f of walk(join(ROOT, "server"), [".ts"])) {
+    const rel = f.slice(ROOT.length + 1).replace(/\\/g, "/").replace(/^server\//, "").replace(/\.ts$/, "");
+    const prefixes = modulePrefixes.get(rel) ?? [];
+    const lines = readFileSync(f, "utf8").split("\n");
+    let current: { paths: string[]; line: number } | null = null;
+    for (let i = 0; i < lines.length; i++) {
+      const appRoute = lines[i].match(/app\.get\(\s*(\[[^\]]*\]|["'][^"']+["'])/);
+      const routerRoute = lines[i].match(/router\.get\(\s*(\[[^\]]*\]|["'][^"']+["'])/);
+      if (appRoute) {
+        current = { paths: [...appRoute[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]), line: i + 1 };
+      } else if (routerRoute && prefixes.length) {
+        const rels = [...routerRoute[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]);
+        current = {
+          paths: prefixes.flatMap((p) => rels.map((r) => `${p}${r === "/" ? "" : r}`)),
+          line: i + 1,
+        };
+        routerRoutesSeen++;
+      }
+      if (current && lines[i].includes("Cache-Control") && lines[i].includes("max-age")) {
+        const relFile = f.slice(ROOT.length + 1);
+        cacheable.push(`${current.paths.join("|")} (${relFile}:${current.line})`);
+        const hit = [...invalidated].filter((k) => current!.paths.some((p) => k === p || k.startsWith(p) || p.startsWith(k)));
+        if (hit.length) offenders.push(`${current.paths.join("|")} at ${relFile}:${current.line} — invalidated by ${hit.join(", ")}`);
+      }
+    }
+  }
+  ok(routerRoutesSeen > 20,
+    `…and router-declared GET routes are in scope with their mount prefix applied (${routerRoutesSeen} seen)`);
   ok(cacheable.length > 0, `…and ${cacheable.length} GET responses that are still browser-cacheable (derived analytics nobody invalidates)`);
   ok(offenders.length === 0,
     offenders.length === 0

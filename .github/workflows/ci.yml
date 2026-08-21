@@ -67,6 +67,12 @@ jobs:
         run: npx tsx tests/api-docs-version-matches-build.test.ts
       - name: Security regression invariants (authz / SSRF / injection / detection)
         run: npx tsx tests/security-regression.test.ts
+      # Both are DB-free source gates for the same class: a screen reporting
+      # state that was true a moment ago, or that was never written at all.
+      - name: Control-plane freshness (no invalidated read is browser-cacheable; interrupted work stops claiming to run)
+        run: npx tsx tests/control-plane-freshness-and-recovery.test.ts
+      - name: B57 remediation (onboarding persists, narrative terminates, source test is visible, Ollama tested natively)
+        run: npx tsx tests/b57-remediation.test.ts
       - name: Notification chat-injection guards (mrkdwn / markdown escaping)
         run: npx tsx tests/notification-injection.test.ts
       - name: Notification dedup identity / severity mapping / Slack header length

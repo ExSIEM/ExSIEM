@@ -312,7 +312,11 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
       .orderBy(desc(logIngestionSources.createdAt))
       .limit(500);
 
-    res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=120");
+    // Source status and counters are operational state. Caching this list made
+    // an explicit React Query invalidation after a test or pause/resume action
+    // receive the browser's old 30-second snapshot, misleading operators about
+    // whether ingestion succeeded. Keep this control-plane inventory fresh.
+    res.set("Cache-Control", "no-store");
     const now = Date.now();
     res.json(sources.map((s: any) => {
       // Compute EPS from the rolling hourly window: events_last_hour / window_seconds.
@@ -679,6 +683,25 @@ router.post("/log-sources/:id/test", isAuthenticated, requireAdmin, enforceTenan
     };
 
     const { accepted, dropped } = batchLogWriter.enqueueMany([testEntry]);
+
+    // Synthetic test events do not carry a source identifier through the
+    // generic writer's source-type aggregation path. Update the exact tested
+    // source here so its inventory card accurately reflects the successful
+    // verification rather than remaining "configuring" with zero events.
+    // Preserve an explicit manual pause: an operator may test the writer
+    // while deliberately keeping the listener paused.
+    if (accepted > 0) {
+      await db.update(logIngestionSources)
+        .set({
+          lastEventAt: new Date(),
+          eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${accepted}`,
+          status: source.status === "paused" ? "paused" : "active",
+          errorMessage: null,
+          updatedAt: new Date(),
+        })
+        .where(whereClause);
+    }
+
     res.json({
       success: accepted > 0,
       mode: "synthetic",
@@ -2222,7 +2245,14 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
     const cacheKey = `corrules:${tenantId}:${limit}:${offset}:${search}`;
     const cached = cache.get<any>('query', cacheKey);
     if (cached) {
-      res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=300");
+      // no-store, not max-age. Create, edit, delete and enable/disable all
+      // invalidate ['/api/siem/correlation-rules'], and a browser-cacheable
+      // response makes that invalidation a no-op for as long as the max-age
+      // says: the refetch is answered from the browser's own cache, so a
+      // deleted rule stays on the page under the toast announcing its deletion
+      // (B56-CONFIG-001, the same shape). The SERVER-side CacheService entry
+      // below is untouched, so dropping the browser directive costs no query.
+      res.set("Cache-Control", "no-store");
       return res.json(cached);
     }
 
@@ -2248,7 +2278,7 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
 
     const payload = { rules: enriched, total, limit, offset };
     cache.set('query', cacheKey, payload);
-    res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=300");
+    res.set("Cache-Control", "no-store");
     res.json(payload);
   } catch (error: any) {
     siemLog.error(`Error fetching correlation rules: ${error?.message ?? String(error)}`, { stack: error?.stack });

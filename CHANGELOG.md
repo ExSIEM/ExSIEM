@@ -3,6 +3,155 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1078.0] - 2026-08-21
+
+Build 57's remediation package, applied and gated. Eight of its nine changes;
+`PKG-001` and `LOCK-001` landed in 2.1077.0, which fixed the same blocker from
+the other side — the package's overrides — and regenerated and age-gated the
+lockfile the manifest asked for.
+
+Every remaining finding has one shape: **a screen reporting something that did
+not happen.**
+
+### Onboarding said it saved your work and saved nothing
+
+`POST /api/onboarding/complete-step` composed a progress object in memory —
+`completedSteps`, `isCompleted`, `startedAt`, `completedAt`, all of it — and
+returned it with 200 **without ever writing a row**. The toast said "Your
+progress has been saved successfully." The next `GET` was answered from the
+database, which correctly reported nothing done, so the wizard reset itself on
+every reload. It now calls `storage.completeOnboardingStep`; a completion posted
+before the first `GET` creates the row and retries once, and a second failure
+throws rather than returning a success the database does not agree with.
+
+`stepNumber` was validated as `!stepNumber || typeof !== 'number'`, which
+accepted `8.5` and `-3` and rejected `0`. An out-of-range value went into
+`completedSteps` and counted toward completion. Now an integer within the
+workflow's own bounds.
+
+**And the last step was never sent at all.** *Launch ExSIEM* called
+`window.location.href = "/"` directly, so step 8 of 8 was never posted by anyone
+who finished onboarding — the only exit from the wizard was the one door that
+did not record walking through it. The button runs the same mutation as every
+other step now, disables while the write is in flight, and redirects from the
+success handler so it cannot outrun the write.
+
+**Then step 8 produced "Step 9 of 8."** `completeOnboardingStep` advanced
+`currentStep` to `stepNumber + 1` unconditionally, so a *completed* record
+pointed at a step that does not exist; the client looks the step up by id, finds
+nothing, and renders an empty card headed with an impossible number. A completed
+record now parks at `totalSteps`, while an incomplete one still advances — a cap,
+not a freeze.
+
+Those three surfaces each carry their own idea of how many steps there are: the
+client's `ONBOARDING_STEPS`, the server's validation bound, and `totalSteps` on
+the row. A ninth step in the client would be rejected by the server and
+onboarding could never complete, with no error connecting the deadlock to a step
+count. The gate pins all three together.
+
+### A queued narrative that never came back looked identical to never asking
+
+`POST /api/offenses/:id/narrative` only **enqueues**. The card refetched once
+after three seconds and returned to "No narrative yet." — the same empty state as
+before the click. An analyst whose AI provider was unreachable got no signal that
+anything had been attempted, let alone that it had failed, and the invitation to
+try again was the same button they had just pressed.
+
+The card now holds `idle | queued | timed_out`: it polls every five seconds while
+the job should be running, stops at sixty with "Configure a working AI model or
+API key, then try again," and labels the button *Retry AI Narrative*. The
+generate button is disabled while a request is in flight so a second job cannot
+be stacked on the first.
+
+The poll is only worth as much as the response not being cached, so
+`GET /api/offenses/:id/narrative` is now explicitly `no-store`. It set no
+directive at all before — uncacheable today only because nothing gave a heuristic
+a lifetime to compute — and this fix's correctness should not rest on that.
+
+### A source test wrote a real event and left the card saying nothing happened
+
+The contained test enqueues a synthetic entry through the generic writer, which
+aggregates by source *type* and has no source id to attribute back. So the test
+genuinely wrote a row, reported success, and left the source reading
+**`configuring`, 0 events, no last-event time** — the operator's only evidence
+that ingestion works said it did not. The tested source's `lastEventAt`,
+`eventsReceived`, `errorMessage` and `status` are now updated on the exact row,
+through the same tenant-checked predicate that loaded it, and an explicit
+`paused` is preserved: an operator may test the writer while deliberately keeping
+the listener down.
+
+The page then refetched the inventory — into `Cache-Control: private, max-age=30,
+stale-while-revalidate=120`. **A React Query invalidation cannot evict an HTTP
+response from the browser's cache**, so the refresh was answered from the
+pre-test snapshot for the next thirty seconds. It is `no-store` now: status and
+counters are operational state.
+
+### The gate for that class could not see either half of it
+
+2.1075.0 built a cross-reference — every `/api` key the client invalidates after
+a mutation, against every GET that sets a browser-cacheable directive — and it
+reported clean through all of this. Two blind spots, and the log-source endpoint
+fell into both:
+
+- **Query keys.** The matcher required a double quote. The client writes 122 keys
+  and it read **103**, silently ignoring nineteen single-quoted ones —
+  `/api/siem/log-sources` among them.
+- **Route declarations.** It matched `app.get(...)` only. Routes on an Express
+  Router carry a path *relative* to wherever `routes.ts` mounts them, so
+  `/api/siem/log-sources` is written `router.get("/log-sources", …)`. The gate
+  saw **none** of the 97 router-declared GET routes.
+
+Both fixed — mount prefixes are resolved from `routes.ts` rather than hardcoded,
+so a router whose prefix cannot be resolved fails rather than passing quietly —
+and the widened gate immediately found a **third instance nobody had reported**:
+`GET /api/siem/correlation-rules` is `private, max-age=60,
+stale-while-revalidate=300` and is invalidated by create, edit, delete *and*
+enable/disable. Deleting a correlation rule left it on the page under the toast
+announcing its deletion, for a minute, exactly as the AI-model card did. Now
+`no-store`, with its server-side `CacheService` entry untouched, so the browser
+directive costs nothing to drop.
+
+### A local Ollama model could never pass its own connection test
+
+The model form saves Local / Self-Hosted as `modelType: "local"`, so nothing in
+the record said "ollama". Provider detection was by hostname, `"local"` matched
+none of the cloud branches, and the OpenAI-compatible fallback appended its
+standard path to an endpoint that already had one:
+
+```
+POST http://127.0.0.1:11434/api/chat/v1/chat/completions
+```
+
+A perfectly healthy local runtime failed its own test, and the reported endpoint
+was not the one the operator had configured. `testAiModel` now classifies Ollama
+by declared type, by port 11434, **and by the `/api/chat` path the UI actually
+persists** — which is the condition that covers a custom port — and sends
+Ollama's native chat payload to the endpoint as given. The branch rewrites only
+the path and never the host, so the SSRF pre-flight still checks the target that
+is requested.
+
+### Gates
+
+- **`b57-remediation`, 46 assertions.** Reverting the remediation set drops it to
+  13 passed / 33 failed; every fix is named by the assertion that fails.
+- **`control-plane-freshness-and-recovery` 34 → 37.** With the log-source fix
+  reverted it names `/api/siem/log-sources at server/routes/productionSiem.ts:289
+  — invalidated by /api/siem/log-sources`, which is the finding it could not see
+  before.
+- Both now run in CI's `security-gate` job; neither needs a database.
+- `security-regression` **3,093 / 3,093** · `repo-integrity` **14 / 14** ·
+  `b47-ui-defects` **35 / 35** · `ai-model-ssrf` **6 / 6** ·
+  `dependency-overrides-parity` **58 / 58** · `npm test` clean · `tsc` clean ·
+  `npm run build` clean · `npm ci` clean.
+
+### Not verified here
+
+The manifest's runtime acceptance tests — onboarding through Step 8 in a browser,
+a contained source test against a live writer, the narrative timeout with a real
+unreachable provider, a `docker build` — need a PostgreSQL-backed running stack
+this sandbox does not have. Each fix is asserted at the level it was made, and
+that is a smaller claim than the manifest's.
+
 ## [2.1077.0] - 2026-08-21
 
 ### The release could not be installed, and npm said the lockfile was missing

@@ -749,27 +749,43 @@ function ThreatBreakdownPie({ artifacts }: { artifacts: OffenseArtifact[] }) {
 function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const [narrativeStatus, setNarrativeStatus] = useState<"idle" | "queued" | "timed_out">("idle");
 
   const { data: narrativeNote, isLoading: narrativeLoading } = useQuery<NarrativeNote | null>({
     queryKey: [`/api/offenses/${offenseId}/narrative`],
     queryFn: () => apiJson<NarrativeNote>(`/api/offenses/${offenseId}/narrative`).catch(() => null),
-    staleTime: 30_000,
+    // The POST endpoint only queues background work. Keep checking while the
+    // job is expected to run instead of doing one early refetch and reverting
+    // to an indistinguishable empty state.
+    refetchInterval: narrativeStatus === "queued" ? 5_000 : false,
+    staleTime: 0,
   });
 
   const generateNarrative = useMutation({
     mutationFn: () => apiJson(`/api/offenses/${offenseId}/narrative`, "POST"),
     onSuccess: () => {
-      // Poll after 3s — narrative generation is async
-      setTimeout(() => {
-        queryClient.invalidateQueries({ queryKey: [`/api/offenses/${offenseId}/narrative`] });
-      }, 3000);
+      setNarrativeStatus("queued");
+      queryClient.invalidateQueries({ queryKey: [`/api/offenses/${offenseId}/narrative`] });
     },
     onError: (error: any) => {
+      setNarrativeStatus("idle");
       toast({ title: "Generation Failed", description: error?.message || "Failed to generate narrative", variant: "destructive" });
     },
   });
 
   const [expanded, setExpanded] = useState(true);
+
+  useEffect(() => {
+    if (narrativeNote && narrativeStatus !== "idle") {
+      setNarrativeStatus("idle");
+    }
+  }, [narrativeNote, narrativeStatus]);
+
+  useEffect(() => {
+    if (narrativeStatus !== "queued") return;
+    const timeout = window.setTimeout(() => setNarrativeStatus("timed_out"), 60_000);
+    return () => window.clearTimeout(timeout);
+  }, [narrativeStatus]);
 
   if (narrativeLoading) {
     return (
@@ -799,28 +815,34 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
           </CardTitle>
         </CardHeader>
         <CardContent className="py-4">
-          {generateNarrative.isPending ? (
+          {narrativeStatus === "queued" ? (
             <div className="text-center py-4">
               <div className="relative mx-auto w-10 h-10 mb-3">
                 <Loader2 className="h-10 w-10 animate-spin text-purple-500" />
                 <Brain className="h-4 w-4 absolute inset-0 m-auto text-purple-300" />
               </div>
               <p className="text-sm text-purple-300 animate-pulse">Queued — narrative generating in background…</p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">This page will update in ~30 seconds</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Checking for the result every 5 seconds for up to one minute.</p>
             </div>
           ) : (
             <div className="text-center py-4">
               <Brain className="h-10 w-10 mx-auto mb-3 text-purple-500 opacity-50" />
               <p className="text-sm text-gray-400 mb-3">
-                No narrative yet. Generate a structured AI analysis of this offense.
+                {narrativeStatus === "timed_out"
+                  ? "No narrative was returned. Configure a working AI model or API key, then try again."
+                  : "No narrative yet. Generate a structured AI analysis of this offense."}
               </p>
               <Button
-                onClick={() => generateNarrative.mutate()}
+                onClick={() => {
+                  setNarrativeStatus("idle");
+                  generateNarrative.mutate();
+                }}
+                disabled={generateNarrative.isPending}
                 className="bg-purple-700 hover:bg-purple-600 text-white"
                 size="sm"
               >
                 <Brain className="h-4 w-4 mr-2" />
-                Generate AI Narrative
+                {narrativeStatus === "timed_out" ? "Retry AI Narrative" : "Generate AI Narrative"}
               </Button>
               {generateNarrative.isError && (
                 <p className="text-xs text-red-400 mt-2">

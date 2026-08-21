@@ -140,8 +140,15 @@ export default function OnboardingWizard() {
       if (stepNumber < ONBOARDING_STEPS.length) {
         setCurrentStep(stepNumber + 1);
       }
-      
+
       queryClient.invalidateQueries({ queryKey: ["/api/onboarding/progress"] });
+      if (stepNumber === ONBOARDING_STEPS.length) {
+        // Launch used to navigate directly to the dashboard, leaving the final
+        // required step unrecorded forever. Persist first, then redirect only
+        // after the completion mutation succeeds.
+        window.location.href = "/";
+        return;
+      }
       toast({
         title: "Step Completed",
         description: "Your progress has been saved successfully.",
@@ -482,13 +489,14 @@ function StepContent({ step, data, onDataChange, onComplete, onPrevious, canProc
                 <ArrowRight className="h-4 w-4 ml-2" />
               </Button>
             ) : (
-              <Button 
-                onClick={() => window.location.href = "/"}
+              <Button
+                onClick={handleNext}
+                disabled={isLoading}
                 className="bg-green-600 hover:bg-green-700"
                 data-testid="button-launch"
               >
                 <Rocket className="h-4 w-4 mr-2" />
-                Launch ExSIEM
+                {isLoading ? "Launching..." : "Launch ExSIEM"}
               </Button>
             )}
           </div>

@@ -3240,11 +3240,17 @@ export class DatabaseStorage implements IStorage {
     if (!existing) return null;
     const completed = [...new Set([...(existing.completedSteps || []), stepNumber])];
     const newStepData = { ...(existing.stepData || {}), [stepNumber]: stepData || {} };
-    const isCompleted = completed.length >= (existing.totalSteps || 8);
+    const totalSteps = existing.totalSteps || 8;
+    const isCompleted = completed.length >= totalSteps;
     return this.updateOnboardingProgress(userId, {
       completedSteps: completed,
       stepData: newStepData,
-      currentStep: Math.max(stepNumber + 1, existing.currentStep || 1),
+      // The final completed step must remain the active valid step. Advancing
+      // it to totalSteps + 1 makes the client render “Step 9 of 8” with no
+      // content on a completed onboarding record.
+      currentStep: isCompleted
+        ? totalSteps
+        : Math.max(stepNumber + 1, existing.currentStep || 1),
       isCompleted,
       ...(isCompleted ? { completedAt: new Date() } : {}),
     });

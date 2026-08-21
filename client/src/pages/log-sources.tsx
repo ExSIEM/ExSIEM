@@ -678,6 +678,9 @@ export default function LogSources() {
         description: data.message,
         variant: data.success ? "default" : "destructive",
       });
+      // The source test may update its exact source's liveness and counters.
+      // Refresh the card immediately so a successful verification is visible.
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
     },
     onError: (err: any) => {
       toast({ title: "Test failed", description: err?.message || "Unknown error", variant: "destructive" });

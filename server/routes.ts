@@ -558,6 +558,13 @@ async function testAiModel(model: any) {
       const isAnthropic = model.endpoint?.includes('anthropic.com');
       const isGoogle = model.endpoint?.includes('googleapis.com') || model.endpoint?.includes('generativelanguage');
       const isAzure = model.endpoint?.includes('azure.com') || model.endpoint?.includes('cognitiveservices');
+      // The UI persists Local / Self-Hosted selections as modelType "local",
+      // even when its endpoint is Ollama's native `/api/chat`. Detect that
+      // stable endpoint shape as well as the explicit type/default port, so
+      // custom-port Ollama servers are not mistaken for OpenAI-compatible APIs.
+      const isOllama = model.modelType?.toLowerCase() === 'ollama' ||
+        /:11434(?:\/|$)/.test(model.endpoint || '') ||
+        /\/api\/chat\/?$/i.test(model.endpoint || '');
       
       // Build request based on provider
       let requestBody: any;
@@ -566,7 +573,23 @@ async function testAiModel(model: any) {
         ...(model.headers || {}),
       };
 
-      if (isAnthropic) {
+      if (isOllama) {
+        // Ollama uses its native chat endpoint and payload. Treating an existing
+        // `/api/chat` URL as an OpenAI base URL previously produced the invalid
+        // `/api/chat/v1/chat/completions` path, so a healthy local runtime could
+        // never pass the configuration test.
+        let testEndpoint = model.endpoint.replace(/\/+$/, '');
+        if (!/\/api\/chat$/i.test(testEndpoint)) {
+          testEndpoint = testEndpoint.replace(/\/api$/i, '') + '/api/chat';
+        }
+        requestBody = {
+          model: modelName,
+          messages: [{ role: 'user', content: 'Reply with OK.' }],
+          stream: false,
+          options: { num_predict: 10, temperature: 0.1 },
+        };
+        model = { ...model, endpoint: testEndpoint };
+      } else if (isAnthropic) {
         // Anthropic Claude format
         headers["x-api-key"] = model.apiKey || "";
         headers["anthropic-version"] = "2023-06-01";
@@ -10970,6 +10993,14 @@ Be specific, actionable, and concise. Use security terminology.`;
   // GET /api/offenses/:id/narrative — get existing AI narrative note
   app.get("/api/offenses/:id/narrative", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      // The POST above only QUEUES generation, so the card polls this read every
+      // five seconds waiting for the worker to finish. A browser-cacheable
+      // response would answer those polls from the cache and the narrative would
+      // never appear — the same defect class as B56-CONFIG-001, arriving through
+      // a poll instead of an invalidation. Stated rather than relied upon: this
+      // route set no directive at all, which happens to be uncacheable today
+      // only because there is nothing for a heuristic to compute a lifetime from.
+      res.set("Cache-Control", "no-store");
       const { id } = req.params;
       const tenantId: string = (req as any).tenantId;
       const [note] = await db
@@ -15253,25 +15284,33 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const { stepNumber, stepData } = req.body;
 
-      if (!stepNumber || typeof stepNumber !== 'number') {
-        return res.status(400).json({ message: "Valid step number is required" });
+      if (!Number.isInteger(stepNumber) || stepNumber < 1 || stepNumber > 8) {
+        return res.status(400).json({ message: "stepNumber must be an integer between 1 and 8" });
       }
 
-      const progress = {
-        id: `onb_${userId}`,
-        userId,
-        tenantId: req.user?.claims?.tenantId || null,
-        currentStep: stepNumber + 1,
-        totalSteps: 8,
-        completedSteps: [stepNumber],
-        stepData: stepData ? { [stepNumber]: stepData } : {},
-        isCompleted: stepNumber >= 8,
-        startedAt: new Date().toISOString(),
-        completedAt: stepNumber >= 8 ? new Date().toISOString() : undefined,
-        lastActivityAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
+      // Persist rather than returning a hand-built success shape. The prior
+      // implementation reported a successful completion but never wrote to
+      // onboarding_progress, so every refetch correctly returned zero completed
+      // steps and the final launch screen claimed the user had done nothing.
+      let progress = await storage.completeOnboardingStep(userId, stepNumber, stepData);
+      if (!progress) {
+        // Be resilient if a client posts a completion before its first GET
+        // progress request has created the row.
+        await storage.createOnboardingProgress({
+          userId,
+          tenantId: req.user?.claims?.tenantId || (req as any).tenantId || null,
+          currentStep: 1,
+          totalSteps: 8,
+          completedSteps: [],
+          stepData: {},
+          isCompleted: false,
+        } as any);
+        progress = await storage.completeOnboardingStep(userId, stepNumber, stepData);
+      }
+
+      if (!progress) {
+        throw new Error("Unable to persist onboarding progress");
+      }
 
       res.json(progress);
     } catch (error: any) {
