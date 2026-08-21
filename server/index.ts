@@ -471,6 +471,17 @@ async function startServer(): Promise<void> {
         }
       })
       .catch((e: any) => startLog.warn(`[BackupPreflight] check skipped: ${e?.message ?? String(e)}`));
+
+    // Boot is the moment right after the crash or restart that strands a
+    // backup: the row says 'running', no process is running it, and nothing
+    // ever revisited it (B56-OPS-001). Reconcile expired leases to a terminal
+    // state before an operator opens the dashboard and sees a spinner for work
+    // nobody is doing. Worker 1 only — the UPDATE is atomic, but there is no
+    // reason for every worker to race it.
+    import("./backupService")
+      .then((b) => b.reconcileStaleBackups())
+      .then((n) => { if (n > 0) startLog.warn(`[BackupPreflight] marked ${n} interrupted backup run(s) as failed`); })
+      .catch((e: any) => startLog.warn(`[BackupPreflight] backup reconciliation skipped: ${e?.message ?? String(e)}`));
   }
 
   const app = express();

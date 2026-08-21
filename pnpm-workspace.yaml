@@ -27,6 +27,23 @@
 # verified at release time and not only at install time.
 minimumReleaseAge: 10080          # minutes (7 days)
 
+# ── Which pnpm reads this file (B56-INST-001/002) ────────────────────────────
+# The settings below only take effect on a pnpm new enough to read them from
+# pnpm-workspace.yaml. An older pnpm ignores them, falls back to asking for
+# interactive `pnpm approve-builds`, and (in the version the Build 56 audit ran)
+# also generated a `.bin/esbuild` shim that invokes a NATIVE binary through
+# node — `SyntaxError: Invalid or unexpected token` in the middle of a
+# production build, from a file the operator never wrote.
+#
+# Neither failure is diagnosable from its own error message, and both are the
+# same root cause: the repository declared a policy without declaring which
+# tool must read it. `engines.pnpm` in package.json now states the requirement,
+# and pnpm enforces it — an operator on an older pnpm is told to upgrade
+# instead of being sent to an interactive prompt or a mangled build. The bound
+# is the version this repo's clean-install path is actually verified against in
+# CI (.github/workflows/ci.yml: pnpm-clean-install), not a guess about the
+# oldest that might work.
+
 # ── Dependency build-script policy (B55-INST-001) ────────────────────────────
 # pnpm >= 10 refuses to run a dependency's install/postinstall script unless the
 # project says which packages may run one. Undeclared, the install prints a

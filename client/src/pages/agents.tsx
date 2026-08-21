@@ -16,7 +16,14 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { z } from "zod";
-import { insertAgentSchema, type InsertAgent, type Agent } from "@shared/schema";
+import { insertAgentSchema, type InsertAgent, type Agent as AgentRow } from "@shared/schema";
+
+// GET /api/agents returns each row plus `liveQueryEnabled`, resolved server-side
+// from the group template merged with the agent's own config — the same merge
+// the endpoint pulls, which is the only place that question can be answered
+// correctly (B56-AGENT-002). Optional so an older server simply leaves it
+// undefined and the action stays available rather than being wrongly blocked.
+type Agent = AgentRow & { liveQueryEnabled?: boolean };
 
 // The REGISTRATION FORM's schema — the operator-provided fields only.
 //
@@ -2219,10 +2226,31 @@ service:
                         <Settings2 className="w-4 h-4 mr-2" />
                         Configure
                       </Button>
-                      <Button variant="outline" size="sm" onClick={() => onLiveQuery(agent)}>
+                      {/* A live query is only collected by an endpoint whose
+                          query worker is armed, and the capability is off by
+                          default — offering it otherwise queues a request
+                          nothing will ever answer, under a toast promising a
+                          reply on the next poll (B56-AGENT-002). */}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onLiveQuery(agent)}
+                        disabled={agent.liveQueryEnabled === false}
+                        data-testid={`button-live-query-${agent.id}`}
+                        title={
+                          agent.liveQueryEnabled === false
+                            ? "Live query is not enabled on this agent — turn on \"Enable live query\" in Configure, then wait for its next heartbeat"
+                            : undefined
+                        }
+                      >
                         <Activity className="w-4 h-4 mr-2" />
                         View Activity
                       </Button>
+                      {agent.liveQueryEnabled === false && (
+                        <span className="text-xs text-muted-foreground self-center">
+                          Live query disabled
+                        </span>
+                      )}
                       {getAgentConfig(agent).reported?.capabilities?.includes("active-response") && agent.status === 'active' && (
                         <>
                           <Button

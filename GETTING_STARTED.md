@@ -117,10 +117,25 @@ sudo systemctl status exsiem
 The commands above use npm. This repository also ships `pnpm-lock.yaml` and `pnpm-workspace.yaml`, and `pnpm install --no-frozen-lockfile` is a supported path — it needs no manual approval step:
 
 ```bash
-pnpm install --no-frozen-lockfile   # exits 0; no `pnpm approve-builds` needed
+pnpm --version                      # must satisfy engines.pnpm in package.json
+pnpm install --frozen-lockfile      # exits 0; no `pnpm approve-builds` needed
 pnpm check                          # tsc
 pnpm build
 ```
+
+**The pnpm version matters.** `package.json` declares `engines.pnpm`, and pnpm
+enforces it — an older pnpm stops with a message telling you to upgrade rather
+than failing in a way that looks like a repository defect. Two such failures
+were reported from older versions, and neither error names its real cause:
+
+- `ERR_PNPM_IGNORED_BUILDS`, sending you to an interactive `pnpm approve-builds`
+  — an older pnpm does not read the build-script policy from
+  `pnpm-workspace.yaml`, so it thinks nothing has been decided.
+- `SyntaxError: Invalid or unexpected token` partway through `pnpm build` — an
+  older pnpm generates a `node_modules/.bin/esbuild` shim that runs a *native*
+  binary through `node`.
+
+If you see either, check `pnpm --version` first.
 
 pnpm 10 and later will not run a dependency's `install`/`postinstall` script unless the project says which packages may run one. Left undeclared, the install either prints a warning and skips them all, or — in an environment that sets `strictDepBuilds` — exits **1** with `ERR_PNPM_IGNORED_BUILDS` and points you at an interactive `pnpm approve-builds` that an unattended deployment cannot answer.
 

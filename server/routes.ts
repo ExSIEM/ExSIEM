@@ -165,7 +165,7 @@ import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult
 import { clientCertFingerprint, evaluateAgentCertPin, normalizeFingerprint, isValidSha256Fingerprint, fingerprintFromPem } from './agentMtls';
 import { assembleThreatScanBlock, validateThreatRuleDefinition, VALID_SEVERITIES } from './threatScan';
 import { annotateRejectedRules, assembleLogPipelineBlock, validatePipelineRule } from './logPipeline';
-import { resolveAgentConfig, effectiveConfigUpdatedAt } from './agentConfig';
+import { resolveAgentConfig, effectiveConfigUpdatedAt, isLiveQueryEnabled } from './agentConfig';
 import { buildAgentVersionManifest } from './agentVersion';
 import { buildAgentAddonsManifest, ADDON_DOWNLOADABLES } from './agentAddons';
 import { assembleDetectionRuleBlock, validateDetectionRule, VALID_SEVERITIES as AGENT_DETECTION_SEVERITIES } from './predetect';
@@ -3941,7 +3941,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const callerTenantId = (req as any).tenantId;
       const callerUser = await storage.getUser((req as any).user?.claims?.sub);
       const cache = CacheService.getInstance();
-      res.set("Cache-Control", "private, max-age=120, stale-while-revalidate=600");
+      res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
       // Only superadmin sees all tenants; tenant admins see only their own
       if (callerUser?.role === 'superadmin') {
         const cacheKey = `tenants:all`;
@@ -4229,7 +4229,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const _hCacheKey = `health:${callerUser?.role === 'superadmin' ? 'all' : req.tenantId}`;
       const _hCached = _hCache.get<any[]>('query', _hCacheKey);
       if (_hCached) {
-        res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+        res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
         return res.json(_hCached);
       }
 
@@ -4276,7 +4276,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
 
       _hCache.set('query', _hCacheKey, health, 30_000);
-      res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+      res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
       res.json(health);
     } catch (error: any) {
       const _hc = error?.cause?.message ?? '';
@@ -4356,6 +4356,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
     res.json({ version: AGENT_VERSION });
   });
 
+  /**
+   * Which of these agents will actually collect a live query (B56-AGENT-002)?
+   *
+   * The capability is off by default and may be turned on by the agent's own
+   * config OR by its group template, so it can only be answered by resolving
+   * the same merge the agent pulls. Group rows are fetched once per distinct
+   * group for the page being returned, not once per agent.
+   */
+  async function resolveLiveQueryFlags(agents: any[]): Promise<Map<string, boolean>> {
+    const out = new Map<string, boolean>();
+    const groupIds = [...new Set(agents.map((a) => a?.groupId).filter(Boolean))];
+    const groupConfigs = new Map<string, any>();
+    await Promise.all(groupIds.map(async (gid: any) => {
+      try {
+        const g = await storage.getAgentGroupById(gid);
+        groupConfigs.set(gid, g?.config ?? null);
+      } catch { groupConfigs.set(gid, null); }
+    }));
+    for (const a of agents) {
+      if (!a?.id) continue;
+      out.set(a.id, isLiveQueryEnabled(a.groupId ? groupConfigs.get(a.groupId) : null, a.config));
+    }
+    return out;
+  }
+
   app.get("/api/agents", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -4380,7 +4405,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         storage.getAgentCount(tenantId, filters),
       ]);
       res.setHeader("X-Total-Count", String(total));
-      res.json(Array.isArray(agents) ? agents.map(maskAgent) : agents);
+      if (!Array.isArray(agents)) return res.json(agents);
+      // Additive: the fleet page needs to know whether an agent's live-query
+      // worker is armed before it offers to send one (B56-AGENT-002). Derived
+      // from the effective (group-merged) config, never from the agent's own
+      // partial config alone.
+      const liveQuery = await resolveLiveQueryFlags(agents as any[]);
+      res.json((agents as any[]).map((a) => ({ ...maskAgent(a), liveQueryEnabled: liveQuery.get(a.id) === true })));
     } catch (error: any) {
       routeLog.error(`GET /api/agents failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch agents" });
@@ -4397,7 +4428,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const cutoff = Number.isFinite(staleSecs) && staleSecs > 0
         ? new Date(Date.now() - staleSecs * 1000) : undefined;
       const summary = await storage.getAgentFleetSummary(tenantId, cutoff);
-      res.set("Cache-Control", "private, max-age=10");
+      res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
       res.json(summary);
     } catch (error: any) {
       routeLog.error(`GET /api/agents/summary failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -5295,6 +5326,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const agent = await storage.getAgentById(id);
       if (!agent) return res.status(404).json({ message: "Agent not found" });
       if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      // The endpoint only arms its query poll loop when the effective config
+      // enables it, and the capability is off by default — so queueing a query
+      // for a disabled agent produces a PENDING row nothing will ever collect,
+      // under a UI toast promising an answer on the next poll (B56-AGENT-002).
+      // Refuse it here, where the effective (group-merged) configuration is
+      // known, and say which switch turns it on.
+      let groupConfigForQuery: any = null;
+      if ((agent as any).groupId) {
+        try { groupConfigForQuery = (await storage.getAgentGroupById((agent as any).groupId))?.config ?? null; } catch { /* agent config alone then */ }
+      }
+      if (!isLiveQueryEnabled(groupConfigForQuery, (agent as any).config)) {
+        return res.status(409).json({
+          message:
+            `Live query is not enabled on "${(agent as any).name ?? agent.id}". The endpoint only polls for queries when ` +
+            `enableLiveQuery is set on the agent (or on its group), so this request would never be collected. ` +
+            `Enable it in the agent's configuration, then retry once the agent has picked up the change on its next heartbeat.`,
+          reason: "live_query_disabled",
+          agentId: agent.id,
+        });
+      }
 
       const { queryType, params, reason, ttlSecs } = req.body ?? {};
       const validated = validateQuery(queryType, params);
@@ -6648,7 +6700,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const statsCacheKey = `dashboard-stats:${tenantId ?? "all"}`;
       const cachedStats = statsCache.get<any>('query', statsCacheKey);
       if (cachedStats) {
-        res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
+        res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
         return res.json(cachedStats);
       }
 
@@ -8480,14 +8532,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       const cacheKey = `ai-models:${tenantId}`;
       const cached = cache.get<any[]>('query', cacheKey);
       if (cached) {
-        res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
+        res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
         return res.json(cached);
       }
       const models = await storage.getAiModels(tenantId);
       // Mask stored API keys AND custom header credentials — never expose to the browser
       const masked = (models as any[]).map(maskModel);
       cache.set('query', cacheKey, masked);
-      res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
+      res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
       res.json(masked);
     } catch (error: any) {
       routeLog.error(`GET /api/ai-models failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -13257,7 +13309,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const [row] = await db.select({ n: sql<number>`count(*)::int` })
         .from(iocEntriesTable)
         .where(tenantId ? eq(iocEntriesTable.tenantId, tenantId) : undefined);
-      res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+      res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
       res.json({ total: Number((row as any)?.n ?? 0) });
     } catch (error: any) {
       routeLog.error(`Error fetching IOC count: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -16792,12 +16844,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       const cacheKey = `rules:${tenantId}`;
       const cached = cache.get<any[]>('query', cacheKey);
       if (cached) {
-        res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=300");
+        res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
         return res.json(cached);
       }
       const rules = await storage.getDetectionRules(tenantId);
       cache.set('query', cacheKey, rules);
-      res.set("Cache-Control", "private, max-age=60, stale-while-revalidate=300");
+      res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
       res.json(rules);
     } catch (error: any) {
       routeLog.error(`Error fetching detection rules: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -19689,7 +19741,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const cacheKey = `ueba-anomalies:${tenantId}:${userProfileId ?? ""}:${status ?? ""}:${limit}`;
       const cached = cache.get<any>('query', cacheKey);
       if (cached) {
-        res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+        res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
         return res.json(cached);
       }
       const anomalies = await storage.getUebaAnomalies(userProfileId, tenantId, status, limit);
@@ -19705,7 +19757,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           ?? 0,
       }));
       cache.set('query', cacheKey, withScore, 15_000);
-      res.set("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
+      res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
       res.json(withScore);
     } catch (error: any) {
       routeLog.error(`Error fetching UEBA anomalies: ${error?.message ?? String(error)}`, { stack: error?.stack });

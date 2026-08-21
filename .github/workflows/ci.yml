@@ -1218,10 +1218,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install pnpm
-        run: npm install -g pnpm@10
+      # The version the repo REQUIRES (package.json engines.pnpm), not "latest
+      # 10" — B56-INST-001/002 were both an older pnpm behaving differently
+      # with the same repository, so the gate has to run the pinned one.
+      - name: Install the pnpm version this repo requires
+        run: |
+          set -eu
+          required="$(node -p "require('./package.json').engines.pnpm.replace(/^[^0-9]*/,'')")"
+          echo "engines.pnpm requires >= $required"
+          npm install -g "pnpm@$required"
+          pnpm --version
       - name: The documented clean install must exit zero with no manual approval
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
       - name: No build script may be ignored by DEFAULT — every one is a declared decision
         run: |
           set -eu
