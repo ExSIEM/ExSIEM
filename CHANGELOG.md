@@ -3,6 +3,57 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1074.0] - 2026-08-20
+
+### The audit's second tier
+The 1.00-score band of `npm run rules:names` is exhausted — there are no remaining pairs whose names are identical after the filler words come out. This batch works the **0.75–0.99** band: names that differ by a real word rather than by *Detected*.
+
+In every one of these pairs, one side was built out of verdict vocabulary and could not fire. That is why none of them had ever co-fired in the multiplicity bench, and it is the same reason the backlog was invisible for so long.
+
+| Retired | Into |
+|---|---|
+| AWS EC2 Instance Metadata Service v1 Abuse | AWS EC2 Instance Metadata Service Abuse |
+| Image File Execution Options Injection | Windows Image File Execution Options Injection |
+| Known Tor Exit Node Communication | Tor Exit Node Communication |
+| XML External Entity (XXE) Injection | XXE Injection Attack |
+| XML External Entity Injection Detected | XXE Injection Attack |
+| Credential Access via Windows Credential Manager | Credential Manager / Windows Vault Access |
+| Domain Generation Algorithm Traffic Detected | Domain Generation Algorithm (DGA) Traffic |
+| Kubernetes Node Compromise via kubelet | Kubernetes Node Compromise via Kubelet API |
+| Process Spawned from Unusual Parent | Child Process Spawned from Unusual Parent |
+| Protocol Anomaly - Non-Standard Port Usage | Protocol on Non-Standard Port (Protocol Anomaly) |
+| Docker Socket Mounted in Container | Docker Socket Exposed or Mounted in Container |
+
+XXE is now a **four-way** consolidation: two rules folded here, on top of the pair merged one release earlier.
+
+### Six survivors rewritten, not merely unioned
+- **IFEO persistence is a registry write**, so the rule reads the key path and its `Debugger`, `GlobalFlag`, `MonitorProcess` and `ReportingMode` values — not `IFEO.*debugger.*malicious`. Enumerating the key stays quiet.
+- **"Unusual parent" is a property of the pair**, not a word in the log. The rule now names the pairs: an Office application or PDF reader, or a web-server worker, launching an interpreter. `WINWORD.EXE` started by `explorer.exe` is how Word normally starts.
+- **The Docker rule was tightened while merging.** Both sides matched a bare `docker.sock` — which appears in every daemon start-up line — and `--privileged.*docker`, which is an ordinary privileged run. It now requires the socket to be mounted, bound, exposed, or spoken to directly.
+- The kubelet rule's anonymous/unauthenticated test is **bidirectional**, because a real line puts that word before the port as often as after it, and gained the read-only port 10255 and `kubeletctl` by name.
+
+Two boundaries corrected: the `docker.sock` branch moved out of `Container Escape via Host Mount` to the rule named for it, and the DGA merge became a union of *all* conditions.
+
+### A merge is a union of conditions, not of first conditions
+That DGA merge is the **third time this session** a retirement has quietly lost a detection by folding in only `condition[0]`.
+
+The retired DGA rule's real work was in its **second** condition — a run of seven consonants — and in a **third** the survivor never had: an exclusion for internal domains. That exclusion is what keeps the consonant test off `srv-sqlcluster.corp.internal`, which is exactly as consonant-dense as a DGA label. Retiring the rule and copying one condition took the consonant-dense scenario dark.
+
+The efficacy gate caught it, as it caught the `san:upn=` case and the `WmiEventConsumer` case in the previous release. Three for three — the gate is doing its job. But the lesson is procedural rather than mechanical, and worth stating plainly: **the union has to be of everything the retired rule matched on, including its negations.** There is no cheap source-level check for this after the rule is deleted, so no gate has been invented for it; the honest control is the corpus.
+
+### Honest limits
+- **1,104 of 1,582 rules (70%) are still UNTESTED** — 312 critical, 593 high.
+- 36% of rule branches still need a verdict word. Reported every run, not gated.
+- **136 name-collision pairs remain, 72 sharing a technique** — down from 167 / 103 when the audit was written two releases ago. The number moves visibly now, which is the point of having built it. It remains a floor: the audit cannot see a duplicate whose names differ.
+
+### Gates
+- Detection efficacy **612/612**.
+- False-positive rate **0.00%** across 426 benign templates.
+- Alert multiplicity **improved**: 1.44 → **1.43**, worst 4.
+- Security-regression 3,093 invariants. Reachability **100%**. Rule ledger DEAD 0, NOISY 0.
+- Dead-branch, substring-collision, parser claim-gate, healthy-state, repo-integrity: all clean.
+- UNTESTED 1,111 → **1,104**; shipped rules 1,593 → **1,582**.
+
 ## [2.1073.0] - 2026-08-20
 
 ### The duplicate backlog is measurable now
