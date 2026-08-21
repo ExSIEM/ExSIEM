@@ -129,6 +129,22 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1074.0 ─────────────────────────────────────────────────────────────
+  // The name-collision audit's second tier. The 1.00-score band is exhausted, so
+  // these come from 0.75-0.99: names that differ by a real word rather than by
+  // "Detected". In every pair one side was built out of verdict vocabulary and
+  // could not fire, which is why none of them had ever co-fired in the bench.
+  "AWS EC2 Instance Metadata Service v1 Abuse": "AWS EC2 Instance Metadata Service Abuse",
+  "Image File Execution Options Injection": "Windows Image File Execution Options Injection",
+  "Known Tor Exit Node Communication": "Tor Exit Node Communication",
+  "XML External Entity (XXE) Injection": "XXE Injection Attack",
+  "XML External Entity Injection Detected": "XXE Injection Attack",
+  "Credential Access via Windows Credential Manager": "Credential Manager / Windows Vault Access",
+  "Domain Generation Algorithm Traffic Detected": "Domain Generation Algorithm (DGA) Traffic",
+  "Kubernetes Node Compromise via kubelet": "Kubernetes Node Compromise via Kubelet API",
+  "Process Spawned from Unusual Parent": "Child Process Spawned from Unusual Parent",
+  "Protocol Anomaly - Non-Standard Port Usage": "Protocol on Non-Standard Port (Protocol Anomaly)",
+  "Docker Socket Mounted in Container": "Docker Socket Exposed or Mounted in Container",
   // ── 2.1070.0 ─────────────────────────────────────────────────────────────
   // The largest consolidation yet: FIVE clusters at once — three ADCS rules,
   // three token-impersonation rules, three FIN7 rules, two executive-impersonation

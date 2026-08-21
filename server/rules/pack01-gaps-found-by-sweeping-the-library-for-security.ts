@@ -1709,27 +1709,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },
-  {
-    name: "XML External Entity (XXE) Injection",
-    description: "XXE payload detected in web request targeting internal resources",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 3 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(<!DOCTYPE|<!ENTITY.*SYSTEM|<!ENTITY.*PUBLIC|SYSTEM.*file://|entity.*&xxe))|(?:(XXE.*inject.*detect|XML.*external.*entity.*attack|<!ENTITY.*SYSTEM.*file|DOCTYPE.*ENTITY.*SYSTEM|xml.*xxe.*vulnerability.*exploit|xml.*entity.*ssrf.*via.*XXE))|(?:(xxe.*inject|DOCTYPE.*SYSTEM.*file|xml.*external.*entity|ENTITY.*file:///|xml.*entity.*inject|xxe.*detect|DOCTYPE.*ENTITY.*attack|xml.*SYSTEM.*etc.*passwd|xxe.*payload))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Web Attack",
-    alertTitle: "XXE Injection Attempt Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
 
   // ── Identity and Access ───────────────────────────────────────────────────────
   {

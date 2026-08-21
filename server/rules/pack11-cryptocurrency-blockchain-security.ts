@@ -416,21 +416,6 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Threat Intelligence Integration Rules ─────────────────────────────────────
   {
-    name: "Known Tor Exit Node Communication",
-    description: "Detects network communications to/from known Tor exit nodes indicating anonymized activity.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(tor.*exit.*node.*connect|known.*tor.*IP.*traffic|onion.*routing.*exit.*node|tor.*anonymization.*detect|TOR.*relay.*communication|known.*tor.*network.*IP)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "Communication via Tor Exit Node Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1090.003"],
-  },
-  {
     name: "Bulletproof Hosting Provider Communication",
     description: "Detects network connections to known bulletproof hosting providers commonly used for C2 and malware distribution.",
     ruleType: "pattern_match",
@@ -1377,21 +1362,6 @@ export const RULES_PACK11: SeedRule[] = [
     alertTitle: "GCP Cloud Run Serverless Abuse Detected",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1610"],
-  },
-  {
-    name: "AWS EC2 Instance Metadata Service v1 Abuse",
-    description: "Detects exploitation of EC2 IMDSv1 (without IMDSv2 token requirement) for credential theft via SSRF.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IMDSv1.*SSRF.*exploit|169\\.254\\.169\\.254.*credential.*steal|EC2.*metadata.*SSRF.*attack|instance.*metadata.*service.*v1.*exploit|aws.*IMDS.*credential.*via.*SSRF|metadata.*endpoint.*credential.*exfil)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "EC2 IMDSv1 SSRF Credential Theft Detected",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.005"],
   },
   {
     name: "Cloud API Key Exposed in Public Repository",

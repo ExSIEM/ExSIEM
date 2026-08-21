@@ -739,21 +739,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTechniqueIds: ["T1552.007"],
   },
   {
-    name: "Kubernetes Node Compromise via kubelet",
-    description: "Detects exploitation of the Kubernetes kubelet API for node compromise.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kubelet.*api.*unauthorized|kubelet.*port.*10250.*exploit|kubelet.*exec.*unauthorized|anonymous.*kubelet.*access|kubelet.*ro.*port.*10255.*sensitive|kubelet.*cert.*bypass|run.*command.*kubelet.*api)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Kubernetes kubelet API Exploitation Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1609"],
-  },
-  {
     name: "Kubernetes Network Policy Bypass",
     description: "Detects attempts to bypass Kubernetes network policies for unauthorized lateral movement.",
     ruleType: "pattern_match",
@@ -1493,7 +1478,11 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects IFEO registry modification for debugger-based persistence or execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IFEO.*debugger.*set|Image.*File.*Execution.*Options.*modify|HKLM.*Image.*File.*Execution.*Options.*Debugger|IFEO.*persist.*detect|debugger.*IFEO.*inject|GlobalFlag.*IFEO.*set)" },
+      // Survivor of a pair; both sides were `IFEO.*debugger.*<verdict>` phrasings.
+      // IFEO persistence is a registry write and the key path says so: the Image
+      // File Execution Options key with a Debugger, GlobalFlag, MonitorProcess or
+      // ReportingMode value. Enumerating the key stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(Image[\\s_-]?File[\\s_-]?Execution[\\s_-]?Options[^\\n]{0,120}(Debugger|GlobalFlag|MonitorProcess|ReportingMode)|\\bIFEO\\b[^\\n]{0,60}(Debugger|GlobalFlag|MonitorProcess)|SilentProcessExit[^\\n]{0,60}MonitorProcess|Debugger[^\\n]{0,60}Image[\\s_-]?File[\\s_-]?Execution)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -588,20 +588,18 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects DNS queries to algorithmically generated domains commonly used by malware for resilient C2 communication.",
     ruleType: "pattern_match",
     conditions: [
-      // This rule matched only text describing the FINDING ("algorithmically
-      // generated domain", "entropy high dns") — phrasing that appears in an
-      // analyst's write-up, never in a DNS log — so it could not fire on its
-      // own. Now: a high VOLUME of long-label lookups from one host.
-      { field: "message", operator: "regex", value: "(?i)(\\bdns\\b|\\bnamed|\\bquery\\b|\\bresolver|\\bin\\s+(a|\\baaaa|\\btxt|\\bcname)\\b)" },
-      // LENGTH ALONE IS NOT RANDOMNESS. `[a-z0-9]{10,}` matched the registrable
-      // domain of ordinary providers — "cloudfront.net" is 10 characters — so this
-      // fired on 100/100 CDN lookups (measured). Real DGA labels mix digits into
-      // the alphabetic run; legitimate long labels (cloudfront, googleapis,
-      // sharepoint, salesforce, microsoftonline) essentially never do. Requiring
-      // TWO digits inside a 12+ character label keeps the algorithmic-domain
-      // signal and drops the provider names. Still a heuristic — the sound
-      // version needs entropy scoring, which a flat regex cannot express.
-      { field: "message", operator: "regex", value: "(?i)\\b(?=[a-z0-9]*[0-9][a-z0-9]*[0-9])[a-z0-9]{12,}\\.(\\bcom|\\bnet|\\borg|\\binfo|\\bbiz|\\bru|\\bcn|\\btop|\\bxyz|\\bcc|\\bpw|\\btk|\\bml|\\bga|\\bcf|\\bgq|\\bsu)\\b" },
+      // Survivor of a pair, and the merge is a UNION OF CONDITIONS, not just of
+      // the first one. The retired rule's real work was in its SECOND condition —
+      // a seven-consonant run — and in a third the survivor never had: an
+      // exclusion for internal domains. Retiring it without folding both in took
+      // the consonant-dense scenario dark, and the efficacy gate caught it. That
+      // is the third merge this session to lose a detection by copying only
+      // condition[0].
+      { field: "message", operator: "regex", value: "(?i)(\\bdns\\b|\\bnamed|\\bquery\\b|\\bresolver|\\bnxdomain|\\bin\\s+(a|\\baaaa|\\btxt|\\bcname)\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b(?=[a-z0-9]*[0-9][a-z0-9]*[0-9])[a-z0-9]{12,}\\.(\\bcom|\\bnet|\\borg|\\binfo|\\bbiz|\\bru|\\bcn|\\btop|\\bxyz|\\bcc|\\bpw|\\btk|\\bml|\\bga|\\bcf|\\bgq|\\bsu)\\b|[bcdfghjklmnpqrstvwxz]{7,})" },
+      // Corporate hostnames are consonant-dense too. Without this the union
+      // would alert on srv-sqlcluster.corp.internal every time it resolved.
+      { field: "message", operator: "not_regex", value: "(?i)\\.(internal|local|lan|corp|intranet|home\\.arpa|localdomain)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1215,7 +1213,11 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
             // Survivor of a name-collision pair found by `npm run rules:names`. The
       // union keeps every alternative both sides had; the twin is retired so one
       // event raises one alert.
-      { field: "message", operator: "regex", value: "(?i)(<!ENTITY[^\\n]{0,60}SYSTEM|<!DOCTYPE[^\\n]{0,80}ENTITY|xml[^\\n]{0,20}external[^\\n]{0,20}entity|SYSTEM[^\\n]{0,20}(file|expect|php):\\/\\/|ENTITY[^\\n]{0,40}SYSTEM[^\\n]{0,40}etc\\/passwd)" },
+      // Survivor of a THREE-way now: "XML External Entity (XXE) Injection" and
+      // "XML External Entity Injection Detected" were folded in alongside the pair
+      // merged one release earlier. Added the PUBLIC identifier form and the
+      // `&xxe;` expansion, which neither of the retired rules' unions covered.
+      { field: "message", operator: "regex", value: "(?i)(<!ENTITY[^\\n]{0,60}(SYSTEM|PUBLIC)|<!DOCTYPE[^\\n]{0,80}ENTITY|xml[^\\n]{0,20}external[^\\n]{0,20}entity|SYSTEM[^\\n]{0,20}(file|expect|php):\\/\\/|&xxe;|ENTITY[^\\n]{0,40}SYSTEM[^\\n]{0,40}etc\\/passwd)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1466,7 +1468,11 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects unauthenticated or anomalous access to the Kubelet API which can allow node-level command execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kubelet.*api.*unauthenticated|10250.*anonymous|kubelet.*exec.*unauthorized|curl.*10250.*run|\\bkubeletctl)" },
+      // Survivor of a pair whose names differed by the capitalisation of "API".
+      // Union of both, plus kubeletctl by name and the read-only port 10255. The
+      // anonymous/unauthenticated test is bidirectional: a real line puts that
+      // word before the port as often as after it.
+      { field: "message", operator: "regex", value: "(?i)(\\bkubeletctl\\b|kubelet[^\\n]{0,60}(unauthenticated|unauthoriz|anonymous)|(10250|10255)[^\\n]{0,40}(anonymous|unauthenticated|unauthoriz|exploit|\\/run\\/|\\/exec\\/)|(anonymous|unauthenticated|unauthoriz)[^\\n]{0,40}(10250|10255)|(curl|wget)[^\\n]{0,40}:10250|kubelet[^\\n]{0,40}(exec|run)[^\\n]{0,30}(unauthoriz|anonymous)|kubelet[^\\n]{0,40}cert[^\\n]{0,20}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -304,21 +304,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1137.001"],
   },
   {
-    name: "Credential Access via Windows Credential Manager",
-    description: "Detects access to Windows Credential Manager to extract stored credentials.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CredEnumerate.*credential.*manager|Windows.*Credential.*Manager.*dump|vaultcmd.*list.*extract|credential.*manager.*harvest|cmdkey.*list.*credentials)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Windows Credential Manager Credential Theft",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1555.004"],
-  },
-  {
     name: "Persistence via Netlogon Script",
     description: "Detects modification of Netlogon scripts for domain-wide persistence.",
     ruleType: "pattern_match",
@@ -842,21 +827,6 @@ export const RULES_PACK09: SeedRule[] = [
     alertTitle: "Windows Screensaver Hijacked for Persistence",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1546.002"],
-  },
-  {
-    name: "Image File Execution Options Injection",
-    description: "Detects IFEO debugger key abuse for persistence or privilege escalation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IFEO.*debugger.*malicious|Image.*File.*Execution.*Options.*inject|HKLM.*IFEO.*Debugger.*new|GlobalFlag.*IFEO.*silent.*process|Image.*File.*Execution.*backdoor)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Image File Execution Options (IFEO) Injection",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.012"],
   },
   {
     name: "Browser Extension Persistence Installation",

@@ -1447,7 +1447,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects suspicious parent-child process relationships like browsers spawning PowerShell or Adobe Reader spawning cmd.exe.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((\\bAcroRd32|FoxitReader|\\bSumatraPDF|libreoffice).*(cmd\\.exe|\\bpowershell|\\bwscript|\\bcscript|\\bmshta)|pdf.*spawn.*shell|reader.*spawn.*script)" },
+      // Survivor of a pair with "Process Spawned from Unusual Parent", whose every
+      // branch needed the log to say "unusual" or "suspicious". Unusual is a
+      // property of the PAIR, so the rule names the pairs: an Office or PDF
+      // reader, or a web-server worker, launching an interpreter. WINWORD being
+      // started by explorer.exe is how Word normally starts.
+      { field: "message", operator: "regex", value: "(?i)((AcroRd32|FoxitReader|SumatraPDF|libreoffice|soffice|WINWORD|EXCEL|POWERPNT|OUTLOOK|msaccess)[^\\n]{0,60}(cmd\\.exe|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin)|(w3wp|httpd|nginx|tomcat|java)[^\\n]{0,40}(spawn|child)[^\\n]{0,30}(cmd\\.exe|powershell|\\/bin\\/(bash|sh))|ParentImage[^\\n]{0,60}(WINWORD|EXCEL|AcroRd32|OUTLOOK)[^\\n]{0,120}(cmd\\.exe|powershell|wscript))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1684,7 +1689,11 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // bench only sees rules a SCENARIO reaches, and none of these had one, so
       // 2 rules for one signal cost nothing until the signal arrived. This is
       // the union of the family, at the highest severity any member carried.
-      { field: "message", operator: "regex", value: "(?i)(?:(/var/run/docker\\.sock.*mount|docker.*socket.*container.*exposed|volume.*docker\\.sock|container.*docker.*socket.*escape))|(?:(docker\\.sock|/var/run/docker.*access|docker.*socket.*mount|curl.*docker\\.sock|docker.*privileged.*container|--privileged.*docker|docker.*socket.*escape|container.*docker.*socket))" },
+      // Survivor of a pair, and tightened while merging. Both sides matched a bare
+      // `docker.sock`, which appears in every daemon start-up line, and
+      // `--privileged.*docker`, which is an ordinary privileged run. The rule now
+      // needs the socket to be MOUNTED, bound, exposed or spoken to directly.
+      { field: "message", operator: "regex", value: "(?i)((mount|volume|bind|hostPath|-v\\s)[^\\n]{0,60}\\/var\\/run\\/docker\\.sock|\\/var\\/run\\/docker\\.sock[^\\n]{0,60}(mount|volume|bind|expos)|docker[\\s_-]?socket[^\\n]{0,40}(mount|expos|escape)|(curl|wget)[^\\n]{0,40}docker\\.sock|docker-in-docker[^\\n]{0,40}socket)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

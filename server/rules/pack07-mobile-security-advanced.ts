@@ -578,21 +578,6 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTechniqueIds: ["T1190"],
   },
   {
-    name: "Protocol Anomaly - Non-Standard Port Usage",
-    description: "Detects well-known protocols communicating over non-standard ports for covert channels.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HTTP.*non-standard.*port|SSH.*port.*non.*22.*detect|HTTPS.*port.*unusual|protocol.*mismatch.*port|covert.*channel.*protocol.*port)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "medium",
-    outputCategory: "Command and Control",
-    alertTitle: "Protocol Using Non-Standard Port - Possible Covert Channel",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1571"],
-  },
-  {
     name: "Low-Volume Periodic Beaconing",
     description: "Detects low-volume periodic outbound connections at regular intervals (C2 beaconing).",
     ruleType: "aggregation",
@@ -1693,21 +1678,6 @@ export const RULES_PACK07: SeedRule[] = [
 
   // ── Endpoint Telemetry - Process Behavior ─────────────────────────────────
   {
-    name: "Process Spawned from Unusual Parent",
-    description: "Detects processes spawned from unexpected parent processes indicating malware execution.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(explorer\\.exe.*spawn.*powershell.*unusual|svchost.*spawn.*cmd.*suspicious|services\\.exe.*spawn.*unusual.*child|system.*spawn.*unknown.*process|unusual.*parent.*child.*process.*chain)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "Process Spawned from Unusual Parent Process",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059"],
-  },
-  {
     name: "High CPU Usage by Unknown Process",
     description: "Detects unknown processes consuming high CPU, possible crypto miner or exploit activity.",
     ruleType: "pattern_match",
@@ -1809,43 +1779,6 @@ export const RULES_PACK07: SeedRule[] = [
     alertTitle: "Connection to Bulletproof Hosting Provider",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1583.003"],
-  },
-  {
-    name: "Domain Generation Algorithm Traffic Detected",
-    description: "Detects DNS queries to DGA-generated domains used by botnets for C2 resilience.",
-    ruleType: "pattern_match",
-    conditions: [
-      // The consonant bar stays at seven. It was briefly raised to eight
-      // because the substring-collision audit reported this rule firing on
-      // `srvSSLv3node7.example.com` — but that carrier SPLICES a token into
-      // `srv…node7`, manufacturing a consonant run no real hostname has, and
-      // any four-consonant token clears eight just as easily. Raising the
-      // bar was chasing the audit's artifact, and it costs real coverage:
-      // Conficker-style labels sit at exactly seven. The audit now
-      // distinguishes a token collision from a shape match instead.
-      //
-      // This remains a heuristic and is worth saying so: no consonant bar
-      // separates generated labels from abbreviation-heavy ones cleanly,
-      // which is why the internal-zone negation below carries real weight.
-      // Same defect as above — it hunted for the words "domain generation
-      // algorithm"/"consonant cluster", i.e. the analysis, not the traffic.
-      // Now it tests the actual shape: a run of consonants no human-chosen
-      // name has, inside a DNS lookup.
-      { field: "message", operator: "regex", value: "(?i)(\\bdns\\b|\\bnamed|\\bquery\\b|\\bresolver|\\bnxdomain)" },
-      { field: "message", operator: "regex", value: "(?i)[bcdfghjklmnpqrstvwxz]{7,}" },
-      // The 7-consecutive-consonant test is a reasonable entropy proxy and it
-      // cannot tell a generated label from an abbreviation-heavy INTERNAL
-      // hostname — wkstnprdsql01 has eleven. A DGA callback resolves a public
-      // domain by definition, so the private zones are excluded outright.
-      { field: "message", operator: "not_regex", value: "(?i)\\.(internal|local|lan|corp|intranet|home\\.arpa|localdomain)\\b" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "Domain Generation Algorithm (DGA) Traffic Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1568.002"],
   },
   {
     name: "Passive DNS Similarity to Known Bad Domain",

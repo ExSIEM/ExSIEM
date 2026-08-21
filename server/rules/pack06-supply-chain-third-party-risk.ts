@@ -1604,27 +1604,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
 
   // ── Container Security Advanced ───────────────────────────────────────────
   {
-    name: "Docker Socket Mounted in Container",
-    description: "Detects containers with the Docker socket mounted, allowing full Docker daemon control.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(docker.*socket.*mount.*container|/var/run/docker\\.sock.*volume|docker.*socket.*privileged.*container|docker-in-docker.*socket.*mount|container.*docker.*socket.*escape))|(?:(docker.*socket.*mount.*container|/var/run/docker\\.sock.*mount|container.*docker.*socket.*expose|docker.*socket.*privilege.*container|k8s.*pod.*docker.*socket.*mount))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Docker Socket Mounted in Container - Host Escape Risk",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
-  {
     name: "Container Running as Root User",
     description: "Detects containers running as root user, violating container security best practices.",
     ruleType: "threshold",
