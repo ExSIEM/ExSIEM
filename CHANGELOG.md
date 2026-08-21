@@ -3,6 +3,54 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1069.0] - 2026-08-20
+
+### Thirteen more critical rules nothing had ever reached
+| Rule | Was | Now reads |
+|---|---|---|
+| DarkSide/BlackMatter Ransomware | `Colonial.*Pipeline.*attack.*pattern` | the ransom note `README.<8-char-id>.TXT`, the `.darkside` extension, the group names next to a ransom word |
+| Darkweb Mention of Company Assets | `darkweb.*company.*credentials` | access-broker listings, database dumps and source trees offered for sale — deliberately **not** credentials |
+| Data Exfiltration - Block and Investigate | `data.*exfiltration.*confirmed` ×6 | what a DLP actually writes: Forcepoint/Netskope/Digital Guardian/Purview emitting block or quarantine next to the policy that fired |
+| Data Transfer Between Classification Levels | `SECRET.*to.*UNCLASS.*transfer` | spillage, a cross-domain guard rejecting a transfer, a label downgraded or stripped |
+| Database Column-Level Encryption Bypass | `column.*encrypt.*bypass` | `OPEN SYMMETRIC KEY` + `DECRYPTBYKEY`, column master/encryption key reads, `SET ENCRYPTION OFF`, `pgp_sym_decrypt` |
+| Database Encryption by Ransomware | `.mdf.*encrypt.*ransomware` | the data files gaining an extension, or a ransom note in the data directory |
+| AI-Generated Deepfake for Fraud | `deepfake.*CEO.*fraud` ×7 | deepfake/voice-clone/face-swap next to a fraud word, a liveness or voice-biometric failure, the detection vendors by name |
+| Defense Contractor ITAR Data Exfiltration | `ITAR.*data.*exfil` | the markings themselves — ITAR, CUI, NOFORN, export-controlled — next to a movement verb |
+| DeFi Flash Loan Attack | `flash.*loan.*attack` | the `flashLoan(` call and oracle/price manipulation against a pool |
+| DMZ Breach - Internal from DMZ | `DMZ.*to.*internal.*unauthorized` | `srczone=DMZ dstzone=Trust`, with direction enforced |
+| DNP3 Protocol Unauthorized Command | `DNP3.*function.*code.*129` | DIRECT_OPERATE, SELECT-BEFORE-OPERATE, COLD/WARM RESTART |
+| DNP3 Unsolicited Response Attack | `DNP3.*unsolicited.*spoof` | an unsolicited response from an outstation not configured for it, spoofed, replayed, or failing secure authentication |
+| DNS Canary Token Resolution | `DNS.*canary.*token.*resolve` | the token domains themselves — seeing `canarytokens.com` in a query **is** the event |
+
+### Three rules for one deepfake
+`DeepFake Audio/Video Used in Social Engineering` and `Voice Cloning / Deepfake Audio Attack` retired into `AI-Generated Deepfake for Fraud`. All three were built from `deepfake.*detect` phrasings, so none of them fired, and the triplication never appeared in the multiplicity bench — the same blind spot every cluster this session has had.
+
+### Two branches pointing at the wrong rule
+`Smart Contract Exploit Attempt` carried `flash.*loan.*attack` and `oracle.*manipulation`, which the DeFi rule is named for. One drained liquidity pool raised two criticals. Those branches moved out; reentrancy, integer overflow, delegatecall injection and unprotected initializers stayed.
+
+`Darkweb Mention of Company Assets` overlapped `Corporate Credentials Found on Dark Web` on every dark-web TI line. It is now scoped to the other half of the underground economy — access sold, data dumped, source trees listed — so a combo-list finding raises one alert, not two.
+
+### Two branches that could never have matched anything
+The DNP3 command rule read **function code 129** — which is the *unsolicited response* code, belonging to the other DNP3 rule. A rule named for unauthorised commands was watching for the one thing that is not a command.
+
+`DarkSide/BlackMatter Ransomware` read `Colonial.*Pipeline.*attack.*pattern`. That phrase exists in news coverage and in no log any product has ever written.
+
+### A decoy the rewrite needed
+A bare `deepfake` token fires on `deepfake awareness module completed by 412 staff` — a security-awareness training record. The rule now requires a fraud, attack, impersonation, scam or spoof word within 60 characters, and that training line is permanently in the benign corpus.
+
+### Honest limits
+- **1,144 of 1,617 rules (71%) are still UNTESTED** — 334 critical, 610 high. This release moved 15.
+- 2,123 of 5,828 branches (36%) still need a verdict word. Reported every run, not gated.
+- Five releases have folded 31 duplicate rules. The count of what remains is still unknown, and still only discoverable by making a dead rule fire.
+
+### Gates
+- Detection efficacy **592/592**, floor ratcheted 568 → 592. 24 new scenarios, 18 new benign decoys.
+- False-positive rate **0.00%** across 412 benign templates.
+- Alert multiplicity **improved**: mean 1.45 → **1.44**, worst 4, on 22 more detected events.
+- Security-regression 3,091 invariants. Reachability **100%**. Rule ledger DEAD 0, NOISY 0.
+- Dead-branch, substring-collision, parser claim-gate, healthy-state, repo-integrity: all clean.
+- PROVEN 458 → **471**, UNTESTED 1,159 → **1,144**.
+
 ## [2.1068.0] - 2026-08-21
 
 Build 55's audit graded v2.1066.0 and returned four findings. Three of them —
