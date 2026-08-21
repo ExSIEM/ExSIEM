@@ -2502,8 +2502,26 @@ export function parseFortinet(line: string): NormalizedLog | null {
     // "deny" with no IP / port / policy context, scoring 0 and getting
     // dropped. Compose a descriptive synthetic message from the structured
     // fields so the gate has actual text to score against.
+    // …and that fallback was only reached when `msg=` was ABSENT. FortiGate
+    // almost always sends one, and on a UTM record it is a generic sentence —
+    // "URL belongs to a denied category in policy" — while the specifics sit in
+    // their own keys. So a webfilter block of a command-and-control domain
+    // named neither the domain nor the category it was blocked under: the
+    // message said only that a URL had been denied. Append what the record
+    // identifies whenever `msg=` is present, instead of stopping at it.
     message: fullMsg
-      || `${type || "fortinet"}/${subtype || "log"}: ${fields.action || "log"}${
+      ? [fullMsg,
+         // On a UTM record `hostname=` is the DESTINATION FQDN, not the device.
+         fields.hostname && fields.hostname !== fields.devname ? `host=${fields.hostname}` : "",
+         fields.url ? `url=${fields.url}` : "",
+         fields.catdesc ? `category=${fields.catdesc}` : "",
+         fields.attack || fields.virus || fields.threatname
+           ? `threat=${fields.attack || fields.virus || fields.threatname}` : "",
+         fields.action ? `action=${fields.action}` : "",
+         fields.srcip && fields.dstip
+           ? `${fields.srcip} → ${fields.dstip}${fields.dstport ? ":" + fields.dstport : ""}` : "",
+         fields.policyid ? `policy=${fields.policyid}` : ""].filter(Boolean).join(" ")
+      : `${type || "fortinet"}/${subtype || "log"}: ${fields.action || "log"}${
             fields.srcip || fields.src ? ` src=${fields.srcip || fields.src}` : ""
          }${
             fields.dstip || fields.dst ? ` dst=${fields.dstip || fields.dst}` : ""
@@ -2520,8 +2538,19 @@ export function parseFortinet(line: string): NormalizedLog | null {
     protocol: safeProto(fields.proto || fields.service),
     action: fields.action || fields.status,
     user: safeUser(fields.user || fields.srcuser || fields.sender || fields.recipient || fields.authuser),
-    hostname: fields.devname || fields.hostname,
+    // NOT `|| fields.hostname` any more: on every UTM subtype that key is the
+    // DESTINATION domain, so a record without a devname put the domain the user
+    // was blocked from into the column naming the device that blocked it.
+    hostname: fields.devname || (type === "utm" ? undefined : fields.hostname),
     application: fields.app || fields.appcat,
+    fields: {
+      ...(fields.catdesc ? { category: String(fields.catdesc).slice(0, 128) } : {}),
+      ...(fields.url ? { requestUrl: String(fields.url).slice(0, 500) } : {}),
+      ...(type === "utm" && fields.hostname ? { destinationHost: String(fields.hostname).slice(0, 253) } : {}),
+      ...(fields.attack || fields.virus || fields.threatname
+        ? { threatName: String(fields.attack || fields.virus || fields.threatname).slice(0, 200) } : {}),
+      ...(fields.policyid ? { ruleName: String(fields.policyid).slice(0, 64) } : {}),
+    },
     rawLine: line,
     parserUsed: `fortinet-${product}`,
   };

@@ -4639,7 +4639,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 165;    // may only grow
+  const FIXED_FLOOR = 172;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6307,6 +6307,101 @@ const covered = new Set<string>();
     `3cb: an absent result is not an empty assignment (got ${dl?.message})`);
   ok(/prod-db-root/.test(String(dl?.message ?? "")) && dl?.user === "jrivera",
     `3cb: the secret read and who read it survive the change (got ${dl?.message})`);
+}
+
+// ── 3cc. A delimiter, a status, and three raw lines ────────────────────────
+{
+  // Check Point's Log Exporter separates fields with a PIPE and no spaces. The
+  // bare-value class was `\S+`, so the first `key=` swallowed the whole
+  // remainder of the line: `action` came back as a hundred-character string and
+  // `src`/`dst`/`rule_name` were never keys at all.
+  const cp: any = parseLogLine('<134>Aug 20 13:10:00 cp-mgmt CheckPoint: time=1787064600|hostname=cp-gw1|product=VPN-1 & FireWall-1|action=Drop|origin=10.1.1.1|src=203.0.113.66|dst=10.4.2.20|proto=6|service=3389|s_port=44231|rule_name=Block-RDP-Inbound|rule_uid=9f2b|ifdir=inbound|ifname=eth0|layer_name=Network|match_id=12');
+  ok(cp?.sourceIp === "203.0.113.66" && cp?.destinationIp === "10.4.2.20",
+    `3cc: a pipe ends a value (got ${cp?.sourceIp} → ${cp?.destinationIp})`);
+  ok(String(cp?.action ?? "").length < 20,
+    `3cc: the action is a verdict, not the rest of the line (got ${cp?.action})`);
+  ok(cp?.fields?.ruleName === "Block-RDP-Inbound" && cp?.hostname === "cp-gw1",
+    `3cc: the rule that dropped it and the gateway that ran it (got ${JSON.stringify(cp?.fields)})`);
+  // "VPN-1 & FireWall-1" is Check Point's own name for the FIREWALL blade. A
+  // substring test for "vpn" filed every ordinary drop under the VPN category —
+  // a mislabel only reachable once `product` began parsing at all.
+  ok(cp?.category === "firewall" && String(cp?.source ?? "") === "checkpoint",
+    `3cc: the firewall blade is not a VPN (got ${cp?.category}/${cp?.source})`);
+
+  // SentinelOne's message was the threat NAME alone, so a threat still sitting
+  // at not_mitigated and one that was quarantined produced the identical
+  // string — and `not_mitigated` fell out of the verdict vocabulary entirely,
+  // which is the same trap the Sophos cleanup path hit.
+  const s1: any = parseLogLine(JSON.stringify({ id: "9f2b", createdAt: "2026-08-20T13:16:00.000Z",
+    threatInfo: { threatName: "mimikatz.exe", classification: "Malware", confidenceLevel: "malicious",
+      mitigationStatus: "not_mitigated", filePath: "C:\\Users\\jrivera\\Downloads\\mimikatz.exe",
+      sha256: "c".repeat(64), incidentStatus: "unresolved" },
+    agentRealtimeInfo: { agentComputerName: "WKS-22", agentOsName: "Windows 10",
+      agentIpV4: "10.4.9.22" } }));
+  ok(/not_mitigated/.test(String(s1?.message ?? "")) && /Malware/.test(String(s1?.message ?? "")),
+    `3cc: whether the endpoint product contained it IS the record (got ${s1?.message})`);
+  ok(s1?.action === "allow",
+    `3cc: an uncontained threat reaches a recognised not-contained verdict (got ${s1?.action})`);
+  ok(s1?.sourceIp === "10.4.9.22",
+    `3cc: agentRealtimeInfo was read for the hostname and not for the address (got ${s1?.sourceIp})`);
+  // A contained one must still read as contained, or the distinction is lost
+  // in the other direction.
+  const s1ok: any = parseLogLine(JSON.stringify({ id: "9f2c", createdAt: "2026-08-20T13:17:00.000Z",
+    threatInfo: { threatName: "eicar.com", classification: "Malware", mitigationStatus: "mitigated" },
+    agentRealtimeInfo: { agentComputerName: "WKS-23", agentIpV4: "10.4.9.23" } }));
+  ok(s1ok?.action !== "allow",
+    `3cc: a quarantined threat is not reported as allowed (got ${s1ok?.action})`);
+
+  // FortiGate almost always sends a `msg=`, and on a UTM record it is a generic
+  // sentence while the specifics sit in their own keys — so the composed
+  // fallback that named them was never reached.
+  const fg: any = parseLogLine('<189>date=2026-08-20 time=13:08:00 devname="FG100F" devid="FG100FT000000001" logid="0316013056" type="utm" subtype="webfilter" eventtype="ftgd_blk" level="warning" policyid=12 srcip=10.4.9.22 srcport=51234 dstip=203.0.113.66 dstport=443 proto=6 service="HTTPS" hostname="kj3x9nals.duckdns.org" action="blocked" url="/u" msg="URL belongs to a denied category in policy" cat=26 catdesc="Malicious Websites" user="jrivera"');
+  ok(/kj3x9nals\.duckdns\.org/.test(String(fg?.message ?? "")) && /Malicious Websites/.test(String(fg?.message ?? "")),
+    `3cc: the domain blocked and the category it was blocked under (got ${fg?.message})`);
+  ok(fg?.hostname === "FG100F" && fg?.fields?.destinationHost === "kj3x9nals.duckdns.org",
+    `3cc: on a UTM record 'hostname=' is the destination, not the device (got host=${fg?.hostname})`);
+
+  // pfSense's message was the raw CSV — thirty tokens in which the parser had
+  // already located everything and then showed none of it.
+  const pf: any = parseLogLine('<134>Aug 20 13:18:00 pfsense filterlog: 5,,,1000000103,igb0,match,block,in,4,0x0,,64,54321,0,DF,6,tcp,60,203.0.113.66,10.4.2.20,44231,3389,0,S,1234567,,29200,,mss;sackOK;TS;nop;wscale');
+  ok(!/,,,/.test(String(pf?.message ?? "")) && /203\.0\.113\.66:44231/.test(String(pf?.message ?? "")),
+    `3cc: the message is the decision, not the CSV (got ${pf?.message})`);
+  ok(pf?.fields?.ruleName === "1000000103" && pf?.fields?.interface === "igb0"
+     && pf?.fields?.direction === "inbound",
+    `3cc: the tracker is the id an admin looks the rule up by (got ${JSON.stringify(pf?.fields)})`);
+
+  // Wazuh had no parser, so one of the most widely deployed HIDS stacks reached
+  // the generic JSON fallback. A level-10 alert — a brute force that SUCCEEDED —
+  // arrived at info with no action, no user and no rule id.
+  const wz: any = parseLogLine(JSON.stringify({ timestamp: "2026-08-20T13:20:00.114+0000",
+    rule: { level: 10, description: "Multiple authentication failures followed by a success",
+      id: "40112", mitre: { id: ["T1110"], tactic: ["Credential Access"] },
+      firedtimes: 3, groups: ["authentication_success", "pci_dss_10.2.5"] },
+    agent: { id: "004", name: "web-7f", ip: "10.4.2.20" }, manager: { name: "wazuh-mgr" },
+    full_log: "Accepted password for root from 203.0.113.66 port 44231 ssh2",
+    data: { srcip: "203.0.113.66", srcport: "44231", dstuser: "root" },
+    decoder: { name: "sshd" }, location: "/var/log/secure" }));
+  ok(String(wz?.source ?? "") === "wazuh",
+    `3cc: a Wazuh alert is a Wazuh record (got ${wz?.parserUsed})`);
+  ok(wz?.level === "warn" && wz?.fields?.ruleLevel === 10 && wz?.fields?.ruleId === "40112",
+    `3cc: rule.level is Wazuh's own triage and it is read (got ${wz?.level} ${JSON.stringify(wz?.fields?.ruleLevel)})`);
+  ok(wz?.user === "root" && wz?.sourceIp === "203.0.113.66" && wz?.hostname === "web-7f",
+    `3cc: who, from where, on which agent (got ${wz?.user}/${wz?.sourceIp}/${wz?.hostname})`);
+  // A level-13 alert must outrank a level-3 one, or the banding is decoration.
+  const wzHi: any = parseLogLine(JSON.stringify({ timestamp: "2026-08-20T13:21:00.000+0000",
+    rule: { level: 13, description: "Rootkit detected", id: "510", groups: ["rootcheck"] },
+    agent: { id: "004", name: "web-7f" } }));
+  const wzLo: any = parseLogLine(JSON.stringify({ timestamp: "2026-08-20T13:22:00.000+0000",
+    rule: { level: 3, description: "Login session opened", id: "5501", groups: ["authentication_success"] },
+    agent: { id: "004", name: "web-7f" } }));
+  ok(wzHi?.level === "error" && wzLo?.level === "info",
+    `3cc: Wazuh's 0-15 banding survives (13→${wzHi?.level}, 3→${wzLo?.level})`);
+  // The gate needs the numeric level in range — any object called `rule` is not
+  // a Wazuh alert.
+  const notWz: any = parseLogLine(JSON.stringify({ timestamp: "2026-08-20T13:23:00.000Z",
+    rule: { level: 99, description: "some other product" }, agent: { name: "x" } }));
+  ok(String(notWz?.source ?? "") !== "wazuh",
+    `3cc: a level outside Wazuh's own 0-15 scale is not a Wazuh alert (got ${notWz?.parserUsed})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
