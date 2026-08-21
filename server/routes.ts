@@ -77,7 +77,7 @@ import { claudeService } from './claudeService';
 import { aiModelProvider } from './aiModelProvider';
 import { enqueueNarrativeGeneration } from './incidentNarrativeEngine';
 import { batchLogWriter } from './batchLogWriter';
-import { getPipelineStats, normalizeAiThreat } from './realtimePipeline';
+import { getPipelineStats, normalizeAiThreat, refreshIocCache } from './realtimePipeline';
 import { parseLogFile } from './logParsers';
 import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
@@ -13442,6 +13442,12 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       try {
         const ioc = await storage.createIocEntry(result.data);
+        // IOC-001. The realtime matcher keeps an in-memory index for
+        // high-throughput lookups, rebuilt on a five-minute timer. Wait for its
+        // atomic refresh before returning so an operator can add an indicator
+        // and reliably detect the very NEXT matching event, rather than
+        // whichever one happens to arrive after the timer.
+        await refreshIocCache();
         CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
         auditLog(SecurityEvents.IOC_CREATED, { iocId: ioc.id, type: ioc.type, value: ioc.value }, req);
         return res.status(201).json(ioc);
@@ -13531,6 +13537,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       const ioc = await storage.updateIocEntry(id, iocParsed.data);
+      // Same index, and this is the direction that fails OPEN. A PATCH setting
+      // isActive=false is how an analyst retires a FALSE POSITIVE, and
+      // refreshIocCache()'s own comment records that a deactivated indicator
+      // once "kept firing alerts forever" — that was fixed by filtering the
+      // rebuild on isActive, but the rebuild still only ran on the timer, so
+      // the retired indicator went on alerting for up to five more minutes.
+      // Editing an indicator's value or threat level has the same lag.
+      await refreshIocCache();
       CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
       auditLog(SecurityEvents.IOC_UPDATED, { iocId: id, changes: Object.keys(updateData) }, req);
       res.json(ioc);
@@ -13550,6 +13564,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (existingIoc as any).tenantId, "IOC")) return;
       
       await storage.deleteIocEntry(id, (req as any).tenantId);
+      // A deleted indicator must stop matching now, not at the next timer tick.
+      // Alerts naming an IOC that no longer exists are unactionable: the analyst
+      // follows the link and finds nothing.
+      await refreshIocCache();
       CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
       auditLog(SecurityEvents.IOC_DELETED, { iocId: id }, req);
       res.json({ message: "IOC deleted successfully" });

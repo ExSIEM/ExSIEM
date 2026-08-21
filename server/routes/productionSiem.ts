@@ -6,6 +6,7 @@ import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
 import { createChildLogger } from "../logger";
 import { encryptWebhookEndpoint, decryptWebhookEndpoint, requestTenantId } from "../security";
 import { isSafeRegex } from "../customParserEngine";
+import { isValidIp } from "../activeResponse";
 import { ALL_AI_SECURITY_RULES, aiRuleCoverage } from "../aiSecurityRules";
 import { batchLogWriter } from "../batchLogWriter";
 import { normalizeLog } from "../logNormalizer";
@@ -44,23 +45,37 @@ import {
 import { eq, and, or, desc, sql, ilike, inArray, gte, lte, count, isNull } from "drizzle-orm";
 
 /**
- * The tenant predicate for a non-superadmin request, or undefined for a
- * superadmin (who is deliberately unscoped).
+ * The tenant predicate for a by-id route: the caller's WORKSPACE, not their role.
  *
- * WHY THIS EXISTS. requestTenantId() returns `string | null`, and every call
- * site guards with `if (!isSuperAdmin && !tenantId) return 400`. TypeScript
- * cannot carry that guard through to a later ternary, so `eq(column, tenantId)`
- * on a NOT NULL column was `eq(col, string | null)` — five TS2769 errors, and
- * `tsc` failing outright on main.
+ * WHY IT TAKES THE REQUEST. The helper this replaces took (column,
+ * isSuperAdmin, tenantId) and returned undefined for ANY superadmin — the
+ * aggregate-view behaviour, correct only when the operator actually asked for
+ * the aggregate view, and it could not tell: `isSuperAdmin` is a role and the
+ * aggregate view is a selection. XTEN-001 was that gap on the source LIST, and
+ * the same gap sat on nine by-id routes behind it: with "Audit
+ * Tenant Alpha" selected, a superadmin could still read, edit, DELETE or rotate
+ * the ingest token of a Default Organization source by pasting its id, because
+ * the only tenant condition in the query had evaluated to undefined.
  *
- * Narrowing once here beats asserting past it five times. The throw is a
- * fail-closed backstop, not a reachable path: the guards above already answer
- * 400. It matters that this THROWS rather than returning undefined — returning
- * undefined would drop the tenant filter entirely and hand a tenant-less user
- * every tenant's rows, turning a type error into a tenant-isolation break.
+ * This is not a new rule. assertTenantAccess() in server/security.ts has
+ * enforced exactly it since B50-UI-003 — "a superadmin's by-id reach follows
+ * their WORKSPACE, not their role alone… an object outside it is 404, exactly
+ * as it is for a normal user. Cross-tenant access remains available
+ * deliberately through the 'All tenants' aggregate view." These routes filter in
+ * SQL rather than calling that helper, so they never inherited it. Same rule,
+ * expressed where these queries can use it.
+ *
+ * The aggregate view is `req.viewAllTenants` (or a null `req.tenantId`), NOT
+ * whatever requestTenantId() returns — that helper deliberately falls back to
+ * the caller's own tenant, so it can never report the aggregate view.
  */
-export function tenantPredicate(column: any, isSuperAdmin: boolean, tenantId: string | null) {
-  if (isSuperAdmin) return undefined;
+export function workspacePredicate(column: any, req: any) {
+  const isSuperAdmin = (req as any).isSuperAdmin === true;
+  const selected = (req as any).tenantId ?? null;
+  // The explicit "All tenants" entry — the one place cross-tenant by-id reach
+  // is intended.
+  if (isSuperAdmin && ((req as any).viewAllTenants === true || selected === null)) return undefined;
+  const tenantId = selected ?? (req as any).user?.tenantId ?? null;
   if (!tenantId) throw new Error("tenant context required but absent at query time");
   return eq(column, tenantId);
 }
@@ -297,11 +312,24 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
     const sourceType = req.query.sourceType as string | undefined;
     const status = req.query.status as string | undefined;
 
-    // Superadmins see all tenants; regular users see only their own
+    // XTEN-001. A selected tenant binds every role, superadmin included:
+    // `tenantPredicate` returns undefined for ANY superadmin, so with "Audit
+    // Tenant Alpha" showing in the top bar this list returned seven Default
+    // Organization sources and their 11,110,554 events. Same rule the by-id
+    // guard has enforced since B50-UI-003 — "a superadmin's reach follows their
+    // WORKSPACE, not their role alone".
+    //
+    // The aggregate view is `viewAllTenants`, NOT a null tenantId.
+    // enforceTenantIsolation sets req.tenantId = null for X-Selected-Tenant:
+    // all, but requestTenantId() is documented to fall back to the caller's own
+    // tenant precisely so single-tenant handlers never see that null — so
+    // testing `if (tenantId)` here would filter the aggregate view down to the
+    // superadmin's own tenant and quietly stop "All tenants" showing all
+    // tenants. The middleware's own flag is the only unambiguous signal.
+    const viewAllTenants = (req as any).viewAllTenants === true || (req as any).tenantId == null;
     const conditions: any[] = [];
-    {
-      const t = tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId);
-      if (t) conditions.push(t);
+    if (!(isSuperAdmin && viewAllTenants)) {
+      conditions.push(eq(logIngestionSources.tenantId, tenantId!));
     }
     if (search) conditions.push(ilike(logIngestionSources.name, `%${search}%`));
     if (sourceType) conditions.push(eq(logIngestionSources.sourceType as any, sourceType));
@@ -368,7 +396,7 @@ router.get("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (r
     // could otherwise list and edit.
     const whereClause = and(
       eq(logIngestionSources.id, id),
-      tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId ?? null),
+      workspacePredicate(logIngestionSources.tenantId, req),
     );
     const [source] = await db.select().from(logIngestionSources).where(whereClause);
     if (!source) return res.status(404).json({ error: "Log source not found" });
@@ -477,7 +505,7 @@ router.patch("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIso
     // Superadmins can update any source; regular users only their own tenant's sources
     const whereClause = and(
       eq(logIngestionSources.id, req.params.id),
-      tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId),
+      workspacePredicate(logIngestionSources.tenantId, req),
     );
 
     // Sync isEnabled with status: pausing a source must also disable ingest
@@ -530,7 +558,7 @@ router.delete("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIs
 
     const whereClause = and(
       eq(logIngestionSources.id, req.params.id),
-      tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId),
+      workspacePredicate(logIngestionSources.tenantId, req),
     );
 
     const [deleted] = await db.delete(logIngestionSources)
@@ -564,7 +592,7 @@ router.post("/log-sources/:id/rotate-token", isAuthenticated, requireAdmin, enfo
 
     const whereClause = and(
       eq(logIngestionSources.id, sourceId),
-      tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId ?? null),
+      workspacePredicate(logIngestionSources.tenantId, req),
     );
 
     const [source] = await db.select({ id: logIngestionSources.id }).from(logIngestionSources).where(whereClause).limit(1);
@@ -620,7 +648,7 @@ router.post("/log-sources/:id/test", isAuthenticated, requireAdmin, enforceTenan
 
     const whereClause = and(
       eq(logIngestionSources.id, sourceId),
-      tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId ?? null),
+      workspacePredicate(logIngestionSources.tenantId, req),
     );
 
     const [source] = await db.select().from(logIngestionSources).where(whereClause).limit(1);
@@ -678,7 +706,19 @@ router.post("/log-sources/:id/test", isAuthenticated, requireAdmin, enforceTenan
       category: "Test",
       source: source.name ?? "test_source",
       message: `[TEST EVENT] Connection verified for source: ${source.name}`,
-      sourceIp: "127.0.0.1",
+      // IOC-002. Prefer the configured device address so a contained validation
+      // exercises the same IOC and correlation dimensions as that source's live
+      // traffic; the hard-coded loopback made source-specific IOC testing
+      // impossible and risked false 127.0.0.1 matches.
+      //
+      // Only when it is genuinely ONE address, though. The column is documented
+      // as "device IP/CIDR" and its create schema is `z.string().max(255)` with
+      // no format check at all, so it legitimately holds `10.0.0.0/8` and can
+      // hold arbitrary text. Either would be written verbatim into an indexed
+      // security_logs.source_ip that IOC matching and correlation read as an
+      // address — a value no indicator can match, in the one event whose whole
+      // purpose is to prove matching works.
+      sourceIp: isValidIp(String((source as any).sourceIp ?? "")) ? (source as any).sourceIp : "127.0.0.1",
       rawData: JSON.stringify({ event_type: "test", source_id: sourceId }),
     };
 
@@ -726,7 +766,7 @@ router.post("/log-sources/:id/poll-now", isAuthenticated, enforceTenantIsolation
 
     const whereClause = and(
       eq(logIngestionSources.id, sourceId),
-      tenantPredicate(logIngestionSources.tenantId, isSuperAdmin, tenantId ?? null),
+      workspacePredicate(logIngestionSources.tenantId, req),
     );
 
     const [source] = await db.select({ id: logIngestionSources.id, sourceType: logIngestionSources.sourceType })
@@ -3778,7 +3818,7 @@ router.post("/integrations/:id/test", isAuthenticated, requireAdmin, enforceTena
 
     const whereClause = and(
       eq(integrationConnectors.id, req.params.id),
-      tenantPredicate(integrationConnectors.tenantId, isSuperAdmin, tenantId ?? null),
+      workspacePredicate(integrationConnectors.tenantId, req),
     );
 
     const [connector] = await db.select().from(integrationConnectors).where(whereClause);
@@ -6431,7 +6471,7 @@ router.get("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, as
     if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
     const where = and(
       eq(correlationRules.id, req.params.id),
-      tenantPredicate(correlationRules.tenantId, isSuperAdmin, tenantId),
+      workspacePredicate(correlationRules.tenantId, req),
     );
     const [rule] = await db.select().from(correlationRules).where(where);
     if (!rule) return res.status(404).json({ error: "Rule not found" });
@@ -6449,7 +6489,7 @@ router.get("/sla-configs/:id", isAuthenticated, enforceTenantIsolation, async (r
     if (!isSuperAdmin && !tenantId) return res.status(400).json({ error: "Tenant context required" });
     const where = and(
       eq(slaConfigurations.id, req.params.id),
-      tenantPredicate(slaConfigurations.tenantId, isSuperAdmin, tenantId),
+      workspacePredicate(slaConfigurations.tenantId, req),
     );
     const [cfg] = await db.select().from(slaConfigurations).where(where);
     if (!cfg) return res.status(404).json({ error: "SLA config not found" });

@@ -755,6 +755,17 @@ export function matchHashIocs(tenantId: string, log: any): { hitValue: string; i
   }
   return null;
 }
+/**
+ * How many distinct evidence log ids one deduplicated IOC alert keeps.
+ *
+ * The alert row is deduplicated by fingerprint, so a single indicator matching
+ * a busy address is ONE row that every later hit updates. Without a bound the
+ * evidence array grows for the life of the indicator, in one row, and the
+ * stitcher maps every element into offense evidence on each cycle.
+ * duplicate_count carries the real volume; this is what an analyst reads.
+ */
+const IOC_ALERT_EVIDENCE_CAP = 100;
+
 
 // Raise a deduped IOC-match alert. Shared by IP, Domain and Hash matching. The
 // fingerprint dedup buckets on the LOG's timestamp (not processing time) so the
@@ -778,10 +789,29 @@ export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind:
   const iocFingerprint = createHash("sha256")
     .update(`${tenantId}:ioc:${iocDedupValue}:${iocBucket}`)
     .digest("hex").slice(0, 32);
+  // The ON CONFLICT merge below folds the new evidence log id into the existing
+  // deduplicated alert. Two things it must get right, neither obvious:
+  //
+  // NULL-SAFETY. A log that reaches here without an id inserts an EMPTY array,
+  // not NULL. So "EXCLUDED.source_log_ids IS NULL" is false while
+  // EXCLUDED.source_log_ids[1] is NULL, and NULL = ANY(...) evaluates to NULL —
+  // which is not a matched CASE arm. The straightforward merge therefore falls
+  // through to array_append(..., NULL) and grows a NULL element on every such
+  // duplicate. Verified on PostgreSQL 16: {log-a} becomes {log-a,NULL}. The
+  // stitcher feeds this array straight into recordOffenseLogMappings, so those
+  // NULLs would become offense evidence rows pointing at no log.
+  //
+  // BOUNDEDNESS. One indicator can match indefinitely — that is what an IOC on a
+  // busy address does — and a fingerprint-deduplicated alert is ONE row, so an
+  // unbounded array_append grows a single row without limit and hands the
+  // stitcher a mapping batch that grows with it. duplicate_count already carries
+  // the true volume; this column is evidence an analyst reads, and the first
+  // hits are the ones worth keeping.
   db.execute(sql`
     INSERT INTO alerts (
       tenant_id, title, description,
       severity, status, category, threat_score,
+      source_log_ids, iocs,
       fingerprint, duplicate_count
     ) VALUES (
       ${tenantId},
@@ -791,11 +821,25 @@ export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind:
       ${"new"},
       ${"intrusion"},
       ${8.0},
+      ${(log as any).id ? sql`ARRAY[${String((log as any).id)}]::text[]` : sql`ARRAY[]::text[]`},
+      ${JSON.stringify([{ type: kind, value: hitValue, threatLevel: matchedIoc.severity || "high" }])}::jsonb,
       ${iocFingerprint},
       1
     )
     ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL
-    DO UPDATE SET duplicate_count = alerts.duplicate_count + 1, updated_at = NOW()
+    DO UPDATE SET
+      duplicate_count = alerts.duplicate_count + 1,
+      -- NULL-safe and bounded; see the note above this statement.
+      source_log_ids = CASE
+        WHEN EXCLUDED.source_log_ids IS NULL
+          OR array_length(EXCLUDED.source_log_ids, 1) IS NULL
+          OR EXCLUDED.source_log_ids[1] = ANY(COALESCE(alerts.source_log_ids, ARRAY[]::text[]))
+          THEN alerts.source_log_ids
+        WHEN alerts.source_log_ids IS NULL THEN EXCLUDED.source_log_ids
+        WHEN array_length(alerts.source_log_ids, 1) >= ${IOC_ALERT_EVIDENCE_CAP} THEN alerts.source_log_ids
+        ELSE array_append(alerts.source_log_ids, EXCLUDED.source_log_ids[1])
+      END,
+      updated_at = NOW()
   `)
     .then(() => { pipelineStats.alertsCreated++; })
     .catch((err: any) => plog.debug(`IOC alert creation failed: ${err?.message ?? String(err)}`));
@@ -973,7 +1017,7 @@ async function reportUnmatchableIocs(): Promise<void> {
   } catch { /* visibility only — never break the refresh */ }
 }
 
-async function refreshIocCache(): Promise<void> {
+export async function refreshIocCache(): Promise<void> {
   try {
     const rows = await db.select({
       value: iocEntries.value,

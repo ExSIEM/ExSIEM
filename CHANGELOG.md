@@ -3,6 +3,153 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1081.0] - 2026-08-21
+
+Build 57's extended multi-tenant, AI and correlation audit: four findings, a
+fifth its worklog reproduced three times and its manifest does not list, and
+three defects found while gating the repairs.
+
+### A superadmin's reach followed their role, not their workspace
+
+With **Audit Tenant Alpha** showing in the top bar, the Log Sources page listed
+seven **Default Organization** sources and their **11,110,554 events**. The
+route's only tenant condition came from a helper that returns *undefined for any
+superadmin* — correct for the deliberate "All tenants" view, and applied
+regardless of what the operator had selected.
+
+It was reported as one route. It was one missing rule at ten places:
+
+- the source **list** (the reported one), and
+- **nine by-id routes behind it** — `GET`, `PATCH`, `DELETE`,
+  `rotate-token`, `test` and `poll-now` on a log source, plus
+  `integrations/:id/test`, `correlation-rules/:id` and `sla-configs/:id`. With
+  Alpha selected, a superadmin could read, edit, **delete**, or **rotate the
+  ingest token of** another tenant's source by pasting its id.
+
+The rule is not new. `assertTenantAccess()` has enforced it since B50-UI-003 —
+*"a superadmin's by-id reach follows their WORKSPACE, not their role alone… an
+object outside it is 404, exactly as it is for a normal user. Cross-tenant access
+remains available deliberately through the 'All tenants' aggregate view."* These
+routes filter in SQL instead of calling that helper, so they never inherited it.
+`workspacePredicate(column, req)` states the same rule where a query can use it,
+and the role-only helper is **deleted** rather than left available — an unused
+one is the next route's XTEN-001.
+
+**And the supplied patch would have broken the aggregate view.** It decided
+"is a tenant selected?" from `requestTenantId()`, which is documented to fall
+back to the caller's own tenant *precisely so single-tenant handlers never see
+the aggregate null*. Under `X-Selected-Tenant: all` it therefore returns the
+superadmin's own tenant, and `if (tenantId)` is never false — "All tenants"
+would have quietly become "my tenant". The middleware's own `viewAllTenants`
+flag is the only unambiguous signal, and it is what both the list and the
+predicate now read.
+
+The gate here had been asserting the defect. `tenant-predicate-fail-closed`
+contained `ok(tenantPredicate(col, true, "tenant-a") === undefined, "superadmin:
+no tenant predicate (unscoped by design)")` — the leak, pinned as intended
+behaviour, passing. A gate that pins the wrong invariant is worse than no gate:
+it makes the defect look deliberate. Rewritten as
+`tenant-workspace-predicate`, keeping the fail-closed assertions that were
+right and correcting the one that was not.
+
+### An indicator was live only when a timer said so — in one direction
+
+The realtime matcher rebuilds its in-memory index every five minutes, and the
+IOC write routes never refreshed it. An operator who added an indicator did not
+detect the next matching event; the audit measured it taking two events after
+expiry. Create now awaits the atomic refresh.
+
+The patch stopped there, and the two it left are the ones that **fail open**.
+A `PATCH` setting `isActive: false` is how an analyst retires a **false
+positive** — and `refreshIocCache()`'s own comment records that a deactivated
+indicator once *"kept firing alerts forever"*. Filtering the rebuild on
+`isActive` fixed the *forever*; it did not fix the five minutes. `DELETE` is the
+same: an alert naming an indicator that no longer exists is unactionable, the
+analyst follows the link and finds nothing. Both refresh now.
+
+### The event that proves ingestion works could not prove anything
+
+The contained source test always emitted `sourceIp: "127.0.0.1"`, so a
+source-specific indicator could never be tested and a loopback IOC would false-
+match every source. It uses the source's configured address now — **when that
+address is one address.** The column is documented "device IP/CIDR" and its
+create schema is `z.string().max(255)` with no format check, so it legitimately
+holds `10.0.0.0/8` and can hold free text; either would be written verbatim into
+an indexed `security_logs.source_ip` that IOC matching reads as an address — a
+value no indicator can match, in the one event whose entire purpose is to prove
+matching works.
+
+### An offense created by evidence kept none of it
+
+`fireIocAlert()` wrote neither the matching log id nor the indicator, so the
+stitcher produced an offense reading `log_count: 0, ioc_count: 0` for an
+incident that existed *solely* because of an IOC hit. Both are persisted now and
+merged across fingerprint deduplication.
+
+Two things in that merge are silent in review and were checked against a real
+**PostgreSQL 16** rather than reasoned about:
+
+- **It appended NULLs.** A log with no id inserts an *empty* array, not NULL — so
+  `EXCLUDED.source_log_ids IS NULL` is false while `EXCLUDED.source_log_ids[1]`
+  is NULL, and `NULL = ANY(...)` is NULL, which is **not a matched CASE arm**.
+  The merge fell through to `array_append(..., NULL)`. Measured: `{log-a}` became
+  `{log-a,NULL}`. The stitcher feeds this array straight into
+  `recordOffenseLogMappings`, so those NULLs become offense evidence rows
+  pointing at no log.
+- **It grew without limit.** A fingerprint-deduplicated alert is **one row**, and
+  an indicator on a busy address matches indefinitely, so `array_append` grows a
+  single row forever and grows the stitcher's mapping batch with it.
+  `duplicate_count` already carries the volume; the array is what an analyst
+  reads. Bounded at 100.
+
+Both proven by executing the real statement: seven hits, three distinct evidence
+ids at a cap of three, no NULLs, indicator evidence intact.
+
+### The banner counted one tenant behind, three times
+
+`EXT-003`, `EXT-007` and `EXT-009` in the worklog; in no manifest. Creating a
+tenant rendered its card while **Total Tenants** kept the old number — three
+cards above a banner reading 2 — until something else happened to refetch.
+
+Not a cache directive: `/api/tenants/health` is already `no-store` and the audit
+confirmed the server was right at every step. The banner is computed from
+`/api/tenants/health` and the mutation invalidated only `/api/tenants`. A page
+that renders a summary has to invalidate the query the **summary** comes from,
+not only the one its list does. Create and update now invalidate both.
+
+### And the repair broke a live security invariant
+
+Adding a three-line comment inside the stitched-offense literal pushed
+`createdBy: "system"` **492 characters** from `source: "alert_stitching"`, past
+the 400-character window security-regression invariant 248 enforces — the
+narrative engine early-returns on a null author, so that distance is the guard
+against a stitched offense silently ceasing to generate narratives. Caught by
+the suite, fixed by moving the prose above the literal and lifting the count into
+a named local rather than by widening a security assertion to accommodate a
+comment. Distance now 351.
+
+### Gates
+
+- **`b57-extended-tenant-ioc`, 28 assertions.** Reverting the repairs fails 19.
+- **`tenant-workspace-predicate`, 17 assertions**, replacing the file that
+  asserted the leak. It pins the superadmin-with-a-selection case directly, and
+  that a non-superadmin cannot reach the aggregate view by sending the flag.
+- Both run in CI's `security-gate`; neither needs a database.
+- `security-regression` **3,093 / 3,093** · `parser-universe` **725 / 725** ·
+  `b57-remediation` **48 / 48** · `control-plane-freshness` **37 / 37** ·
+  `repo-integrity` **14 / 14** · `npm-install-contract` **26 / 26** ·
+  `onboarding-progress-persistence` **24 / 24** · `overrides-parity` **52 / 52** ·
+  `ai-model-ssrf` **6 / 6** · `b47-ui-defects` **35 / 35** · `npm test`, `tsc`,
+  `npm run build`, `npm ci` clean.
+
+### Not verified here
+
+The audit's live workflow sequence — two provisioned tenants, a contained event
+through IOC matching into a stitched offense — needs the running stack it was
+performed against. The SQL was executed against a real PostgreSQL 16; everything
+else is asserted at the level it was changed, which is a smaller claim than the
+audit's.
+
 ## [2.1080.0] - 2026-08-21
 
 ### Fixed — parsers, so the rules above them can fire
