@@ -3,6 +3,77 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1068.0] - 2026-08-21
+
+Build 55's audit graded v2.1066.0 and returned four findings. Three of them —
+the backup false-success (B55-OPS-002), the API-reference version drift
+(B55-DOC-003) and the mobile QR origin guard (B55-UX-004) — are the Build 54
+findings already fixed in 2.1067.0, which the audit predates. This release
+closes the fourth, and adds one thing the OPS-002 remediation text asked for
+that 2.1067.0 had not done.
+
+### The clean install stopped at a prompt nobody could answer
+
+Reproduced exactly, with pnpm 10.33 and the auditor's hardened setting:
+
+```
+ERR_PNPM_IGNORED_BUILDS  Ignored build scripts: bcrypt@6.0.0, bufferutil@4.1.0,
+es5-ext@0.10.64, esbuild@0.18.20, esbuild@0.21.5, esbuild@0.25.12,
+esbuild@0.28.2, puppeteer@24.43.1
+Run "pnpm approve-builds" to pick which dependencies should be allowed to run scripts.
+```
+
+`pnpm approve-builds` is interactive. An unattended deployment cannot answer it,
+and `README.md`, `GETTING_STARTED.md` and `DEPLOYMENT.md` said nothing about it —
+so a first-time evaluator's only instruction was a failed install log.
+
+Without the hardening the picture is quieter and not much better: the same
+install exits 0 with a warning, having run none of those scripts. On this
+platform everything still works, because bcrypt, bufferutil and esbuild all ship
+prebuilt binaries for linux-x64 — that was checked, not assumed. On a platform
+outside that set it does not: `bufferutil` ships no linux-arm64 prebuild, and an
+ARM server is an ordinary host for a self-hosted SIEM.
+
+This is the second finding of this exact shape. The first was the supply-chain
+release-age window (B52-INST-001), whose fix note in this same file reads "the
+policy lived in the auditor's environment, not here." A package-manager policy
+that only exists in whoever happens to run the install is not a policy, and both
+times the symptom was a first install that failed for a reason the repo had
+never stated.
+
+So the decision is written down, one line of reasoning per package:
+
+| Package | Decision | Why |
+|---|---|---|
+| `bcrypt` | build | Password hashing; unbuilt on a platform without a prebuild is a `require()` failure in the authentication path. |
+| `bufferutil` | build | Native frame masking for `ws`, which carries the live event streams. No linux-arm64 prebuild. |
+| `esbuild` | build | Links the platform binary the build and `tsx` depend on. |
+| `es5-ext` | refused | Its postinstall prints a funding banner. |
+| `puppeteer` | refused | A ~150MB Chromium for optional browser sweeps that already accept `PUPPETEER_EXECUTABLE_PATH`. |
+
+`strictDepBuilds: true` is the part that matters beyond these five: a *new*
+dependency that wants to run a build script now fails the install until someone
+decides about it, rather than being skipped behind a warning. Five packages went
+unbuilt for however many releases precisely because that warning is easy to
+scroll past.
+
+Verified as the audit specified — in a workspace that had never seen the repo,
+with the exact documented command: install exits 0 with no manual approval and
+no automatically-ignored builds, bcrypt and bufferutil load natively, `pnpm
+check` and `pnpm build` both exit 0, and the committed lockfile is unchanged by
+the install. CI now runs that same sequence on every change, and a unit gate
+holds the two lists to packages that actually exist and fails on any build
+script in the tree that nobody has decided about.
+
+### A failed backup now says why, in the history
+
+B55-OPS-002's remediation text asked for three things: a non-2xx status, an
+actionable failure message, and "a visible failed state in backup history."
+2.1067.0 delivered the first two and a red **Failed** badge for the third — but
+the badge alone sends the operator to the server logs for a reason the record
+already holds, which is usually the destination and the permission that stopped
+it. The row now shows it.
+
 ## [2.1067.0] - 2026-08-21
 
 ### A failed backup was an HTTP success, announced as "Backup Created"
