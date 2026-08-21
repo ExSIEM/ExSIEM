@@ -4639,7 +4639,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 155;    // may only grow
+  const FIXED_FLOOR = 160;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6151,6 +6151,92 @@ const covered = new Set<string>();
     attr: { remote: "10.4.2.9:52110", connectionId: 91, connectionCount: 12 } }));
   ok(mi?.level === "info" && !mi?.fields?.outcome,
     `3bz: an ordinary mongod record keeps the server's own severity (got ${mi?.level})`);
+}
+
+// ── 3ca. Five products, and the fields they had all along ──────────────────
+{
+  // Sophos put the TENANT ID in the user column. Its own comment said
+  // "customer_id is only a tenant id" and the fallback used it anyway, so every
+  // alert in the estate carried one shared value there — worse than an empty
+  // column, because an empty one cannot be counted while this one groups
+  // unrelated endpoints under a single "account".
+  const sp: any = parseLogLine(JSON.stringify({ id: "9f2b", created_at: "2026-08-20T12:18:00.000Z",
+    severity: "high", type: "Event::Endpoint::Ransomware::CryptoGuardDetection",
+    location: "WKS-22", source: "jrivera@acme.com", group: "RUNTIME_DETECTIONS",
+    customer_id: "acme", threat: "CryptoGuard",
+    description: "Ransomware detected in C:\\Users\\jrivera\\Documents" }));
+  ok(sp?.user !== "acme",
+    `3ca: a tenant id is not a principal (got ${sp?.user})`);
+  ok(sp?.user === "jrivera@acme.com",
+    `3ca: Sophos names the affected principal in source (got ${sp?.user})`);
+  ok(/C:\\Users\\jrivera\\Documents/.test(String(sp?.message ?? "")),
+    `3ca: where the ransomware was found is what an analyst acts on (got ${sp?.message})`);
+  // When `source` is an endpoint name rather than a principal it must NOT
+  // become the user — guessing would put a hostname in the account column.
+  const spHost: any = parseLogLine(JSON.stringify({ id: "9f2c", created_at: "2026-08-20T12:19:00.000Z",
+    severity: "medium", type: "Event::Endpoint::WebControlViolation", location: "WKS-23",
+    source: "WKS-23", customer_id: "acme" }));
+  ok(!spHost?.user,
+    `3ca: an endpoint name in source is not promoted to the user column (got ${spHost?.user})`);
+
+  // Squid's field 8 is rfc931 — the proxy-authenticated user — and the capture
+  // stopped at field 7.
+  const sq: any = parseLogLine('1787059680.114    231 10.4.9.22 TCP_DENIED/403 3521 CONNECT pastebin.com:443 jrivera HIER_NONE/- text/html');
+  ok(sq?.user === "jrivera",
+    `3ca: a denied CONNECT names the person, not only the workstation (got ${sq?.user})`);
+  const sqAnon: any = parseLogLine('1787059680.114    231 10.4.9.22 TCP_MISS/200 3521 GET http://example.com/ - DIRECT/93.184.216.34 text/html');
+  ok(!sqAnon?.user,
+    `3ca: Squid's "-" is not a username (got ${sqAnon?.user})`);
+
+  // F5 ASM carried every field an analyst needs and made none of them findable:
+  // `message` was the raw 500-character record.
+  const f5: any = parseLogLine('<134>Aug 20 12:12:00 bigip1 ASM:unit_hostname="bigip1",management_ip_address="10.1.1.5",policy_name="prod_policy",violations="SQL-Injection",support_id="1234567890",request_status="blocked",ip_client="203.0.113.7",method="POST",query_string="id=1",sig_ids="200001834",sig_names="SQL-INJ UNION SELECT",date_time="2026-08-20 12:12:00",severity="Critical",attack_type="SQL-Injection",uri="/search"');
+  ok(f5?.fields?.supportId === "1234567890",
+    `3ca: support_id is the identifier that pulls the full request back from ASM (got ${f5?.fields?.supportId})`);
+  ok(f5?.fields?.violation === "SQL-Injection" && f5?.fields?.signatureName === "SQL-INJ UNION SELECT",
+    `3ca: the violation and the signature that matched are columns (got ${JSON.stringify(f5?.fields)})`);
+  ok(!/unit_hostname=/.test(String(f5?.message ?? "")),
+    `3ca: the message is the event, not the raw record (got ${String(f5?.message).slice(0, 80)})`);
+
+  // The Jenkins audit-trail plugin writes `<uri> by <user> from <ip>` and
+  // nothing looked for it, so every audited action was actorless. `/scriptText`
+  // is the Groovy script console: arbitrary code on the controller, with access
+  // to every credential the instance holds, and it read at info.
+  const jk: any = parseLogLine('<134>Aug 20 12:16:00 ci01 jenkins: /scriptText by jrivera from 10.4.9.31');
+  ok(jk?.user === "jrivera" && jk?.sourceIp === "10.4.9.31",
+    `3ca: the plugin states who and from where (got user=${jk?.user} ip=${jk?.sourceIp})`);
+  ok(jk?.level === "warn" && jk?.fields?.requestUrl === "/scriptText",
+    `3ca: the script console is not an ordinary page view (got ${jk?.level} ${jk?.fields?.requestUrl})`);
+  const jkJob: any = parseLogLine('<134>Aug 20 12:17:00 ci01 jenkins: /job/build-app/142/ by deploybot from 10.4.9.31');
+  ok(jkJob?.user === "deploybot" && jkJob?.level === "info",
+    `3ca: an ordinary job URL stays at info (got ${jkJob?.level})`);
+
+  // Auth0 had no parser: an entire IdP's authentication stream reached the
+  // generic JSON fallback, where a two-letter type code means nothing.
+  const a0f: any = parseLogLine(JSON.stringify({ date: "2026-08-20T12:08:00.000Z", type: "fp",
+    description: "Wrong email or password.", connection: "Username-Password-Authentication",
+    client_name: "Acme Portal", ip: "203.0.113.90", user_name: "jrivera@acme.com",
+    user_agent: "Mozilla/5.0", log_id: "9f2b", isMobile: false }));
+  ok(String(a0f?.source ?? "") === "auth0",
+    `3ca: an Auth0 tenant log is an Auth0 record (got ${a0f?.parserUsed})`);
+  ok(a0f?.level === "warn" && a0f?.fields?.outcome === "failure" && a0f?.user === "jrivera@acme.com",
+    `3ca: "fp" is a failed login, not an informational event (got ${a0f?.level}/${a0f?.fields?.outcome})`);
+  const a0b: any = parseLogLine(JSON.stringify({ date: "2026-08-20T12:09:00.000Z", type: "limit_wc",
+    description: "Too many failed logins from this IP", ip: "203.0.113.90",
+    client_name: "Acme Portal", log_id: "9f2c" }));
+  ok(a0b?.level === "error" && a0b?.sourceIp === "203.0.113.90",
+    `3ca: Auth0 blocking an address for abuse is the state a rule exists to find (got ${a0b?.level})`);
+  const a0s: any = parseLogLine(JSON.stringify({ date: "2026-08-20T12:10:00.000Z", type: "s",
+    description: "Login successful", connection: "Username-Password-Authentication",
+    client_name: "Acme Portal", ip: "10.4.2.9", user_name: "jrivera@acme.com", log_id: "9f2d" }));
+  ok(a0s?.level === "info" && a0s?.fields?.outcome === "success",
+    `3ca: a successful login stays at info (got ${a0s?.level})`);
+  // The gate is a known code PLUS an Auth0-only field. A bare short `type` must
+  // not be enough, or this becomes the over-broad kind of gate it replaces.
+  const notA0: any = parseLogLine(JSON.stringify({ date: "2026-08-20T12:12:00.000Z", type: "s",
+    message: "some other product's record" }));
+  ok(String(notA0?.source ?? "") !== "auth0",
+    `3ca: a bare two-letter type is not an Auth0 record (got ${notA0?.parserUsed})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

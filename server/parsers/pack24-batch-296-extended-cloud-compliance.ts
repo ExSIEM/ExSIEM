@@ -1099,16 +1099,33 @@ export function parseJenkinsSyslog(line: string): NormalizedLog | null {
   const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
   const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
+  // The audit-trail plugin does not write `user=` or `src_ip=` — it writes the
+  // requested URI followed by `by <user>` and, when configured to log the client
+  // address, ` from <ip>`. Nothing here looked for that shape, so every audited
+  // Jenkins action arrived with no actor and no source address: the generic
+  // key-value extractors found nothing to read.
+  const jkTrail = line.match(/(\/[^\s]*)\s+by\s+([^\s,]+)(?:\s+from\s+((?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]{3,45}))?/);
+  const jkUri = jkTrail?.[1];
+  // `/script` and `/scriptText` are the Groovy script console: arbitrary code on
+  // the Jenkins controller, running as the controller's own account, with
+  // access to every credential the instance holds. It read at `info`, the same
+  // level as a job being viewed. Credential and agent-launch endpoints are the
+  // adjacent ones worth separating from routine traffic.
+  const jkPrivileged = jkUri !== undefined
+    && /^\/(?:script(?:Text)?\b|manage\b|credentials\b|computer\/[^/]*\/(?:script|launch)|pluginManager\/)/i.test(jkUri);
   return {
     timestamp: ts || new Date().toISOString(),
     source: "Jenkins",
-    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
+    level: sevMatch ? mapSeverity(sevMatch[1])
+      : jkPrivileged ? "warn"
+      : _extRiskLevel(line),
     category: "security",
     message: msgMatch?.[1] || _extSyslogBody(line),
     hostname: host,
-    sourceIp: safeIp(srcMatch?.[1]),
+    sourceIp: safeIp(srcMatch?.[1] ?? jkTrail?.[3]),
     action: _extVerdict(line),
-    user: safeUser(_extActor(line)),
+    user: safeUser(_extActor(line) ?? jkTrail?.[2]),
+    fields: jkUri ? { requestUrl: jkUri.slice(0, 500) } : undefined,
     rawLine: line,
     parserUsed: "parseJenkinsSyslog",
   };

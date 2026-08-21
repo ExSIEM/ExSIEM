@@ -175,18 +175,53 @@ export function parseF5BigIP(line: string): NormalizedLog | null {
     const unitHost = line.match(/\bunit_hostname="?([^",\s]+)"?/)?.[1];
     const asmUser = line.match(/\busername="([^"]+)"/)?.[1];
     const asmSev = line.match(/\bseverity="(\w+)"/i)?.[1];
+    // ASM's own field names, all quoted in its request log.
+    const asmViolations = line.match(/\bviolations="([^"]*)"/i)?.[1] || undefined;
+    const asmAttackType = line.match(/\battack_type="([^"]*)"/i)?.[1] || undefined;
+    const asmSigNames = line.match(/\bsig_names="([^"]*)"/i)?.[1] || undefined;
+    const asmSigIds = line.match(/\bsig_ids="([^"]*)"/i)?.[1] || undefined;
+    const asmSupportId = line.match(/\bsupport_id="([^"]*)"/i)?.[1] || undefined;
+    const asmPolicy = line.match(/\bpolicy_name="([^"]*)"/i)?.[1] || undefined;
+    const asmUri = line.match(/\buri="([^"]*)"/i)?.[1] || undefined;
+    const asmMethod = line.match(/\bmethod="([^"]*)"/i)?.[1] || undefined;
     return {
       timestamp: eventTime ? new Date(eventTime.replace(" ", "T") + "Z") : new Date(),
       source: "f5-bigip",
       level: /^(critical|emergency|alert|error)$/i.test(asmSev || "") ? "error"
         : /attack|violation|reject|error/i.test(line) ? "warn" : "info",
       category: /ASM|violation|attack/i.test(line) ? "waf" : "loadbalancer",
-      message: line, sourceIp: safeIp(clientIp ?? extractIPs(line)[0]),
+      // `message` was the raw ASM record — five hundred characters of quoted KV
+      // in which every field an analyst needs is present and none is findable.
+      // ASM states the violation, the signature that matched, the attack type
+      // and the URI, and `support_id` is the identifier typed into the ASM UI
+      // to pull the full request back. All of it was carried and none of it was
+      // read, so a blocked SQL injection said only "an ASM line happened".
+      message: [asmViolations ? `violation=${asmViolations}` : "",
+                asmAttackType && asmAttackType !== asmViolations ? `attack=${asmAttackType}` : "",
+                asmSigNames ? `sig="${asmSigNames}"` : "",
+                asmMethod && asmUri ? `${asmMethod} ${asmUri}` : asmUri || "",
+                requestStatus ? `status=${requestStatus}` : "",
+                asmPolicy ? `policy=${asmPolicy}` : "",
+                asmSupportId ? `support_id=${asmSupportId}` : ""]
+               .filter(Boolean).join(" ") || line,
+      sourceIp: safeIp(clientIp ?? extractIPs(line)[0]),
       destinationIp: safeIp(destIp ?? (clientIp ? undefined : extractIPs(line)[1])),
       port: safePort(destPort),
       user: asmUser && asmUser !== "N/A" ? safeUser(asmUser) : undefined,
       hostname: unitHost,
       action: requestStatus?.toLowerCase(),
+      fields: (() => {
+        const f: Record<string, string | number> = {};
+        if (asmViolations) f.violation = asmViolations.slice(0, 200);
+        if (asmAttackType) f.attackType = asmAttackType.slice(0, 100);
+        if (asmSigNames) f.signatureName = asmSigNames.slice(0, 200);
+        if (asmSigIds) f.signatureId = asmSigIds.slice(0, 100);
+        if (asmSupportId) f.supportId = asmSupportId.slice(0, 40);
+        if (asmPolicy) f.policyName = asmPolicy.slice(0, 128);
+        if (asmUri) f.requestUrl = asmUri.slice(0, 500);
+        if (asmMethod) f.httpMethod = asmMethod.slice(0, 16);
+        return Object.keys(f).length ? f : undefined;
+      })(),
       rawLine: line, parserUsed: "f5",
     };
   }
@@ -819,7 +854,12 @@ export function parseKlog(line: string): NormalizedLog | null {
 export function parseSquidLog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   // 1679900000.123 12345 10.0.0.1 TCP_MISS/200 54321 GET http://example.com - DIRECT/93.184.216.34
-  const m = line.match(/^(\d+\.\d+)\s+\d+\s+(\S+)\s+(\w+)\/(\d+)\s+(\d+)\s+(\w+)\s+(\S+)/);
+  // Field 8 of the native format is rfc931 — the username, supplied by ident
+  // or, far more commonly, by proxy authentication. It was never captured, so
+  // every authenticated request through the proxy was anonymous and a denied
+  // CONNECT to a paste site named the workstation but not the person. Squid
+  // writes "-" when there is none, which safeUser already refuses.
+  const m = line.match(/^(\d+\.\d+)\s+\d+\s+(\S+)\s+(\w+)\/(\d+)\s+(\d+)\s+(\w+)\s+(\S+)(?:\s+(\S+))?/);
   if (!m) return null;
   // The hierarchy field ('HIER_DIRECT/93.184.216.34') names the server the
   // request was forwarded to; CONNECT URLs ('host:443') carry the port.
@@ -829,6 +869,7 @@ export function parseSquidLog(line: string): NormalizedLog | null {
     timestamp: new Date(parseFloat(m[1]) * 1000), source: "squid",
     level: parseInt(m[4]) >= 400 ? "warn" : "info", category: "proxy",
     message: `${m[6]} ${m[7]} ${m[3]}/${m[4]}`, sourceIp: safeIp(m[2]),
+    user: safeUser(m[8]),
     destinationIp: safeIp(hierIp),
     port: safePort(urlPort),
     // `action` was the HTTP METHOD (GET/CONNECT). The method is not a verdict —
@@ -3102,10 +3143,25 @@ export function parseSophosCentral(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.when || obj.created_at ? new Date(obj.when || obj.created_at) : new Date(),
     source: "sophos-central", level: sophosLevel, category: "edr",
-    message: `${obj.type || ""}: ${obj.name || obj.threat || ""} on ${obj.location || ""}`,
+    // `description` is where Sophos puts what was actually detected and where —
+    // "Ransomware detected in C:\\Users\\jrivera\\Documents". Dropping it left
+    // the message naming the detection class and the endpoint but not the path,
+    // which is the part an analyst acts on.
+    message: [`${obj.type || ""}: ${obj.name || obj.threat || ""} on ${obj.location || ""}`.trim(),
+              typeof obj.description === "string" ? obj.description.slice(0, 300) : ""]
+             .filter(Boolean).join(" — "),
     sourceIp: safeIp(obj.source_info?.ip),
-    // 'user' is the logged-in endpoint user; customer_id is only a tenant id.
-    user: safeUser(obj.user || obj.customer_id),
+    // The line above said "customer_id is only a tenant id" and then fell back
+    // to it anyway, so EVERY alert in the tenant carried the same value in the
+    // user column — one fabricated principal shared by the whole estate, which
+    // is worse than an empty column: an empty one cannot be counted, while this
+    // one groups unrelated endpoints under a single "account".
+    //
+    // Sophos names the affected principal in `source`, but that field carries
+    // an endpoint hostname on some event types. Only take it when it looks like
+    // a principal — an address or a DOMAIN\\user — rather than guessing.
+    user: safeUser(obj.user
+      ?? (typeof obj.source === "string" && /@|\\/.test(obj.source) ? obj.source : undefined)),
     // On a THREAT event `location` is the malware's file path, not a host — so
     // "C:\Users\mchen\Downloads\invoice.exe" was landing in `hostname`. That is a
     // grouping entity: every threat on one endpoint grouped under a different
