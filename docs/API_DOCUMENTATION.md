@@ -1,6 +1,6 @@
 # ExSIEM API Reference
 
-> Version 2.1066.0 · 1076 endpoints · generated from the live route table.
+> Version 2.1066.0 · 1077 endpoints · generated from the live route table.
 
 Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoints are JSON, rate-limited, audited, and tenant-isolated unless noted.
 
@@ -110,7 +110,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 - [metrics](#metrics) (4)
 - [misp-configs](#misp-configs) (11)
 - [mitre-coverage](#mitre-coverage) (3)
-- [mobile](#mobile) (11)
+- [mobile](#mobile) (12)
 - [netflow](#netflow) (6)
 - [network](#network) (4)
 - [network-assets](#network-assets) (7)
@@ -1257,6 +1257,7 @@ Auth: session cookie (`POST /api/auth/login`) or `X-API-Key` header. All endpoin
 | `PATCH` | `/api/mobile/alerts/:id/acknowledge` | Update acknowledge |
 | `GET` | `/api/mobile/dashboard` | List dashboards |
 | `POST` | `/api/mobile/device-register` | Create device register |
+| `GET` | `/api/mobile/install-config` | Public base URL and origin guidance for mobile install |
 | `GET` | `/api/mobile/offenses` | List offenses |
 | `GET` | `/api/mobile/offenses/:id` | Get offense by id |
 | `PATCH` | `/api/mobile/offenses/:id/status` | Update statu |

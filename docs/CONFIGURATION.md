@@ -214,6 +214,18 @@ The AI rate cap (default 20 AI calls/second/tenant) prevents runaway costs regar
 
 ---
 
+## Public Address
+
+| Variable | Default | Description |
+|---|---|---|
+| `PUBLIC_BASE_URL` | derived from the request | Canonical external URL of this instance. Used for the Mobile App QR code / install link and agent-installer callback URLs. |
+
+Without it, each surface guesses from the current request. On a first-run self-hosted setup that guess is the administrator's own browser origin — commonly `http://127.0.0.1:5000` — and a phone scanning a QR code built from it resolves `127.0.0.1` to itself. The Mobile App page refuses to publish a QR code for a loopback or unspecified address and asks for the real one instead; setting `PUBLIC_BASE_URL` makes the correct address the default.
+
+Prefer an HTTPS value: phone browsers withhold service workers, "Add to Home Screen" and push notifications outside a secure context, so **Enable Offense Alerts** cannot work from a plain-HTTP address no matter how reachable it is.
+
+---
+
 ## Backups
 
 | Variable | Default | Description |

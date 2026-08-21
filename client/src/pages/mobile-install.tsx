@@ -1,7 +1,9 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import QRCode from "qrcode";
-import { ShieldAlert, Smartphone, Share2, CheckCircle, Chrome, Apple, type LucideIcon } from "lucide-react";
+import { ShieldAlert, Smartphone, Share2, CheckCircle, Chrome, Apple, AlertTriangle, Copy, Wifi, type LucideIcon } from "lucide-react";
 import { Link } from "wouter";
+import { assessMobileUrl, mobileDestination } from "@/lib/deploymentOrigin";
+import { copyText } from "@/lib/copyText";
 
 function Step({ num, title, children }: { num: number; title: string; children: React.ReactNode }) {
   return (
@@ -49,6 +51,14 @@ function PlatformCard({ icon: Icon, title, color, children }: {
   );
 }
 
+interface InstallConfig {
+  publicBaseUrl: string | null;
+  configured: boolean;
+  invalidReason: string | null;
+  forwardedOrigin: string | null;
+  envVar: string;
+}
+
 export default function MobileInstall() {
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [isStandalone] = useState(
@@ -56,15 +66,143 @@ export default function MobileInstall() {
     (navigator as any).standalone === true
   );
 
-  const mobileUrl = `${window.location.origin}/mobile`;
+  // Where the deployment says it lives. The browser origin is a guess about
+  // OTHER devices, and on a first-run self-hosted install it is usually the
+  // wrong one (B54-UX-006).
+  const [config, setConfig] = useState<InstallConfig | null>(null);
+  const [override, setOverride] = useState<string>("");
+  const [probe, setProbe] = useState<{ state: "idle" | "testing" | "reached" | "unreachable"; detail?: string }>({ state: "idle" });
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
+    fetch("/api/mobile/install-config", { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((c) => { if (!cancelled && c) setConfig(c); })
+      .catch(() => { /* the page still works off the browser origin + its guards */ });
+    return () => { cancelled = true; };
+  }, []);
+
+  // Preference order: what the operator typed here, then the deployment's
+  // configured public URL, then what a reverse proxy says this request arrived
+  // as (only if the browser origin is unusable), then the browser origin.
+  const candidate = useMemo(() => {
+    if (override.trim()) return override.trim();
+    if (config?.publicBaseUrl) return config.publicBaseUrl;
+    if (config?.forwardedOrigin && !assessMobileUrl(window.location.origin).usableForQr) {
+      if (assessMobileUrl(config.forwardedOrigin).usableForQr) return config.forwardedOrigin;
+    }
+    return window.location.origin;
+  }, [override, config]);
+
+  const assessment = useMemo(() => assessMobileUrl(candidate), [candidate]);
+  const mobileUrl = assessment.origin ? mobileDestination(assessment.origin) : "";
+
+  useEffect(() => {
+    // Never encode an address another device cannot use. A QR code pointing at
+    // loopback is not a degraded install path — it is a broken one that looks
+    // exactly like a working one, which is how Build 54 shipped it.
+    if (!assessment.usableForQr || !mobileUrl) { setQrDataUrl(""); return; }
     QRCode.toDataURL(mobileUrl, {
       width: 200,
       margin: 2,
       color: { dark: "#f1f5f9", light: "#0f172a" },
-    }).then(setQrDataUrl).catch(() => {});
-  }, [mobileUrl]);
+    }).then(setQrDataUrl).catch(() => setQrDataUrl(""));
+  }, [mobileUrl, assessment.usableForQr]);
+
+  // Reset any previous verdict when the address changes.
+  useEffect(() => { setProbe({ state: "idle" }); }, [candidate]);
+
+  /**
+   * Does anything answer at that address? Run from THIS computer, so it proves
+   * the host is up and routable from here — a phone additionally has to be on
+   * the same network, which the result says out loud rather than implying.
+   * `no-cors` because the response of a different origin is not readable; a
+   * resolved fetch means the request reached something.
+   */
+  const testReachability = async () => {
+    if (!assessment.origin) return;
+    setProbe({ state: "testing" });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      await fetch(`${assessment.origin}/api/health`, { mode: "no-cors", signal: ctrl.signal, cache: "no-store" });
+      setProbe({ state: "reached", detail: `Something answered at ${assessment.origin} from this computer.` });
+    } catch {
+      setProbe({ state: "unreachable", detail: `Nothing answered at ${assessment.origin} within 5s from this computer.` });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const copyLink = async () => {
+    if (!mobileUrl) return;
+    setCopied(await copyText(mobileUrl));
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  // The address input + reachability test, shown in both the blocked and the
+  // working state: the operator is the only one who knows what their phone can
+  // reach, and the page should let them say so instead of guessing again.
+  const addressControls = (
+    <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: 8 }}>
+      <label style={{ color: "#94a3b8", fontSize: 12 }} htmlFor="mobile-base-url">
+        Address this ExSIEM instance is reachable at from your phone
+      </label>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <input
+          id="mobile-base-url"
+          data-testid="mobile-base-url"
+          value={override}
+          onChange={(e) => setOverride(e.target.value)}
+          placeholder={config?.publicBaseUrl || "https://siem.example.com or http://192.168.1.10:5000"}
+          style={{
+            flex: "1 1 260px",
+            background: "#0f172a",
+            border: "1px solid #334155",
+            borderRadius: 8,
+            padding: "8px 12px",
+            color: "#f1f5f9",
+            fontSize: 13,
+          }}
+        />
+        <button
+          type="button"
+          onClick={testReachability}
+          disabled={!assessment.origin || probe.state === "testing"}
+          data-testid="test-mobile-url"
+          style={{
+            background: "#334155",
+            color: "#f1f5f9",
+            border: "none",
+            borderRadius: 8,
+            padding: "8px 14px",
+            fontSize: 13,
+            fontWeight: 600,
+            cursor: assessment.origin ? "pointer" : "not-allowed",
+            display: "flex", alignItems: "center", gap: 6,
+          }}
+        >
+          <Wifi size={14} />
+          {probe.state === "testing" ? "Testing…" : "Test address"}
+        </button>
+      </div>
+      {probe.state !== "idle" && probe.state !== "testing" && (
+        <p style={{ margin: 0, fontSize: 12, color: probe.state === "reached" ? "#4ade80" : "#fca5a5" }}>
+          {probe.detail}{" "}
+          {probe.state === "reached"
+            ? "Your phone must also be able to reach it — on a private address that means the same Wi-Fi network."
+            : "Check the host, port, and any firewall between this machine and ExSIEM."}
+        </p>
+      )}
+      <p style={{ margin: 0, fontSize: 12, color: "#64748b" }}>
+        {config?.configured
+          ? `Default comes from ${config.envVar} on the server (${config.publicBaseUrl}).`
+          : `Set ${config?.envVar ?? "PUBLIC_BASE_URL"} on the server to make this the permanent default for QR codes and outbound links.`}
+        {config?.invalidReason ? ` Server reports: ${config.invalidReason}.` : ""}
+      </p>
+    </div>
+  );
 
   if (isStandalone) {
     return (
@@ -123,7 +261,7 @@ export default function MobileInstall() {
         </div>
       </div>
 
-      {/* QR Code */}
+      {/* QR Code — only for an address another device can actually reach */}
       <div style={{
         background: "#1e293b",
         borderRadius: 16,
@@ -133,41 +271,115 @@ export default function MobileInstall() {
         alignItems: "center",
         gap: 12,
         marginBottom: 32,
-        border: "1px solid #334155",
+        border: assessment.usableForQr ? "1px solid #334155" : "1px solid rgba(245,158,11,0.4)",
       }}>
-        <Smartphone size={24} color="#94a3b8" />
-        <p style={{ color: "#94a3b8", fontSize: 13, margin: 0, textAlign: "center" }}>
-          Scan with your phone camera to open the mobile dashboard
-        </p>
-        {qrDataUrl ? (
-          <img src={qrDataUrl} alt="QR code for ExSIEM mobile" style={{ borderRadius: 8 }} />
+        {assessment.usableForQr ? (
+          <>
+            <Smartphone size={24} color="#94a3b8" />
+            <p style={{ color: "#94a3b8", fontSize: 13, margin: 0, textAlign: "center" }}>
+              Scan with your phone camera to open the mobile dashboard
+            </p>
+            {qrDataUrl ? (
+              <img src={qrDataUrl} alt="QR code for ExSIEM mobile" style={{ borderRadius: 8 }} data-testid="mobile-qr" />
+            ) : (
+              <div style={{
+                width: 200, height: 200,
+                background: "#0f172a",
+                borderRadius: 8,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#64748b",
+                fontSize: 12,
+              }}>
+                Generating QR…
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", justifyContent: "center" }}>
+              <code style={{
+                background: "#0f172a",
+                border: "1px solid #334155",
+                borderRadius: 6,
+                padding: "6px 12px",
+                fontSize: 12,
+                color: "#94a3b8",
+                wordBreak: "break-all",
+                textAlign: "center",
+              }}>
+                {mobileUrl}
+              </code>
+              <button
+                type="button"
+                onClick={copyLink}
+                data-testid="copy-mobile-url"
+                style={{
+                  background: "#334155", color: "#f1f5f9", border: "none", borderRadius: 6,
+                  padding: "6px 10px", fontSize: 12, cursor: "pointer", display: "flex", alignItems: "center", gap: 6,
+                }}
+              >
+                <Copy size={12} />
+                {copied ? "Copied" : "Copy link"}
+              </button>
+            </div>
+          </>
         ) : (
-          <div style={{
-            width: 200, height: 200,
-            background: "#0f172a",
-            borderRadius: 8,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            color: "#64748b",
-            fontSize: 12,
-          }}>
-            Generating QR…
+          <div style={{ width: "100%" }} data-testid="mobile-origin-blocked">
+            <div style={{ display: "flex", gap: 10, alignItems: "flex-start", marginBottom: 12 }}>
+              <AlertTriangle size={20} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <h2 style={{ margin: "0 0 6px", fontSize: 15, fontWeight: 700, color: "#fbbf24" }}>
+                  This address cannot be used to install on a phone
+                </h2>
+                {assessment.problems.map((p) => (
+                  <p key={p} style={{ margin: "0 0 6px", color: "#cbd5e1", fontSize: 13, lineHeight: 1.5 }}>{p}</p>
+                ))}
+                {assessment.guidance.map((g) => (
+                  <p key={g} style={{ margin: "0 0 6px", color: "#94a3b8", fontSize: 13, lineHeight: 1.5 }}>{g}</p>
+                ))}
+              </div>
+            </div>
+            {addressControls}
           </div>
         )}
-        <code style={{
-          background: "#0f172a",
-          border: "1px solid #334155",
-          borderRadius: 6,
-          padding: "6px 12px",
-          fontSize: 12,
-          color: "#94a3b8",
-          wordBreak: "break-all",
-          textAlign: "center",
-        }}>
-          {mobileUrl}
-        </code>
       </div>
+
+      {/* Reachable, but not a secure context: installable behaviour and push
+          are withheld by phone browsers over plain HTTP, so say so here rather
+          than letting the operator discover it at "Enable Offense Alerts". */}
+      {assessment.usableForQr && !assessment.pwaCapable && (
+        <div style={{
+          background: "rgba(245,158,11,0.08)",
+          border: "1px solid rgba(245,158,11,0.3)",
+          borderRadius: 12,
+          padding: "14px 18px",
+          marginBottom: 32,
+          display: "flex", gap: 10, alignItems: "flex-start",
+        }} data-testid="mobile-insecure-context">
+          <AlertTriangle size={18} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
+          <div>
+            <h3 style={{ margin: "0 0 6px", fontSize: 14, fontWeight: 600, color: "#fbbf24" }}>
+              Opens on a phone, but cannot be installed or send alerts
+            </h3>
+            {assessment.problems.concat(assessment.guidance).map((t) => (
+              <p key={t} style={{ margin: "0 0 6px", color: "#cbd5e1", fontSize: 13, lineHeight: 1.5 }}>{t}</p>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Let the operator correct the address even when the current one works —
+          the browser origin is frequently not the one the phone should use. */}
+      {assessment.usableForQr && (
+        <div style={{
+          background: "#1e293b",
+          border: "1px solid #334155",
+          borderRadius: 12,
+          padding: "14px 18px",
+          marginBottom: 32,
+        }}>
+          {addressControls}
+        </div>
+      )}
 
       {/* Platform guides */}
       <h2 style={{ fontSize: 15, fontWeight: 600, color: "#94a3b8", marginBottom: 16, textTransform: "uppercase", letterSpacing: "0.05em" }}>
@@ -212,7 +424,15 @@ export default function MobileInstall() {
         </h3>
         <ul style={{ margin: 0, padding: "0 0 0 16px", color: "#94a3b8", fontSize: 13, lineHeight: 1.8 }}>
           <li>Open the ExSIEM icon from your home screen — it launches full-screen with no browser chrome</li>
-          <li>Tap <strong style={{ color: "#f1f5f9" }}>Enable Offense Alerts</strong> in the mobile dashboard to receive push notifications for critical and high-severity offenses</li>
+          {assessment.pwaCapable ? (
+            <li>Tap <strong style={{ color: "#f1f5f9" }}>Enable Offense Alerts</strong> in the mobile dashboard to receive push notifications for critical and high-severity offenses</li>
+          ) : (
+            <li>
+              <strong style={{ color: "#f1f5f9" }}>Offense push alerts are not available from this address.</strong>{" "}
+              Phone browsers only grant service workers and push over HTTPS, so serve ExSIEM through a reverse proxy with a
+              certificate and set <code>PUBLIC_BASE_URL</code> to that address before enabling alerts.
+            </li>
+          )}
           <li>You stay signed in automatically via your existing ExSIEM session</li>
         </ul>
       </div>

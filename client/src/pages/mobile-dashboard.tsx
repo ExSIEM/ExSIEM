@@ -304,7 +304,27 @@ function BottomNav({
 
 // ── Main Component ───────────────────────────────────────────────────────────
 
-type NotifState = "unknown" | "granted" | "denied" | "requesting" | "unsupported";
+type NotifState = "unknown" | "granted" | "denied" | "requesting" | "unsupported" | "insecure";
+
+/**
+ * Can push possibly work here? (B54-UX-006)
+ *
+ * Service workers and the Push API are secure-context features. On a phone
+ * that reached ExSIEM over plain HTTP — the state a QR code generated from an
+ * http:// origin produces — `navigator.serviceWorker` is simply absent, so
+ * "Enable Offense Alerts" used to render as an ordinary call to action and
+ * then fail into "unknown" with nothing said. The page can know that in
+ * advance and say why instead.
+ */
+function pushPrerequisites(): { ok: boolean; reason: NotifState } {
+  if (typeof window !== "undefined" && window.isSecureContext === false) {
+    return { ok: false, reason: "insecure" };
+  }
+  if (!("Notification" in window) || !("serviceWorker" in navigator)) {
+    return { ok: false, reason: "unsupported" };
+  }
+  return { ok: true, reason: "unknown" };
+}
 
 async function subscribeToPush(): Promise<boolean> {
   if (!("Notification" in window) || !("serviceWorker" in navigator)) return false;
@@ -363,8 +383,12 @@ export default function MobileDashboard() {
   const [showInstallBanner, setShowInstallBanner] = useState(false);
 
   useEffect(() => {
-    if (!("Notification" in window)) {
-      setNotifState("unsupported");
+    // Preflight BEFORE reading Notification.permission: over plain HTTP the API
+    // may exist while the capability behind it does not, which is how the
+    // enable button used to appear on a page where it could never succeed.
+    const pre = pushPrerequisites();
+    if (!pre.ok) {
+      setNotifState(pre.reason);
       return;
     }
     const perm = Notification.permission;
@@ -399,6 +423,8 @@ export default function MobileDashboard() {
 
   const handleEnableNotifications = useCallback(async () => {
     if (notifLoading) return;
+    const pre = pushPrerequisites();
+    if (!pre.ok) { setNotifState(pre.reason); return; }
     setNotifLoading(true);
     try {
       const perm = await Notification.requestPermission();
@@ -693,8 +719,12 @@ export default function MobileDashboard() {
             </div>
           </section>
 
-          {/* Push notification opt-in */}
-          {notifState !== "unsupported" && (
+          {/* Push notification opt-in. Rendered in every state: "unsupported"
+              used to hide the section outright, which reads as "this build has
+              no alerts" rather than "this browser/context cannot deliver them"
+              — and over plain HTTP that is a deployment problem the operator
+              can fix, not a missing feature (B54-UX-006). */}
+          {(
             <section>
               {notifState === "granted" ? (
                 <div style={{
@@ -728,6 +758,23 @@ export default function MobileDashboard() {
                   >
                     Disable
                   </button>
+                </div>
+              ) : notifState === "insecure" || notifState === "unsupported" ? (
+                <div style={{
+                  background: "rgba(245,158,11,0.08)",
+                  border: "1px solid rgba(245,158,11,0.3)",
+                  borderRadius: 12,
+                  padding: "10px 14px",
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: 10,
+                }} data-testid="push-unavailable">
+                  <BellOff size={18} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
+                  <span style={{ fontSize: 13, color: "#fcd34d", lineHeight: 1.4 }}>
+                    {notifState === "insecure"
+                      ? "Offense alerts need a secure connection. This page was opened over plain HTTP, so your browser withholds the service worker and push notifications. Reopen ExSIEM over HTTPS to enable them."
+                      : "This browser does not support push notifications. On iOS, add ExSIEM to your home screen from Safari and open it from there."}
+                  </span>
                 </div>
               ) : notifState === "denied" ? (
                 <div style={{

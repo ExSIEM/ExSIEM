@@ -139,6 +139,7 @@ const OVERRIDES: Record<string, string> = {
   "GET /api/auth/user": "Get the current authenticated user",
   "POST /api/auth/accept-eula": "Record EULA acceptance for the current user",
   "GET /api/health": "Liveness/readiness probe (no auth)",
+  "GET /api/mobile/install-config": "Public base URL and origin guidance for mobile install",
   "GET /api/meta/api-docs": "Version identity of the published API artifacts vs the running build",
   "GET /api/meta/routes": "List every API route the server serves (admin)",
   "POST /api/siem/logs/ingest": "Ingest a single structured log event",
