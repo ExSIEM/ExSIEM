@@ -3,6 +3,32 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1080.0] - 2026-08-21
+
+### Fixed — parsers, so the rules above them can fire
+
+- **Sysmon Event 1 dropped the command line.** It was extracted at the top of the function and never put anywhere a rule could read it: the normalized text named the image and the parent and stopped. Conditions resolve `log.message`, so on the highest-volume, highest-value process-execution source there is, every detection written against what was actually RUN was dark — encoded PowerShell, rundll32/mshta/regsvr32 LOLBins, certutil downloads. The sibling 4688 parser had already been given this and this one had not.
+- **The Windows logon parser never read `KeyLength`.** A network logon that negotiated NTLM with a key length of ZERO is what a hash-relay tool produces and an ordinary NTLM session is not, so the shipped Pass-the-Hash rule — which keys on the package and the key length together — could match the raw JSON and nothing else.
+- **Cisco FMC dropped the signature name on its key-value form.** SFIMS syslog quotes it and the FMC KV form does not, and only the quoted spelling was read. So the Snort rule name — the entire content of an intrusion event, and the only text saying WHAT was detected — was discarded, and the record fell to a fallback rendering a bare `Blocked src -> dst policy=`, empty assignment included.
+
+### Fixed — rules
+
+- **Pass-the-Hash**, **AWS IAM User Created**, **Kubernetes Secret Accessed** and the **malicious-user-agent** rule were each keyed only on RAW vendor keys their parser rewrites. Each now carries the parsed spelling alongside: `auth=NTLM keyLength=0` in either order, `CreateUser by arn:aws:iam::…`, `get|list|watch secrets`, and `ua=` — which is what the WAF, web-access and proxy parsers all write.
+- **Log4Shell** gained a branch for a product that has already NAMED the attempt rather than carrying its payload. A PAN-OS or FMC record normalises to the signature name; every payload branch missed the one source that had already done the detecting.
+- **`nc ` was not netcat.** The precision lint's one real flag: the Linux cron persistence rule matched the tail of any word ending in "nc" before a space — maintenance, instance, sync, since, balance, performance, all routine in cron output. Paired with a first condition any line mentioning crontab satisfies, that made a HIGH-severity persistence alert fire on ordinary scheduled jobs.
+
+### Measured, not asserted
+
+- rule-vocabulary audit: RAW-ONLY **112 → 108**, matches-after-parsing **524 → 536**.
+- rule-precision lint: **3 flags → 2**, and both survivors are genuine malware-family names (`rO0AB`, `FinSpy`).
+- false-positive bench, run against a live database with all **1,511** enabled rules loaded over **40,800** benign events: **0.00%**, "noise did not increase".
+- The user-agent widening was first written with a lazy `.{0,80}?` and the shipped ReDoS shape guard **rejected** it — which would have left the rule unable to fire at all, the very state being fixed. Reshaped to mirror the original's single `.*`.
+
+### Gates
+
+- parser-universe block **3cd**, thirteen assertions. Each fix fails on revert and none crashes, and the block runs the REAL rule text against the REAL parsed message rather than asserting on source text. It pins both negatives too: a negotiated key length is not a pass-the-hash, and "maintenance " is not netcat.
+- Ledger: **177 fixed, 2 open**.
+
 ## [2.1079.0] - 2026-08-20
 
 ### The audit's third tier — and two three-way clusters
