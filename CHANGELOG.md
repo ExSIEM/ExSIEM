@@ -3,6 +3,71 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1073.0] - 2026-08-20
+
+### The duplicate backlog is measurable now
+Five releases have folded duplicate rules, and every one was found the expensive way: rewrite a rule that could not fire, watch it start firing, and see the multiplicity bench light up with the rules it had silently duplicated for years. That works — but it only finds a cluster once something in it fires, so the backlog had no size. Each release could report "N more folded" and nothing at all about how many were left.
+
+`npm run rules:names` is the cheap route. It lists the library by name, drops the words that carry no meaning in a detection name — *Detected*, *Attempt*, *Activity*, *Suspicious*, *Unauthorized* — and reads the collisions off what remains. Its first run:
+
+```
+rules audited         1548
+candidate pairs        167   name overlap >= 0.60 after filler words dropped
+ · same technique      103   strongest signal — judge these first
+```
+
+That is the first actual measurement of this backlog in the project's history. After this release's merges it reports **147 pairs, 83 same-technique**.
+
+It reports **leads, and it is not a gate**. Two rules can share most of a name and read completely different evidence — `AWS Root Account Login` and `AWS Root Account Created` differ by one word and by everything that matters. And the reverse is worse: it cannot see a duplicate whose names differ, and several folded this session were exactly that. `Credential Dumping Tool Signatures` being a strict *subset* of `Credential Dumping Tool Detected` needed the patterns compared, not the names.
+
+### Twenty-four rules retired
+Ten found by reading the library index during the batch:
+
+| Retired | Into |
+|---|---|
+| ESC1 - ADCS Template Privilege Escalation | Active Directory Certificate Services (ADCS) ESC1-8 Abuse |
+| ESC8 - ADCS Web Enrollment NTLM Relay | Active Directory Certificate Services (ADCS) ESC1-8 Abuse |
+| Evilginx2 Reverse Proxy Phishing | Adversary-in-the-Middle Phishing (AiTM) |
+| Executive Email Impersonation | Business Email Compromise Detected |
+| Executive Impersonation Email Detected | Business Email Compromise Detected |
+| FIN7 Carbanak Payment Card Attack | FIN7 Carbanak Activity Detected |
+| FIN7 POS Malware Activity | FIN7 Carbanak Activity Detected |
+| Token Impersonation for Privilege Escalation | Token Impersonation / Token Theft |
+| Windows Token Impersonation/Theft | Token Impersonation / Token Theft |
+| Named Pipe Impersonation for Privilege Escalation | Named Pipe Impersonation |
+
+Fourteen more from the audit's first run: **Account Lockout**, **DCOM Lateral Movement**, **SMB Lateral Movement - Admin Share Access**, **XXE Injection Attempt Detected**, **HTML Smuggling Email Attachment**, **Havoc C2 Framework Detected**, **USB Rubber Ducky/HID Attack**, **USB HID Attack (Rubber Ducky)**, **Hypervisor Escape Attempt Detected**, **ARP Spoofing / Cache Poisoning**, **WMI Event Subscription Persistence**, **Signed Binary Proxy Execution - Msiexec**, **DICOM Medical Imaging System Unauthorized Access**, and **Phishing Link Clicked - Multiple Users** — which matched `url.*clicked` and `proxy.*allow`, meaning every allowed web request with a click in it.
+
+Every survivor absorbed the union of what both sides read, so nothing was lost to a merge.
+
+### Nine more critical rules nothing had ever reached
+Engineering workstations (now read via TIA Portal, Step 7, RSLogix and WinCC spawning shells), EternalBlue and its family, evil-maid boot tampering (BitLocker recovery after a boot-config change, a TPM PCR mismatch, chassis intrusion), third-party component exploitation, GxP/FDA record tampering, FedRAMP boundary violations, FIN8, firmware destruction (flashrom, chipsec, BMC flashes, EFI variable clears), and Fortinet SSL-VPN — including CVE-2018-13379, whose `/remote/fgt_lang?lang=` traversal is still the most-seen Fortinet exploit attempt on the internet.
+
+### Two merges quietly lost a detection, and the gate caught both
+A 4886 certificate-request event writes the attribute as lowercase `san:upn=`. Folding only `SubjectAltName ... upn=` into the ADCS survivor looked equivalent and was not, and the ESC1 scenario went dark the moment the old rule was retired.
+
+A Sysmon WMI line writes `WmiEventConsumer` and `CommandLineTemplate`, not the `__EventFilter`/`__EventConsumer` pair. Same shape of mistake, same gate, same afternoon.
+
+Both are the reason a merge is not a free operation: the union has to be the union of what the rules *matched*, not of what their names suggested.
+
+### Two invariants were grading spelling
+Invariant **839** asserted the literal string `\bESC8\b` appears in the rule source. Folding three ADCS rules into one turned it into `\bESC[1-8]\b` — the same token, both boundaries intact, spelled as a range — and the check failed a rule that is correct. It now tests the actual property: no shipped regex fires on a token buried inside a longer word.
+
+Invariant **841** pinned the distinct-user property on a rule that was retired; it moved to the survivor.
+
+### Honest limits
+- **1,111 of 1,593 rules (70%) are still UNTESTED** — 314 critical, 597 high. Six releases have moved 76.
+- 2,069 of 5,718 branches (36%) still need a verdict word. Reported every run, not gated.
+- **83 same-technique name pairs remain.** That number is now real, and it will shrink visibly. It is still a floor: the audit cannot see duplicates whose names differ.
+
+### Gates
+- Detection efficacy **612/612**, floor ratcheted 592 → 612. 20 new scenarios, 14 new benign decoys.
+- False-positive rate **0.00%** across 426 benign templates.
+- Alert multiplicity mean **1.44**, worst 4.
+- Security-regression 3,091 invariants. Reachability **100%**. Rule ledger DEAD 0, NOISY 0.
+- Dead-branch, substring-collision, parser claim-gate, healthy-state, repo-integrity: all clean.
+- PROVEN 471 → **480**, UNTESTED 1,144 → **1,111**, shipped rules 1,617 → **1,593**.
+
 ## [2.1072.0] - 2026-08-21
 
 ### Fixed
