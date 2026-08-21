@@ -729,7 +729,11 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects HTTP requests using user agent strings associated with attack tools, scripts, or known malware families.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(user.agent.*(\\bsqlmap|\\bnikto|\\bnmap|\\bmasscan|python-requests.*scanner|Go-http-client.*attack|curl.*exploit|wget.*malicious|\\bhydra|\\bmetasploit))" },
+      // `user.agent` is the RAW spelling. Parsers write the agent as `ua=` —
+      // the AWS WAF, web-access and proxy paths all do — so a request from
+      // sqlmap, already blocked and already labelled, matched nothing once it
+      // had been normalised. Accept both spellings of the same field.
+      { field: "message", operator: "regex", value: "(?i)((?:user.agent|\\bua\\s*[=:]).*(\\bsqlmap|\\bnikto|\\bnmap|\\bmasscan|python-requests.*scanner|Go-http-client.*attack|curl.*exploit|wget.*malicious|\\bhydra|\\bmetasploit))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

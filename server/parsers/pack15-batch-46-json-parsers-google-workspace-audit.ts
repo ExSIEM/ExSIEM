@@ -857,7 +857,18 @@ export function parseSysmonJson(obj: any): NormalizedLog | null {
     source: computer ?? "sysmon",
     level: (eidStr === "10" && isLsass) ? "error" : isShell && eidStr === "1" ? "warn" : evtInfo.level,
     category: "endpoint",
-    message: `Sysmon [${eidStr}] ${evtInfo.desc}: ${subject} user=${user ?? "?"}${parent ? " parent=" + parent.split("\\").pop() : ""}${grantedAccess ? " access=" + grantedAccess : ""}${destIp ? " dst=" + destIp + ":" + (destPort ?? "?") : ""}${hashes ? " " + hashes.slice(0, 32) + "..." : ""}`,
+    // The COMMAND LINE was extracted at the top of this function and then never
+    // put anywhere a rule can read it. Conditions resolve `log.message` and
+    // never the raw payload or `fields`, so on Sysmon Event 1 — the single
+    // highest-volume, highest-value process-execution source there is — the
+    // normalized text named the image and the parent and stopped. Every
+    // detection written against what was actually RUN was therefore dark on
+    // Sysmon: encoded PowerShell, rundll32/mshta/regsvr32 LOLBins, certutil
+    // downloads, the lot. The sibling 4688 parser had already been given this
+    // and this one had not. Bounded and cut on a safe boundary for the same
+    // reason as every other attacker-authored value in this file.
+    message: `Sysmon [${eidStr}] ${evtInfo.desc}: ${subject} user=${user ?? "?"}${parent ? " parent=" + parent.split("\\").pop() : ""}${grantedAccess ? " access=" + grantedAccess : ""}${destIp ? " dst=" + destIp + ":" + (destPort ?? "?") : ""}${hashes ? " " + hashes.slice(0, 32) + "..." : ""}${
+      cmdLine ? " cmd=" + String(cmdLine).slice(0, 300) + (String(cmdLine).length > 300 ? "…" : "") : ""}`,
     user: safeUser(user),
     hostname: computer,
     // Event 22 (DnsQuery) has no DestinationIp — the answer is in QueryResults,
@@ -929,6 +940,18 @@ export function parseWindowsLogonJson(obj: any): NormalizedLog | null {
   const computer = obj?.Computer ?? obj?.host?.name ?? obj?.Hostname ?? obj?.hostname;
   const authPkg = ed?.AuthenticationPackageName ?? obj?.AuthenticationPackageName;
   const failureReason = ed?.FailureReason ?? ed?.SubStatus ?? obj?.FailureReason;
+  // KeyLength is the other half of the pass-the-hash signature: a network logon
+  // that negotiated NTLM with a key length of ZERO is what a hash-relay tool
+  // produces, and an ordinary NTLM session is not. It was never read, so the
+  // shipped Pass-the-Hash rule — which keys on AuthenticationPackageName and
+  // KeyLength together — could match the RAW JSON and nothing else. Conditions
+  // resolve `log.message`, so on parsed Windows telemetry, which is all a SIEM
+  // ever sees, the rule was inert.
+  const keyLenRaw = ed?.KeyLength ?? obj?.KeyLength;
+  const keyLen = keyLenRaw === undefined || keyLenRaw === null || keyLenRaw === ""
+    ? undefined
+    : (Number.isFinite(Number(keyLenRaw)) ? Number(keyLenRaw) : undefined);
+  const workstation = ed?.WorkstationName ?? obj?.WorkstationName;
   if (!targetUser) return null;
   const fullUser = targetDomain && targetUser && targetDomain !== "-" ? `${targetDomain}\\${targetUser}` : targetUser;
   const logonTypeMap: Record<string, string> = {
@@ -949,10 +972,20 @@ export function parseWindowsLogonJson(obj: any): NormalizedLog | null {
     // the human string and falls back to SubStatus, so on a record carrying both
     // the codes never appeared anywhere — and a rule keyed on the sub-status,
     // which is how password-spray detection is normally written, could not fire.
-    message: `[EID ${eidStr}] ${evt.desc}: user=${fullUser} logonType=${ltStr} from=${srcIp ?? "?"} auth=${authPkg ?? "?"}${failureReason ? " reason=" + failureReason : ""}${_winStatus(ed, obj) ?? ""}`,
+    message: `[EID ${eidStr}] ${evt.desc}: user=${fullUser} logonType=${ltStr} from=${srcIp ?? "?"} auth=${authPkg ?? "?"}${
+      keyLen !== undefined ? " keyLength=" + keyLen : ""}${
+      workstation && workstation !== "-" ? " workstation=" + String(workstation).slice(0, 64) : ""}${failureReason ? " reason=" + failureReason : ""}${_winStatus(ed, obj) ?? ""}`,
     user: safeUser(fullUser),
     sourceIp: safeIp(srcIp),
     hostname: computer,
+    fields: {
+      eventId: Number(eidStr),
+      ...(logonType !== undefined && Number.isFinite(Number(logonType)) ? { logonType: Number(logonType) } : {}),
+      ...(targetUser ? { targetUser: String(targetUser).slice(0, 128) } : {}),
+      ...(keyLen !== undefined ? { keyLength: keyLen } : {}),
+      ...(authPkg ? { authPackage: String(authPkg).slice(0, 64) } : {}),
+      ...(workstation && workstation !== "-" ? { workstation: String(workstation).slice(0, 64) } : {}),
+    },
     // The outcome was set as no field, so on the single most rule-carrying
     // event class in Windows — 4624 vs 4625 — nothing could be filtered to
     // failures. Every brute-force and spray rule keyed on `action` was blind to

@@ -1102,7 +1102,13 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects access to Kubernetes secrets which may expose credentials and API keys.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(objectRef.*secrets.*get|k8s.*secret.*get|namespaces.*secrets.*credentials|kubectl.*get.*secrets|resource.*secrets.*verb.*get|requestURI.*\\/secrets\\/)" },
+      // The k8s-audit parser normalises an audit event to `get secrets/name
+      // ns=kube-system by dev-user code=200`, so every raw-key branch below was
+      // unreachable on ingested telemetry. The final branch is the verb and the
+      // resource as the parser writes them. `list` and `watch` are included:
+      // listing every Secret in a namespace reads them all, which is the same
+      // exposure as a single get and the shape a token-harvesting script uses.
+      { field: "message", operator: "regex", value: "(?i)(objectRef.*secrets.*get|k8s.*secret.*get|namespaces.*secrets.*credentials|kubectl.*get.*secrets|resource.*secrets.*verb.*get|requestURI.*\\/secrets\\/|\\b(?:get|list|watch)\\s+secrets\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1540,7 +1546,11 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects creation of new IAM users which may be used for persistent backdoor access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(eventName.*CreateUser|CreateUser.*requestParameters|aws.*iam.*CreateUser|CreateUser.*userName)" },
+      // Every branch named a RAW CloudTrail key, and the CloudTrail parser
+      // rewrites the message to `CreateUser by arn:aws:iam::…:user/admin
+      // target=bob` — so none of them could match an ingested record. The last
+      // two branches are that shape, in both orders.
+      { field: "message", operator: "regex", value: "(?i)(eventName.*CreateUser|CreateUser.*requestParameters|aws.*iam.*CreateUser|CreateUser.*userName|\\bCreateUser\\b[^\\n]{0,200}\\barn:aws:iam\\b|\\barn:aws:iam\\b[^\\n]{0,200}\\bCreateUser\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2270,7 +2280,12 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects an NTLM network logon (Event 4624, LogonType 3) reporting KeyLength 0 — the signature of a pass-the-hash authentication that reuses a stolen NTLM hash rather than the plaintext password.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)\"?AuthenticationPackageName\"?\\s*[:=]\\s*\"?NTLM\"?.{0,200}\"?KeyLength\"?\\s*[:=]\\s*\"?0\"?" },
+      // Both spellings. The first is the RAW Windows JSON, which is the only
+      // thing this rule matched — and conditions resolve `log.message`, so on
+      // parsed telemetry (which is all a SIEM ever stores) it was inert. The
+      // second is what the Windows logon parser writes: `auth=NTLM keyLength=0`.
+      // Either order, because a future field ordering must not silence it again.
+      { field: "message", operator: "regex", value: "(?i)(\"?AuthenticationPackageName\"?\\s*[:=]\\s*\"?NTLM\"?.{0,200}\"?KeyLength\"?\\s*[:=]\\s*\"?0\"?|\\bauth=NTLM\\b[^\\n]{0,120}\\bkeyLength=0\\b|\\bkeyLength=0\\b[^\\n]{0,120}\\bauth=NTLM\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
