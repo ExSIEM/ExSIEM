@@ -3,6 +3,160 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1082.0] - 2026-08-21
+
+Build 57's rule-engine audit. Its one code change is here — and running the gate
+it repairs, against a real PostgreSQL 16, found that the gate had been failing on
+main for a reason nobody could see.
+
+### The reported cause does not reproduce
+
+`RULE-001` says the ledger child process "did not load `.env`, so
+`npm run rules:verify` failed when `DATABASE_URL` was defined only in `.env`",
+and repairs it by passing `--env-file-if-exists=.env` to the child.
+
+A child process inherits `process.env`. Measured directly — a parent launched
+exactly as the package script launches it, spawning the child exactly as the
+harness spawns it:
+
+```
+PARENT sees DATABASE_URL = postgresql://from-dotenv/db
+CHILD  sees DATABASE_URL = postgresql://from-dotenv/db
+```
+
+The flag is kept, because keeping the child's environment resolution identical
+to the package script that launches the parent is worth having on its own. It is
+not what restores `DATABASE_URL`.
+
+### What actually happens is that the gate cannot say why it failed
+
+The harness spawned the ledger with `stdio: "ignore"`. Every failure — an
+unreachable database, an unseeded one, a throw inside the tool — produced
+exactly one line, and no other information at all:
+
+```
+❌ the ledger tool failed to run: Command failed: npx tsx …/rule-verification-ledger.mjs
+```
+
+That is the whole diagnostic. An investigator has nothing to go on but the
+command, which is why this audit reached a mechanism that does not exist. It is
+the same shape as the `npm ci` blocker in 2.1077.0, where npm reported a missing
+lockfile about a lockfile that was present: **the misleading error cost more than
+the defect.**
+
+The child's streams are captured and printed now. The same failure, today:
+
+```
+crash: Error: rules did not load — is the DB seeded?
+    at buildLedger (tools/rule-verification-ledger.mjs:112:52)
+…
+[Seed] No tenants found — rules will be seeded when first tenant is created
+```
+
+Which names the real precondition in one line: **the database needs a tenant
+before rules seed at all.** Nothing had ever said so.
+
+### And then the gate ran, and it was red
+
+With a real PostgreSQL 16, a pushed schema and a tenant, `npm run rules:verify`
+reported **6 passed, 1 failed**:
+
+> ✗ PROVEN fell from 472 to 461. A rule that used to be demonstrated on a real
+> attack line no longer is — that is a regression even though nothing looks
+> broken.
+
+The checked-in baseline claimed **1,572 rules / 472 PROVEN / 1,098 UNTESTED**.
+The tool measured **1,544 / 461 / 1,081**. Not an artifact of this environment:
+the same numbers came back from a second, independently created database, at
+2.1079.0 — *the commit that last wrote the baseline*. The audit's reported
+figures ("1,572 rules; 472 proven; 7 assertions passed") are the baseline's, not
+a measurement.
+
+The source library defines 1,513 out-of-box rules plus 49 cloud rules = **1,562**,
+and the database held exactly 1,562 (1,544 enabled). Nothing was under-seeded.
+The baseline was simply stale: five releases of duplicate-collision work retired
+51 rules, and none regenerated it.
+
+The arithmetic settles what kind of drop it was:
+
+| | baseline | live | delta |
+|---|---|---|---|
+| rules | 1,572 | 1,544 | **−28** |
+| PROVEN | 472 | 461 | −11 |
+| UNTESTED | 1,098 | 1,081 | −17 |
+
+−11 and −17 sum to exactly the −28 rules that left. **Every lost proof left with
+a rule; nothing still shipping lost its proof.**
+
+### A counter cannot tell a deletion from a regression, so it now does the subtraction
+
+That distinction is the fix. A PROVEN count falls two ways — a rule stopped being
+demonstrated (a real regression, invisible otherwise) or a proven rule was
+deliberately deleted — and the ratchet called both the first, in a message
+insisting "that is a regression even though nothing looks broken". A ratchet that
+cries regression at a deliberate deletion gets regenerated to silence it, which
+is exactly how a real regression would slip through.
+
+It now checks whether the library shrank by as many rules as PROVEN and UNTESTED
+lost between them. Fully accounted → it says so and points at `--write`.
+Anything left over → it fails, and says the remainder is *a rule that is still
+shipping and no longer proved*.
+
+```
+note: PROVEN 472 → 461 is fully accounted for by 28 retired rule(s)
+      (11 proven + 17 untested). Regenerate the baseline: …--write
+```
+
+The baseline is regenerated from that measurement: **1,544 rules · 461 PROVEN ·
+1,081 UNTESTED (70.0%) · 0 DEAD · 0 NOISY · 2 POLICY**, and threshold rules
+counting benign traffic fell 11 → 10.
+
+### The gate that guards the baseline could never see it go stale
+
+`rules:verify` is database-backed and **skips entirely without `DATABASE_URL`** —
+every environment but one. CI's own comment records this class already: the gate
+once "lived in typecheck-and-tests, where no DATABASE_URL exists and it silently
+skipped on every run — 25 rules landed without scenarios and nothing said so."
+Moving the job fixed the skip; it did not give anyone a way to notice the
+*baseline* rotting, and CI has not executed a step on this repository in over a
+thousand runs.
+
+`rule-ledger-baseline-freshness` closes that from source alone. A rule must exist
+in the library to be seeded, so the library bounds any ledger run — and a
+baseline claiming MORE rules than the source defines is stale by construction.
+Restoring the shipped numbers makes it fail with the count:
+
+> the baseline claims 1572 rules but the library defines only 1562 — 10 rule(s)
+> were retired without regenerating it, so the ratchet is guarding a library that
+> no longer exists.
+
+`ALL_CLOUD_RULES` is exported so the library's size is countable without a
+database, which is the only thing that made a database-free check possible.
+
+### Gates
+
+- **`rule-ledger-baseline-freshness`, 7 assertions**, DB-free, in CI's
+  `security-gate`. Fails on the exact baseline that shipped.
+- `rules:verify` **7 / 7**, `rules:healthy` clean, `rules:reachable`
+  **1,544 / 1,544 reachable (100%)** — all three against a real PostgreSQL 16
+  with a pushed schema and a seeded tenant, which is the first time these have
+  been run rather than quoted here.
+- `security-regression` **3,093 / 3,093** · `parser-universe` **725 / 725** ·
+  `b57-extended-tenant-ioc` **28 / 28** · `tenant-workspace-predicate`
+  **17 / 17** · `b57-remediation` **48 / 48** · `control-plane-freshness`
+  **37 / 37** · `repo-integrity` **14 / 14** · `npm test`, `tsc`,
+  `npm run build` clean.
+
+### Left open, deliberately
+
+The audit's three quality items are coverage debt and review leads, not defects,
+and its own recommendation is to track rather than resolve them. **1,081 of 1,544
+rules (70.0%) have no scenario proof, 307 of them critical and 582 high** — the
+ledger reports that every run and the ratchet stops it growing silently, which is
+the mechanism that should pay it down. The 14 name-to-condition leads need
+analyst review before any logic changes. Scheduled and external response actions
+still need sandbox connectors.
+
 ## [2.1081.0] - 2026-08-21
 
 Build 57's extended multi-tenant, AI and correlation audit: four findings, a

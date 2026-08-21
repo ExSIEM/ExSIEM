@@ -86,6 +86,13 @@ jobs:
         run: npx tsx tests/tenant-workspace-predicate.test.ts
       - name: B57 extended (tenant source scope, IOC liveness, evidence on stitched offenses)
         run: npx tsx tests/b57-extended-tenant-ioc.test.ts
+      # The DB-backed rule-verification ratchet skips wherever there is no
+      # database — which is every job but detection-gates. So the BASELINE it
+      # guards went stale unnoticed when five releases retired 51 rules. This
+      # bounds the checked-in baseline by the library the source actually
+      # defines, from source alone.
+      - name: Rule ledger baseline is not stale (bounded by the library that ships)
+        run: npx tsx tests/rule-ledger-baseline-freshness.test.ts
       - name: Notification chat-injection guards (mrkdwn / markdown escaping)
         run: npx tsx tests/notification-injection.test.ts
       - name: Notification dedup identity / severity mapping / Slack header length
