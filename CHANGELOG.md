@@ -3,6 +3,114 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1071.0] - 2026-08-21
+
+### The harness was green because nothing had advice for it
+
+The AI Harness page computed its own health like this:
+
+```tsx
+{recs.length === 0 ? (
+  <Card>… No pending recommendations. The harness is performing well.</Card>
+) : (…)}
+```
+
+Directly above that card, on the same screen, its own Performance Metrics read
+**9 inferences in 24h, 9 failed, 0 valid results, 0.0% average confidence**.
+
+The two are not in tension by accident. Recommendations are generated from
+patterns in *successful* routing — this task would do better on a stronger
+model — and nothing produces one from a total inference failure. So the emptier
+the failure, the more confidently the page reported health. A new administrator
+opening the page that exists to answer "is AI working" was told yes by a system
+with no working inference path at all.
+
+`shared/aiHarnessHealth.ts` now answers that question from the numbers:
+
+| State | Verdict |
+|---|---|
+| No enabled model | **unconfigured** — nothing could serve a request |
+| No inferences at all | **idle** — nothing to judge yet, which is *not* the same as well |
+| Every recent inference failed | **failing** |
+| Past a 25% failure rate | **degraded** |
+| Otherwise | **healthy** |
+
+It is a pure function, so the metrics endpoint attaches the verdict and the page
+renders it — the API and the UI cannot disagree about it, and it is testable
+without a database, a browser or a model. An empty recommendation list is not an
+input; it never was evidence of health. A CPU-only node running GPU-tier task
+policies is named in the explanation rather than left as "check your endpoint".
+The recommendations card now says only what it means: no pending *tuning*
+recommendations.
+
+### A model with no name, saved successfully
+
+`ai_models.name` is the identifier sent to the provider — `{"model": name, …}`.
+The column is `text().notNull().unique()`, and every part of that is satisfied by
+the empty string: NOT NULL accepts it, UNIQUE accepts one of it, and the insert
+schema derived from the table accepted it too. A create whose name arrived blank
+was persisted, answered **201**, and produced "AI model added successfully" for a
+record that can never be invoked.
+
+Two things made it reachable rather than theoretical:
+
+- The custom-model-name input rendered on the condition `field.value === ""`,
+  and its own `onChange` set `field.value`. The first keystroke falsified its own
+  render condition and the input unmounted from under the cursor. Which input is
+  showing is a mode the operator selected; it cannot also be a function of what
+  they have typed so far.
+- The create route mirrored `name ?? displayName ?? modelName`. `??` treats `""`
+  as a supplied value, so a blank name skipped the fallback that would have saved
+  it. It is `||` now.
+
+The invariant lives in the insert schema, where every path that writes a model
+goes through it — trimmed, so `"   "` is refused as well. Two related fixes came
+with it: a local provider no longer persists a `cloud_api` deployment, and a new
+model starts **disabled**, because an untested model that is immediately
+routable is precisely how a tenant ends up with 9 failed inferences out of 9.
+Test is no longer gated on `isEnabled` — testing before enabling was the point.
+
+An unreachable model also reported, in full: `Model test failed: Connection
+failed:`. Undici raises a bare `TypeError: fetch failed` and hangs the real
+cause — ECONNREFUSED, the address, the port — off `error.cause`, so the least
+informative string in the chain is the one that was shown. Failures are now
+described from the chain, name the endpoint that was tested, distinguish DNS,
+timeout and TLS, and tell a refused local runtime what to start. No credential
+is interpolated into any of it.
+
+### Nothing could be deleted
+
+The model card offered a toggle, a test and a configure. `DELETE
+/api/ai-models/:id` did not exist, so it fell through to the SPA catch-all and
+answered 404 — which meant a malformed, superseded, duplicated or
+audit-created model was permanent. Disabling is not retiring: the record stays
+selectable in task assignment, keeps its metadata, and sits one accidental
+toggle away from live.
+
+The route exists now, guarded exactly like its siblings (admin + `manage:ai` +
+tenant ownership), and it refuses to strand a running task: a model still
+referenced by task assignments returns **409 naming them**, so reassignment is
+deliberate rather than discovered at inference time, with `?force=true` for when
+removing both is the intent. Every cache that could keep offering the model is
+invalidated, and the deletion is audited — which model reads a tenant's security
+logs is a security-relevant configuration. The card has a Delete action behind a
+confirmation that names what is being removed.
+
+## [2.1070.0] - 2026-08-21
+
+### Fixed
+
+- **Sophos put the tenant id in the user column.** The line above it read "customer_id is only a tenant id" and the fallback used it anyway, so every alert in the estate carried one shared value there — worse than an empty column, because an empty one cannot be counted while this one groups unrelated endpoints under a single "account". Sophos names the affected principal in `source`, but that field carries an endpoint hostname on some event types, so it is taken only when it looks like a principal rather than guessed. `description` — where Sophos says what was found and in which directory — is now in the message.
+- **Squid dropped the proxy-authenticated user.** Field 8 of the native format is rfc931, supplied by ident or, far more often, by proxy authentication. The capture stopped at field 7, so every authenticated request through the proxy was anonymous.
+- **F5 ASM made every field unfindable.** `message` was the raw request-log record, five hundred characters of quoted key-value. The violation, the signature that matched, the attack type, the URI and `support_id` are now the message and columns.
+- **Jenkins audited nothing an analyst could use.** The audit-trail plugin writes `<uri> by <user> from <ip>` and nothing looked for that shape — the generic key-value extractors found no `user=` or `src_ip=` to read — so every audited action arrived with no actor and no source address. `/scriptText` is the Groovy script console, arbitrary code on the controller as the controller's own account, and it read at `info`, the same level as a job being viewed.
+- **Auth0 had no parser.** An entire IdP's authentication stream reached the generic JSON fallback. Auth0 states the event in `type`, a short code — `fp` is "failed login, wrong password", `limit_wc` is "blocked account, too many attempts from this IP", `pwd_leak` is "breached password used" — and nothing downstream can read a two-letter code it has never been told about, so credential stuffing against the tenant was indistinguishable from ordinary traffic on every field a rule keys on. The gate requires a known code AND a field only Auth0's tenant log carries under that name; a bare short `type` is deliberately not enough, or this would be the over-broad kind of gate it replaces.
+
+### Gates
+
+- parser-universe block **3ca**, seventeen assertions through `parseLogLine`. Each fix fails on revert and none crashes. The block pins what the changes must not cost: an endpoint name in Sophos's `source` is still not promoted to the user column, Squid's `-` is still not a username, an ordinary Jenkins job URL is still `info`, and a successful Auth0 login is still `info`.
+- Ledger: **160 fixed, 2 open**.
+
 ## [2.1069.0] - 2026-08-20
 
 ### Thirteen more critical rules nothing had ever reached

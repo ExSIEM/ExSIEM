@@ -337,7 +337,7 @@ import {
   parseGCPSCC, parseGELF, parseGitHubActions, parseGitHubAudit, parseGitLabAudit, parseGraylogSyslog, parseGuardDutySyslog, parseHuntress,
   parseIllumio, parseInsightAppSec, parseInsightIDR, parseInsightVMSyslog, parseIronNet, parseJamf, parseJumpCloud, parseK8sAudit,
   parseKeeperSecurity, parseKongGateway, parseLacework, parseMISP, parseMSDefenderXDR, parseMalwarebytes, parseManageEngineAD, parseMetasploit,
-  parseMicrosoftIntune, parseMimecastSyslog, parseNessusScan, parseNetBox, parseNetskope, parseNozomi, parseOPAGatekeeper, parseOrca,
+  parseAuth0TenantLog, parseMicrosoftIntune, parseMimecastSyslog, parseNessusScan, parseNetBox, parseNetskope, parseNozomi, parseOPAGatekeeper, parseOrca,
   parseOsqueryJson, parsePantherSIEM, parsePingFederate, parsePingOneAudit, parsePrismaCloud, parsePrometheusAlert, parseQRadar, parseQRadarJson,
   parseQRadarSyslog, parseQualys, parseQualysSyslog, parseRapid7, parseSailPoint, parseSalesforce, parseSecureworks, parseSecuronix,
   parseSlackAudit, parseSnowflake, parseSnyk, parseSophosUTM, parseSophosXG, parseSophosXGJson, parseStamus, parseStrongDM,
@@ -967,6 +967,10 @@ function parseJSON(line: string): NormalizedLog | null {
     // Darktrace — needs pbid + score + device
     const darktrace = parseDarktrace(obj);
     if (darktrace) return darktrace;
+
+    // Auth0 tenant log — needs a known `type` code + date + a client/connection
+    const auth0 = parseAuth0TenantLog(obj);
+    if (auth0) return auth0;
 
     // Netskope CASB — needs app + risk_level_id + type
     const netskope = parseNetskope(obj);

@@ -586,10 +586,30 @@ export const insertSystemMetricsSchema = createInsertSchema(systemMetrics).omit(
   recordedAt: true,
 });
 
+/**
+ * B55-CONFIG-005: a model saved with a BLANK identifier, reported as success.
+ *
+ * `ai_models.name` is the identifier sent to the provider in the inference
+ * request body — `{"model": name, ...}` — and the column is only
+ * `text().notNull().unique()`. NOT NULL does not mean non-empty: the empty
+ * string satisfies it, satisfies UNIQUE (once), and satisfies the insert schema
+ * derived straight from the table. So a create whose name arrived as "" was
+ * persisted, answered 201, and produced the toast "AI model added
+ * successfully" — for a record no inference can ever use, because there is no
+ * model to ask for.
+ *
+ * The invariant belongs here rather than in one route: every path that inserts
+ * or updates a model (the UI, the API, an importer, a seeder) goes through this
+ * schema. `.trim()` runs before `.min(1)`, so "   " is rejected too — a name of
+ * spaces would be accepted by a bare `.min(1)` and is just as unusable.
+ */
 export const insertAiModelSchema = createInsertSchema(aiModels).omit({
   id: true,
   createdAt: true,
   updatedAt: true,
+}).extend({
+  name: z.string().trim().min(1, "Model identifier is required — this is the model name sent to the provider"),
+  displayName: z.string().trim().min(1, "Display name is required"),
 });
 
 export const insertModelConfigurationSchema = createInsertSchema(modelConfigurations).omit({
