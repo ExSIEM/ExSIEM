@@ -27,6 +27,57 @@
 # verified at release time and not only at install time.
 minimumReleaseAge: 10080          # minutes (7 days)
 
+# ── Dependency build-script policy (B55-INST-001) ────────────────────────────
+# pnpm >= 10 refuses to run a dependency's install/postinstall script unless the
+# project says which packages may run one. Undeclared, the install prints a
+# warning listing them and moves on — and under a hardened `strictDepBuilds`
+# environment (which is what the Build 55 audit ran) the documented
+# `pnpm install --no-frozen-lockfile` exits 1 with ERR_PNPM_IGNORED_BUILDS,
+# naming bcrypt, bufferutil, es5-ext, esbuild and puppeteer and directing the
+# operator to an INTERACTIVE `pnpm approve-builds`. A first-run self-hosted
+# operator should not have to learn a package manager's security model from a
+# failed install log, and an unattended deployment cannot answer a prompt.
+#
+# Same lesson as the release-age window above: the policy has to live in the
+# repo, not in whichever environment happens to install it. Declared here, the
+# install behaves identically for everyone and needs no manual approval step.
+#
+# What each of the five actually does, and why it is on the list it is on:
+#
+#   bcrypt      — password hashing. Ships prebuilds for darwin/linux/win x64,
+#                 arm64 and linux-arm, so a mainstream host works even unbuilt;
+#                 anything outside that set must compile, and there the skipped
+#                 script is a require() failure in the authentication path.
+#   bufferutil  — native frame masking for `ws`, which carries this product's
+#                 live event streams. No linux-arm64 prebuild, so an ARM server
+#                 (an ordinary self-hosted SIEM host) needs the compile.
+#   esbuild     — links the platform binary the build and `tsx` depend on.
+#
+#   es5-ext     — its postinstall prints a funding banner. Nothing depends on
+#                 it running, so it is refused rather than approved: the point
+#                 of this list is that every entry earned its place.
+#   puppeteer   — downloads a ~150MB Chromium. Only the optional browser sweeps
+#                 (tools/ui-browser-sweep.mjs, tools/page-crash-scan.mjs) use
+#                 it, and they already accept a system browser via
+#                 PUPPETEER_EXECUTABLE_PATH — which is how CI runs them. Every
+#                 operator paying 150MB for tooling they will not run is the
+#                 wrong default.
+#
+# strictDepBuilds makes the repo hold ITSELF to the auditor's standard: a NEW
+# dependency that wants to run a build script fails the install here instead of
+# going unbuilt behind a warning nobody reads. When that happens, decide — add
+# it to one of the two lists with a reason, exactly like the entries above.
+# .github/workflows/ci.yml runs the documented command in a clean workspace so
+# the repo finds that out before an operator does.
+strictDepBuilds: true
+onlyBuiltDependencies:
+  - bcrypt
+  - bufferutil
+  - esbuild
+ignoredBuiltDependencies:
+  - es5-ext
+  - puppeteer
+
 # These overrides MIRROR the "overrides" block in package.json. npm and pnpm
 # each ignore the other's mechanism, and pnpm >= 10 additionally ignores the
 # legacy "pnpm" field in package.json — so without this file a pnpm install

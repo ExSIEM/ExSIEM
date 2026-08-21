@@ -469,10 +469,25 @@ export default function BackupDashboard() {
                           </Badge>
                         )}
                         {backup.status === "failed" && (
-                          <Badge className="bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400 border-red-200 dark:border-red-500/30">
-                            <XCircle className="h-3 w-3 mr-1" />
-                            Failed
-                          </Badge>
+                          <div className="space-y-1">
+                            <Badge className="bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400 border-red-200 dark:border-red-500/30">
+                              <XCircle className="h-3 w-3 mr-1" />
+                              Failed
+                            </Badge>
+                            {/* The reason, not just the state. A "Failed" badge
+                                alone sends the operator back to the server logs
+                                for what the record already knows — usually the
+                                destination and the permission that stopped it. */}
+                            {backup.error && (
+                              <p
+                                className="text-xs text-red-600 dark:text-red-400 max-w-md break-words"
+                                title={backup.error}
+                                data-testid="backup-failure-reason"
+                              >
+                                {backup.error}
+                              </p>
+                            )}
+                          </div>
                         )}
                       </TableCell>
                       <TableCell>

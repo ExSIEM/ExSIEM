@@ -1202,6 +1202,45 @@ jobs:
           fi
           echo "❌ Unexpected startup output — did not reach the DATABASE_URL config check."; exit 1
 
+  # ── Clean install under pnpm (B55-INST-001) ─────────────────────────────────
+  # The suite above installs with npm. This repo also ships pnpm-lock.yaml and
+  # pnpm-workspace.yaml, so an evaluator reasonably reaches for pnpm — and under
+  # pnpm >= 10 the documented command exited 1 with ERR_PNPM_IGNORED_BUILDS,
+  # naming five packages and directing the operator to an INTERACTIVE
+  # `pnpm approve-builds`. The build-script policy now lives in
+  # pnpm-workspace.yaml; this job is what keeps it true, by running the exact
+  # command a first-time operator runs, in a workspace that has never seen it.
+  pnpm-clean-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install pnpm
+        run: npm install -g pnpm@10
+      - name: The documented clean install must exit zero with no manual approval
+        run: pnpm install --no-frozen-lockfile
+      - name: No build script may be ignored by DEFAULT — every one is a declared decision
+        run: |
+          set -eu
+          out="$(pnpm ignored-builds)"
+          echo "$out"
+          # `pnpm ignored-builds` separates builds ignored BY POLICY (listed in
+          # ignoredBuiltDependencies, deliberate) from ones ignored because
+          # nobody decided — the second list is the defect this job guards.
+          if echo "$out" | sed -n '/Automatically ignored/,$p' | grep -qvE 'Automatically ignored|None|^\s*$'; then
+            echo "::error::a dependency build script is being ignored with no decision behind it — add it to onlyBuiltDependencies or ignoredBuiltDependencies in pnpm-workspace.yaml, with a reason"
+            exit 1
+          fi
+      - name: …and the installed tree must typecheck and build
+        run: |
+          pnpm check
+          pnpm build
+      - name: The documented command must not rewrite the committed lockfile
+        run: git diff --exit-code -- pnpm-lock.yaml
+
   # ── Go ingest processor ─────────────────────────────────────────────────────
   go-processor:
     runs-on: ubuntu-latest

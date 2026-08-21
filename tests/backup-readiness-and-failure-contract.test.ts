@@ -242,6 +242,8 @@ console.log("\n=== the real route and the real dashboard are pinned to this beha
     "Create Backup is disabled while the destination is unwritable, rather than failing when pressed");
   ok(dash.includes("Recovery readiness: blocked"),
     "…and the page says so explicitly, with the remediation, instead of showing a path that looks provisioned");
+  ok(dash.includes('data-testid="backup-failure-reason"') && /backup\.error &&/.test(dash),
+    "the history table shows a failed backup's REASON, not just a Failed badge — the record already knows which destination and which permission stopped it");
 }
 
 rmSync(base, { recursive: true, force: true });
