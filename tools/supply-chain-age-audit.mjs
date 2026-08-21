@@ -13,10 +13,13 @@
  * So this asks the registry directly: for each locked package, when was THIS
  * version published, and is it older than the window the repo declares?
  *
- * WHAT IT CHECKS BY DEFAULT. The versions this branch changed, against
- * `git show HEAD:pnpm-lock.yaml` — the entries a reviewer is being asked to
- * accept. `--all` checks every locked package instead, which is the right mode
- * for a release artifact and much slower (one registry document per package).
+ * WHAT IT CHECKS BY DEFAULT: EVERYTHING. It used to default to "only what this
+ * branch changed", with `--all` available for release artifacts — and that is
+ * precisely how Build 54 shipped a lockfile carrying 34 versions younger than
+ * the window. The gate ran, reported clean, and had never looked at the entries
+ * nobody touched. A policy check that grades its own subset is not a gate, so
+ * the expensive-but-honest mode is now the default and `--changed` is opt-in
+ * for a quick pre-review pass.
  *
  * AN EXCLUDED PACKAGE IS STILL REPORTED, just not failed on: an exclusion means
  * "we decided about this one", and the decision is worth seeing. A package
@@ -27,7 +30,7 @@
  * measures is exposure: how long the ecosystem has had to notice a bad release
  * before it reaches this build. That is the whole claim.
  *
- *   node tools/supply-chain-age-audit.mjs [--all] [--json]
+ *   node tools/supply-chain-age-audit.mjs [--changed] [--json]
  *
  * #StumpIndustriesLLC;)
  */
@@ -37,7 +40,9 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const checkAll = process.argv.includes("--all");
+// `--all` is retained as a no-op alias so existing invocations keep working.
+const checkChangedOnly = process.argv.includes("--changed");
+const checkAll = !checkChangedOnly;
 const asJson = process.argv.includes("--json");
 const REGISTRY = (process.env.NPM_CONFIG_REGISTRY ?? "https://registry.npmjs.org").replace(/\/$/, "");
 
@@ -53,13 +58,48 @@ const excluded = new Set([...excludeBlock.matchAll(/-\s*(\S+)/g)].map((m) => m[1
 const windowMs = minAgeMinutes * 60_000;
 
 // ── What is locked ───────────────────────────────────────────────────────────
-/** `packages:` keys are `name@version` — scoped names carry a leading `@`. */
+/**
+ * `packages:` keys are `name@version` — scoped names carry a leading `@`.
+ *
+ * pnpm QUOTES any key that starts with `@`, so a scoped entry is written
+ * `'@aws-sdk/client-s3@3.1113.0':`. The first version of this matcher required
+ * the name to follow the indent directly and therefore skipped every scoped
+ * package in the file — 496 of 1,065 entries, including the entire AWS SDK.
+ * It reported the remainder as clean, which is worse than not having run: a
+ * gate that silently covers half the artifact reads exactly like one that
+ * covers all of it (B54-INST-001).
+ *
+ * The map is keyed by `name@version`, not by name. Keyed by name, a package
+ * locked at several versions collapsed to ONE entry and the rest were never
+ * age-checked — esbuild alone is locked four times here. That hid a further 151
+ * versions on top of the scoped ones.
+ *
+ * So the parse is now checked against the file rather than trusted. Every
+ * package block carries exactly one `resolution:` line, which gives an
+ * independent count of what SHOULD have been found; a shortfall throws instead
+ * of quietly narrowing the audit.
+ */
 function lockedVersions(src) {
   const out = new Map();
-  const section = src.slice(src.indexOf("\npackages:"));
-  for (const m of section.matchAll(/^ {2}((?:@[^/\s]+\/)?[^@\s/][^@\s]*)@([^:\s]+):$/gm)) {
+  const start = src.indexOf("\npackages:");
+  if (start < 0) throw new Error("pnpm-lock.yaml has no packages: section");
+  // `snapshots:` repeats every key with its resolved dependency graph; parsing
+  // it too would double-count without adding a single new package version.
+  const snapAt = src.indexOf("\nsnapshots:", start);
+  const section = src.slice(start, snapAt > 0 ? snapAt : undefined);
+
+  for (const m of section.matchAll(/^ {2}'?((?:@[^/\s']+\/)?[^@\s'/][^@\s']*)@([^:\s']+)'?:$/gm)) {
     // Peer-suffixed keys (`foo@1.2.3(bar@4.5.6)`) resolve to the same publish.
-    out.set(m[1], m[2].replace(/\(.*$/, ""));
+    const version = m[2].replace(/\(.*$/, "");
+    out.set(`${m[1]}@${version}`, { name: m[1], version });
+  }
+
+  const expected = (section.match(/^ {4}resolution: \{/gm) ?? []).length;
+  if (expected > 0 && out.size < expected) {
+    throw new Error(
+      `lockfile parse found ${out.size} package(s) but the file declares ${expected} ` +
+      `— refusing to audit a subset and call it clean. Fix the key matcher in lockedVersions().`,
+    );
   }
   return out;
 }
@@ -67,7 +107,7 @@ function lockedVersions(src) {
 const current = lockedVersions(readFileSync(join(ROOT, "pnpm-lock.yaml"), "utf8"));
 let subjects;
 if (checkAll) {
-  subjects = [...current.entries()];
+  subjects = [...current.values()].map((p) => [p.name, p.version]);
 } else {
   let baseline = new Map();
   try {
@@ -76,16 +116,19 @@ if (checkAll) {
     console.log("  (no committed lockfile to diff against — checking everything)");
     baseline = new Map();
   }
-  subjects = [...current.entries()].filter(([name, ver]) => baseline.get(name) !== ver);
+  subjects = [...current.entries()]
+    .filter(([key]) => !baseline.has(key))
+    .map(([, p]) => [p.name, p.version]);
 }
 
 if (subjects.length === 0) {
-  console.log(`\n✅ No locked version changed against HEAD — nothing to age-check.\n`);
+  console.log(`\n✅ No locked version changed against HEAD — nothing to age-check.`);
+  console.log(`   (--changed mode: this says nothing about the rest of the lockfile. Run without it before a release.)\n`);
   process.exit(0);
 }
 
 console.log(`\n  Release-age audit — window ${minAgeMinutes} minutes (${(minAgeMinutes / 1440).toFixed(1)} days)`);
-console.log(`  ${subjects.length} package version(s)${checkAll ? " (all locked)" : " changed against HEAD"}\n`);
+console.log(`  ${subjects.length} package version(s)${checkAll ? " (every locked entry)" : " changed against HEAD — PARTIAL"}\n`);
 
 // ── Ask the registry when each was published ─────────────────────────────────
 async function publishedAt(name, version) {

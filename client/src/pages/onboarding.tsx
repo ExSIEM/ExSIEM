@@ -334,8 +334,19 @@ function DemoDataCard() {
     mutationFn: async () => apiJson("/api/demo/seed", "POST", { scenario: "all" }),
     onSuccess: (result: any) => {
       setSeeded(true);
-      queryClient.invalidateQueries({ queryKey: ["/api/offenses"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/siem/alerts"] });
+      // Everything, not a list of keys. Demo seeding writes logs, alerts,
+      // offenses and their artifacts at once, so essentially every data product
+      // in the app is now stale — dashboards, counts, MITRE coverage, the threat
+      // map. This enumerated three keys and missed `/api/offenses/counts`, so
+      // the first thing a new user saw after "demo data loaded" was an offense
+      // list with 28 rows above four cards reading zero (B54-UX-001): the
+      // product contradicting itself at the exact moment it is proving value.
+      // Enumerating is what produced that, and the next data product added would
+      // reintroduce it, so the seed invalidates the whole cache instead.
+      // invalidateQueries() refetches the ACTIVE queries rather than dropping
+      // data like clear() does, so the user mid-onboarding sees a refresh, not
+      // a screen of spinners.
+      queryClient.invalidateQueries();
       toast({
         title: "Demo data loaded",
         description: `${result?.totals?.logs || 0} logs, ${result?.totals?.alerts || 0} alerts, ${result?.totals?.offenses || 0} offenses created`,

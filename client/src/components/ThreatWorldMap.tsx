@@ -7,6 +7,7 @@ import {
   ZoomableGroup,
   type Geography as GeoFeature,
 } from "react-simple-maps";
+import { tenantStreamUrl } from "@/lib/queryClient";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -342,7 +343,11 @@ export function ThreatWorldMap({
     }
 
     setSseStatus("connecting");
-    const es = new EventSource("/api/stream/threat-map");
+    // Through tenantStreamUrl, never a bare path: EventSource cannot send the
+    // X-Selected-Tenant header the rest of the client uses, so a superadmin
+    // viewing Tenant B was served DEFAULT-tenant events — the map showed one
+    // customer's live attacks under another customer's name (B54-UX-003).
+    const es = new EventSource(tenantStreamUrl("/api/stream/threat-map"));
     esRef.current = es;
 
     es.onopen = () => {

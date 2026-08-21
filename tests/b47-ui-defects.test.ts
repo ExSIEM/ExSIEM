@@ -104,10 +104,19 @@ console.log("\n=== B47-UI-P1-08: the Register Agent form validates only operator
 
 console.log("\n=== B47-UI-P1-10: the live stream carries the selected tenant ===");
 {
+  // This originally pinned the open-coded form — `params.set("tenantId",
+  // selectedTenant)` right here in the page. That fix was correct and stayed
+  // correct, but it was also the ONLY stream that had it: the Threat World Map
+  // opened a bare EventSource and served Default's events under whichever
+  // tenant was selected (B54-UX-003). The pattern is now the shared
+  // tenantStreamUrl() and this page is one of its callers, so the assertion
+  // follows the behaviour to where it lives rather than holding this page to a
+  // copy it no longer owns.
   const src = read("client/src/pages/live-logs.tsx");
-  ok(/params\.set\("tenantId", selectedTenant\)/.test(src),
+  ok(/tenantStreamUrl\(/.test(src) && /from "@\/lib\/queryClient"/.test(src),
     "the EventSource URL carries tenantId (EventSource cannot send X-Selected-Tenant)");
-  ok(/getSelectedTenant/.test(src) && /from "@\/lib\/queryClient"/.test(src),
+  const qc = read("client/src/lib/queryClient.ts");
+  ok(/export function tenantStreamUrl/.test(qc) && /getSelectedTenant\(\)/.test(qc.slice(qc.indexOf("export function tenantStreamUrl"), qc.indexOf("export function tenantStreamUrl") + 600)),
     "…read from the same tenant-context utility apiRequest uses");
 }
 

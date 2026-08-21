@@ -33,6 +33,31 @@ function withTenantHeader(headers: Record<string, string>): Record<string, strin
 }
 
 /**
+ * Selected-tenant scope for a transport that CANNOT send headers.
+ *
+ * A browser `EventSource` takes a URL and nothing else — no header bag — so an
+ * SSE client cannot carry `X-Selected-Tenant` the way every fetch here does.
+ * The server resolves a superadmin request with no selector to the DEFAULT
+ * tenant, so a headerless stream renders Default's events while the shell still
+ * says Tenant B is selected: the Threat World Map showed one customer's live
+ * attacks under another customer's name (B54-UX-003). This is the third
+ * transport to hit the same wall — `window.location.href` downloads and raw
+ * FormData uploads got `apiDownload`/`tenantHeaders` for the same reason — so
+ * this one gets a named helper too, rather than a fourth open-coded copy.
+ *
+ * `?tenantId` is an authorization SELECTOR, not an identity claim:
+ * enforceTenantIsolation validates its alphabet, honours it only for
+ * superadmins, and 403s a normal user who names another tenant. So this grants
+ * the caller nothing they did not already have — it only stops a superadmin's
+ * stream from silently ignoring the tenant they picked.
+ */
+export function tenantStreamUrl(path: string): string {
+  const sel = getSelectedTenant();
+  if (!sel) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}tenantId=${encodeURIComponent(sel)}`;
+}
+
+/**
  * Header bag for a call that must stay a raw `fetch` — a FormData upload
  * (apiRequest JSON-stringifies its body), or a read that deliberately tolerates
  * a non-OK status (apiRequest throws).
