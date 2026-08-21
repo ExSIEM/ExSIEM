@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1076.0] - 2026-08-21
+
+### Fixed
+
+- **Check Point's pipe swallowed the whole line.** Log Exporter, the shape every current deployment ships, separates fields with a PIPE and no spaces, and the bare-value class was `\S+`. The first `key=` therefore took the entire remainder: `action` came back as a hundred-character string no verdict vocabulary matches, and `src`, `dst`, `rule_name` and everything after them were never keys at all — a drop of inbound RDP with no source, no destination and no rule. Log Exporter values also legitimately contain spaces (the firewall blade's own product name is "VPN-1 & FireWall-1"), so pipe-delimited lines are split on the pipe and keep each value whole; the whitespace-delimited OPSEC form keeps its original scan.
+- **The firewall blade was filed as a VPN.** Only reachable once `product` began parsing at all: a substring test for "vpn" matched Check Point's own name for the FIREWALL blade, so every ordinary drop landed in the VPN category.
+- **SentinelOne said only the threat's name.** A threat still sitting at `not_mitigated` and one that was quarantined produced the identical message. `not_mitigated` also fell out of the verdict vocabulary — the same trap the Sophos cleanup path hit, where the one status meaning THE MALWARE IS STILL RUNNING sat outside the words a rule can filter on while the harmless successful containment sat inside them. And `agentRealtimeInfo` was read for the hostname three lines above but not for the address, so an ordinary /threats record named the endpoint with no address to join it to.
+- **FortiGate's generic sentence hid the specifics.** FortiGate almost always sends a `msg=`, and on a UTM record it reads "URL belongs to a denied category in policy" while the domain, the category, the URL and the threat name sit in their own keys. The composed fallback that named them was only reached when `msg=` was ABSENT. On every UTM subtype `hostname=` is the DESTINATION domain, so it no longer falls into the column naming the device that did the blocking.
+- **pfSense showed the raw CSV.** Thirty comma-separated tokens in which the parser had already located the interface, the direction, the tracker and both endpoints, and then displayed none of them. The tracker is the id an administrator types into the rule list to find which rule fired.
+- **Wazuh had no parser.** One of the most widely deployed open-source HIDS stacks reached the generic JSON fallback: a level-10 alert — "multiple authentication failures followed by a success", a brute force that SUCCEEDED — arrived at `info` with no action, no user and no rule id. `rule.level` is Wazuh's own 0-15 scale and the whole point of the product's triage.
+
+### Gates
+
+- parser-universe block **3cc**, seventeen assertions through `parseLogLine`. Each fix fails on revert and none crashes. The block pins what the changes must not cost: a quarantined SentinelOne threat is still not reported as allowed, Wazuh's banding still separates a level-13 from a level-3, and a level outside its own 0-15 scale is still not a Wazuh alert.
+- Ledger: **172 fixed, 2 open**.
+
 ## [2.1075.0] - 2026-08-21
 
 ### The refetch was answered from the browser's own cache
