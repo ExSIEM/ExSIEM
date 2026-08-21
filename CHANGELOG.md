@@ -3,6 +3,145 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1077.0] - 2026-08-21
+
+### The release could not be installed, and npm said the lockfile was missing
+
+Build 57's readiness audit graded the platform 96/100 and the shipped package
+84/100, **Release Blocked**, on one finding: a new customer running `install.sh`
+could not complete a clean install of the published archive. Not on a slow
+network, not on an unsupported distro — on any host, before npm opened a socket.
+
+`package.json` declared root `overrides` for five packages that are also its own
+direct dependencies:
+
+| Package | Direct dependency | Root override |
+|---|---|---|
+| `@aws-sdk/client-s3` | `^3.1106.0` | `3.1110.0` |
+| `uuid` | `^13.0.0` | `13.0.2` |
+| `openid-client` | `^6.6.4` | `6.8.5` |
+| `input-otp` | `^1.4.2` | `1.4.2` |
+| `@types/pg` | `^8.11.10` | `8.21.0` |
+
+npm refuses that outright. arborist's rule is one line — for every edge out of
+the project root, `if (edge.spec !== edge.rawSpec && !edge.spec.startsWith('$'))
+throw EOVERRIDE` — and it runs in `loadVirtual()`, which is the first thing
+`npm ci` does. `install.sh` runs `npm ci` whenever it finds a `package-lock.json`,
+so the shipped artifact was uninstallable by its own documented path.
+
+**What kept it alive for four releases is the error npm prints.** `npm ci`
+catches the EOVERRIDE and reports:
+
+```
+npm error The `npm ci` command can only install with an existing package-lock.json
+npm error or npm-shrinkwrap.json with lockfileVersion >= 1.
+```
+
+about a `package-lock.json` sitting in the same directory, valid, lockfileVersion
+3. The real cause appears only under `--verbose`. A reader who trusts that
+message goes looking for a packaging omission and finds nothing wrong.
+
+The five pins came from Build 54's release-age remediation and are still correct;
+what was wrong was writing them as overrides of the root's own dependencies. They
+are now `"$name"` references — the override says *whatever the root asks for,
+everywhere in the tree*, and the pinned version lives in `dependencies` and
+nowhere else. The two can no longer disagree, because there is only one of them.
+Resolution is unchanged: every package still lands on the same version it was
+pinned to.
+
+### The npm lockfile had never been regenerated onto those pins
+
+The same audit's remediation list said "regenerate `package-lock.json`", and it
+was more necessary than the wording suggests. The committed lock still resolved
+`@aws-sdk/client-s3` **3.1106.0**, `openid-client` **6.8.3** and `@types/pg`
+**8.20.0** — the versions the Build 54 pins exist to replace. `package.json` and
+`pnpm-lock.yaml` said one thing and the file customers install from said another,
+for three releases, because nothing checked.
+
+Regenerated. Thirty-nine entries moved, all of them onto versions
+`pnpm-lock.yaml` and the overrides block already named.
+
+### …and it was never age-gated, which the regeneration proved the hard way
+
+pnpm has `minimumReleaseAge`; this repo declares seven days. **npm has no such
+setting.** A plain `npm install --package-lock-only` resolves onto whatever the
+registry published this morning, and that is exactly what happened on the first
+attempt at the fix above: 21 entries landed inside the declared window, three of
+them (`@smithy/core`, `@smithy/node-http-handler`, `@smithy/signature-v4`) **25
+hours old**. `npm run audit:age` reported clean — correctly, about the other
+lockfile.
+
+`tools/supply-chain-age-audit.mjs` already named this case in its own header —
+"a lockfile produced by a different package manager" — and for two builds the
+code below that paragraph read only `pnpm-lock.yaml`. It now parses both. The
+npm lock's `packages` keys are install *paths*, so the same version legitimately
+appears many times and the pnpm parser's shortfall check would fire on every
+healthy file; the npm reader throws on the failure this format can actually
+have instead — an entry yielding no name or no version. Audited surface goes
+from 1,053 entries to **1,280**.
+
+npm cannot express "at least N days old", but it can express "as the registry
+stood at T". `npm run lock:npm` (`tools/regenerate-npm-lock.mjs`) reads
+`minimumReleaseAge` from `pnpm-workspace.yaml` and passes `now - window` as
+npm's `--before`, so the npm side obeys a policy npm itself has no setting for,
+from the same declared number. Regenerated that way, all 39 changed entries
+predate the window and 1,280/1,280 pass.
+
+### The gate that was missing
+
+Every CI job installs with `npm ci` **in a checkout**, and a checkout is not what
+a customer gets. `release-artifact-installs` builds the exact archive GitHub
+publishes for a tag (`git archive`), extracts it to a clean directory with no
+warm npm cache, and runs the command `install.sh` runs with the flags
+`install.sh` uses — then asserts `install.sh`'s own success test, that
+`node_modules/.bin/vite` exists. It also greps `install.sh` for both, so the gate
+cannot drift away from the script it stands in for. It does not run `install.sh`:
+that needs root, a supported distro and PostgreSQL. It runs its dependency stage,
+and says so.
+
+`tests/dependency-overrides-parity.test.ts` gains the offline half — arborist's
+rule asserted directly, so the failure is named rather than arriving disguised as
+a missing lockfile, plus the requirement that a `$name` reference resolves to an
+*exact* version (`$uuid` pointing at `^13.0.0` would satisfy npm and quietly
+un-pin the release-age guard it replaced), and that the npm lock actually carries
+each pin. 32 → 58 assertions.
+
+### One Go file, and the gate that never looked at it
+
+`agent-addons/ebpf-linux/abi_test.go` was not gofmt-clean, which the audit
+reported. The reason it stayed that way is that `ci.yml`'s gofmt gate runs with
+`working-directory: go-processor`, so `gofmt -l .` has never seen the add-on
+modules at all. Formatted, comment columns realigned for the tab-indented form
+gofmt produces, and `agent-addons.yml` now runs the same gate over
+`agent-addons/` so both sidecar modules are covered.
+
+### Gates
+
+- `npm ci` from the extracted release archive: **948 packages, exit 0**, and
+  `node_modules/.bin/vite` present — the blocker verified closed against the
+  artifact itself, not against a checkout.
+- `dependency-overrides-parity`: **58 passed**. Reverting either half of the fix
+  reproduces the original failure: the conflict assertion fails by name and
+  `npm ci` fails with the misleading missing-lockfile message.
+- `supply-chain-age-audit` over both lockfiles: **1,280 / 1,280** predate the
+  7-day window.
+- `security-regression` **3,093 / 3,093** · `parser-universe` **712 / 712** ·
+  `repo-integrity` **14 / 14** · `tsc` clean · `npm run build` clean ·
+  `gofmt -l agent-addons go-processor` empty.
+
+### Still open
+
+- The two parser-ledger defects (`five-products-gated-on-invented-version-markers`,
+  `citrix-sharefile-json-gated-on-invented-product-markers`) stay open. Closing
+  them means accepting marker fields invented for the probe fixtures, which is
+  the class gate 3bv exists to measure; they need a real vendor schema, not a
+  wider regex. Ledger: **172 fixed, 2 open**.
+- CI itself has not executed a step on this repository for well over a thousand
+  runs — every job across every workflow fails within two seconds and downloads
+  no log, which is a runner/account condition and not a repository defect. The
+  new job's steps were run locally, command for command; nobody should read a
+  green or red badge here as evidence about them until runners come back.
+
 ## [2.1076.0] - 2026-08-21
 
 ### Fixed
