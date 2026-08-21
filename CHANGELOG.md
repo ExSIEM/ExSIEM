@@ -3,6 +3,53 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1079.0] - 2026-08-20
+
+### The audit's third tier — and two three-way clusters
+`npm run rules:names` at 0.66–0.99. Ten more rules retired, including two clusters of three:
+
+- **COM object hijacking under three names** — `COM Object Hijacking`, `COM Object Hijacking for Persistence`, `Windows COM Object Hijacking`.
+- **Four kernel-module rules that were really two detections** — a module *loading*, and a module *being a rootkit*. `Linux Kernel Module Loaded` + `Kernel Module Loaded` collapsed into one; `Linux Kernel Module Rootkit` + `Linux Kernel Module Rootkit Insertion` into the other, with the rootkit branches removed from the loading rule so one malicious `insmod` raises one alert.
+
+Also retired: `Return-Oriented Programming Chain Detected`, `Heap Spray Attack Pattern`, `Fast-Flux DNS Infrastructure Detected`, `Windows DCOM Lateral Movement`, `WMI Subscription for Persistence`, and `Kubernetes Secret Bulk Enumeration`.
+
+That last one is the plainest case the audit has turned up. Its first condition was:
+
+```
+{ field: "message", operator: "contains", value: "kubernetes" }
+```
+
+Which is every line a cluster emits.
+
+### Six survivors rewritten, not unioned
+- **A ROP chain is not something a log narrates — it is something a mitigation reports.** The rule now reads Exploit Guard's own mitigation names (`StackPivot`, `SimExecFlow`, `Caller`) alongside the `ret2libc`/`ret2plt` family and an explicit DEP/NX/CFG bypass. An Exploit Guard policy being *applied* stays quiet.
+- **A task registered through the COM interface leaves no `schtasks.exe` command line** — which is the entire reason `Scheduled Task Created via API` exists. It now reads `RegisterTaskDefinition`, `Schedule.Service`, and a 4698 whose task definition carries `<Hidden>true</Hidden>`. An ordinary `schtasks /create` belongs to the other scheduled-task rule and stays there.
+- Heap spray reads the artefacts — `0x0c0c0c0c`, `0x0a0a0a0a`, a NOP sled, Exploit Guard's `HeapSpray` mitigation — rather than the phrase.
+
+### Two defects caught by the process rather than shipped
+**A first draft of the COM rule accused every MSI installer.** It carried a hive-agnostic CLSID branch: `CLSID {…} InprocServer32 … set`. But COM hijacking is *defined* by the write landing in the **user** hive and shadowing the machine one. An `HKLM\SOFTWARE\Classes\CLSID\…\InprocServer32` write is how COM registration normally works, and the prover's benign case caught it before it reached the corpus.
+
+**The kernel-module merge took a scenario dark** until the kernel's own wording was read directly:
+
+```
+module verification failed: signature and/or required key missing - tainting kernel (rootkit.ko)
+```
+
+`module verification failed` and `tainting kernel` are exactly what the retired rules were reaching for with `modprobe.*unsigned.*module` — and unlike that phrasing, the kernel actually prints them. Its cost is stated in the rule rather than hidden: a DKMS-built vendor module (nvidia, VirtualBox) on a host without the vendor's signing key prints the same line. That is a real alert in a hardened estate and noise in a workstation fleet, and it should be tuned per tenant rather than by weakening the rule, because the kernel says nothing else about it.
+
+### Honest limits
+- **1,098 of 1,572 rules (70%) are still UNTESTED** — 310 critical, 589 high.
+- 36% of rule branches still need a verdict word. Reported every run, not gated.
+- **125 name-collision pairs remain, 61 sharing a technique** — from 167 / 103 when the audit was written three releases ago. Each tier is harder than the last: the remaining pairs differ by two or more real words, so more of them will turn out to be genuinely distinct rules.
+
+### Gates
+- Detection efficacy **612/612**.
+- False-positive rate **0.00%** across 426 benign templates.
+- Alert multiplicity **1.43**, worst 4.
+- Security-regression 3,093 invariants. Reachability **100%**. Rule ledger DEAD 0, NOISY 0.
+- Dead-branch, substring-collision, parser claim-gate, healthy-state, repo-integrity: all clean.
+- UNTESTED 1,104 → **1,098**; shipped rules 1,582 → **1,572**.
+
 ## [2.1078.0] - 2026-08-21
 
 The rest of Build 57's remediation package, and three defects found while
