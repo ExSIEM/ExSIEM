@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1070.0] - 2026-08-21
+
+### Fixed
+
+- **Sophos put the tenant id in the user column.** The line above it read "customer_id is only a tenant id" and the fallback used it anyway, so every alert in the estate carried one shared value there — worse than an empty column, because an empty one cannot be counted while this one groups unrelated endpoints under a single "account". Sophos names the affected principal in `source`, but that field carries an endpoint hostname on some event types, so it is taken only when it looks like a principal rather than guessed. `description` — where Sophos says what was found and in which directory — is now in the message.
+- **Squid dropped the proxy-authenticated user.** Field 8 of the native format is rfc931, supplied by ident or, far more often, by proxy authentication. The capture stopped at field 7, so every authenticated request through the proxy was anonymous.
+- **F5 ASM made every field unfindable.** `message` was the raw request-log record, five hundred characters of quoted key-value. The violation, the signature that matched, the attack type, the URI and `support_id` are now the message and columns.
+- **Jenkins audited nothing an analyst could use.** The audit-trail plugin writes `<uri> by <user> from <ip>` and nothing looked for that shape — the generic key-value extractors found no `user=` or `src_ip=` to read — so every audited action arrived with no actor and no source address. `/scriptText` is the Groovy script console, arbitrary code on the controller as the controller's own account, and it read at `info`, the same level as a job being viewed.
+- **Auth0 had no parser.** An entire IdP's authentication stream reached the generic JSON fallback. Auth0 states the event in `type`, a short code — `fp` is "failed login, wrong password", `limit_wc` is "blocked account, too many attempts from this IP", `pwd_leak` is "breached password used" — and nothing downstream can read a two-letter code it has never been told about, so credential stuffing against the tenant was indistinguishable from ordinary traffic on every field a rule keys on. The gate requires a known code AND a field only Auth0's tenant log carries under that name; a bare short `type` is deliberately not enough, or this would be the over-broad kind of gate it replaces.
+
+### Gates
+
+- parser-universe block **3ca**, seventeen assertions through `parseLogLine`. Each fix fails on revert and none crashes. The block pins what the changes must not cost: an endpoint name in Sophos's `source` is still not promoted to the user column, Squid's `-` is still not a username, an ordinary Jenkins job URL is still `info`, and a successful Auth0 login is still `info`.
+- Ledger: **160 fixed, 2 open**.
+
 ## [2.1069.0] - 2026-08-20
 
 ### Thirteen more critical rules nothing had ever reached
