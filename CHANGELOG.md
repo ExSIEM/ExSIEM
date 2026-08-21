@@ -3,6 +3,159 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1078.0] - 2026-08-21
+
+The rest of Build 57's remediation package, and three defects found while
+gating it. 2.1077.0 covered `PKG-001`, `ONB-023/024/025` and `CORE-003`; this is
+`ING-006`, `ING-007`, `AI-008` and `LOCK-001`'s missing half.
+
+### The fix for the install blocker shipped seven packages a day old
+
+2.1077.0 regenerated `package-lock.json`, which the manifest asked for and the
+blocker required. It was regenerated with a plain `npm install
+--package-lock-only` — and **npm has no `minimumReleaseAge`**. pnpm has one and
+this repo declares seven days, so the npm lock resolved onto whatever the
+registry had published that morning: seven entries inside the window,
+`@smithy/core`, `@smithy/node-http-handler` and `@smithy/signature-v4` at
+**~27 hours old**.
+
+That is B54-INST-001 reintroduced by the fix for the npm blocker, and it was
+invisible for the reason it was invisible the first time: `npm run audit:age`
+reads `pnpm-lock.yaml`. It reported clean, correctly, about the other file —
+while `install.sh` installs from the one nobody was checking.
+
+`tools/supply-chain-age-audit.mjs` already named this case in its own header,
+"a lockfile produced by a different package manager", and the code below that
+paragraph did not implement it. It reads both now. The npm lock's `packages`
+keys are install *paths*, so one version legitimately appears at many of them
+and the pnpm parser's shortfall check would fire on every healthy file; the npm
+reader throws on the failure this format can actually have — an entry yielding
+no name or no version. Audited surface: 1,053 → **1,280** entries.
+
+npm cannot express "at least N days old", but it can express "as the registry
+stood at T". `npm run lock:npm` reads `minimumReleaseAge` from
+`pnpm-workspace.yaml` and hands `now - window` to npm as `--before`, so the npm
+side obeys a policy npm has no setting for, from the same declared number. All
+1,280 entries predate the window now.
+
+### Nothing ran `npm ci` against the thing a customer downloads
+
+Every CI job installs in a **checkout**. A customer downloads the release
+archive — `git archive` of the tag — and runs `install.sh`, which runs `npm ci`.
+Four releases shipped a package that could not complete that command, and it took
+an outside auditor to find out.
+
+`release-artifact-installs` builds the exact archive GitHub publishes, extracts
+it to a clean directory with **no warm npm cache**, runs the command `install.sh`
+runs with the flags it uses, and asserts `install.sh`'s own success test — that
+`node_modules/.bin/vite` exists. It greps `install.sh` for both, so the gate
+cannot drift from the script it stands in for. It does not run `install.sh`:
+that needs root, a supported distro and PostgreSQL. It runs its dependency
+stage, and says so.
+
+### A source test wrote a real event and left the card saying nothing happened
+
+The contained test enqueues a synthetic entry through the generic writer, which
+aggregates by source *type* and has no source id to attribute back. So the test
+genuinely wrote a row, reported success, and left the source reading
+**`configuring`, 0 events, no last-event time** — the operator's only evidence
+that ingestion works said it did not. `lastEventAt`, `eventsReceived`,
+`errorMessage` and `status` are updated on the exact row now, through the same
+tenant-checked predicate that loaded it, and an explicit `paused` is preserved:
+an operator may test the writer while deliberately keeping the listener down.
+
+The page then refetched the inventory — into `Cache-Control: private,
+max-age=30, stale-while-revalidate=120`. **A React Query invalidation cannot
+evict an HTTP response from the browser's cache**, so the refresh was answered
+from the pre-test snapshot for the next thirty seconds. `no-store` now: status
+and counters are operational state.
+
+### The gate for that class could not see either half of it
+
+2.1075.0 built a cross-reference — every `/api` key the client invalidates after
+a mutation, against every GET that sets a browser-cacheable directive — and it
+reported clean through all of this. Two blind spots, and the log-source endpoint
+fell into both:
+
+- **Query keys.** The matcher required a double quote. The client writes 122 keys
+  and it read **103**, silently ignoring nineteen single-quoted ones —
+  `/api/siem/log-sources` among them.
+- **Route declarations.** It matched `app.get(...)` only. Routes on an Express
+  Router carry a path *relative* to wherever `routes.ts` mounts them, so
+  `/api/siem/log-sources` is written `router.get("/log-sources", …)`. It saw
+  **none** of the 97 router-declared GET routes.
+
+Both fixed — mount prefixes resolved from `routes.ts` rather than hardcoded, so a
+router whose prefix cannot be resolved fails instead of passing quietly — and the
+widened gate immediately found a **third instance nobody had reported**:
+`GET /api/siem/correlation-rules` is `private, max-age=60,
+stale-while-revalidate=300` and is invalidated by create, edit, delete *and*
+enable/disable. Deleting a correlation rule left it on the page under the toast
+announcing its deletion, for a minute, exactly as the AI-model card did. Now
+`no-store`, with its server-side `CacheService` entry untouched, so dropping the
+browser directive costs no query.
+
+`GET /api/offenses/:id/narrative` is `no-store` too. 2.1077.0 made that card poll
+every five seconds; the poll is worth only as much as the response not being
+cached, and the route set no directive at all — uncacheable today only because
+nothing gives a heuristic a lifetime to compute.
+
+### A local Ollama model could never pass its own connection test
+
+The model form saves Local / Self-Hosted as `modelType: "local"`, so nothing in
+the record said "ollama". Provider detection was by hostname, `"local"` matched
+none of the cloud branches, and the OpenAI-compatible fallback appended its
+standard path to an endpoint that already had one:
+
+```
+POST http://127.0.0.1:11434/api/chat/v1/chat/completions
+```
+
+A perfectly healthy local runtime failed its own test, and the endpoint it
+reported was not the one the operator had configured. `testAiModel` now
+classifies Ollama by declared type, by port 11434, **and by the `/api/chat` path
+the UI actually persists** — the condition that covers a custom port — and sends
+Ollama's native chat payload to the endpoint as given. The branch rewrites only
+the path and never the host, so the SSRF pre-flight still checks the target that
+is requested.
+
+### One Go file, and the gate that never looked at it
+
+`agent-addons/ebpf-linux/abi_test.go` was not gofmt-clean. It stayed that way
+because `ci.yml`'s gofmt gate runs with `working-directory: go-processor`, so
+`gofmt -l .` had never seen the add-on modules. Formatted, comment columns
+realigned for the tab-indented form gofmt produces, and `agent-addons.yml` runs
+the same gate over `agent-addons/` so both sidecar modules are covered.
+
+### Gates
+
+- **`b57-remediation`, 48 assertions.** Reverting the remediation set fails 33 of
+  them, each fix named by the assertion that goes red.
+- **`control-plane-freshness-and-recovery` 34 → 37.** With the log-source fix
+  reverted it names `/api/siem/log-sources at server/routes/productionSiem.ts:289
+  — invalidated by /api/siem/log-sources`, the finding it could not see before.
+- **`dependency-overrides-parity` 32 → 52**, including the npm override rule as
+  arborist implements it, and the requirement that the five release-age pins
+  stay exact versions under whichever legal form is used.
+- `npm-install-contract` **26 / 26** · `onboarding-progress-persistence`
+  **24 / 24** · `security-regression` **3,093 / 3,093** · `repo-integrity`
+  **14 / 14** · `b47-ui-defects` **35 / 35** · `ai-model-ssrf` **6 / 6** ·
+  age audit **1,280 / 1,280** · `npm ci` from the extracted archive **948
+  packages, exit 0** · `tsc`, `npm run build`, `npm test` clean.
+
+### Not verified here
+
+The manifest's runtime acceptance tests — onboarding through Step 8 in a browser,
+a contained source test against a live writer, the narrative timeout against a
+real unreachable provider, a `docker build` — need a PostgreSQL-backed running
+stack this sandbox does not have. Each fix is asserted at the level it was made,
+which is a smaller claim than the manifest's.
+
+Separately: CI has not executed a step on this repository for well over a
+thousand runs. Every job across every workflow fails within two seconds and
+downloads no log, which is a runner/account condition rather than a repository
+defect. The two new jobs were run locally, command for command.
+
 ## [2.1077.0] - 2026-08-21
 
 This release comes from an external first-time-installation audit that did
