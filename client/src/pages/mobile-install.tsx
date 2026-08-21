@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { ShieldAlert, Smartphone, Share2, CheckCircle, Chrome, Apple, AlertTriangle, Copy, Wifi, type LucideIcon } from "lucide-react";
 import { Link } from "wouter";
 import { assessMobileUrl, mobileDestination } from "@/lib/deploymentOrigin";
+import { apiJson } from "@/lib/queryClient";
 import { copyText } from "@/lib/copyText";
 
 function Step({ num, title, children }: { num: number; title: string; children: React.ReactNode }) {
@@ -76,8 +77,9 @@ export default function MobileInstall() {
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/mobile/install-config", { credentials: "include" })
-      .then((r) => (r.ok ? r.json() : null))
+    // Through the shared transport, so the selected workspace travels with it
+    // like every other /api call — a raw fetch() here would be tenant-blind.
+    apiJson<InstallConfig>("/api/mobile/install-config")
       .then((c) => { if (!cancelled && c) setConfig(c); })
       .catch(() => { /* the page still works off the browser origin + its guards */ });
     return () => { cancelled = true; };
@@ -126,7 +128,12 @@ export default function MobileInstall() {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
     try {
-      await fetch(`${assessment.origin}/api/health`, { mode: "no-cors", signal: ctrl.signal, cache: "no-store" });
+      // Deliberately NOT the shared transport: this targets a DIFFERENT origin
+      // (the address the operator wants their phone to use), so it must carry
+      // no session cookie and no tenant header — it is a reachability probe,
+      // not an API call. `no-cors` because a cross-origin response is not
+      // readable; a resolved fetch means the request reached something.
+      await fetch(`${assessment.origin}/api/health`, { mode: "no-cors", credentials: "omit", signal: ctrl.signal, cache: "no-store" });
       setProbe({ state: "reached", detail: `Something answered at ${assessment.origin} from this computer.` });
     } catch {
       setProbe({ state: "unreachable", detail: `Nothing answered at ${assessment.origin} within 5s from this computer.` });
