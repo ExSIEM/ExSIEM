@@ -65,6 +65,15 @@ jobs:
       # package.json and the two artifacts the API Documentation page serves.
       - name: Published API artifacts name the build being shipped
         run: npx tsx tests/api-docs-version-matches-build.test.ts
+      # The documented first-run command, and the one this job just ran. An
+      # override that names a direct dependency without matching its spec makes
+      # `npm install` exit EOVERRIDE before installing anything — which shipped,
+      # because every gate here runs AFTER `npm ci` and none of them asked
+      # whether npm could install the project at all.
+      - name: npm install contract (overrides vs direct dependencies, lockfile usable)
+        run: npx tsx tests/npm-install-contract.test.ts
+      - name: Onboarding progress is persisted, not fabricated
+        run: npx tsx tests/onboarding-progress-persistence.test.ts
       - name: Security regression invariants (authz / SSRF / injection / detection)
         run: npx tsx tests/security-regression.test.ts
       - name: Notification chat-injection guards (mrkdwn / markdown escaping)
