@@ -59,6 +59,12 @@ jobs:
       - run: npm ci
       - name: Repo integrity (version surfaces, changelog collisions, corpus labels)
         run: npx tsx tests/repo-integrity.test.ts
+      # B54-DOC-005: the published OpenAPI spec and Markdown API reference sat
+      # fifty releases behind the running build, so the advertised contract
+      # named a version nobody was running. Fails on any drift between VERSION,
+      # package.json and the two artifacts the API Documentation page serves.
+      - name: Published API artifacts name the build being shipped
+        run: npx tsx tests/api-docs-version-matches-build.test.ts
       - name: Security regression invariants (authz / SSRF / injection / detection)
         run: npx tsx tests/security-regression.test.ts
       - name: Notification chat-injection guards (mrkdwn / markdown escaping)

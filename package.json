@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.1066.0",
+  "version": "2.1067.0",
   
   "description": "ExSIEM — a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
   "author": "Stump Industries, LLC",
@@ -19,6 +19,8 @@
     "test": "tsx --env-file-if-exists=.env tests/smoke.test.ts",
     "test:all": "node --env-file-if-exists=.env tools/run-tests.cjs",
     "test:gate": "tsx --env-file-if-exists=.env tests/security-regression.test.ts",
+    "docs:stamp": "node tools/stamp-docs-version.mjs",
+    "docs:version-check": "node tools/stamp-docs-version.mjs --check",
     "rules:reachable": "tsx --env-file-if-exists=.env tools/rule-reachability-audit.mjs",
     "rules:collide": "tsx --env-file-if-exists=.env tools/rule-substring-collision-audit.mjs",
     "rules:aliases": "tsx --env-file-if-exists=.env tools/rule-actor-alias-overlap-audit.mjs",

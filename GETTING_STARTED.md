@@ -65,7 +65,17 @@ cp .env.example .env
 # Edit .env with your values:
 # DATABASE_URL=postgresql://exsiem:changeme_strong_password@localhost:5432/exsiem_db
 # SESSION_SECRET=$(openssl rand -hex 32)
+# BACKUP_DIR=/var/lib/exsiem/backups   <- see step 3b; unset means backups fail at first use
 nano .env
+
+# 3b. Provision the backup destination (from-source installs only — install.sh
+#     does this for you). Without it, Backup & Recovery blocks Create Backup
+#     with "Recovery readiness: blocked" because the service user cannot write
+#     the default /var/lib/exsiem/backups. 0700: a backup file is the whole
+#     tenant with only field-level redaction.
+sudo mkdir -p /var/lib/exsiem/backups
+sudo chown "$(id -u):$(id -g)" /var/lib/exsiem/backups
+sudo chmod 700 /var/lib/exsiem/backups
 
 # 4. Install, migrate, build, start
 npm install
