@@ -1631,21 +1631,6 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTechniqueIds: ["T1090.001"],
   },
   {
-    name: "Fast-Flux DNS Infrastructure Detected",
-    description: "Detects fast-flux DNS techniques where many IP addresses rapidly rotate, indicating botnet or C2 infrastructure.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(fast.*flux.*DNS.*detect|DNS.*rapid.*IP.*change.*anomaly|DNS.*TTL.*very.*low.*multiple.*IP|fast.*flux.*botnet.*infrastructure|DNS.*record.*rapid.*rotate.*C2|domain.*fast.*flux.*network)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Command and Control",
-    alertTitle: "Fast-Flux DNS C2 Infrastructure Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1568.001"],
-  },
-  {
     name: "ICMP Tunneling Data Exfiltration",
     description: "Detects data exfiltration via ICMP tunneling where payloads are encoded in ping packets.",
     ruleType: "threshold",

@@ -1876,21 +1876,6 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Zero-Day & Unknown Threat Hunting ────────────────────────────────────────
   {
-    name: "Heap Spray Attack Pattern",
-    description: "Detects heap spray attack patterns used to exploit memory corruption vulnerabilities including browser and document exploits.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(heap.*spray.*detect|heap.*spray.*shellcode|memory.*spray.*pattern|nop.*sled.*memory|heap.*corrupt.*spray|0x0c0c0c0c.*heap.*spray|memory.*allocation.*spray.*pattern)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Exploitation",
-    alertTitle: "Heap Spray Exploitation Attempt",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1203"],
-  },
-  {
     name: "Use-After-Free Memory Exploitation",
     description: "Detects use-after-free memory exploitation attempts against browsers, document readers, or system software.",
     ruleType: "pattern_match",
@@ -1921,7 +1906,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects return-oriented programming chains used to bypass DEP/NX memory protections in exploitation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ROP.*chain.*detect|return.*oriented.*programming.*exploit|ROP.*gadget.*chain|DEP.*bypass.*ROP|NX.*bypass.*ROP.*chain|ret2libc.*exploit|ROP.*shellcode.*substitute)" },
+      // Survivor of a pair, and rewritten: a ROP chain is not something a log
+      // narrates, it is something a MITIGATION reports. Exploit Guard names its
+      // own mitigations — StackPivot, SimExecFlow, Caller — and those, plus the
+      // ret2libc/ret2plt family and an explicit DEP/NX/CFG bypass, are what a
+      // real estate sees. An Exploit Guard policy being applied stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(\\bROP[\\s_-]?(chain|gadget)|return[\\s_-]?oriented[\\s_-]?programming|\\bret2(libc|plt|csu)\\b|(DEP|NX|CFG|ASLR)[^\\n]{0,30}bypass[^\\n]{0,30}(ROP|gadget|chain)|ExploitGuard[^\\n]{0,40}(ROP|StackPivot|Caller|SimExec)|\\bStackPivot\\b|\\bSimExecFlow\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

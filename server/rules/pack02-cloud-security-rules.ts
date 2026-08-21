@@ -1718,7 +1718,10 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects loading of unsigned or unexpected kernel modules which could indicate rootkit installation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\binsmod|\\bmodprobe|kernel.*module.*loaded|lkm.*loaded|rootkit.*module|/dev/kmem.*access)" },
+      // Survivor of a pair with "Kernel Module Loaded". Union of both, minus the
+      // rootkit branches — those belong to "Linux Kernel Module Rootkit", and
+      // carrying them here meant one malicious insmod raised two criticals.
+      { field: "message", operator: "regex", value: "(?i)(\\binsmod\\b[^\\n]{0,60}\\.ko|syscall=175|key=[\"']?module_insert|\\bmodule_insert\\b|KERN_MODULE|(kernel[\\s_-]?module|\\bLKM\\b)[^\\n]{0,30}loaded|\\/dev\\/kmem[^\\n]{0,20}access)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1795,26 +1798,17 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
 
   // ── Windows Advanced Threats ──────────────────────────────────────────────
   {
-    name: "WMI Subscription for Persistence",
-    description: "Detects creation of WMI event subscriptions used for fileless persistence on Windows systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WMI.*subscription.*created|__EventFilter.*created|__EventConsumer.*created|__FilterToConsumerBinding|ActiveScriptEventConsumer|CommandLineEventConsumer.*suspicious)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "WMI Event Subscription Created for Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.003"],
-  },
-  {
     name: "COM Object Hijacking",
     description: "Detects modification of COM object registry keys by non-admin users to hijack legitimate application functionality.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HKCU.*Software.*Classes.*CLSID.*InprocServer32|COM.*hijack|HKCU.*Classes.*\\{[0-9A-F-]{36}\\}.*InprocServer)" },
+      // Survivor of a THREE-way: "COM Object Hijacking for Persistence" and
+      // "Windows COM Object Hijacking" described the same registry write. The
+      // technique is defined by the write landing in the USER hive and shadowing
+      // the machine one, so both surviving branches require HKCU. A first draft
+      // carried a hive-agnostic CLSID branch and fired on an ordinary HKLM
+      // installer write — which is how COM registration normally works.
+      { field: "message", operator: "regex", value: "(?i)(HKCU[^\\n]{0,80}Classes[^\\n]{0,60}CLSID[^\\n]{0,80}(InprocServer32|LocalServer32|TreatAs)|HKEY_CURRENT_USER[^\\n]{0,100}CLSID[^\\n]{0,80}(InprocServer32|LocalServer32)|COM[^\\n]{0,20}(object|server)[^\\n]{0,20}hijack)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

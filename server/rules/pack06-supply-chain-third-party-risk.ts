@@ -142,28 +142,17 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects heap spray techniques used to position shellcode in memory for exploitation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(heap.*spray.*shellcode|NOP.*sled.*heap|0x0c0c0c0c.*memory.*alloc|heap.*spray.*exploit.*detect|shellcode.*heap.*position)" },
+      // Survivor of a pair with "Heap Spray Attack Pattern". Union of both, on
+      // the artefacts rather than the phrasing: the classic 0x0c0c0c0c and
+      // 0x0a0a0a0a spray constants, a NOP sled, and Exploit Guard's own
+      // HeapSpray mitigation. A JVM reporting heap usage stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(heap[\\s_-]?spray|\\bNOP[\\s_-]?sled|0x0c0c0c0c|0x0a0a0a0a|spray[^\\n]{0,20}(shellcode|allocation)[^\\n]{0,30}pattern|ExploitGuard[^\\n]{0,30}HeapSpray)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
     outputSeverity: "critical",
     outputCategory: "Execution",
     alertTitle: "Heap Spray Shellcode Attempt Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1203"],
-  },
-  {
-    name: "Return-Oriented Programming Chain Detected",
-    description: "Detects ROP chain execution patterns used to bypass DEP/NX protections.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ROP.*chain.*detected|gadget.*chain.*exploit|return.*oriented.*programming|DEP.*bypass.*ROP|NX.*bypass.*gadget.*chain)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Execution",
-    alertTitle: "Return-Oriented Programming Exploit Chain Detected",
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1203"],
   },
@@ -920,21 +909,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
   },
 
   // ── Linux & Unix Specific Threats ─────────────────────────────────────────
-  {
-    name: "Linux Kernel Module Rootkit Insertion",
-    description: "Detects loading of unauthorized kernel modules that may be rootkits.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(insmod.*unknown.*module|modprobe.*unsigned.*module|kernel.*module.*rootkit|LKM.*rootkit.*load|dkms.*unsigned.*module.*force|kernel.*module.*suspicious)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Linux Kernel Module Rootkit Insertion Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1547.006"],
-  },
   {
     name: "Linux Cron Job Persistence Added",
     description: "Detects addition of malicious cron jobs for persistent execution.",

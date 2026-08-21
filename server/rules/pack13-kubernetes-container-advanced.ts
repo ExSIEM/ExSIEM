@@ -1507,21 +1507,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1546.008"],
   },
-  {
-    name: "Windows COM Object Hijacking",
-    description: "Detects COM object hijacking in HKCU registry for persistence and UAC bypass.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(COM.*hijack.*HKCU|HKCU.*CLSID.*modify.*persist|COM.*object.*hijack.*detect|InprocServer32.*HKCU.*set|COM.*elevation.*moniker.*hijack|CLSID.*user.*hive.*inject)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Windows COM Object Hijacking Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.015"],
-  },
 
   // ── Batch 76: Windows Lateral Movement ───────────────────────────────────
   {
@@ -1576,7 +1561,18 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects suspicious kernel module loading that may indicate rootkit installation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kernel.*module.*rootkit|insmod.*suspicious.*module|LKM.*rootkit.*detect|kernel.*module.*hide.*process|rmmod.*replace.*rootkit|modprobe.*suspicious.*load|kernel.*module.*hook.*syscall)" },
+      // Survivor of a pair with "Linux Kernel Module Rootkit Insertion". Reads
+      // what a rootkit module actually needs: an unsigned or forced insmod, a
+      // module loaded out of /tmp or /dev/shm, a sys_call_table or ftrace hook,
+      // and the public LKM rootkits by name. A signed vendor module stays quiet.
+      // `module verification failed` and `tainting kernel` are the kernel's OWN
+      // wording for an unsigned module, and reading them directly is what the
+      // retired rules were reaching for with `modprobe.*unsigned.*module`. Stated
+      // cost: a DKMS-built vendor module (nvidia, virtualbox) on a host without
+      // the vendor's signing key prints the same line. That is a real alert in a
+      // hardened estate and noise in a workstation fleet — tune per tenant, not
+      // by weakening the rule, because the kernel says nothing else about it.
+      { field: "message", operator: "regex", value: "(?i)((insmod|modprobe)[^\\n]{0,60}(unsigned|unknown|force|\\/tmp\\/|\\/dev\\/shm\\/)|(kernel[\\s_-]?module|\\bLKM\\b)[^\\n]{0,40}(rootkit|hide|hook|unsigned)|(rootkit|hide)[^\\n]{0,40}(kernel[\\s_-]?module|\\bLKM\\b)|(sys_call_table|kallsyms_lookup_name|ftrace_hook)[^\\n]{0,40}(hook|patch|modif)|\\bDiamorphine\\b|\\bReptile\\b[^\\n]{0,20}rootkit|\\bsuterusu\\b|module[\\s_-]?verification[\\s_-]?failed|tainting[\\s_-]?kernel)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

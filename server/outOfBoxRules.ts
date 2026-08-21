@@ -129,6 +129,22 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1075.0 ─────────────────────────────────────────────────────────────
+  // The audit's third tier, 0.66-0.99. Two three-way clusters this time: COM
+  // object hijacking under three names, and four kernel-module rules that were
+  // really two detections (a module loading, and a module being a rootkit).
+  // "Kubernetes Secret Bulk Enumeration" is the plainest case yet — its first
+  // condition was `contains "kubernetes"`, which is every line a cluster emits.
+  "COM Object Hijacking for Persistence": "COM Object Hijacking",
+  "Windows COM Object Hijacking": "COM Object Hijacking",
+  "Linux Kernel Module Rootkit Insertion": "Linux Kernel Module Rootkit",
+  "Kernel Module Loaded": "Linux Kernel Module Loaded",
+  "Return-Oriented Programming Chain Detected": "Return-Oriented Programming (ROP) Chain Detected",
+  "Heap Spray Attack Pattern": "Heap Spray Shellcode Pattern Detected",
+  "Fast-Flux DNS Infrastructure Detected": "Fast Flux DNS Detected",
+  "Kubernetes Secret Bulk Enumeration": "Kubernetes Secret Enumeration",
+  "Windows DCOM Lateral Movement": "DCOM Lateral Movement Detected",
+  "WMI Subscription for Persistence": "WMI Event Subscription for Persistence",
   // ── 2.1074.0 ─────────────────────────────────────────────────────────────
   // The name-collision audit's second tier. The 1.00-score band is exhausted, so
   // these come from 0.75-0.99: names that differ by a real word rather than by

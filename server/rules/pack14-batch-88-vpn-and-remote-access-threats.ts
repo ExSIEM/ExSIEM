@@ -1667,21 +1667,6 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTechniqueIds: ["T1548.001"],
   },
   {
-    name: "Kernel Module Loaded",
-    description: "Detects insmod/modprobe kernel module loading which may install rootkits.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(syscall=175|KERN_MODULE|key=module_insert|insmod.*\\.ko|module_insert|kernel.*module.*loaded.*insmod|insmod.*rootkit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Kernel Module Loaded (Possible Rootkit)",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1547.006"],
-  },
-  {
     name: "Cron Job Created for Persistence",
     description: "Detects crontab modifications or /etc/crontab access used for persistent code execution.",
     ruleType: "pattern_match",
