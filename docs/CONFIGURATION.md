@@ -9,7 +9,25 @@ All configuration is done via environment variables. For Docker, pass them with 
 | Variable | Description | Example |
 |---|---|---|
 | `DATABASE_URL` | PostgreSQL connection string | `postgresql://exsiem:password@localhost/exsiem_db` |
-| `SESSION_SECRET` | Random string for session signing (min 32 chars) | `openssl rand -hex 32` |
+| `SESSION_SECRET` | Random string for session signing (min 32 chars) | `openssl rand -base64 64` |
+| `FIELD_ENCRYPTION_KEY` | Key for stored-credential encryption and tamper-evident signing — see below | `openssl rand -base64 32` |
+
+### `FIELD_ENCRYPTION_KEY`
+
+It anchors four things: encryption of stored federated-search API keys
+(`server/federatedSearch.ts`), the HMAC on forensic export bundles
+(`server/forensicExporter.ts`), signed agent action dispatch
+(`server/activeResponse.ts`), and the audit-trail seal chain
+(`server/auditSeal.ts`).
+
+Each of those falls back to `SESSION_SECRET` when it is unset, so the product
+runs without it — but the two then share one key across unrelated trust domains,
+and rotating the session secret silently invalidates every existing forensic
+signature and audit seal. Set it separately.
+
+Leaving **both** unset does not produce unsigned artifacts, which would be worse
+than none because they look like protection: audit sealing logs
+`Audit tamper-evidence DISABLED` and stops, and forensic export refuses to run.
 
 ---
 
