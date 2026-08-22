@@ -104,7 +104,12 @@ export function parseThousandEyes(obj: any): NormalizedLog | null {
   const teType = obj?.type ?? obj?.alertType;
   if (!teName || !obj?.severity || !teType) return null;
   if (!obj?.permalink && !obj?.agents && !obj?.testId && !obj?.thousandeyes && !obj?.monitors) return null;
-  const sev = String(obj.severity).toLowerCase();
+  const sev = String(obj.severity ?? "").toLowerCase();
+  // With no severity word to read, grade it the way Abnormal itself does: the
+  // money-movement attack types are the ones that cost, and a VIP or executive
+  // as the attacked party is the same signal from the other direction.
+  const isFraud = /fraud|invoice|payroll|billing|wire|payment|extortion/i.test(String(obj.attackType))
+    || /vip|executive/i.test(String(obj.attackedParty ?? ""));
   return {
     timestamp: obj.dateStart ? new Date(obj.dateStart) : new Date(),
     source: "thousandeyes",
@@ -649,7 +654,15 @@ export function parseElasticSecurity(obj: any): NormalizedLog | null {
 //    { "threatId": "...", "attackType": "...", "severity": "...", "recipientAddress": "...", "senderAddress": "..." }
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseAbnormalSecurity(obj: any): NormalizedLog | null {
-  if (!obj?.threatId || !obj?.attackType || !obj?.severity) return null;
+  // …and the gate demanded a THIRD field the product does not send. Abnormal's
+  // Threat Log has no `severity`: it grades an attack by `attackType` and
+  // `attackedParty`, not by a severity word. So the same record the comment
+  // below describes — a documented BEC, with threatId and attackType present —
+  // still failed here and still reached the generic JSON handler, where the
+  // Office 365 message-trace gate then claimed it and filed an auto-remediated
+  // Billing Account Update Fraud as a plain message trace at `info`, under a
+  // different vendor's name.
+  if (!obj?.threatId || !obj?.attackType) return null;
   // Abnormal's own API names these `fromAddress` and `toAddresses`/`recipients`;
   // only the `senderAddress`/`recipientAddress` spellings were accepted, so a
   // Business Email Compromise threat in the vendor's documented shape failed
@@ -662,18 +675,32 @@ export function parseAbnormalSecurity(obj: any): NormalizedLog | null {
     ? recipientRaw.filter((x: unknown) => typeof x === "string")[0]
     : recipientRaw;
   if (!recipient && !sender) return null;
-  const sev = String(obj.severity).toLowerCase();
+  const sev = String(obj.severity ?? "").toLowerCase();
+  // With no severity word to read, grade it the way Abnormal itself does: the
+  // money-movement attack types are the ones that cost, and a VIP or executive
+  // as the attacked party is the same signal from the other direction.
+  const isFraud = /fraud|invoice|payroll|billing|wire|payment|extortion/i.test(String(obj.attackType))
+    || /vip|executive/i.test(String(obj.attackedParty ?? ""));
   return {
     timestamp: obj.firstObserved ?? obj.receivedTime ? new Date(obj.firstObserved ?? obj.receivedTime) : new Date(),
     source: "abnormal-security",
-    level: /critical|extreme|high/.test(sev) ? "error" : /medium/i.test(sev) ? "warn" : "info",
+    level: /critical|extreme|high/.test(sev) || isFraud ? "error" : /medium/i.test(sev) ? "warn" : "info",
     category: "email_security",
     // The attack STRATEGY (impersonation of an external party, of the CEO, a
     // compromised internal account) and the subject line are what separate one
     // BEC from another; neither reached the message.
-    message: `[${sev}] ${obj.attackType}${obj.attackStrategy ? ` / ${obj.attackStrategy}` : ""}: from=${sender || ""} to=${recipient || ""}${obj.subject ? ` subject="${String(obj.subject).slice(0, 80)}"` : ""}`,
+    message: `${sev ? `[${sev}] ` : ""}${obj.attackType}${obj.attackStrategy ? ` / ${obj.attackStrategy}` : ""}: from=${sender || ""} to=${recipient || ""}${obj.subject ? ` subject="${String(obj.subject).slice(0, 80)}"` : ""}`,
     user: safeUser(recipient),
     action: obj.remediationStatus || "detected",
+    sourceIp: safeIp(obj.senderIpAddress ?? obj.sender_ip_address),
+    fields: {
+      ...(obj.attackType ? { threatName: String(obj.attackType).slice(0, 128) } : {}),
+      ...(obj.attackVector ? { attackVector: String(obj.attackVector).slice(0, 64) } : {}),
+      ...(obj.impersonatedParty ? { targetObject: String(obj.impersonatedParty).slice(0, 128) } : {}),
+      ...(obj.attackedParty ? { attackedParty: String(obj.attackedParty).slice(0, 64) } : {}),
+      ...(obj.remediationStatus ? { disposition: String(obj.remediationStatus).slice(0, 64) } : {}),
+      ...(sender ? { senderAddress: String(sender).slice(0, 320) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "abnormal-security",
   };

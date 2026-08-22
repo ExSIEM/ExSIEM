@@ -4639,7 +4639,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 192;    // may only grow
+  const FIXED_FLOOR = 197;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6727,6 +6727,95 @@ const covered = new Set<string>();
     rrn: "rrn:idr:us:acme:alert:9f2c" }));
   ok(idrLow?.level === "info",
     `3cg: LOW stays low, or the banding is decoration (got ${idrLow?.level})`);
+}
+
+// ── 3ch. Second formats, third fields, and one more wrong vendor ───────────
+{
+  // Abnormal's gate demanded a `severity` the product does not send — its
+  // Threat Log grades by attackType and attackedParty, not by a severity word.
+  // So a documented BEC failed it and fell through to the O365 message-trace
+  // gate, which accepts any record carrying a sender or a recipient, and an
+  // auto-remediated Billing Account Update Fraud was filed as a plain message
+  // trace at `info` under a different vendor's name.
+  const abx: any = parseLogLine(JSON.stringify({ threatId: "9f2b", abxMessageId: 1,
+    subject: "Updated wire instructions", fromAddress: "billing@invoice-acme.co",
+    toAddresses: "ap@acme.com", recipientAddress: "ap@acme.com",
+    attackType: "Billing Account Update Fraud", attackStrategy: "Impersonation: Brand",
+    attackVector: "Text", impersonatedParty: "Vendor", remediationStatus: "Auto-Remediated",
+    receivedTime: "2026-08-20T15:14:00Z", senderIpAddress: "203.0.113.66",
+    attackedParty: "VIP" }));
+  ok(String(abx?.source ?? "") === "abnormal-security",
+    `3ch: a record with Abnormal's own attackType is an Abnormal record (got ${abx?.parserUsed})`);
+  ok(abx?.level === "error" && abx?.sourceIp === "203.0.113.66",
+    `3ch: money-movement fraud against a VIP is not informational (got ${abx?.level}/${abx?.sourceIp})`);
+  ok(abx?.user === "ap@acme.com" && abx?.fields?.senderAddress === "billing@invoice-acme.co",
+    `3ch: the targeted account is ours; the sender is named, not promoted (got ${abx?.user})`);
+  // A record that DOES carry a severity still reads it, and a non-fraud attack
+  // type at low severity is not forced up to error.
+  const abxLow: any = parseLogLine(JSON.stringify({ threatId: "9f2c", attackType: "Spam",
+    severity: "low", recipientAddress: "ap@acme.com", fromAddress: "news@example.com",
+    receivedTime: "2026-08-20T15:15:00Z" }));
+  ok(abxLow?.level === "info",
+    `3ch: a low-severity spam is still low (got ${abxLow?.level})`);
+
+  // Artifactory ships TWO access formats and only the space-delimited
+  // request.log shape was handled; artifactory-access.log is pipe-delimited.
+  const art: any = parseLogLine("<134>Aug 20 15:04:00 artifactory1 artifactory: 20260820150400|9f2b|DOWNLOAD|jrivera/203.0.113.9|libs-release-local:com/acme/payments-api/1.4.0/payments-api-1.4.0.jar|442000");
+  ok(art?.user === "jrivera",
+    `3ch: the pipe-delimited access log names who took the artifact (got ${art?.user})`);
+  ok(/payments-api-1\.4\.0\.jar/.test(String(art?.message ?? "")),
+    `3ch: …and which artifact (got ${art?.message})`);
+  ok(!/\bby\s*$/.test(String(art?.message ?? "")),
+    `3ch: no dangling "by" when the account is unknown (got ${art?.message})`);
+
+  // Grafana states the account being tried in `login=` and the peer in
+  // `remote_addr=`, and neither was read.
+  const gf: any = parseLogLine('<134>Aug 20 15:08:00 grafana1 grafana: t=2026-08-20T15:08:00.114Z level=error msg="Invalid username or password" logger=authn.service error="invalid password" remote_addr=203.0.113.90 login=admin');
+  ok(gf?.user === "admin" && gf?.sourceIp === "203.0.113.90",
+    `3ch: a failed Grafana login names the account and the peer (got ${gf?.user}/${gf?.sourceIp})`);
+  ok(gf?.fields?.outcome === "failure",
+    `3ch: …and states the outcome (got ${JSON.stringify(gf?.fields)})`);
+  // An ordinary Grafana line gets no verdict invented for it.
+  const gfOk: any = parseLogLine('<134>Aug 20 15:09:00 grafana1 grafana: t=2026-08-20T15:09:00.114Z level=info msg="Request Completed" method=GET path=/api/health status=200');
+  ok(!gfOk?.action && !gfOk?.fields?.outcome,
+    `3ch: a health check is not an authentication decision (got ${gfOk?.action})`);
+
+  // RabbitMQ writes its own fixed sentence for a rejected connection, and none
+  // of the generic extractors speak it.
+  const mq: any = parseLogLine("<134>Aug 20 15:10:00 mq1 rabbitmq: 2026-08-20 15:10:00.114 [error] <0.912.0> Error on AMQP connection <0.912.0> (203.0.113.66:44231 -> 10.4.2.30:5672, state: starting): PLAIN login refused: user 'guest' - invalid credentials");
+  ok(mq?.user === "guest" && mq?.sourceIp === "203.0.113.66",
+    `3ch: a refused AMQP login names the principal and the peer (got ${mq?.user}/${mq?.sourceIp})`);
+  ok(mq?.level === "error" && mq?.category === "authentication" && mq?.fields?.outcome === "failure",
+    `3ch: the broker said [error]; it is not info (got ${mq?.level}/${mq?.category})`);
+  ok(/invalid credentials/.test(String(mq?.message ?? "")),
+    `3ch: …and why it was refused (got ${mq?.message})`);
+
+  // Snyk's WEBHOOK payload — what a SIEM actually receives — had no parser, so
+  // its own severity went unread.
+  const sy: any = parseLogLine(JSON.stringify({ project: { id: "p1", name: "acme/payments-api", origin: "github" },
+    org: { id: "o1", name: "acme" },
+    newIssues: [{ id: "SNYK-JS-LODASH-1", issueType: "vuln", pkgName: "lodash",
+      pkgVersions: ["4.17.15"], priorityScore: 900,
+      issueData: { id: "SNYK-JS-LODASH-1", title: "Prototype Pollution", severity: "critical",
+        cvssScore: 9.8, identifiers: { CVE: ["CVE-2020-8203"] }, exploitMaturity: "mature" } }] }));
+  ok(String(sy?.source ?? "") === "snyk" && sy?.level === "error",
+    `3ch: a CRITICAL Snyk finding is not informational (got ${sy?.parserUsed}/${sy?.level})`);
+  ok(sy?.fields?.cveId === "CVE-2020-8203" && sy?.fields?.cvssScore === 9.8
+     && sy?.fields?.exploitMaturity === "mature",
+    `3ch: the CVE, the score and whether an exploit exists (got ${JSON.stringify(sy?.fields)})`);
+  // A scanner REPORTS; it permits and denies nothing.
+  ok(!sy?.action,
+    `3ch: a vulnerability scanner renders no verdict (got ${sy?.action})`);
+  const syLow: any = parseLogLine(JSON.stringify({ project: { name: "acme/site" },
+    newIssues: [{ pkgName: "ms", issueData: { title: "ReDoS", severity: "low" } }] }));
+  ok(syLow?.level === "info",
+    `3ch: a low finding stays low (got ${syLow?.level})`);
+  // The existing flat API-issue parser is untouched — the two shapes are disjoint.
+  const syFlat: any = parseLogLine(JSON.stringify({ id: "SNYK-JS-MINIMIST-2", severity: "high",
+    packageName: "minimist", version: "1.2.5", title: "Prototype Pollution",
+    disclosureTime: "2026-08-20T15:00:00Z" }));
+  ok(String(syFlat?.source ?? "") === "snyk" && syFlat?.level === "error",
+    `3ch: the flat Snyk API issue object still parses (got ${syFlat?.parserUsed})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -338,7 +338,7 @@ import {
   parseGCPSCC, parseGELF, parseGitHubActions, parseGitHubAudit, parseGitLabAudit, parseGraylogSyslog, parseGuardDutySyslog, parseHuntress,
   parseIllumio, parseInsightAppSec, parseInsightIDR, parseInsightVMSyslog, parseIronNet, parseJamf, parseJumpCloud, parseK8sAudit,
   parseKeeperSecurity, parseKongGateway, parseLacework, parseMISP, parseMSDefenderXDR, parseMalwarebytes, parseManageEngineAD, parseMetasploit,
-  parseAuth0TenantLog, parseWazuhAlertJson, parseInsightIDRAlert, parsePingFederateAudit, parseMicrosoftIntune, parseMimecastSyslog, parseNessusScan, parseNetBox, parseNetskope, parseNozomi, parseOPAGatekeeper, parseOrca,
+  parseAuth0TenantLog, parseWazuhAlertJson, parseInsightIDRAlert, parsePingFederateAudit, parseSnykIssue, parseMicrosoftIntune, parseMimecastSyslog, parseNessusScan, parseNetBox, parseNetskope, parseNozomi, parseOPAGatekeeper, parseOrca,
   parseOsqueryJson, parsePantherSIEM, parsePingFederate, parsePingOneAudit, parsePrismaCloud, parsePrometheusAlert, parseQRadar, parseQRadarJson,
   parseQRadarSyslog, parseQualys, parseQualysSyslog, parseRapid7, parseSailPoint, parseSalesforce, parseSecureworks, parseSecuronix,
   parseSlackAudit, parseSnowflake, parseSnyk, parseSophosUTM, parseSophosXG, parseSophosXGJson, parseStamus, parseStrongDM,
@@ -976,6 +976,12 @@ function parseJSON(line: string): NormalizedLog | null {
     // Rapid7 InsightIDR alert — needs a title plus an rrn or alert_type+priority
     const insightIdr = parseInsightIDRAlert(obj);
     if (insightIdr) return insightIdr;
+
+    // Snyk WEBHOOK payload — `{project, newIssues:[{issueData:{…}}]}`, which is
+    // what a SIEM actually receives. parseSnyk below handles the flat API issue
+    // object (`{id, severity, packageName}`); the two shapes are disjoint.
+    const snykIssue = parseSnykIssue(obj);
+    if (snykIssue) return snykIssue;
 
     // Auth0 tenant log — needs a known `type` code + date + a client/connection
     const auth0 = parseAuth0TenantLog(obj);

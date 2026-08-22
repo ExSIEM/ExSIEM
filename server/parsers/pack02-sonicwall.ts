@@ -1085,6 +1085,16 @@ export function parseMessageTrace(obj: any): NormalizedLog | null {
   // plain info-level message trace with no threat, no action. Defer to
   // parseEOPAlert, which reads the threat fields.
   if (obj.ThreatName && (obj.DeliveryAction || obj.LatestDeliveryLocation)) return null;
+  // Abnormal Security's Threat Log carries its OWN vocabulary — `abxMessageId`
+  // ("abx" is Abnormal's own prefix), `attackType`, `attackStrategy`,
+  // `remediationStatus` — and this gate accepts any record with a sender or a
+  // recipient, so a Billing Account Update Fraud that Abnormal had already
+  // auto-remediated was reported as a plain Office 365 message trace at `info`,
+  // with the attack type, the impersonated party, the sender address and the
+  // remediation all discarded. Same reasoning, and same placement, as the EOP
+  // and Mimecast defers above and below.
+  if (obj.abxMessageId !== undefined || obj.attackType !== undefined
+      || obj.attackStrategy !== undefined || obj.remediationStatus !== undefined) return null;
   // Mimecast logs use lowercase camelCase fields and have a 'route' field — defer to Mimecast parser
   if (obj.route !== undefined && !messageTraceId && !obj.Status && !obj.MessageTraceId) return null;
 
