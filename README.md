@@ -5911,6 +5911,22 @@ npm run db:push        # creates required extensions (pg_trgm) + all tables
 npm run dev            # hot-reload dev server on http://localhost:5000
 ```
 
+Two more `.env` settings matter on a **from-source** install, because `install.sh`
+normally handles both and a `git clone` does not:
+
+| Setting | Why it matters from source |
+|---|---|
+| `BACKUP_DIR` | Where the Backup & Recovery dashboard writes. Unset, it defaults to `/var/lib/exsiem/backups`, which nothing has created for the account you are running as — the dashboard blocks **Create Backup** until it is writable. |
+| `PUBLIC_BASE_URL` | The address other devices reach you at. Unset, the Mobile App page falls back to the browser's own origin, and a QR code built from `http://127.0.0.1:5000` sends a phone to itself. |
+
+Both are documented with the exact commands in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
+
+**Using pnpm?** `pnpm install --frozen-lockfile` is supported and needs no manual
+`pnpm approve-builds` step — the dependency build-script policy is committed in
+`pnpm-workspace.yaml`, and `package.json`'s `engines.pnpm` pins the version that reads
+it (pnpm enforces this and tells you to upgrade rather than failing obscurely). See
+**[GETTING_STARTED.md → Installing with pnpm](GETTING_STARTED.md#installing-with-pnpm)**.
+
 ---
 
 ## Theming & Accent Color
@@ -6037,6 +6053,8 @@ To retheme those too, edit their tokens directly in `client/src/index.css`.
 ### 1. Register your admin account
 
 On first visit to `http://localhost:5000` you'll be taken to the registration page. Create your account — it becomes the system admin.
+
+Registration is followed by an **eight-step setup wizard**: a welcome, then Company Information, Team Setup, Notification Preferences, AI Model Configuration, Network Assets and Security Policies, ending at Launch Platform. Each step is saved as you complete it, and **Launch ExSIEM** records the final one before taking you to the dashboard. Nothing there is irreversible — the answers are kept as setup context, and the live configuration behind each area (models, notification channels, policies) is edited on its own page afterwards.
 
 After registering, visit **Support** (`/support`) to see your installation ID, support tier, and optionally register the installation with your company name for priority support contact.
 
