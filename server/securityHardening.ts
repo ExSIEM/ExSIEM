@@ -139,6 +139,35 @@ const SQL_INJECTION_PATTERNS = [
   /(LOAD_FILE|INTO\s+OUTFILE)/i,
 ];
 
+/**
+ * Whether a signature match REJECTS the request.
+ *
+ * Off by default, and that is the point. This middleware is global and runs
+ * before every route, so on a security analytics product it was rejecting the
+ * product's own subject matter with HTTP 400:
+ *
+ *   - an analyst searching `UNION SELECT` — the payload they are investigating —
+ *     got "Potentially malicious input detected" instead of results;
+ *   - POST /api/siem/detection-rules/test-match exists to run an arbitrary
+ *     logLine against a rule, and a SQLi rule could not be tested against a SQLi
+ *     log line;
+ *   - a structured ingest body whose top-level string held an attacked URL, a
+ *     WAF event, or a database audit line containing `/* … *' + `/`, was refused
+ *     at the door.
+ *
+ * Signature rejection is also not what protects this application from SQL
+ * injection. Database access goes through Drizzle's parameterized `sql` template
+ * everywhere; the handful of `sql.raw` uses are DDL over internal constants and
+ * strictly validated identifiers, with no request-derived value among them. So
+ * the block bought nothing and cost the analyst their evidence.
+ *
+ * The detection is kept — knowing that someone is probing is useful telemetry,
+ * and it is now recorded on the request as `sqlPatternMatch` and logged. An
+ * operator running ExSIEM's routes in front of something that is NOT
+ * parameterized can set EXSIEM_BLOCK_SQLI_PATTERNS=true to restore rejection.
+ */
+const BLOCK_SQL_PATTERNS = /^(1|true|yes|on)$/i.test(process.env.EXSIEM_BLOCK_SQLI_PATTERNS ?? "");
+
 export function detectSQLInjection(req: Request, res: Response, next: NextFunction): void {
   const checkValue = (val: any, location: string): boolean => {
     if (typeof val !== "string") return false;
@@ -157,9 +186,17 @@ export function detectSQLInjection(req: Request, res: Response, next: NextFuncti
     return false;
   };
 
+  // A match is RECORDED, not rejected (see BLOCK_SQL_PATTERNS above). The flag
+  // is left on the request so an audit/abuse-telemetry consumer can read it.
+  const flag = (where: string) => {
+    (req as any).sqlPatternMatch = where;
+    if (BLOCK_SQL_PATTERNS) return true;
+    return false;
+  };
+
   // Check query parameters
   for (const [key, val] of Object.entries(req.query)) {
-    if (checkValue(val, `query.${key}`)) {
+    if (checkValue(val, `query.${key}`) && flag(`query.${key}`)) {
       return res.status(400).json({ error: "Potentially malicious input detected" }) as any;
     }
   }
@@ -175,7 +212,7 @@ export function detectSQLInjection(req: Request, res: Response, next: NextFuncti
   // parsed-object path here applies to structured ingest exactly as before.
   if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
     for (const [key, val] of Object.entries(req.body)) {
-      if (checkValue(val, `body.${key}`)) {
+      if (checkValue(val, `body.${key}`) && flag(`body.${key}`)) {
         return res.status(400).json({ error: "Potentially malicious input detected" }) as any;
       }
     }

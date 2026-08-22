@@ -178,7 +178,7 @@ import { requireScope, ipAllowed, keyHasScope, apiKeyRateExceeded, recordApiKeyU
 import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression, validateReportRecipients } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
-import { isPrivateHost, isPublicFetchUrlSafe, safeFetchJson, guardedFetch } from './lib/ssrfGuard';
+import { isPrivateHost, isMetadataHost, isPublicFetchUrlSafe, safeFetchJson, guardedFetch, privateOutboundAllowed } from './lib/ssrfGuard';
 import { aiDashboardService } from './aiDashboardService';
 import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification, isAllowedWebhookUrl } from './integrationService';
@@ -269,7 +269,17 @@ const LOCAL_AI_MODEL_TYPES = new Set([
 // Block SSRF targets: loopback, private ranges, link-local, cloud metadata.
 // Local AI model types (Ollama, vLLM, etc.) are exempt when LOCAL_AI_ALLOWED=true
 // or when explicitly flagged as a local model type in the request body.
-function isAllowedFetchUrl(raw: string, modelType?: string): boolean {
+/**
+ * Config-time outbound URL check.
+ *
+ * `allowPrivateIntegration` opts an EDR/collector configuration into the same
+ * policy the POLLER already honours. server/edrCollectors.ts checks
+ * EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS at poll time and the create/update/test
+ * routes did not, so the documented switch for on-prem Splunk/Elastic let the
+ * collector run but not be configured — the API refused the URL before it could
+ * ever be polled. Metadata stays blocked in both modes.
+ */
+function isAllowedFetchUrl(raw: string, modelType?: string, allowPrivateIntegration = false): boolean {
   let url: URL;
   try { url = new URL(raw); } catch { return false; }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
@@ -291,6 +301,7 @@ function isAllowedFetchUrl(raw: string, modelType?: string): boolean {
   // CGNAT, IPv6 ULA/link-local, IPv4-mapped IPv6, decimal/hex/octal IP
   // encodings, and metadata hostnames — closing the literal-IP bypasses the old
   // dotted-quad-only regexes missed (e.g. 127.0.0.2, 2130706434, 0x7f000001).
+  if (allowPrivateIntegration && privateOutboundAllowed()) return !isMetadataHost(h);
   return !isPrivateHost(h);
 }
 
@@ -1806,15 +1817,49 @@ const SOAR_PLAYBOOK_TEMPLATES = [
 // ── Default Detection Rules Seeding ──────────────────────────────────────────
 // Ensures every tenant (including the default Admin tenant) always has baseline
 // detection rules. Called on new tenant creation and at startup.
+// Retuned after the Build 61 audit read them as shipped false-positive
+// generators. The audit's stated impact — auto-created offenses — does not
+// reproduce: nothing evaluates this table against logs (see
+// seedDefaultDetectionRules below). The CONTENT was indefensible regardless, and
+// it is what an operator reads on the Detection Rules page and copies when
+// authoring their own:
+//
+//   "SQL Injection Attempt"      matched any message containing SELECT, at High,
+//                                with autoCreateOffense — so every database audit
+//                                line in the estate was a critical-adjacent
+//                                incident.
+//   "Brute Force Login Detection" counted five events whose category is merely
+//                                `auth` inside 300s, with no failure outcome and
+//                                no grouping — five ordinary successful logins
+//                                across five unrelated users.
+//
+// Both now require the thing that makes them a detection: attack syntax rather
+// than a keyword, and failure rather than authentication.
 const DEFAULT_DETECTION_RULES = [
-  { name: "Brute Force Login Detection",      category: "intrusion",         severity: "high",     ruleType: "correlation", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "auth" }], threshold: 5, window: 300 }, autoCreateOffense: true  },
-  { name: "SQL Injection Attempt",            category: "intrusion",         severity: "high",     ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "SELECT" }] },                          autoCreateOffense: true  },
+  { name: "Brute Force Login Detection",      category: "intrusion",         severity: "high",     ruleType: "correlation", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "auth" }, { field: "message", operator: "regex", value: "(?i)(failed|failure|invalid|denied|bad)\\s+(password|login|credential|user|authentication)" }], threshold: 5, window: 300, groupBy: "sourceIp" }, autoCreateOffense: true  },
+  { name: "SQL Injection Attempt",            category: "intrusion",         severity: "high",     ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(union\\s+all?\\s*select|'\\s*or\\s*'?\\d+'?\\s*=\\s*'?\\d+|;\\s*(drop|truncate)\\s+table|xp_cmdshell|into\\s+outfile|load_file\\s*\\()" }] },                          autoCreateOffense: true  },
   { name: "Malware C2 Communication",         category: "malware",           severity: "critical", ruleType: "signature",   ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "malware" }] },                           autoCreateOffense: true  },
-  { name: "Privilege Escalation Attempt",     category: "intrusion",         severity: "high",     ruleType: "behavioral",  ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "sudo" }] },                             autoCreateOffense: false },
+  // `contains "sudo"` matched every routine sudo line on every Linux host in the
+  // estate. Privilege escalation is the FAILURE and the abuse, not the command.
+  { name: "Privilege Escalation Attempt",     category: "intrusion",         severity: "high",     ruleType: "behavioral",  ruleLogic: { conditions: [{ field: "message", operator: "regex", value: "(?i)(sudo:.*(incorrect password|user NOT in sudoers|command not allowed)|pam_unix\\(sudo:auth\\): authentication failure|COMMAND=/(bin|usr/bin)/(su|bash|sh)\\b)" }] },                             autoCreateOffense: false },
   { name: "Data Exfiltration - Large Upload", category: "data_exfiltration", severity: "medium",   ruleType: "statistical", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "network" }], threshold_bytes: 10000000 }, autoCreateOffense: false },
   { name: "Port Scan Detection",              category: "intrusion",         severity: "medium",   ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "port scan" }] },                         autoCreateOffense: false },
 ] as const;
 
+/**
+ * NOTE ON WHAT THIS TABLE IS.
+ *
+ * `detection_rules` is a content/authoring surface. No engine evaluates it
+ * against logs: the realtime pipeline compiles `correlation_rules`, endpoint
+ * pre-detection uses `agent_detection_rules`, and the only other reader here is
+ * POST /api/siem/detection-rules/test-match, which is stateless and scores
+ * conditions supplied in the request body. So `autoCreateOffense: true` on these
+ * rows is stored and never acted on.
+ *
+ * That is worth stating out loud rather than leaving to be rediscovered: an
+ * operator reads six enabled rules with severities on the Detection Rules page
+ * and reasonably concludes the platform is detecting those six things.
+ */
 async function seedDefaultDetectionRules(tenantId: string): Promise<void> {
   const existing = await db.select({ id: detectionRules.id }).from(detectionRules)
     .where(eq(detectionRules.tenantId, tenantId)).limit(1);
@@ -3992,6 +4037,37 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
   
+/**
+ * Redact the legacy forwarder IDs from an ordinary tenant read.
+ *
+ * `bindplaneAgentId` and `fluentbitAgentId` are not identifiers with a separate
+ * secret beside them — they ARE the whole credential for
+ * POST /api/bindplane/logs/:agentId and /api/fluentbit/logs/:agentId, which
+ * authenticate by validating the UUID's format and looking up the tenant that
+ * owns it. Anyone who could read tenant metadata could therefore submit forged
+ * events into that tenant's evidence store, and every tenant GET returned the
+ * whole row: the list, /current, and /:id. The route that rotates them describes
+ * them as upload credentials; the reads handed them to any authenticated user.
+ *
+ * Guessing was never the threat. Disclosure was — a credential that lives in a
+ * URL path leaks through proxy access logs, browser history, screenshots, pasted
+ * configuration and support bundles, and these reads put it in an API response
+ * besides.
+ *
+ * Admins keep the real value (they configure and rotate forwarders); everyone
+ * else gets a masked form that still shows enough tail to recognise WHICH
+ * forwarder is configured. This does not fix the underlying design — a
+ * path-borne bearer credential should be replaced by a header secret stored as a
+ * hash — but it removes the disclosure path without breaking a single deployed
+ * forwarder, which a credential-format change would.
+ */
+function maskForwarderIds<T extends Record<string, any> | null | undefined>(tenant: T, reveal: boolean): T {
+  if (!tenant || reveal) return tenant;
+  const mask = (v: unknown) =>
+    typeof v === "string" && v.length > 4 ? `••••••••-••••-••••-••••-••••${v.slice(-4)}` : v;
+  return { ...(tenant as any), bindplaneAgentId: mask((tenant as any).bindplaneAgentId), fluentbitAgentId: mask((tenant as any).fluentbitAgentId) } as T;
+}
+
   // Tenant management routes
   app.get("/api/tenants", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
@@ -3999,22 +4075,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const callerUser = await storage.getUser((req as any).user?.claims?.sub);
       const cache = CacheService.getInstance();
       res.set("Cache-Control", "no-store, private"); // mutation-backed read (B56-CONFIG-001/B56-AGENT-001): the client invalidates this key after a mutation, and a browser-cached response answers that refetch with the pre-mutation state
+      // The CACHE holds the unmasked rows (one entry serves every caller);
+      // masking happens per-response, keyed on the caller's role, so a cached
+      // admin read can never leak the credential to an analyst who hits the
+      // same key afterwards.
+      const reveal = roleAtLeast(callerUser?.role, "admin");
       // Only superadmin sees all tenants; tenant admins see only their own
       if (callerUser?.role === 'superadmin') {
         const cacheKey = `tenants:all`;
         const cached = cache.get<any[]>('query', cacheKey);
-        if (cached) return res.json(cached);
+        if (cached) return res.json(cached.map((t) => maskForwarderIds(t, reveal)));
         const result = await storage.getTenants();
         cache.set('query', cacheKey, result);
-        res.json(result);
+        res.json(result.map((t: any) => maskForwarderIds(t, reveal)));
       } else {
         const cacheKey = `tenant:${callerTenantId}`;
         const cached = cache.get<any[]>('query', cacheKey);
-        if (cached) return res.json(cached);
+        if (cached) return res.json(cached.map((t) => maskForwarderIds(t, reveal)));
         const own = await storage.getTenantById(callerTenantId);
         const result = own ? [own] : [];
         cache.set('query', cacheKey, result);
-        res.json(result);
+        res.json(result.map((t: any) => maskForwarderIds(t, reveal)));
       }
     } catch (error: any) {
       routeLog.error(`GET /api/tenants failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -4074,33 +4155,57 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
       const tenant = await storage.createTenant(tenantData);
-      // Seed the built-in Administrator/Analyst/Viewer roles so a brand-new
-      // tenant has working RBAC immediately (previously roles existed only for
-      // the default tenant, so /api/roles was empty for new tenants). Idempotent.
-      seedDefaultRoles(tenant.id).catch((e: any) =>
-        routeLog.warn(`Role seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
-      );
-      // Seed default detection rules for the new tenant (fire-and-forget)
-      seedDefaultDetectionRules(tenant.id).catch((e: any) =>
-        routeLog.warn(`Detection rule seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
-      );
-      // Seed cloud detection rules for the new tenant (fire-and-forget)
-      seedCloudDetectionRules(tenant.id).catch((e: any) =>
-        routeLog.warn(`Cloud detection rule seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
-      );
-      seedAiSecurityRules(tenant.id).catch((e: any) =>
-        routeLog.warn(`AI security rule seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
-      );
-      // Seed the tenant's log storage config so Storage Settings shows a real,
-      // persisted config (local backend, sane tiering) instead of an unsaved
-      // in-memory fallback. Retention is covered by the global default policy.
-      import("./seedDefaultPolicies")
-        .then(({ seedDefaultStorageConfig }) => seedDefaultStorageConfig(tenant.id))
-        .catch((e: any) =>
-          routeLog.warn(`Storage config seeding skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack })
-        );
+
+      // "Created" and "ready" are now different facts, and the response says
+      // which one it means.
+      //
+      // Every baseline seed used to be fire-and-forget with a .catch that logged
+      // a WARNING, and the route returned 201 immediately after launching them.
+      // So a transient database error — or a process restart mid-provision —
+      // produced a tenant the API had called a success while its RBAC roles did
+      // not exist. In MSSP automation the caller's very next request assigns a
+      // role or ingests data, and there was no signal, no retry token and no
+      // ready state to wait on: only a warning in a log nobody was reading.
+      //
+      // The REQUIRED baselines are awaited (both are small, idempotent writes),
+      // so `ready` is a measurement. The rule libraries are ~1,500 inserts and
+      // stay asynchronous — they are content, not capability — and are reported
+      // as still running rather than silently assumed.
+      const provisioningFailed: string[] = [];
+      const required: Array<[string, () => Promise<unknown>]> = [
+        ["roles", () => seedDefaultRoles(tenant.id)],
+        ["storage-config", async () => {
+          const { seedDefaultStorageConfig } = await import("./seedDefaultPolicies");
+          return seedDefaultStorageConfig(tenant.id);
+        }],
+      ];
+      for (const [name, run] of required) {
+        try { await run(); } catch (e: any) {
+          provisioningFailed.push(name);
+          routeLog.error(`Tenant ${tenant.id} provisioning FAILED for required baseline "${name}": ${e?.message ?? String(e)}`, { stack: e?.stack });
+        }
+      }
+
+      // Detection content — large, idempotent, and re-seeded at boot by
+      // seedAllTenantsDetectionRules, so a failure here self-heals.
+      const contentSeeds: Array<[string, Promise<unknown>]> = [
+        ["detection-rules", seedDefaultDetectionRules(tenant.id)],
+        ["cloud-rules", seedCloudDetectionRules(tenant.id)],
+        ["ai-security-rules", seedAiSecurityRules(tenant.id)],
+      ];
+      for (const [name, p] of contentSeeds) {
+        p.catch((e: any) => routeLog.warn(`Content seeding "${name}" skipped for new tenant ${tenant.id}: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+      }
+
       CacheService.getInstance().delete('query', 'tenants:all');
-      res.status(201).json(tenant);
+      res.status(201).json({
+        ...tenant,
+        provisioning: {
+          ready: provisioningFailed.length === 0,
+          failed: provisioningFailed,
+          pending: contentSeeds.map(([n]) => n),
+        },
+      });
     } catch (error: any) {
       routeLog.error(`POST /api/tenants failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       // 23505 = unique violation — with generated UUIDs this only fires for an
@@ -4352,7 +4457,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!tid) return res.status(404).json({ message: "No tenant context" });
       const tenant = await storage.getTenantById(tid);
       if (!tenant) return res.status(404).json({ message: "Tenant not found" });
-      res.json(tenant);
+      const me = await storage.getUser((req as any).user?.claims?.sub || (req as any).user?.id);
+      res.json(maskForwarderIds(tenant, roleAtLeast(me?.role, "admin")));
     } catch (error: any) {
       routeLog.error(`GET /api/tenants/current failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch current tenant" });
@@ -4383,7 +4489,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!tenant) {
         return res.status(404).json({ message: "Tenant not found" });
       }
-      res.json(tenant);
+      const caller = await storage.getUser((req as any).user?.claims?.sub || (req as any).user?.id);
+      res.json(maskForwarderIds(tenant, roleAtLeast(caller?.role, "admin")));
     } catch (error: any) {
       routeLog.error(`GET /api/tenants/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch tenant" });
@@ -22263,8 +22370,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       try {
         const tenantId: string = (req as any).tenantId;
         const body = req.body as Record<string, unknown>;
-        if (body.baseUrl && !isAllowedFetchUrl(String(body.baseUrl))) {
-          return res.status(400).json({ message: "baseUrl must be a public HTTPS/HTTP URL (private/loopback addresses blocked)" });
+        // `true`: honour EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS here, exactly as
+        // server/edrCollectors.ts already does at poll time. Metadata stays blocked.
+        if (body.baseUrl && !isAllowedFetchUrl(String(body.baseUrl), undefined, true)) {
+          return res.status(400).json({ message: "baseUrl must be an http(s) URL. Private/loopback addresses are blocked unless EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true; cloud metadata addresses are always blocked." });
         }
         const collector = await createCollector({
           tenantId,
@@ -22309,8 +22418,10 @@ Be specific, actionable, and concise. Use security terminology.`;
           return res.status(404).json({ message: "Collector not found" });
         }
         const body = req.body as Record<string, unknown>;
-        if (body.baseUrl && !isAllowedFetchUrl(String(body.baseUrl))) {
-          return res.status(400).json({ message: "baseUrl must be a public HTTPS/HTTP URL (private/loopback addresses blocked)" });
+        // `true`: honour EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS here, exactly as
+        // server/edrCollectors.ts already does at poll time. Metadata stays blocked.
+        if (body.baseUrl && !isAllowedFetchUrl(String(body.baseUrl), undefined, true)) {
+          return res.status(400).json({ message: "baseUrl must be an http(s) URL. Private/loopback addresses are blocked unless EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true; cloud metadata addresses are always blocked." });
         }
         // Restore any masked secret placeholders the client posted back unchanged,
         // so an untouched masked extraConfig secret isn't persisted as "***".
@@ -22364,8 +22475,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         if (!body.platform || typeof body.platform !== "string") {
           return res.status(400).json({ message: "platform is required" });
         }
-        if (body.baseUrl && !isAllowedFetchUrl(String(body.baseUrl))) {
-          return res.status(400).json({ message: "baseUrl must be a public HTTPS/HTTP URL (private/loopback blocked)" });
+        // `true`: honour EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS here, exactly as
+        // server/edrCollectors.ts already does at poll time. Metadata stays blocked.
+        if (body.baseUrl && !isAllowedFetchUrl(String(body.baseUrl), undefined, true)) {
+          return res.status(400).json({ message: "baseUrl must be an http(s) URL. Private/loopback addresses are blocked unless EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true; cloud metadata addresses are always blocked." });
         }
         // Synthetic collector — never written to DB. createdAt/lastPolledAt
         // are placeholders; testCollectorConnectivity only reads creds.

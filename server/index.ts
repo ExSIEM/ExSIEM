@@ -548,13 +548,37 @@ async function startServer(): Promise<void> {
   // was a cheap memory-exhaustion DoS vector (v2.868 security audit). A prefix-
   // scoped parser runs first and marks the body handled, so the tight default
   // parser below skips those requests and applies everywhere else.
-  const LARGE_BODY_PREFIXES = [
-    "/api/logs", "/api/siem/logs", "/api/agents", "/api/otlp",
-    "/api/ingest", "/services/collector", "/api/hec",
-    "/api/soar", "/api/ioc/enrich",
+  //
+  // A route-level parser cannot RAISE a limit the global parser has already
+  // applied — the stream is consumed (or already rejected) by then. Three ingest
+  // surfaces declared limits here that they never received:
+  //
+  //   /api/fluentbit/logs/:agentId   declares express.raw 10mb → got 1mb
+  //   /v1/logs, /api/v1/logs         declare 16mb (OTLP standard aliases, the
+  //                                  paths the docs tell exporters to use) → 1mb
+  //   /api/otlp/v1/logs              declares 16mb → got 10mb
+  //
+  // So an OTel exporter pointed at the documented endpoint got a 413 above ~1 MB
+  // and retried, backed up its queue, or dropped telemetry — a data-loss path
+  // that reads as an ExSIEM outage. The prefix list is now keyed by the limit
+  // each protocol actually declares, so the global parser and the route agree by
+  // construction instead of by coincidence.
+  const BODY_LIMIT_PREFIXES: Array<[string[], string]> = [
+    // OTLP: the standard aliases and the namespaced one, at the 16mb their
+    // routes declare.
+    [["/v1/logs", "/api/v1/logs", "/api/otlp"], "16mb"],
+    // Everything else that legitimately batches.
+    [["/api/logs", "/api/siem/logs", "/api/agents", "/api/fluentbit",
+      "/api/ingest", "/services/collector", "/api/hec",
+      "/api/soar", "/api/ioc/enrich"], "10mb"],
   ];
-  app.use(LARGE_BODY_PREFIXES, express.json({ limit: "10mb" }));
-  app.use(LARGE_BODY_PREFIXES, express.urlencoded({ extended: false, limit: "10mb" }));
+  for (const [prefixes, limit] of BODY_LIMIT_PREFIXES) {
+    app.use(prefixes, express.json({ limit }));
+    app.use(prefixes, express.urlencoded({ extended: false, limit }));
+  }
+  // Every OTHER endpoint (offense/case/webhook/user creates, etc.) has no reason
+  // to accept megabytes: a single request can no longer buffer 10mb of JSON on a
+  // trivial create, which was a cheap memory-exhaustion DoS vector.
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: false, limit: "1mb" }));
   // Strip NUL (0x00) bytes from structured request bodies. PostgreSQL cannot

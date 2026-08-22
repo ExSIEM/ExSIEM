@@ -1,6 +1,6 @@
 import { db } from './db';
 import { createChildLogger } from "./logger";
-import { isPublicFetchUrlSafe, safeFetchJson } from './lib/ssrfGuard';
+import { isPublicFetchUrlSafe, safeFetchJson, privateOutboundAllowed } from './lib/ssrfGuard';
 import { getBreaker, breakerEnabled } from './lib/circuitBreaker';
 import { createHash } from 'crypto';
 const intLog = createChildLogger("integrations");
@@ -68,7 +68,13 @@ function safeHref(url: string): string {
 // through this; the sync isAllowedWebhookUrl remains for cheap config-time
 // validation in routes.
 export async function isAllowedWebhookUrlSafe(raw: string): Promise<boolean> {
-  if (!isAllowedWebhookUrl(raw)) return false;
+  // The public-only literal check is skipped when the operator has opted into
+  // private outbound targets — otherwise a webhook that WEBHOOK_ALLOW_PRIVATE
+  // let them save could never be delivered, because this line rejected it at
+  // send time regardless of the flag the create route honoured. isPublicFetchUrlSafe
+  // reads the same policy and still blocks metadata in both modes, so opting in
+  // widens the target set exactly as far as documented and no further.
+  if (!privateOutboundAllowed() && !isAllowedWebhookUrl(raw)) return false;
   return isPublicFetchUrlSafe(raw);
 }
 

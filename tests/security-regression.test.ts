@@ -1831,11 +1831,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 725. Per-user AI model ACL must not be bypassed by the env-key fallback ──────
 {
   const mp = stripComments(read("server/aiModelProvider.ts"));
-  // A restricted user (non-null allowlist) with no usable allowed model must be
-  // denied BEFORE the process-level ANTHROPIC/OPENAI env fallbacks.
-  ok(/if \(allowed\) return null;/.test(mp) &&
-     mp.indexOf("if (allowed) return null;") < mp.indexOf("process.env.ANTHROPIC_API_KEY"),
+  // A user who is not KNOWN to be unrestricted must be denied BEFORE the
+  // process-level ANTHROPIC/OPENAI env fallbacks.
+  //
+  // This invariant existed to prevent exactly the bypass a Build 61 audit then
+  // found, and missed it, because it only inspected the SUCCESS path. The guard
+  // it pinned was real and correctly placed; the enclosing catch returned the
+  // env client unconditionally, and storage.getAiModels() throws from inside that
+  // try one line above where the ACL was read. Checking the happy path of a
+  // function whose error path is the vulnerability proves nothing about it.
+  //
+  // Both paths are now required, and the check is on the PROPERTY (not the
+  // former `if (allowed)` spelling) so a rename cannot silently retire it.
+  const fbStart = mp.indexOf("async getFallbackClient");
+  const fb = mp.slice(fbStart, mp.indexOf("async testModel", fbStart));
+  const catchStart = fb.indexOf("} catch (error)");
+  const fbTry = fb.slice(0, catchStart), fbCatch = fb.slice(catchStart);
+  const deniesBeforeKey = (block: string) => {
+    const deny = block.search(/aclIsKnownUnrestricted\(acl\)|if \(allowed\) return null;/);
+    const key = block.indexOf("process.env.ANTHROPIC_API_KEY");
+    return deny >= 0 && key >= 0 && deny < key;
+  };
+  ok(fbStart >= 0 && catchStart > 0 && deniesBeforeKey(fbTry) && deniesBeforeKey(fbCatch),
     "aiModelProvider.ts: restricted user is denied before the env-key fallback (ACL bypass)");
+  // …and the ACL must be resolved OUTSIDE the try, or the catch has nothing to
+  // check: that ordering is the fix, not an incidental detail.
+  ok(/const acl = await getModelAclState\(userId\);[\s\S]{0,260}try \{/.test(fb),
+    "aiModelProvider.ts: the ACL state is resolved before the try, so the error path can honour it");
 }
 
 // ── 726. OIDC token-refresh must re-stamp role/tenant from the DB (fail-closed) ──

@@ -6685,7 +6685,7 @@ is honest — and the docs say so in the same words.
 | **SIEM Alerts** | Alert triage with auto-enrichment (GeoIP, IOC, MITRE, threat score), IP reputation badge, SLA tracking, bulk actions |
 | **Offenses** | Grouped incidents with SmartScore risk ranking, timeline, notes, AI summary |
 | **AI Analyst** | Agentic natural language investigation — ask questions, get structured findings |
-| **Log Search (ExQL)** | ExQL query language (similar to Splunk SPL / QRadar AQL), saved searches; 256-entry parse cache for 10x repeated-query speedup |
+| **Log Search (ExQL)** | ExQL query language (similar to Splunk SPL / QRadar AQL), saved searches; 256-entry parse cache for 10x repeated-query speedup. Attack strings are searched **verbatim** — `UNION SELECT`, `<script>`, apostrophes and `&` reach the engine unaltered, because on a SIEM those are the evidence (see `EXSIEM_BLOCK_SQLI_PATTERNS` in [docs/CONFIGURATION.md](docs/CONFIGURATION.md)) |
 | **Live Logs** (`/live-logs`) | SSE-based real-time terminal log viewer; filter by level/category/search; requestAnimationFrame batching; export to text; auto-scroll |
 | **Threat Intel** | IOC management, STIX/TAXII feeds, MISP integration |
 | **BLADE / UEBA** | 22 behavioral anomaly detectors: Z-score baselines, impossible travel, lateral hopping, data staging, off-hours privileged access, mass file access; per-entity risk timeline and peer comparison |
@@ -6715,7 +6715,7 @@ is honest — and the docs say so in the same words.
 | **SSO Config** (`/sso-config`) | SAML 2.0 with Okta, Azure AD, Ping Identity, any IdP; SP metadata export; LDAP sync trigger |
 | **Settings** | AI models, notification channels, API keys, retention policies, branding |
 | **Branding** (`/branding`) | Per-tenant logo URL, primary/accent color pickers, custom CSS — changes apply instantly across the UI; admin-only |
-| **EDR Integrations** (`/edr-integrations`) | Pull-based collectors for CrowdStrike, SentinelOne, MS Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare — configurable poll interval, cursor-deduplication, live connectivity test |
+| **EDR Integrations** (`/edr-integrations`) | Pull-based collectors for CrowdStrike, SentinelOne, MS Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare — configurable poll interval, cursor-deduplication, live connectivity test. On-prem targets need `EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true`, which permits RFC1918 and never cloud metadata ([docs/CONFIGURATION.md](docs/CONFIGURATION.md)) |
 | **Asset Risk** | Per-asset 0–100 risk score: criticality weight × alert severity score × exposure multiplier; top-risk summary view; auto-refreshed every 15 min |
 | **Agents** | Native endpoint agent fleet: register, monitor heartbeat/health, push remote config, generate per-OS installers (deb/rpm/PowerShell/macOS); capability badges for FIM, SCA, inventory, dep-scan |
 | **Vulnerabilities** | Agent-inventory CVE findings via OSV.dev correlation across OS packages and application dependencies (npm/PyPI/Maven/Go/RubyGems/Packagist/crates.io/NuGet), plus missing Windows security updates: severity/status/hostname + source-ecosystem filters, CVSS scores, fixed-in versions, OSV + NVD links, per-asset on-demand rescan, active→resolved lifecycle |
@@ -6898,6 +6898,14 @@ Alerting and health are different questions, and the page answers both separatel
 | **Check failed** | The probe itself failed, so health could not be determined. Alerts, because not knowing is a condition an operator must be told about. |
 
 The overall banner reads **All checks verified** only when every enabled check is verified; otherwise it says how many are not, and states plainly that service health is not a go-live gate. On a clean install with no TLS certificate, no AI model, no ClickHouse and no events yet, it reports *"Operating — 2 of 9 checks not verified"* rather than "All systems healthy".
+
+### The dashboard says when it could not measure
+
+The executive risk summary and the board briefing compute a grade from alert
+counts, log volume and detection coverage. If any of those cannot be read, both
+return **503 with no grade, score, breach probability or cost estimate** and name
+the input that failed — they used to answer 200 with a risk score of 0 and an
+A grade, which reads as "nothing is wrong" when the truth is "we cannot see".
 
 ### Easy TLS certificate replacement
 

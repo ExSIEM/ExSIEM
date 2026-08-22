@@ -115,6 +115,19 @@ jobs:
         run: npx tsx tests/readme-claims-match-source.test.ts
       - name: System Health tells verified from unproven from not-configured (no "all systems healthy" without evidence)
         run: npx tsx tests/health-status-truthfulness.test.ts
+      # This gate already existed and already caught maintenance_check_state being
+      # boot-created without being declared in drizzle.config.ts — it was simply
+      # never wired here, so the defect shipped in 2.1097.0 past a green CI run.
+      - name: Deploy/migration lifecycle (every boot-created table is excluded from db:push)
+        run: npx tsx tests/deploy-migration-lifecycle.test.ts
+      - name: Container stages carry every file they run (deploy build + migrate + VERSION identity)
+        run: npx tsx tests/container-artifact-completeness.test.ts
+      - name: AI model/task ACLs fail CLOSED (no unrestricted-on-error, no env-key bypass, atomic replacement)
+        run: npx tsx tests/ai-acl-fails-closed.test.ts
+      - name: SIEM evidence survives global middleware (no signature rejection, no query rewriting, one rate unit)
+        run: npx tsx tests/siem-evidence-survives-middleware.test.ts
+      - name: No confident answer without data (risk grade, SSRF policy, tenant readiness, coverage counts)
+        run: npx tsx tests/no-confident-answer-without-data.test.ts
       - name: Offense triage context (risk seed, detection category, IOC count, MITRE techniques on correlation alerts)
         run: npx tsx tests/offense-triage-context.test.ts
       - name: Search fallback is a result mode (no "0 matches" beside rendered rows)

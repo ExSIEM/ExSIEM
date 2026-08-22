@@ -475,6 +475,29 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // configuration rather than data, so read:config covers it; export:data does not
   // need to imply it, and vice versa.
   { prefixes: ["/api/storage-info"], scopes: ["read:config", "manage:config"] },
+  // AI configuration. `read:ai` is ADVERTISED in the key UI as "View AI harness
+  // status, models, task assignments, and metrics" (see API_KEY_SCOPES) and the
+  // WRITE floor already confines these same paths to manage:ai — but the read
+  // floor never listed them, so they fell through to the lenient default and a
+  // key scoped e.g. ["read:logs"] inherited its owner's access to the entire AI
+  // configuration surface: model endpoints and metadata, task routing and system
+  // prompts, token-budget usage, per-user AI grants, agent policy and revocation
+  // state. Exactly the confused-deputy read the rest of this list exists to stop,
+  // and exactly the shape already fixed once for the data tier. `use:ai` is
+  // deliberately NOT accepted: it means "invoke AI", not "read how AI is
+  // configured".
+  //
+  // "/api/ai-models" does not prefix-match "/api/ai/..." (the boundary below is
+  // `pre` or `pre + "/"`), so the two families are listed separately.
+  { prefixes: [
+      "/api/ai-models", "/api/siem/ai-models",
+      "/api/ai-task-assignments", "/api/siem/ai-task-assignments",
+      "/api/ai-task-types", "/api/siem/ai-task-types",
+      "/api/ai-token-budget", "/api/siem/ai-token-budget",
+      "/api/ai-model-status", "/api/ai-cache-stats",
+      "/api/ai-agent", "/api/siem/ai-security",
+      "/api/ai",
+    ], scopes: ["read:ai", "manage:ai"] },
 ];
 
 export function keyAllowsReadToPath(scopes: string[] | null | undefined, path: string): boolean {

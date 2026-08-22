@@ -166,25 +166,67 @@ export function clusterCidrAllows(ip: string): boolean {
  * DNS-rebinding / public-name-to-internal-IP bypasses).
  *
  * Operators who intentionally point integrations at internal hosts can set
- * EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true to skip the private-target checks
- * (scheme is still enforced). Off by default — secure by default.
+ * EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true. That permits RFC1918/loopback
+ * targets — it does NOT permit cloud metadata.
+ *
+ * "Private is allowed" and "metadata is allowed" were the same switch. The flag
+ * `return true`d before any check ran, so a deployment that enabled it for a
+ * legitimate on-prem Splunk also accepted http://169.254.169.254/ and the
+ * per-cloud metadata hostnames — the single most valuable SSRF target there is,
+ * because on most platforms it hands out instance credentials. An operator who
+ * wanted to reach 10.0.0.5 had no way to ask for that without also opening the
+ * one address nobody ever wants open.
+ *
+ * The distinction already existed in this file: isMetadataHost and
+ * guardedLookupMetadataOnly were written for the object-store path, which has
+ * exactly this requirement. The private-integration flag now uses them.
  */
+/**
+ * ONE outbound-target policy, read the same way at config time and at send time.
+ *
+ * Two flags with two meanings used to be applied at different points of the same
+ * feature's lifecycle, so an operator could save a configuration the runtime
+ * would then refuse:
+ *
+ *   - WEBHOOK_ALLOW_PRIVATE=true let webhook create/PATCH store an RFC1918 URL,
+ *     but send time called isAllowedWebhookUrl first, which is public-only and
+ *     ignores the flag. The webhook saved and never delivered — silently, since
+ *     delivery failure is a background event.
+ *   - EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true is documented for on-prem
+ *     Splunk/Elastic collectors and honoured at POLL time, while EDR
+ *     create/update/test used a public-only check that ignores it — so the
+ *     documented switch could not get a collector configured in the first place.
+ *
+ * Both names are recognised (WEBHOOK_ALLOW_PRIVATE is kept as a compatibility
+ * alias); the canonical one is EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS. Neither
+ * ever permits metadata — see isPublicFetchUrlSafe.
+ */
+export function privateOutboundAllowed(): boolean {
+  return process.env.EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS === "true"
+      || process.env.WEBHOOK_ALLOW_PRIVATE === "true";
+}
+
 export async function isPublicFetchUrlSafe(raw: string): Promise<boolean> {
   let url: URL;
   try { url = new URL(raw); } catch { return false; }
   if (url.protocol !== "https:" && url.protocol !== "http:") return false;
 
-  if (process.env.EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS === "true") return true;
+  const allowPrivate = privateOutboundAllowed();
+  // Metadata is never allowed; private is allowed only under the flag.
+  const blockLiteral = allowPrivate ? isMetadataHost : isPrivateHost;
 
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (isPrivateHost(host)) return false;
+  if (blockLiteral(host)) return false;
 
   // Resolve and re-check every returned address, so a public name that resolves
-  // to an internal/metadata IP is rejected too.
+  // to an internal/metadata IP is rejected too. This ran only in the default
+  // mode; under the flag there was no resolution check at all, which removed the
+  // DNS-rebinding control from precisely the deployments that had widened the
+  // policy.
   try {
     const results = await dnsLookup(host, { all: true });
     for (const { address } of results) {
-      if (isPrivateHost(address)) return false;
+      if (blockLiteral(address)) return false;
     }
   } catch {
     // Unresolvable host — fail closed.
@@ -298,14 +340,18 @@ export async function safeFetchJson(
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error("Only http(s) URLs are allowed");
   }
-  const allowPrivate = process.env.EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS === "true";
+  const allowPrivate = privateOutboundAllowed();
+  // Metadata stays blocked in BOTH modes; the flag only relaxes RFC1918/loopback.
+  // It previously skipped this literal check entirely, so with the flag set
+  // http://169.254.169.254/ was a permitted outbound target.
+  const blockLiteral = allowPrivate ? isMetadataHost : isPrivateHost;
   // Literal-IP hosts (http://169.254.169.254/, http://127.0.0.1/) skip DNS
-  // resolution entirely, so guardedLookup would never fire for them. Guard the
-  // literal here too, making this helper self-safe regardless of the caller.
-  if (!allowPrivate) {
+  // resolution entirely, so the socket lookup would never fire for them. Guard
+  // the literal here too, making this helper self-safe regardless of the caller.
+  {
     const literalHost = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-    if (isPrivateHost(literalHost)) {
-      throw new Error(`SSRF blocked: ${literalHost} is a private/loopback/metadata host`);
+    if (blockLiteral(literalHost)) {
+      throw new Error(`SSRF blocked: ${literalHost} is a ${allowPrivate ? "metadata" : "private/loopback/metadata"} host`);
     }
   }
   const { method = "GET", headers = {}, body, timeoutMs = 30_000, maxBytes = 16 * 1024 * 1024, signal } = opts;
@@ -322,7 +368,11 @@ export async function safeFetchJson(
         method,
         headers,
         // The guard IS the socket's resolver — the connected IP is the checked IP.
-        ...(allowPrivate ? {} : { lookup: guardedLookup }),
+        // Under the flag this used to be `{}`: no resolver guard at all, so a
+        // public name that rebinds to the metadata address connected to it. The
+        // metadata-only resolver keeps the rebinding control while still letting
+        // the operator's intended private target through.
+        lookup: allowPrivate ? guardedLookupMetadataOnly : guardedLookup,
       },
       (res) => {
         const status = res.statusCode ?? 0;

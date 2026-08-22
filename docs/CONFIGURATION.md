@@ -288,6 +288,31 @@ Mode `0700` is not cosmetic: a backup file is the entire tenant — offenses, al
 
 ---
 
+## Outbound Integration Targets (SSRF policy)
+
+Server-side fetches — webhooks, EDR/cloud collectors, threat-intel feeds — are
+restricted to public hosts by default. One switch relaxes that, and it relaxes
+exactly one thing.
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS` | `false` | Permit RFC1918 / loopback outbound targets, for an on-prem Splunk, Elasticsearch or webhook receiver. **Cloud metadata addresses stay blocked in both modes** — `169.254.169.254`, `metadata.google.internal`, `fd00:ec2::254` and the rest — and connect-time DNS re-checking stays on, so a public name that rebinds to metadata is still refused at the socket. |
+| `WEBHOOK_ALLOW_PRIVATE` | `false` | Compatibility alias for the same policy. Prefer the name above; either being `true` enables private targets. |
+
+The decision is the same at every point of an integration's life: creating it,
+editing it, running its connectivity test, and actually sending or polling. It
+used to differ between them — a webhook could be saved and then never delivered,
+and an EDR collector honoured the flag when polling but not when being
+configured.
+
+## Request Filtering
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_BLOCK_SQLI_PATTERNS` | `false` | Reject any request whose query string or body contains a SQL-injection signature (`UNION SELECT`, `xp_cmdshell`, SQL comments, …) with HTTP 400. **Off by default, deliberately.** On a SIEM those strings are the evidence: an analyst searching for the payload they are investigating, or a detection rule being tested against the log line that triggered it. ExSIEM's own database access is parameterized, so the block protected nothing and cost the analyst their search. The match is still detected and logged as telemetry either way. Turn it on only if these routes front something that is not parameterized. |
+
+---
+
 ## Performance Tuning Summary
 
 For a dedicated 500K+ EPS deployment:

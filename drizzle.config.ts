@@ -63,6 +63,7 @@ const BOOT_CREATED_TABLES = [
   "investigation_reports",
   "maintenance_alerts",
   "maintenance_check_config",
+  "maintenance_check_state",
   "node_metrics",
   "push_subscriptions",
   "scheduled_reports",

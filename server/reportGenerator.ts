@@ -125,11 +125,16 @@ async function collectMetrics(tenantId: string, periodDays: number, periodEnd?: 
     const closedOffenses = Number(oa.closed_cnt ?? 0);
     const mttrHours     = Math.round(Number(oa.mttr_hours ?? 0));
 
-    // Detection rules active
+    // Detection rules active — from correlation_rules, the table the engine runs.
+    //
+    // This counted `detection_rules`, which no engine evaluates against logs, so
+    // a compliance report could state "6 detection rules active" for a tenant
+    // whose correlation engine had nothing enabled. A compliance artifact is the
+    // last place to count content that has never examined an event.
     let detectionRulesActive = 0;
     try {
       const ruleAgg = await db.execute(sql`
-        SELECT COUNT(*) AS cnt FROM detection_rules
+        SELECT COUNT(*) AS cnt FROM correlation_rules
         WHERE tenant_id = ${tenantId} AND is_enabled = true
       `);
       detectionRulesActive = Number(((ruleAgg.rows ?? ruleAgg) as Array<Record<string, unknown>>)[0]?.cnt ?? 0);

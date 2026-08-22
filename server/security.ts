@@ -1,7 +1,7 @@
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import cors from "cors";
-import type { Express, Request, Response, NextFunction } from "express";
+import type { Express, Request, Response, NextFunction, RequestHandler } from "express";
 import { tenantQuotaMiddleware } from "./tenantQuotas";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 
@@ -85,7 +85,7 @@ export const authLimiter = rateLimit({
 // Auth-check (GET /api/auth/user) is also exempt: it is a passive read, not a login
 // attempt, and excluding it ensures QA test suites that trigger many auth probes cannot
 // starve legitimate browser sessions into an infinite Loading state.
-export const apiLimiter = rateLimit({
+const apiLimiterCore = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 500,
   message: JSON.stringify({ error: "Too many API requests, please try again later" }),
@@ -120,6 +120,33 @@ export const apiLimiter = rateLimit({
   validate: { keyGeneratorIpFallback: false }
 });
 
+/**
+ * The generic API limiter — counted ONCE per request, however many times it is
+ * mounted.
+ *
+ * It is mounted globally (`app.use('/api', apiLimiter)` in setupSecurity) AND
+ * named explicitly on 486 of 518 direct route registrations. Both mounts are the
+ * same limiter instance, so they share a store; session and passport are
+ * installed in server/index.ts before registerRoutes, so both derive the same
+ * `${ip}:${userId}` key. One request therefore consumed TWO units of a
+ * 500-per-15-minutes budget, and the advertised limit behaved like 250 — on the
+ * routes that carry the second mount, which is most but not all of them, so the
+ * effective policy also varied by how a route happened to be registered.
+ *
+ * Fixing it by deleting the parameter from 486 call sites is a large mechanical
+ * diff whose failure mode is silently unlimiting a route. Fixing it here is one
+ * place and cannot: a per-request flag makes the second invocation a no-op, so
+ * both mounting styles keep working and neither double-counts. Specialized
+ * limiters (login, AI, upload, ExQL) are separate instances with their own
+ * policies and are unaffected.
+ */
+const API_LIMITER_APPLIED = Symbol.for("exsiem.apiLimiter.applied");
+export const apiLimiter: RequestHandler = (req, res, next) => {
+  if ((req as any)[API_LIMITER_APPLIED]) return next();
+  (req as any)[API_LIMITER_APPLIED] = true;
+  return (apiLimiterCore as any)(req, res, next);
+};
+
 export const aiSearchLimiter = createRateLimiter(
   5 * 60 * 1000, // 5 minutes
   10, // 10 AI searches per window per IP/user
@@ -149,13 +176,28 @@ export const uploadLimiter = createRateLimiter(
 
 // Input validation and sanitization
 export const validateInput = (req: Request, res: Response, next: NextFunction) => {
-  // Remove potentially dangerous characters from query parameters
+  // Query strings are TRIMMED and LENGTH-CAPPED. They are no longer rewritten.
+  //
+  // This used to `.replace(/[<>"'&]/g, '')` on every query parameter of every
+  // route, then truncate to 1,000 characters. On a SIEM that silently changed
+  // what the analyst asked for: searching `<script>alert(1)</script>` executed a
+  // search for `scriptalert(1)/script`, an apostrophe in a Windows account name
+  // or a quoted ExQL literal vanished, and `&` — which appears in half of all
+  // URLs an attacker ever requested — was deleted from the evidence being
+  // matched. The result was a false NEGATIVE with no indication that the query
+  // had been altered, which is the worst failure a search surface can have.
+  //
+  // The stripping was XSS defence applied at the wrong layer. XSS is prevented
+  // where output is rendered, and this client is React, which escapes text nodes
+  // by default; nothing downstream trusts these bytes as markup. The length cap
+  // is a genuine DoS guard and is kept — raised to 8 KB, because 1,000 characters
+  // truncated real ExQL queries and long IOC lists mid-token, which is the same
+  // silent-corruption failure by another route.
+  const MAX_QUERY_LEN = 8 * 1024;
   for (const key in req.query) {
-    if (typeof req.query[key] === 'string') {
-      req.query[key] = (req.query[key] as string)
-        .replace(/[<>"'&]/g, '') // Remove HTML/script injection chars
-        .trim()
-        .substring(0, 1000); // Limit length
+    const v = req.query[key];
+    if (typeof v === 'string' && v.length > MAX_QUERY_LEN) {
+      req.query[key] = v.substring(0, MAX_QUERY_LEN);
     }
   }
 
