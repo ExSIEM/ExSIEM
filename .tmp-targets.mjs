@@ -1,0 +1,13 @@
+process.env.EXSIEM_OFFLINE ||= "true";
+const fs = await import("fs");
+const { db } = await import("/home/user/ExSIEM-fixed/server/db.ts");
+const { sql } = await import("drizzle-orm");
+const ledger = JSON.parse(fs.readFileSync("/home/user/ExSIEM-fixed/tests/fixtures/rule-verification-ledger.json","utf8"));
+const st = (n) => String(ledger.byRule?.[n] ?? "ABSENT");
+const r = await db.execute(sql`SELECT name, output_severity AS severity, conditions, mitre_technique_ids FROM correlation_rules WHERE tenant_id='default'`);
+const rows = r?.rows ?? r;
+const prose = (c) => /[A-Za-z]{3,}(\.\*|\.\+)[A-Za-z]{3,}(\.\*|\.\+)[A-Za-z]{3,}/.test(JSON.stringify(c ?? ""));
+const out = rows.filter(x => prose(x.conditions) && st(x.name).startsWith("UNTESTED") && x.severity === "critical");
+console.log("critical + UNTESTED + prose-chain:", out.length);
+for (const x of out.slice(0, 45)) console.log(`  - ${x.name}`);
+process.exit(0);

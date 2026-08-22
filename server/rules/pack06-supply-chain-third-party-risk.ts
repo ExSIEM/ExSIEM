@@ -93,7 +93,7 @@ export const RULES_PACK06: SeedRule[] = [
     description: "Detects IDOR attacks where users access resources belonging to other users.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IDOR.*access.*other.*user|object.*reference.*unauthorized.*access|resource.*ID.*sequential.*probe|BOLA.*broken.*object.*level|unauthorized.*object.*access.*IDOR)" },
+      { field: "message", operator: "regex", value: "(?i)(IDOR.*access.*other.*user|object.*reference.*unauthori[sz]ed.*access|resource.*ID.*sequential.*probe|BOLA.*broken.*object.*level|unauthori[sz]ed.*object.*access.*IDOR)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -395,7 +395,11 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects GCP IAM policy bindings granting roles/owner or roles/editor to allUsers or allAuthenticatedUsers.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GCP.*IAM.*allUsers.*roles\\/owner|allAuthenticatedUsers.*editor.*GCP|IAM.*policy.*public.*binding|GCP.*overpermissive.*IAM|roles\\/owner.*allUsers.*binding)" },
+      // Rewritten on real evidence. GCP audit logs name the method
+      // (SetIamPolicy) and carry the binding members verbatim; they never contain
+      // the phrase "overpermissive". allUsers / allAuthenticatedUsers beside a
+      // privileged role is the finding.
+      { field: "message", operator: "regex", value: "(?i)((setIamPolicy|SetIamPolicy|\\.setIamPolicy)[^\\n]{0,300}(allUsers|allAuthenticatedUsers)|(allUsers|allAuthenticatedUsers)[^\\n]{0,140}roles\\/(owner|editor|iam\\.securityAdmin|iam\\.serviceAccountTokenCreator|resourcemanager\\.projectIamAdmin)|roles\\/(owner|editor|iam\\.securityAdmin)[^\\n]{0,140}(allUsers|allAuthenticatedUsers))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -447,7 +451,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // Now reads the control function names and codes an operate actually uses
       // (DIRECT_OPERATE, SELECT-BEFORE-OPERATE, COLD/WARM RESTART). A poll cycle
       // stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(DNP3[^\\n]{0,60}(DIRECT[\\s_-]?OPERATE|SELECT[\\s_-]?BEFORE[\\s_-]?OPERATE|COLD[\\s_-]?RESTART|WARM[\\s_-]?RESTART|func(tion)?[\\s_-]?code[\\s:=\"']{1,4}(0x0?[3456dD]|13|14)\\b)|(DIRECT[\\s_-]?OPERATE|COLD[\\s_-]?RESTART)[^\\n]{0,40}DNP3|DNP3[^\\n]{0,40}(unauthoriz|unexpected[\\s_-]?master|rogue))" },
+      { field: "message", operator: "regex", value: "(?i)(DNP3[^\\n]{0,60}(DIRECT[\\s_-]?OPERATE|SELECT[\\s_-]?BEFORE[\\s_-]?OPERATE|COLD[\\s_-]?RESTART|WARM[\\s_-]?RESTART|func(tion)?[\\s_-]?code[\\s:=\"']{1,4}(0x0?[3456dD]|13|14)\\b)|(DIRECT[\\s_-]?OPERATE|COLD[\\s_-]?RESTART)[^\\n]{0,40}DNP3|DNP3[^\\n]{0,40}(unauthori[sz]|unexpected[\\s_-]?master|rogue))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -462,7 +466,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized modifications to PLC ladder logic programs on OT networks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PLC.*program.*modified|ladder.*logic.*change.*unauthorized|Siemens.*S7.*program.*write|Allen-Bradley.*program.*download.*unauth|ICS.*PLC.*code.*changed)" },
+      { field: "message", operator: "regex", value: "(?i)(PLC.*program.*modified|ladder.*logic.*change.*unauthori[sz]ed|Siemens.*S7.*program.*write|Allen-Bradley.*program.*download.*unauth|ICS.*PLC.*code.*changed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -477,7 +481,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects attempts to bypass or inhibit Safety Instrumented Systems (SIS/SIL).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SIS.*bypass.*detected|safety.*system.*inhibit|SIL.*override.*unauthorized|safety.*interlock.*bypass|TRITON.*safety.*controller|SIS.*attack.*detect)" },
+      { field: "message", operator: "regex", value: "(?i)(SIS.*bypass.*detected|safety.*system.*inhibit|SIL.*override.*unauthori[sz]ed|safety.*interlock.*bypass|TRITON.*safety.*controller|SIS.*attack.*detect)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -523,7 +527,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects exploitation of BFLA vulnerabilities where users access admin-level API functions.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BFLA.*admin.*endpoint.*user|user.*access.*admin.*API.*function|broken.*function.*auth.*API|non-admin.*admin.*endpoint.*hit|API.*authorization.*bypass.*admin)" },
+      { field: "message", operator: "regex", value: "(?i)(BFLA.*admin.*endpoint.*user|user.*access.*admin.*API.*function|broken.*function.*auth.*API|non-admin.*admin.*endpoint.*hit|API.*authori[sz]ation.*bypass.*admin)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -652,7 +656,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized access to network device configurations (router, switch, firewall).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(show.*running.*config.*unauth|router.*config.*download.*unauth|TFTP.*config.*backup.*external|network.*device.*config.*exfil|firewall.*config.*copy.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(show.*running.*config.*unauth|router.*config.*download.*unauth|TFTP.*config.*backup.*external|network.*device.*config.*exfil|firewall.*config.*copy.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -710,7 +714,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // bench only sees rules a SCENARIO reaches, and none of these had one, so
       // 2 rules for one signal cost nothing until the signal arrived. This is
       // the union of the family, at the highest severity any member carried.
-      { field: "message", operator: "regex", value: "(?i)(golden.?saml|\\bADFSDump\\b|\\bAADInternals\\b|Set-\\w{0,20}DomainAuthentication|Update-MgDomain\\b|Export-\\w{0,20}Certificate|token[\\s_-]?signing[\\s_-]?cert\\w{0,10}[^\\n]{0,50}(export|extract|dump|steal|private[\\s_-]?key|unauthoriz)|saml[^\\n]{0,30}assertion[^\\n]{0,30}(invalid[\\s_-]?signature|forged|self-?signed)|saml[^\\n]{0,40}(unexpected|unknown)[\\s_-]?issuer)" },
+      { field: "message", operator: "regex", value: "(?i)(golden.?saml|\\bADFSDump\\b|\\bAADInternals\\b|Set-\\w{0,20}DomainAuthentication|Update-MgDomain\\b|Export-\\w{0,20}Certificate|token[\\s_-]?signing[\\s_-]?cert\\w{0,10}[^\\n]{0,50}(export|extract|dump|steal|private[\\s_-]?key|unauthori[sz])|saml[^\\n]{0,30}assertion[^\\n]{0,30}(invalid[\\s_-]?signature|forged|self-?signed)|saml[^\\n]{0,40}(unexpected|unknown)[\\s_-]?issuer)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -810,7 +814,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized access to VMware vSphere or ESXi management APIs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ESXi.*API.*unauthorized|vSphere.*management.*unauth.*access|VMware.*SOAP.*API.*unauth|esxcli.*unauthorized|vCenter.*API.*access.*unusual)" },
+      { field: "message", operator: "regex", value: "(?i)(ESXi.*API.*unauthori[sz]ed|vSphere.*management.*unauth.*access|VMware.*SOAP.*API.*unauth|esxcli.*unauthori[sz]ed|vCenter.*API.*access.*unusual)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -1249,7 +1253,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized cryptocurrency mining processes consuming system resources.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(xmrig.*mining.*detected|cryptominer.*process|monero.*mining.*cpu|stratum.*mining.*pool.*connect|coinhive.*inject.*web|nicehash.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(xmrig.*mining.*detected|cryptominer.*process|monero.*mining.*cpu|stratum.*mining.*pool.*connect|coinhive.*inject.*web|nicehash.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1264,7 +1268,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects wire transfer initiation outside normal business hours or unusual amounts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wire.*transfer.*off.*hours|unusual.*wire.*amount.*high|wire.*transfer.*new.*account|ACH.*transfer.*unauthorized|SWIFT.*transfer.*suspicious.*amount)" },
+      { field: "message", operator: "regex", value: "(?i)(wire.*transfer.*off.*hours|unusual.*wire.*amount.*high|wire.*transfer.*new.*account|ACH.*transfer.*unauthori[sz]ed|SWIFT.*transfer.*suspicious.*amount)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1323,7 +1327,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // outside the control plane, `client-cert-auth=false`, or a direct read of
       // /registry/secrets — which is the whole cluster's secrets in plaintext. A
       // healthy cluster reporting its members stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(etcdctl[^\\n]{0,60}(--insecure|--endpoints|get[^\\n]{0,20}\\/registry)|\\b2379\\b[^\\n]{0,60}(unauthenticated|anonymous|external|unauthoriz|exposed)|(unauthenticated|anonymous|external|unauthoriz|exposed)[^\\n]{0,40}\\b2379\\b|etcd[^\\n]{0,50}(no[\\s_-]?client[\\s_-]?cert|client-cert-auth[\\s:=]{1,3}false|insecure)|\\/registry\\/secrets\\/)" },
+      { field: "message", operator: "regex", value: "(?i)(etcdctl[^\\n]{0,60}(--insecure|--endpoints|get[^\\n]{0,20}\\/registry)|\\b2379\\b[^\\n]{0,60}(unauthenticated|anonymous|external|unauthori[sz]|exposed)|(unauthenticated|anonymous|external|unauthori[sz]|exposed)[^\\n]{0,40}\\b2379\\b|etcd[^\\n]{0,50}(no[\\s_-]?client[\\s_-]?cert|client-cert-auth[\\s:=]{1,3}false|insecure)|\\/registry\\/secrets\\/)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1338,7 +1342,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized pushes to container registries that could poison images.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*registry.*push.*unauth|ECR.*image.*push.*unauthorized|docker.*hub.*push.*malicious|image.*tag.*latest.*overwrite|registry.*image.*tamper)" },
+      { field: "message", operator: "regex", value: "(?i)(container.*registry.*push.*unauth|ECR.*image.*push.*unauthori[sz]ed|docker.*hub.*push.*malicious|image.*tag.*latest.*overwrite|registry.*image.*tamper)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1368,7 +1372,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized access to Terraform state files containing sensitive infrastructure secrets.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(terraform\\.tfstate.*unauthorized.*read|tfstate.*secret.*exfil|Terraform.*state.*S3.*unauth|IaC.*state.*file.*access.*unusual|terraform.*backend.*state.*steal)" },
+      { field: "message", operator: "regex", value: "(?i)(terraform\\.tfstate.*unauthori[sz]ed.*read|tfstate.*secret.*exfil|Terraform.*state.*S3.*unauth|IaC.*state.*file.*access.*unusual|terraform.*backend.*state.*steal)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1526,7 +1530,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects pods communicating outside defined Kubernetes network policy rules.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(NetworkPolicy.*bypass.*detected|k8s.*pod.*communication.*unallowed|kubernetes.*network.*policy.*violation|pod.*egress.*unauthorized.*networkpolicy|calico.*policy.*violation)" },
+      { field: "message", operator: "regex", value: "(?i)(NetworkPolicy.*bypass.*detected|k8s.*pod.*communication.*unallowed|kubernetes.*network.*policy.*violation|pod.*egress.*unauthori[sz]ed.*networkpolicy|calico.*policy.*violation)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "host" },
     timeWindowMinutes: 10,
@@ -1568,7 +1572,7 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects physical badge access to restricted areas outside authorized time windows.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(badge.*access.*restricted.*after.*hours|physical.*access.*server.*room.*off.*hours|data.*center.*access.*unauthorized.*time|badge.*swipe.*restricted.*zone.*weekend|physical.*security.*alert.*after.*hours)" },
+      { field: "message", operator: "regex", value: "(?i)(badge.*access.*restricted.*after.*hours|physical.*access.*server.*room.*off.*hours|data.*center.*access.*unauthori[sz]ed.*time|badge.*swipe.*restricted.*zone.*weekend|physical.*security.*alert.*after.*hours)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1653,7 +1657,14 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects Metasploit Framework payloads, handlers, or exploitation signatures.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(msfconsole.*session.*open|meterpreter.*session.*detect|metasploit.*payload.*exec|MSF.*reverse.*shell|msfvenom.*payload.*staged)" },
+      // Absorbs "Metasploit Framework Activity" and "Metasploit Meterpreter Session
+      // Detected" -- three rules for one framework across three packs, and the two
+      // retired ones fired together with this on every line that reached any of
+      // them. Their unique branches are unioned in: the bare \\bmetasploit token, the
+      // msf-with-payload-argument form, and the post-exploitation verbs (migrate,
+      // getsystem) that appear without the word meterpreter on the same line.
+      { field: "message", operator: "regex", value: "(?i)(\\bmetasploit|\\bmeterpreter\\b|\\bmsfconsole\\b|\\bmsfvenom\\b|\\bmsfdb\\b|\\bmsfrpcd\\b|\\bmsf\\b[^\\n]{0,30}(payload|exploit|shellcode|lhost|stager)|(windows|linux|java|php|python|osx|cmd)\\/(x64\\/|x86\\/)?(meterpreter(_reverse_(tcp|https?)|\\/(reverse|bind)_(tcp|https?|ipv6_tcp))|shell(_reverse_tcp|\\/(reverse|bind)_tcp))|exploit\\/(windows|linux|multi|unix|osx)\\/[a-z0-9_]{3,40}\\/[a-z0-9_]{3,40}|auxiliary\\/(scanner|admin|gather)\\/[a-z0-9_\\/]{4,50}|\\bgetsystem\\b[^\\n]{0,40}(session|privilege))" },
+      { field: "message", operator: "not_regex", value: "(?i)((feed|indicator|\\bIOC\\b|signature|ruleset|advisory)[^\\n]{0,40}(updat|load|import|sync|refresh|publish)|(authoriz|approved|scheduled)[^\\n]{0,30}(pen[\\s_-]?test|red[\\s_-]?team|engagement)|training[^\\n]{0,30}(lab|course|module))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
