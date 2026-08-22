@@ -1739,9 +1739,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const mm = stripComments(read("server/maintenanceMonitor.ts"));
   // Not-configured ClickHouse must be a distinct non-alerting "disabled" state,
   // and reconcile must treat "disabled" as non-alerting (like ok).
-  ok(/!clickhouse\.isEnabled\) return \{ status: "disabled"/.test(mm) &&
-     /r\.status === "ok" \|\| r\.status === "disabled"/.test(mm),
+  // The non-alerting branch may be written as a literal disjunction or as a
+  // named set (it grew a third member, "not_verified", when the health page
+  // learned to tell "never demonstrated" from "verified working"). Accept
+  // either SHAPE; require the same thing of both — "disabled" opens no alert,
+  // and reconcile actually branches on it.
+  const literalDisjunction = /r\.status === "ok" \|\| r\.status === "disabled"/.test(mm);
+  const namedSet = /NON_ALERTING[^=]*=\s*new Set<Status>\(\[[^\]]*"ok"[^\]]*"disabled"[^\]]*\]\)/.test(mm)
+    && /if \(NON_ALERTING\.has\(r\.status\)\)/.test(mm);
+  ok(/!clickhouse\.isEnabled\) return \{ status: "disabled"/.test(mm) && (literalDisjunction || namedSet),
     "maintenanceMonitor.ts: unconfigured ClickHouse must report status 'disabled' (non-alerting), not a green 'ok'");
+  // …and "disabled" must never be rendered as a verified-healthy tile, which is
+  // the half of this that lived in the UI and went unchecked: the page derived
+  // each tile from "is there an open alert", so a non-alerting status was green.
+  const shp = stripComments(read("client/src/pages/system-health.tsx"));
+  ok(/status === "disabled"\) return <Badge/.test(shp) && !/return open \? open\.status : "ok";/.test(shp),
+    "system-health.tsx: a non-alerting status must render as its own state, not as a green OK");
   // Maintenance/escalation alerts carry platform-internal detail and must not go to
   // a DEACTIVATED operator (getAllUsers applies no isActive filter, and deactivation
   // is meant to cut off all access). The operator target set must exclude isActive===false.

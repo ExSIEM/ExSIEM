@@ -170,6 +170,21 @@ export async function zeroResultConsistencyCheck(opts: {
    * sends the analyst to wait for an index that is already up to date.
    */
   translated?: boolean;
+  /**
+   * True when the CALLER will serve `fallbackRows` as the answer (AI Log Search
+   * does; the structured ExQL surfaces only attach the warning).
+   *
+   * It changes the sentence, because it changes what is on the screen beside it.
+   * The warning opened "Search returned 0 results, but 3 accepted event(s)
+   * match…" — written for the structured surface, where zero rows really are
+   * displayed. AI Log Search then overwrote totalCount and rows with the
+   * fallback, so a first-run engineer was shown "0 results" over a Total Logs
+   * of 3 and three rendered rows on one screen, and had to work out for
+   * themselves that the zero described the discarded ExQL and the three
+   * described what they were looking at. Both numbers were right; the sentence
+   * was describing a result that had been replaced.
+   */
+  servesFallback?: boolean;
 }): Promise<ConsistencyCheckResult | null> {
   const tenantId = opts.tenantId;
   if (!tenantId) return null;
@@ -238,12 +253,20 @@ export async function zeroResultConsistencyCheck(opts: {
       fallbackReason = pendingCount > 0 ? "indexing-lag" : "query-rewrite";
       const matched = `${fallbackTotal} accepted event(s) in this tenant's relational evidence store match ` +
         `${terms.map(t => `"${t}"`).join(", ")} within the searched window`;
+      const ran = opts.translated ? `interpreted as \`${opts.exqlQuery}\`` : `\`${opts.exqlQuery}\``;
+      // Two audiences, two sentences. Where the fallback rows are SHOWN, the
+      // zero belongs to the query and must be attributed to it by name —
+      // never to "search", which is the thing the analyst can see returned
+      // rows.
+      const opening = opts.servesFallback
+        ? `The executed query — ${ran} — matched 0 events directly. The results shown are evidence-store matches: ${matched}.`
+        : `Search returned 0 results, but ${matched}.`;
       warnings.push(
         fallbackReason === "indexing-lag"
-          ? `Search returned 0 results, but ${matched}. The search tier appears to be lagging the ingest ` +
+          ? `${opening} The search tier appears to be lagging the ingest ` +
             `acknowledgement — do not treat this as an absence of evidence.`
-          : `Search returned 0 results, but ${matched}. Those events are indexed and searchable, so this is not ` +
-            `indexing lag: the executed query — ${opts.translated ? `interpreted as \`${opts.exqlQuery}\`` : `\`${opts.exqlQuery}\``} — ` +
+          : `${opening} Those events are indexed and searchable, so this is not ` +
+            `indexing lag: the executed query${opts.servesFallback ? "" : ` — ${ran} —`} ` +
             `did not match them. Retrying will not change the result; search the exact term in quotes, or use ` +
             `\`logs | search "<term>"\`, to query it directly.`,
       );

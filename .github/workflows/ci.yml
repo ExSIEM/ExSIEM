@@ -101,6 +101,14 @@ jobs:
         run: npx tsx tests/soar-scheduler.test.ts
       - name: README claims match the source (parser, rule, cloud and playbook counts)
         run: npx tsx tests/readme-claims-match-source.test.ts
+      - name: System Health tells verified from unproven from not-configured (no "all systems healthy" without evidence)
+        run: npx tsx tests/health-status-truthfulness.test.ts
+      - name: Offense triage context (risk seed, detection category, IOC count, MITRE techniques on correlation alerts)
+        run: npx tsx tests/offense-triage-context.test.ts
+      - name: Search fallback is a result mode (no "0 matches" beside rendered rows)
+        run: npx tsx tests/search-fallback-result-mode.test.ts
+      - name: Onboarding follows the chosen deployment model (an internal SOC has a true answer)
+        run: npx tsx tests/onboarding-deployment-model.test.ts
       - name: Notification chat-injection guards (mrkdwn / markdown escaping)
         run: npx tsx tests/notification-injection.test.ts
       - name: Notification dedup identity / severity mapping / Slack header length

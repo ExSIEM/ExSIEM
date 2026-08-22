@@ -64,7 +64,7 @@ const ONBOARDING_STEPS: OnboardingStep[] = [
   {
     id: 2,
     title: "Company Information", 
-    description: "Tell us about your MSSP business",
+    description: "Tell us about your organization",
     icon: Building,
     required: true,
   },
@@ -92,7 +92,7 @@ const ONBOARDING_STEPS: OnboardingStep[] = [
   {
     id: 6,
     title: "Network Assets",
-    description: "Add your client networks and assets",
+    description: "Add the networks and assets you monitor",
     icon: Network,
     required: false,
   },
@@ -434,7 +434,7 @@ function StepContent({ step, data, onDataChange, onComplete, onPrevious, canProc
   const renderStepContent = () => {
     switch (step) {
       case 1:
-        return <WelcomeStep />;
+        return <WelcomeStep data={data} />;
       case 2:
         return <CompanyInfoStep data={data} onDataChange={onDataChange} />;
       case 3:
@@ -516,7 +516,26 @@ function StepContent({ step, data, onDataChange, onComplete, onPrevious, canProc
 }
 
 // Individual step components
-function WelcomeStep() {
+/**
+ * Which deployment model the operator has already told us they are.
+ *
+ * The wizard was written for one customer shape — a managed security service
+ * provider — and kept that framing after the operator selected a different one.
+ * A Build 60 first-run engineer setting up an INTERNAL SOC picked "Enterprise
+ * Security" and was still asked to set up their "MSSP business", still told the
+ * wizard would connect their "first clients", and still had to answer "Number of
+ * Clients" from a list whose smallest option is 1-10 — with no external clients
+ * at all. There was no truthful answer available, so the field could only be
+ * left blank or filled in wrongly, and either way the platform learned nothing.
+ *
+ * The industry select already carries the answer. This just reads it.
+ */
+function isServiceProvider(industry?: string): boolean {
+  return industry === "mssp" || industry === "consulting";
+}
+
+function WelcomeStep({ data }: { data: any }) {
+  const serviceProvider = isServiceProvider(data?.industry);
   return (
     <div className="text-center space-y-6">
       <div className="mx-auto w-24 h-24 bg-blue-100 dark:bg-blue-900/20 rounded-full flex items-center justify-center">
@@ -525,9 +544,10 @@ function WelcomeStep() {
       <div>
         <h3 className="text-xl font-semibold mb-2">Welcome to ExSIEM</h3>
         <p className="text-gray-600 dark:text-gray-300 max-w-2xl mx-auto">
-          Let's get your MSSP cybersecurity platform set up. This wizard will guide you through 
-          configuring your threat intelligence system, setting up your team, and connecting your 
-          first clients. The entire process takes about 10-15 minutes.
+          {serviceProvider
+            ? "Let's get your managed security platform set up. This wizard will guide you through configuring your threat intelligence system, setting up your team, and connecting your first clients."
+            : "Let's get your security operations platform set up. This wizard will guide you through configuring your threat intelligence system, setting up your team, and connecting your first log sources."}
+          {" "}The entire process takes about 10-15 minutes.
         </p>
       </div>
       <div className="grid md:grid-cols-3 gap-4 mt-8">
@@ -550,7 +570,9 @@ function WelcomeStep() {
             <Users className="h-6 w-6 text-blue-600" />
           </div>
           <h4 className="font-medium">Multi-Tenant</h4>
-          <p className="text-sm text-gray-600 dark:text-gray-300">Built for MSSPs</p>
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            {serviceProvider ? "Built for MSSPs" : "Isolated business units"}
+          </p>
         </div>
       </div>
     </div>
@@ -558,23 +580,28 @@ function WelcomeStep() {
 }
 
 function CompanyInfoStep({ data, onDataChange }: { data: any; onDataChange: (field: string, value: any) => void }) {
+  const serviceProvider = isServiceProvider(data.industry);
   return (
     <div className="space-y-6">
       <div>
-        <h3 className="text-lg font-semibold mb-4">Company Information</h3>
+        <h3 className="text-lg font-semibold mb-4">
+          {serviceProvider ? "Company Information" : "Organization Information"}
+        </h3>
         <p className="text-gray-600 dark:text-gray-300 mb-6">
-          Tell us about your MSSP business to customize your ExSIEM experience.
+          {serviceProvider
+            ? "Tell us about your managed security business to customize your ExSIEM experience."
+            : "Tell us about your organization to customize your ExSIEM experience."}
         </p>
       </div>
 
       <div className="grid md:grid-cols-2 gap-6">
         <div className="space-y-2">
-          <Label htmlFor="companyName">Company Name *</Label>
+          <Label htmlFor="companyName">{serviceProvider ? "Company Name *" : "Organization Name *"}</Label>
           <Input
             id="companyName"
             value={data.companyName || ""}
             onChange={(e) => onDataChange("companyName", e.target.value)}
-            placeholder="e.g., SecureGuard MSSP"
+            placeholder={serviceProvider ? "e.g., SecureGuard MSSP" : "e.g., Northstar Engineering"}
             data-testid="input-company-name"
           />
         </div>
@@ -607,29 +634,53 @@ function CompanyInfoStep({ data, onDataChange }: { data: any; onDataChange: (fie
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="clientCount">Number of Clients</Label>
+          {/* The same question, asked in the operator's own terms — and, for an
+              internal SOC, with an answer that is actually true of them. */}
+          <Label htmlFor="clientCount">
+            {serviceProvider ? "Number of Clients" : "Monitored Business Units"}
+          </Label>
           <Select value={data.clientCount || ""} onValueChange={(value) => onDataChange("clientCount", value)}>
             <SelectTrigger data-testid="select-client-count">
               <SelectValue placeholder="Select range" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="1-10">1-10 clients</SelectItem>
-              <SelectItem value="11-25">11-25 clients</SelectItem>
-              <SelectItem value="26-50">26-50 clients</SelectItem>
-              <SelectItem value="51-100">51-100 clients</SelectItem>
-              <SelectItem value="100+">100+ clients</SelectItem>
+              {serviceProvider ? (
+                <>
+                  <SelectItem value="1-10">1-10 clients</SelectItem>
+                  <SelectItem value="11-25">11-25 clients</SelectItem>
+                  <SelectItem value="26-50">26-50 clients</SelectItem>
+                  <SelectItem value="51-100">51-100 clients</SelectItem>
+                  <SelectItem value="100+">100+ clients</SelectItem>
+                </>
+              ) : (
+                <>
+                  <SelectItem value="internal-soc">Single organization — no external clients</SelectItem>
+                  <SelectItem value="1-10">2-10 business units</SelectItem>
+                  <SelectItem value="11-25">11-25 business units</SelectItem>
+                  <SelectItem value="26-50">26-50 business units</SelectItem>
+                  <SelectItem value="51-100">51-100 business units</SelectItem>
+                  <SelectItem value="100+">100+ business units</SelectItem>
+                </>
+              )}
             </SelectContent>
           </Select>
+          <p className="text-xs text-muted-foreground">
+            {serviceProvider
+              ? "Each client becomes an isolated tenant with its own data, rules and reporting."
+              : "Each unit becomes an isolated tenant. A single-organization SOC needs only one."}
+          </p>
         </div>
       </div>
 
       <div className="space-y-2">
-        <Label htmlFor="description">Company Description</Label>
+        <Label htmlFor="description">{serviceProvider ? "Company Description" : "Organization Description"}</Label>
         <Textarea
           id="description"
           value={data.description || ""}
           onChange={(e) => onDataChange("description", e.target.value)}
-          placeholder="Brief description of your cybersecurity services..."
+          placeholder={serviceProvider
+            ? "Brief description of your cybersecurity services..."
+            : "Brief description of your organization and what this SOC protects..."}
           rows={3}
           data-testid="textarea-description"
         />
@@ -799,7 +850,7 @@ function NetworkAssetsStep({ data, onDataChange }: { data: any; onDataChange: (f
       <div>
         <h3 className="text-lg font-semibold mb-4">Network Assets</h3>
         <p className="text-gray-600 dark:text-gray-300 mb-6">
-          Set up your initial client networks and asset monitoring (optional).
+          Set up the networks and assets this deployment will monitor (optional).
         </p>
       </div>
 
@@ -919,7 +970,7 @@ function LaunchStep({ progress }: { progress?: OnboardingProgress }) {
           <div>
             <h5 className="font-medium text-green-800 dark:text-green-200">Next Steps:</h5>
             <ul className="text-sm text-green-700 dark:text-green-300 mt-2 space-y-1">
-              <li>• Add client networks</li>
+              <li>• Add monitored networks</li>
               <li>• Set up monitoring dashboards</li>
               <li>• Review threat intelligence</li>
             </ul>

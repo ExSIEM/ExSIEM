@@ -13,6 +13,7 @@ import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
   Activity, RefreshCw, CheckCircle2, AlertTriangle, AlertOctagon, ShieldCheck, Bell, Lock, Upload,
+  HelpCircle, MinusCircle,
 } from "lucide-react";
 
 interface MaintenanceAlert {
@@ -28,7 +29,25 @@ interface MaintenanceAlert {
   acknowledged_at: string | null;
   acknowledged_by: string | null;
 }
-interface CheckConfig { key: string; label: string; enabled: boolean }
+/**
+ * The measured status of a probe, not merely "does it have an open alert".
+ *
+ * "ok" is the only value that means a capability was observed working. A clean
+ * deployment with no TLS certificate, no AI model, no ClickHouse and zero
+ * ingested events reported "All systems healthy" with every one of those tiles
+ * green, because a tile was green whenever no alert row existed — and none of
+ * those conditions opens an alert. They are not problems; they are not health
+ * either. See server/maintenanceMonitor.ts for the full vocabulary.
+ */
+type CheckStatus = "ok" | "not_verified" | "warning" | "critical" | "disabled" | "unknown";
+interface CheckConfig {
+  key: string;
+  label: string;
+  enabled: boolean;
+  status?: CheckStatus;
+  message?: string;
+  checkedAt?: string;
+}
 
 function fmt(ts?: string | null): string {
   if (!ts) return "—";
@@ -79,20 +98,41 @@ export default function SystemHealthPage() {
   const resolvedAlerts = alerts.filter((a) => a.resolved_at);
   const checks = configData?.checks ?? [];
 
-  const statusForCheck = (key: string): "ok" | "warning" | "critical" => {
-    const open = openAlerts.find((a) => a.check_key === key);
-    return open ? open.status : "ok";
+  // An open alert still wins — it is the live, escalated view of the same check —
+  // but its ABSENCE is no longer read as "ok". With no alert we report what the
+  // probe actually measured, which may be "never demonstrated" or "not
+  // configured here".
+  const statusForCheck = (c: CheckConfig): CheckStatus => {
+    const open = openAlerts.find((a) => a.check_key === c.key);
+    if (open) return open.status;
+    return c.status ?? "not_verified";
   };
 
+  const enabledChecks = checks.filter((c) => c.enabled);
   const criticalCount = openAlerts.filter((a) => a.status === "critical").length;
   const warningCount = openAlerts.filter((a) => a.status === "warning").length;
-  const overall: "healthy" | "warning" | "critical" =
-    criticalCount > 0 ? "critical" : warningCount > 0 ? "warning" : "healthy";
+  const verifiedCount = enabledChecks.filter((c) => statusForCheck(c) === "ok").length;
+  const unverifiedChecks = enabledChecks.filter((c) => statusForCheck(c) === "not_verified");
+  const unconfiguredChecks = enabledChecks.filter((c) => statusForCheck(c) === "disabled");
+
+  // "healthy" now requires evidence from every enabled check, not the absence of
+  // complaints. Anything unmeasured lands in "unverified", which is deliberately
+  // NOT rendered as a problem — a first-day install is not broken — and equally
+  // deliberately not rendered as green.
+  const overall: "healthy" | "warning" | "critical" | "unverified" =
+    criticalCount > 0 ? "critical"
+      : warningCount > 0 ? "warning"
+      : unverifiedChecks.length > 0 || enabledChecks.length === 0 ? "unverified"
+      : "healthy";
 
   const runMutation = useMutation({
     mutationFn: async () => apiJson("/api/maintenance-alerts/run", "POST", {}),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/maintenance-alerts"] });
+      // The measured per-check status rides on the config query. Without this the
+      // page kept the pre-run statuses after "Run checks now" — the operator
+      // pressed the button and was shown the answer from before they pressed it.
+      queryClient.invalidateQueries({ queryKey: ["/api/maintenance-alerts/config"] });
       toast({ title: "Checks run", description: "Health probes completed." });
     },
     onError: (e: any) => toast({ title: "Error", description: e?.message || "Failed to run checks", variant: "destructive" }),
@@ -117,10 +157,16 @@ export default function SystemHealthPage() {
     onError: (e: any) => toast({ title: "Error", description: e?.message || "Failed to update check", variant: "destructive" }),
   });
 
-  const statusBadge = (status: "ok" | "warning" | "critical") => {
+  const statusBadge = (status: CheckStatus) => {
     if (status === "critical") return <Badge variant="destructive" className="gap-1"><AlertOctagon className="h-3 w-3" /> Critical</Badge>;
     if (status === "warning") return <Badge className="gap-1 bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200"><AlertTriangle className="h-3 w-3" /> Warning</Badge>;
-    return <Badge className="gap-1 bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"><CheckCircle2 className="h-3 w-3" /> OK</Badge>;
+    if (status === "unknown") return <Badge className="gap-1 bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200"><AlertTriangle className="h-3 w-3" /> Check failed</Badge>;
+    // Neither of the next two is a fault, and neither is green. They are the
+    // distinction the page was missing: nothing has proven this works, versus
+    // this component is deliberately not installed here.
+    if (status === "not_verified") return <Badge className="gap-1 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"><HelpCircle className="h-3 w-3" /> Not verified</Badge>;
+    if (status === "disabled") return <Badge variant="outline" className="gap-1"><MinusCircle className="h-3 w-3" /> Not configured</Badge>;
+    return <Badge className="gap-1 bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"><CheckCircle2 className="h-3 w-3" /> Verified</Badge>;
   };
 
   return (
@@ -146,22 +192,47 @@ export default function SystemHealthPage() {
           </div>
 
           {/* Overall status */}
-          <Card className={overall === "critical" ? "border-red-300 dark:border-red-800" : overall === "warning" ? "border-amber-300 dark:border-amber-800" : "border-green-300 dark:border-green-800"}>
-            <CardContent className="py-5 flex items-center gap-4">
+          <Card className={
+            overall === "critical" ? "border-red-300 dark:border-red-800"
+              : overall === "warning" ? "border-amber-300 dark:border-amber-800"
+              : overall === "unverified" ? "border-slate-300 dark:border-slate-700"
+              : "border-green-300 dark:border-green-800"}>
+            <CardContent className="py-5 flex items-start gap-4">
               {overall === "healthy" ? (
-                <ShieldCheck className="h-10 w-10 text-green-600" />
+                <ShieldCheck className="h-10 w-10 text-green-600 flex-shrink-0" />
               ) : overall === "warning" ? (
-                <AlertTriangle className="h-10 w-10 text-amber-600" />
+                <AlertTriangle className="h-10 w-10 text-amber-600 flex-shrink-0" />
+              ) : overall === "unverified" ? (
+                <HelpCircle className="h-10 w-10 text-slate-500 flex-shrink-0" />
               ) : (
-                <AlertOctagon className="h-10 w-10 text-red-600" />
+                <AlertOctagon className="h-10 w-10 text-red-600 flex-shrink-0" />
               )}
-              <div>
-                <div className="text-xl font-semibold">
-                  {overall === "healthy" ? "All systems healthy" : overall === "warning" ? "Degraded — warnings active" : "Critical issues active"}
+              <div className="min-w-0">
+                <div className="text-xl font-semibold" data-testid="text-overall-health">
+                  {overall === "healthy"
+                    ? "All checks verified"
+                    : overall === "warning" ? "Degraded — warnings active"
+                    : overall === "critical" ? "Critical issues active"
+                    : `Operating — ${unverifiedChecks.length} of ${enabledChecks.length} checks not verified`}
                 </div>
                 <div className="text-sm text-muted-foreground">
-                  {criticalCount} critical · {warningCount} warning · {checks.length} checks monitored
+                  {verifiedCount} verified · {unverifiedChecks.length} not verified · {unconfiguredChecks.length} not configured ·{" "}
+                  {criticalCount} critical · {warningCount} warning
                 </div>
+                {overall !== "healthy" && (
+                  <p className="text-sm text-gray-700 dark:text-gray-300 mt-2">
+                    {overall === "unverified"
+                      ? "No fault is detected, but the checks below have not demonstrated the capability they cover. This is normal on a new deployment and is not a production-readiness signal."
+                      : "Resolve the conditions below before treating this deployment as ready."}
+                  </p>
+                )}
+                {/* The finding this banner exists to answer: process and database
+                    liveness were being presented as deployment readiness. */}
+                <p className="text-xs text-muted-foreground mt-2">
+                  This page reports service health — whether the running platform's own components are working. It is not
+                  a go-live gate: identity, notification delivery, agent rollout, detection content and response
+                  governance are proven elsewhere.
+                </p>
               </div>
             </CardContent>
           </Card>
@@ -174,11 +245,22 @@ export default function SystemHealthPage() {
             </CardHeader>
             <CardContent className="space-y-2">
               {checks.map((c) => (
-                <div key={c.key} className="flex items-center justify-between p-3 rounded-lg border border-gray-200 dark:border-gray-700" data-testid={`check-row-${c.key}`}>
-                  <div className="flex items-center gap-3">
-                    {c.enabled ? statusBadge(statusForCheck(c.key)) : <Badge variant="outline">Muted</Badge>}
-                    <span className="font-medium">{c.label}</span>
-                    <code className="text-xs text-muted-foreground">{c.key}</code>
+                <div key={c.key} className="flex items-start justify-between gap-3 p-3 rounded-lg border border-gray-200 dark:border-gray-700" data-testid={`check-row-${c.key}`}>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      {c.enabled ? statusBadge(statusForCheck(c)) : <Badge variant="outline">Muted</Badge>}
+                      <span className="font-medium">{c.label}</span>
+                      <code className="text-xs text-muted-foreground">{c.key}</code>
+                    </div>
+                    {/* The message is what separates "not configured" from "never
+                        proven" in words, so the operator knows what to do next
+                        rather than only that the tile isn't green. */}
+                    {c.enabled && c.message && (
+                      <p className="text-sm text-muted-foreground mt-1" data-testid={`check-message-${c.key}`}>{c.message}</p>
+                    )}
+                    {c.enabled && c.checkedAt && (
+                      <p className="text-xs text-muted-foreground mt-0.5">Last checked {fmt(c.checkedAt)}</p>
+                    )}
                   </div>
                   <Switch
                     checked={c.enabled}

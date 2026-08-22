@@ -89,7 +89,7 @@ import { listUserModelAccess, setUserModelAccess } from './aiModelAcl';
 import { listUserTaskAccess, setUserTaskAccess } from './aiTaskAcl';
 import { AI_TASK_TYPES, soarPlaybookExecutions } from '@shared/schema';
 import { clickhouse } from './clickhouseClient';
-import { ensureMaintenanceTable, runMaintenanceChecks, MAINTENANCE_CHECKS, getCheckConfig, setCheckEnabled } from './maintenanceMonitor';
+import { ensureMaintenanceTable, runMaintenanceChecks, MAINTENANCE_CHECKS, getCheckConfig, getCheckStates, setCheckEnabled } from './maintenanceMonitor';
 import { validateCertKey, installCert, getInstalledCert } from './tlsCert';
 import { MispService } from './mispService';
 import mobileRoutes from './mobileRoutes';
@@ -882,7 +882,9 @@ async function performAiLogSearch(query: string, filters: {
   // analyst it is sends them off to wait for nothing.
   let fallbackReason: "indexing-lag" | "query-rewrite" | null = null;
   if (result.success && result.totalCount === 0 && !result.aggregation && !result.timechart && tenantId) {
-    const probe = await zeroResultConsistencyCheck({ originalQuery: query, exqlQuery, tenantId, translated: !isExQL });
+    // servesFallback: this surface REPLACES the rows and the count below, so the
+    // warning must describe the ExQL's zero, not "the search"'s.
+    const probe = await zeroResultConsistencyCheck({ originalQuery: query, exqlQuery, tenantId, translated: !isExQL, servesFallback: true });
     if (probe) {
       consistencyWarnings = probe.warnings;
       if (probe.fallbackTotal > 0) {
@@ -2361,8 +2363,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // List all checks with their enabled state (the control surface).
   app.get("/api/maintenance-alerts/config", apiLimiter, isAuthenticated, requireAdmin, async (_req: any, res) => {
     try {
-      const cfg = await getCheckConfig();
-      res.json({ checks: MAINTENANCE_CHECKS.map((c) => ({ ...c, enabled: cfg[c.key] !== false })) });
+      // Ships the measured status alongside the enabled flag. The System Health
+      // page used to derive each tile from "is there an open alert for this
+      // key?", which renders green for ok, not_verified and disabled alike —
+      // that is how a deployment with no TLS certificate, no AI model, no
+      // ClickHouse and zero ingested events showed "All systems healthy".
+      const [cfg, states] = await Promise.all([getCheckConfig(), getCheckStates()]);
+      res.set("Cache-Control", "no-store");
+      res.json({
+        checks: MAINTENANCE_CHECKS.map((c) => ({
+          ...c,
+          enabled: cfg[c.key] !== false,
+          status: states[c.key]?.status ?? "not_verified",
+          message: states[c.key]?.message ?? "",
+          checkedAt: states[c.key]?.checkedAt ?? "",
+        })),
+      });
     } catch (err: any) {
       routeLog.error(`GET /api/maintenance-alerts/config failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to fetch maintenance config" });
@@ -2373,8 +2389,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.put("/api/maintenance-alerts/config/:key", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
     try {
       await setCheckEnabled(req.params.key, req.body?.enabled !== false);
-      const cfg = await getCheckConfig();
-      res.json({ checks: MAINTENANCE_CHECKS.map((c) => ({ ...c, enabled: cfg[c.key] !== false })) });
+      const [cfg, states] = await Promise.all([getCheckConfig(), getCheckStates()]);
+      res.set("Cache-Control", "no-store");
+      res.json({
+        checks: MAINTENANCE_CHECKS.map((c) => ({
+          ...c,
+          enabled: cfg[c.key] !== false,
+          status: states[c.key]?.status ?? "not_verified",
+          message: states[c.key]?.message ?? "",
+          checkedAt: states[c.key]?.checkedAt ?? "",
+        })),
+      });
     } catch (err: any) {
       routeLog.error(`PUT /api/maintenance-alerts/config/:key failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to update maintenance config" });

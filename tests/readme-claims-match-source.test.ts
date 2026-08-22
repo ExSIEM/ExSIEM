@@ -116,6 +116,69 @@ async function main(): Promise<void> {
       `the body's playbook count agrees  [${bodyPlaybooks?.[1] ?? "not found"}]`);
   }
 
+  console.log("\n=== EVERY claim in the docs, not the handful this gate happened to name ===");
+  {
+    // Naming individual lines is how the previous pass left six more behind: the
+    // headline and three body repeats were corrected, while "In the box: 3,903
+    // log parsers · 1,802+ detection rules", the Works Day One bullet, two
+    // architecture-diagram labels, the Out-of-Box Detection heading, the Log
+    // Parser Coverage paragraph and two files under docs/ kept the old numbers.
+    // A per-line gate is a list that must itself be maintained; a sweep is not.
+    // So: find every phrasing anywhere in the docs and check them all.
+    const docs: Array<[string, string]> = [
+      ["README.md", readme],
+      ["docs/SUPPORTED_LOG_SOURCES.md", read("docs/SUPPORTED_LOG_SOURCES.md")],
+      ["docs/DESIGN-PARTNERS.md", read("docs/DESIGN-PARTNERS.md")],
+    ];
+    // Each claim: how it is worded, and what it must equal. `\+?` is matched and
+    // then rejected below — a floor is the failure mode, not an escape from it.
+    //
+    // A claim is a THOUSANDS-GROUPED figure or a "N+" floor: "3,879 log
+    // parsers", "400+ SOAR playbooks". A bare small integer is not a product
+    // claim — "15 parsers added" in a release note, "3 content-dev pages
+    // guarded" — and sweeping those in would make the gate cry wolf until
+    // someone deleted it. So the number must either carry a comma group or a
+    // trailing "+": both spellings a marketing count actually uses, and neither
+    // of which a changelog tally does.
+    const N = "(\\d{1,3}(?:,\\d{3})+\\+?|\\d+\\+)";
+    const claim = (tail: string) => new RegExp(`${N}\\s+${tail}`, "gi");
+    const claims: Array<[string, RegExp, number]> = [
+      ["log parsers", claim("(?:log\\s+)?parser(?:s| implementations)\\b"), parsers],
+      ["correlation rules", claim("(?:out-of-box\\s+)?correlation rules\\b"), correlation],
+      ["detection rules", claim("(?:ATT&CK-mapped\\s+)?detection rules\\b"), detectionRules],
+      ["cloud rules", claim("cloud (?:detection )?rules\\b"), cloudRules],
+      ["SOAR playbooks", claim("SOAR playbooks\\b"), seededPlaybooks],
+    ];
+    // Release-history entries quote the numbers a past release found WRONG; they
+    // are the record of the drift and must not be rewritten to hide it.
+    const isHistory = (line: string) => /^>\s/.test(line.trim()) || /^\|\s*\*\*v?[\d.]+/.test(line.trim());
+
+    let swept = 0, wrong = 0;
+    const offenders: string[] = [];
+    for (const [name, text] of docs) {
+      const lines = text.split("\n");
+      for (let n = 0; n < lines.length; n++) {
+        if (isHistory(lines[n])) continue;
+        for (const [label, re, want] of claims) {
+          re.lastIndex = 0;
+          let m: RegExpExecArray | null;
+          while ((m = re.exec(lines[n]))) {
+            swept++;
+            const raw = m[1];
+            const floor = raw.endsWith("+");
+            const stated = Number(raw.replace(/[,+]/g, ""));
+            if (stated !== want || floor) {
+              wrong++;
+              offenders.push(`${name}:${n + 1}  ${label}: states ${raw} — source has ${fmt(want)}`);
+            }
+          }
+        }
+      }
+    }
+    ok(swept >= 10, `the sweep actually found claims to check  [${swept} across ${docs.length} files]`);
+    ok(wrong === 0, `every swept claim matches the source${wrong ? `:\n      ${offenders.join("\n      ")}` : ""}`);
+  }
+
   console.log("\n=== and states them as counts, not as open-ended floors ===");
   {
     // "400+" survived being seven times too high precisely because a floor

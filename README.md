@@ -28,8 +28,8 @@ pricing, no license key.
 | 95-day investigation across all three tiers (download + decrypt + merge) | **719–745 ms p50** |
 | Recent-window search | **4 ms p50** |
 
-**In the box:** 3,903 log parsers · 1,802+ detection rules mapped to MITRE ATT&CK ·
-400+ SOAR playbooks with a visual builder · statistical UEBA (self-baseline **and**
+**In the box:** 3,879 log parsers · 1,583 detection rules mapped to MITRE ATT&CK ·
+52 SOAR playbooks with a visual builder · statistical UEBA (self-baseline **and**
 peer-group cohort analysis) · agentic AI triage (bring your own model — local LLMs
 supported) · multi-tenancy with per-tenant isolation · SAML/OIDC SSO (per-tenant IdP
 configuration is a working, encrypted config plane; the login path still reads the
@@ -6078,7 +6078,7 @@ To retheme those too, edit their tokens directly in `client/src/index.css`.
 
 On first visit to `http://localhost:5000` you'll be taken to the registration page. Create your account — it becomes the system admin.
 
-Registration is followed by an **eight-step setup wizard**: a welcome, then Company Information, Team Setup, Notification Preferences, AI Model Configuration, Network Assets and Security Policies, ending at Launch Platform. Each step is saved as you complete it, and **Launch ExSIEM** records the final one before taking you to the dashboard. Nothing there is irreversible — the answers are kept as setup context, and the live configuration behind each area (models, notification channels, policies) is edited on its own page afterwards.
+Registration is followed by an **eight-step setup wizard**: a welcome, then Company Information, Team Setup, Notification Preferences, AI Model Configuration, Network Assets and Security Policies, ending at Launch Platform. The wizard follows the **industry** you pick on the first step — a managed service provider is asked about clients and client networks; an internal or public-sector SOC is asked about monitored business units, with "single organization — no external clients" as an answer. Each step is saved as you complete it, and **Launch ExSIEM** records the final one before taking you to the dashboard. Nothing there is irreversible — the answers are kept as setup context, and the live configuration behind each area (models, notification channels, policies) is edited on its own page afterwards.
 
 After registering, visit **Support** (`/support`) to see your installation ID, support tier, and optionally register the installation with your company name for priority support contact.
 
@@ -6402,7 +6402,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,802+ correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,492 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -6530,7 +6530,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,802+ out-of-box correlation rules, 3,903 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,492 out-of-box correlation rules, 3,879 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -6600,14 +6600,14 @@ is honest — and the docs say so in the same words.
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,903 parsers, all formats)    │
+  ──────────────────►  Log Parser (3,879 parsers, all formats)    │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Zero-Drop Ingest (spool → durable queue)   │
                     │       │   drops=0 SLO · backpressure sources │
                     │       ▼                                     │
                     │  Real-Time Pipeline                         │
-                    │    ├─ Correlation Engine (1,802+ rules)     │
+                    │    ├─ Correlation Engine (1,492 rules)      │
   CEF / LEEF        │    ├─ AI Sampler → AI Models                │
   ──────────────────►    ├─ MITRE Pattern Matcher (60 techniques) │
                     │    ├─ Alert Auto-Enrichment Pipeline         │
@@ -6676,7 +6676,7 @@ is honest — and the docs say so in the same words.
 | **NetFlow** | Layer-3 flow analysis, top talkers, traffic timeline (NetFlow v5/v9/IPFIX) |
 | **Deception** | Honeypot deployment, honey token management, attacker intelligence |
 | **Entity Profiling** | Behavioral profiles for hosts, users, and IPs; sighting history |
-| **SOAR** | Playbook automation, 16 action types, 400+ templates, import/export, real async execution engine; **visual drag-drop canvas builder** with ReactFlow nodes |
+| **SOAR** | Playbook automation, 16 action types, 52 seeded playbooks + 5 builder templates, import/export, real async execution engine; **visual drag-drop canvas builder** with ReactFlow nodes |
 | **Suppression Rules** (`/suppression-rules`) | Manage alert suppression with condition builder; false-positive-based auto-suggest |
 | **Community Threat Network** | Anonymized threat sharing, community IOC feed, trending threats |
 | **Compliance** (`/compliance`) | SOC2, HIPAA, PCI-DSS, NIST CSF, ISO27001 — one-click report generation with live DB evidence and CSV export |
@@ -6686,6 +6686,7 @@ is honest — and the docs say so in the same words.
 | **SOC Gamification** | Analyst performance scoring, achievements, leaderboard |
 | **Federated Search** | Cross-instance search across multiple ExSIEM deployments |
 | **Fleet** | Multi-node health monitoring, EPS trends, storage status |
+| **System Health** (`/system-health`) | Nine operational probes with a three-way verdict — verified / not verified / not configured — maintenance-alert acknowledgement and muting, on-demand re-run, paste-to-install TLS certificate |
 | **Custom Dashboards** (`/custom-dashboards`) | Drag-and-drop widget builder: metric cards, alert trend charts, top-sources bar charts, category donut charts, recent alerts lists, MITRE coverage heatmaps |
 | **Scheduled Reports** (`/scheduled-reports`) | Cron-based scheduling (daily/weekly/monthly), email delivery, on-demand run-now |
 | **Reports** | On-demand reporting (PDF, CSV, JSON) |
@@ -6703,7 +6704,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,802+ Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,492 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **49 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more
@@ -6720,7 +6721,7 @@ is honest — and the docs say so in the same words.
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,903 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,879 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 Parser quality is enforced in CI with a **real-data corpus**: 397 authentic vendor log lines across firewalls, EDR, cloud, IDS/WAF/proxy, web/DB/OS, and email/VPN/network (`tests/fixtures/parser-corpus/`). Every line must route to its vendor parser (never a generic fallback) and extract the expected fields (source IP, action, user, protocol, port) — see `tests/parser-corpus.test.ts`.
 
@@ -6854,14 +6855,28 @@ The engine runs every ~3 minutes and alerts only on **state transitions** — op
 | **Database connectivity** | PostgreSQL `SELECT 1` fails (critical) |
 | **ClickHouse connectivity** | ClickHouse unreachable when enabled (critical) |
 | **Disk space** | data partition < 10 % / < 5 GB free (warning), < 5 % / < 1 GB (critical) |
-| **Log ingestion** | platform was ingesting and stopped — 0 logs for 10 min (warning) |
-| **AI model health** | ≥ 50 % of AI inferences errored in the last 15 min (warning) |
+| **Log ingestion** | platform was ingesting and stopped — 0 logs for 10 min (warning). *Unproven* until a real event has been ingested. |
+| **AI model health** | ≥ 50 % of AI inferences errored in the last 15 min (warning). *Not configured* with no enabled model; *unproven* with a model that has never been called. |
 | **Database connection pool** | ≥ 10 queries waiting on a connection (warning) |
-| **Database backups** | most recent backup failed, or no successful backup in 48 h (warning) |
+| **Database backups** | most recent backup failed, or no successful backup in 48 h (warning). *Unproven* until a backup exists. |
 | **License** | license expired (critical) or expiring within 14 days (warning) |
-| **TLS certificate** | cert expired (critical) or expiring within 14 days (warning) |
+| **TLS certificate** | cert expired (critical), missing at a set `SSL_CERT_PATH` (critical), or expiring within 14 days (warning). *Not configured* when `SSL_CERT_PATH` is unset — this platform then terminates no TLS and cannot vouch for an upstream terminator. |
 
 Each check can be **muted** from the System Health page (its open alert is resolved). Alerts go to operators (superadmin/admin users) — their tenants' notification channels and their emails — never to customer tenants. Every probe fails *open*: a probe or notification error never blocks the platform.
+
+### Verified, unproven, not configured — three different answers
+
+Alerting and health are different questions, and the page answers both separately. A check that opens no alert is **not** therefore green:
+
+| Status | Means |
+|---|---|
+| **Verified** | The probe *measured* the capability working. The only green tile. |
+| **Not verified** | Expected here, never demonstrated — no log has ever been ingested, no backup has ever been taken, no inference has ever run. Opens no alert (a first-day install is not broken) and is never reported as healthy. |
+| **Not configured** | An optional component intentionally absent — no ClickHouse cold tier, TLS terminated upstream. Opens no alert. |
+| **Warning / Critical** | Measured, and degraded or broken. |
+| **Check failed** | The probe itself failed, so health could not be determined. Alerts, because not knowing is a condition an operator must be told about. |
+
+The overall banner reads **All checks verified** only when every enabled check is verified; otherwise it says how many are not, and states plainly that service health is not a go-live gate. On a clean install with no TLS certificate, no AI model, no ClickHouse and no events yet, it reports *"Operating — 2 of 9 checks not verified"* rather than "All systems healthy".
 
 ### Easy TLS certificate replacement
 

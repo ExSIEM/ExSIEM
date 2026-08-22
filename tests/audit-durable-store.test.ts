@@ -70,12 +70,25 @@ console.log("\n=== source invariants: dual-write is best-effort, non-blocking, s
 {
   const i = sec.indexOf("if (DURABLE_AUDIT_EVENTS.has(event)) {");
   ok(i !== -1, "auditLog gates the dual-write on DURABLE_AUDIT_EVENTS");
-  const block = sec.slice(i, i + 1600);
+  // Wide enough to reach the catch. The window was 1600 chars, which stopped
+  // short of the error handler once the AUDIT-001 attribution fallbacks were
+  // added above it — so the "a store failure is caught" assertion started
+  // failing on code that does catch. A gate whose window silently excludes what
+  // it checks is worse than no gate.
+  const block = sec.slice(i, i + 3200);
   ok(/void \(async \(\) => \{/.test(block), "the DB write is fire-and-forget (non-blocking; a DB blip can't break the request)");
   ok(/const \{ storage \} = await import\("\.\/storage"\);/.test(block), "storage is lazy-imported (no security↔storage import cycle)");
   ok(/await storage\.createSecurityAuditEvent\(\{/.test(block), "it writes to the durable security_audit_events store");
-  ok(/userId: userInfo\?\.id \?\? null/.test(block) && /tenantId: userInfo\?\.tenantId \?\? null/.test(block),
-    "actor id + tenant are taken from server-derived userInfo, not req.body");
+  // Assert the SOURCE of the value, not one spelling of it. These read through
+  // named locals since AUDIT-001; what matters is that both prefer the
+  // session-derived userInfo and fall back only to a value the calling handler
+  // derived server-side — never to anything off the request body.
+  ok(/const durableUserId = userInfo\?\.id \?\?/.test(block) && /userId: durableUserId,/.test(block),
+    "the actor id is taken from server-derived userInfo first");
+  ok(/const durableTenantId = userInfo\?\.tenantId \?\?/.test(block) && /tenantId: durableTenantId,/.test(block),
+    "…as is the tenant");
+  ok(!/req\.body/.test(block) && !/request\.body/.test(block),
+    "…and nothing in the dual-write reads the request body");
   ok(/catch \(err: any\) \{[\s\S]{0,160}durable audit-event write failed/.test(block),
     "a store failure is caught + logged (winston line already captured the event)");
 }

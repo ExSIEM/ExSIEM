@@ -694,12 +694,25 @@ async function updateSmartScores(): Promise<number> {
   let scored = 0;
 
   try {
-    // Get open offenses that were recently updated
+    // Open offenses that were recently updated — PLUS any open offense still
+    // sitting at an unscored 0.
+    //
+    // The five-minute window is the right sweep for keeping fresh incidents'
+    // scores current, and the wrong one for ever scoring an offense at all: it is
+    // best-effort, so an offense that misses it once (a busy tick, a leader
+    // change, a create landing just after a pass) is never eligible again and
+    // keeps whatever score it was born with, forever. Offenses are now seeded
+    // with a severity floor at creation, so a 0 here means genuinely unscored —
+    // the state Build 60's SOC handoff surfaced as critical offenses presented at
+    // 0/100 risk with eight linked alerts each. Bounded by the same LIMIT, and
+    // ordered so fresh work is never starved by a backlog of stale zeros.
     const recentOffenses = await db.select().from(offenses)
       .where(and(
         sql`${offenses.status} IN ('open', 'investigating')`,
-        gte(offenses.lastUpdated, new Date(Date.now() - 5 * 60 * 1000)),
+        sql`(${offenses.lastUpdated} >= ${new Date(Date.now() - 5 * 60 * 1000)}
+             OR ${offenses.riskScore} IS NULL OR ${offenses.riskScore} = 0)`,
       ))
+      .orderBy(desc(offenses.lastUpdated))
       .limit(50);
 
     if (recentOffenses.length === 0) return 0;

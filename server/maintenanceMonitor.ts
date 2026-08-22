@@ -30,22 +30,51 @@ import { getActiveLicense } from "./licenseService";
 
 const log = createChildLogger("maintenance");
 
-// "disabled" = an OPTIONAL component that is intentionally not configured. It is
-// non-alerting (reconcile treats it like "ok"), but it is reported distinctly so
-// the health UI doesn't show a green "OK" tile for something that isn't installed
-// (an operator could otherwise believe cold-tier storage is active when it isn't).
-// "unknown" = the probe itself FAILED, so health could not be determined.
+// THE VOCABULARY. Every one of these is a different answer to "is this healthy?",
+// and collapsing any of them into "ok" is how a clean install claims to be
+// production-ready:
 //
-// Five probes used to return `status: "ok"` with a message like
-// `probe error: …`. "ok" means verified healthy, and nothing downstream reads
-// the message — reconcile takes the ok branch, no alert opens, and the health
-// page renders green. A monitor whose probe is broken looked identical to a
-// monitor reporting a healthy system, which is the single failure this file
-// exists to prevent: the disk probe going blind is not evidence the disk is
-// fine. "unknown" alerts at warning, because not knowing is a condition an
-// operator must be told about, and it is distinct from "disabled" (an optional
-// component intentionally off, which really is non-alerting).
-type Status = "ok" | "warning" | "critical" | "disabled" | "unknown";
+//   ok            VERIFIED OPERATING CAPABILITY. The probe measured the thing
+//                 working. Not "we found no evidence it is broken" — evidence it
+//                 works. This is the only status that earns a green tile.
+//   not_verified  The capability is expected here but has NEVER been
+//                 demonstrated: no log has ever been ingested, no backup has
+//                 ever been taken, no inference has ever run. Non-alerting (an
+//                 install on its first day is not broken), but it is emphatically
+//                 not "healthy" — nothing has proven it works.
+//   disabled      An OPTIONAL component intentionally not configured here
+//                 (ClickHouse cold tier, externally-terminated TLS). Non-alerting.
+//   warning       Measured, and degraded.
+//   critical      Measured, and broken.
+//   unknown       The probe itself FAILED, so health could not be determined.
+//                 Alerting at warning: not knowing is a condition an operator
+//                 must be told about.
+//
+// The history behind each of the three non-"ok" green-adjacent states:
+//
+//   "unknown" — five probes used to return `status: "ok"` with a message like
+//   `probe error: …`. Nothing downstream reads the message, so a monitor whose
+//   probe was broken looked identical to a monitor reporting a healthy system.
+//   The disk probe going blind is not evidence the disk is fine.
+//
+//   "disabled" — a green "OK" tile for something that is not installed lets an
+//   operator believe cold-tier storage is active when it isn't.
+//
+//   "not_verified" — a clean Build 60 deployment with zero EPS, no AI model, no
+//   ClickHouse and no TLS certificate reported "All systems healthy", with
+//   ingestion, AI, backups and TLS all listed OK, before and after an explicit
+//   Run checks now. Every one of those probes was reporting the absence of
+//   evidence as evidence of health: `0 logs in the last 10 min` is "ok" because
+//   the stall rule needs prior traffic to compare against; `no backups recorded
+//   yet` is "ok" because there is no failed backup to find; `no recent
+//   inferences` is "ok" because zero of zero inferences errored. Process and
+//   database liveness were being presented as deployment readiness. A probe that
+//   has measured nothing must say so.
+type Status = "ok" | "not_verified" | "warning" | "critical" | "disabled" | "unknown";
+/** Statuses that open no alert. They are still not "healthy" — see above. */
+const NON_ALERTING: ReadonlySet<Status> = new Set<Status>(["ok", "not_verified", "disabled"]);
+/** The only status that means a capability was measured working. */
+export const isVerified = (s: Status | string): boolean => s === "ok";
 interface ProbeResult { status: Status; title: string; message: string; details: Record<string, any> }
 interface Probe { key: string; label: string; run: () => Promise<ProbeResult> }
 
@@ -76,6 +105,22 @@ export async function ensureMaintenanceTable(): Promise<void> {
         check_key  TEXT PRIMARY KEY,
         enabled    BOOLEAN NOT NULL DEFAULT TRUE,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
+    // The LAST RESULT of every probe, alerting or not.
+    //
+    // maintenance_alerts only ever held problems, so the System Health page had
+    // no way to ask "did this check pass, or did it just not fail?" — it derived
+    // each tile from "is there an open alert for this key", which renders a green
+    // OK for ok, not_verified and disabled alike. That is the whole bug: the
+    // green tile was the absence of a row, not the presence of evidence.
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS maintenance_check_state (
+        check_key  TEXT PRIMARY KEY,
+        status     TEXT NOT NULL,
+        title      TEXT NOT NULL,
+        message    TEXT NOT NULL,
+        details    JSONB NOT NULL DEFAULT '{}'::jsonb,
+        checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`);
     _ready = true;
   } catch (e: any) {
@@ -145,14 +190,29 @@ const PROBES: Probe[] = [
       try {
         const cur: any = await db.execute(sql`SELECT COUNT(*)::int AS n FROM security_logs WHERE timestamp >= NOW() - INTERVAL '10 minutes'`);
         const prev: any = await db.execute(sql`SELECT COUNT(*)::int AS n FROM security_logs WHERE timestamp >= NOW() - INTERVAL '20 minutes' AND timestamp < NOW() - INTERVAL '10 minutes'`);
+        // The evidence window. "Is ingestion working?" cannot be answered from a
+        // ten-minute sample on a low-volume install — a quiet Sunday is not a
+        // broken pipeline — but it also must not be answered "yes" by an install
+        // that has never received a single event. One recent event is proof the
+        // path works; none, ever, is proof of nothing.
+        const ever: any = await db.execute(sql`SELECT timestamp AS last_at FROM security_logs ORDER BY timestamp DESC LIMIT 1`);
         const c = Number((cur.rows ?? [])[0]?.n ?? 0);
         const p = Number((prev.rows ?? [])[0]?.n ?? 0);
-        const details = { last10m: c, prev10m: p };
+        const lastAtRaw = (ever.rows ?? [])[0]?.last_at ?? null;
+        const lastAt = lastAtRaw ? new Date(lastAtRaw) : null;
+        const ageH = lastAt ? (Date.now() - lastAt.getTime()) / 3_600_000 : null;
+        const details = { last10m: c, prev10m: p, lastEventAt: lastAt ? lastAt.toISOString() : null };
         // Only alert if the platform WAS ingesting and then stopped — avoids
         // false alarms on quiet/new installs.
         if (p >= 10 && c === 0)
           return { status: "warning", title: "Log ingestion stalled", message: `No logs received platform-wide in the last 10 min (was ${p} in the prior 10 min)`, details };
-        return { status: "ok", title: "Ingestion", message: `${c} logs in the last 10 min`, details };
+        if (c > 0)
+          return { status: "ok", title: "Ingestion", message: `${c} logs in the last 10 min`, details };
+        if (lastAt && ageH !== null && ageH <= 24)
+          return { status: "ok", title: "Ingestion", message: `quiet now; last event ${ageH < 1 ? `${Math.round(ageH * 60)} min` : `${Math.round(ageH)}h`} ago`, details };
+        if (lastAt)
+          return { status: "not_verified", title: "Ingestion unproven", message: `No logs in the last 10 min and none in the last 24h — the most recent event was ${Math.round(ageH ?? 0)}h ago. The ingestion path is not currently demonstrated.`, details };
+        return { status: "not_verified", title: "Ingestion unproven", message: "No log has ever been ingested. Configure a source and send real events — a source's built-in test event proves the transport, not the source.", details };
       } catch (e: any) {
         return { status: "unknown", title: "Ingestion check failed", message: `Cannot tell whether logs are arriving — probe error: ${e?.message ?? String(e)}`, details: {} };
       }
@@ -172,7 +232,22 @@ const PROBES: Probe[] = [
         const details = { errors: errs, total, windowMin: 15 };
         if (total >= 3 && errs / total >= 0.5)
           return { status: "warning", title: "AI model failures", message: `${errs}/${total} AI inferences failed in the last 15 min — check model endpoints / API keys`, details };
-        return { status: "ok", title: "AI models", message: total ? `${total - errs}/${total} ok in last 15 min` : "no recent inferences", details };
+        if (total > 0)
+          return { status: "ok", title: "AI models", message: `${total - errs}/${total} ok in last 15 min`, details };
+
+        // Zero inferences. That is not "AI is healthy" — it is either no model at
+        // all, or a configured model that has never been asked anything. The
+        // deployment that reported "AI model health: OK" with no endpoint
+        // configured was reading zero-of-zero-errored as a pass.
+        const m: any = await db.execute(sql`SELECT COUNT(*)::int AS n FROM ai_models WHERE is_enabled = TRUE`);
+        const enabled = Number((m.rows ?? [])[0]?.n) || 0;
+        if (enabled === 0)
+          return { status: "disabled", title: "AI models", message: "No AI model is configured or enabled — AI triage, narrative and natural-language search fall back to deterministic paths.", details: { ...details, enabledModels: 0 } };
+        const evr: any = await db.execute(sql`SELECT MAX(created_at) AS last_at FROM ai_inference_events`);
+        const lastAt = (evr.rows ?? [])[0]?.last_at ?? null;
+        return { status: "not_verified", title: "AI models unproven", message: lastAt
+          ? `${enabled} model(s) enabled but no inference in the last 15 min (most recent ${new Date(lastAt).toLocaleString()}). Endpoint reachability is not currently demonstrated.`
+          : `${enabled} model(s) enabled but no inference has ever run — the endpoint has never been exercised.`, details: { ...details, enabledModels: enabled, lastInferenceAt: lastAt } };
       } catch (e: any) {
         // The old comment said ai_inference_events "may not exist yet". It is
         // declared in shared/schema.ts, so on any migrated install it does — a
@@ -205,7 +280,10 @@ const PROBES: Probe[] = [
       try {
         const history = await getBackupHistory();
         if (!Array.isArray(history) || history.length === 0)
-          return { status: "ok", title: "Backups", message: "No backups recorded yet", details: {} };
+          // "No backups recorded yet" is the definition of unproven recovery. It
+          // was reported OK, so a deployment with no backup at all showed a green
+          // tile next to a green "All systems healthy".
+          return { status: "not_verified", title: "Backups unproven", message: "No backup has ever been taken — recovery is undemonstrated. Take one and validate a restore before go-live.", details: { backupCount: 0 } };
         const byNewest = (a: any, b: any) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
         const latest: any = history.slice().sort(byNewest)[0];
         const ageH = (Date.now() - new Date(latest.timestamp).getTime()) / 3_600_000;
@@ -240,7 +318,10 @@ const PROBES: Probe[] = [
           return { status: "warning", title: "License expiring soon", message: `License expires in ${Math.ceil(daysLeft)} day(s) (${lic.expiresAt.toLocaleDateString()})`, details };
         return { status: "ok", title: "License", message: `valid, ${Math.round(daysLeft)} days left`, details };
       } catch (e: any) {
-        return { status: "ok", title: "License", message: `probe skipped: ${e?.message ?? String(e)}`, details: {} };
+        // The last surviving `probe error → ok`. Every sibling probe was moved to
+        // "unknown" for exactly this shape; this one was missed, so a license
+        // lookup that throws still rendered a green tile.
+        return { status: "unknown", title: "License check failed", message: `Cannot tell whether the license is valid — probe error: ${e?.message ?? String(e)}`, details: {} };
       }
     },
   },
@@ -250,7 +331,13 @@ const PROBES: Probe[] = [
     run: async () => {
       const certPath = process.env.SSL_CERT_PATH;
       if (!certPath)
-        return { status: "ok", title: "TLS certificate", message: "No SSL_CERT_PATH set (TLS terminated externally)", details: { configured: false } };
+        // "TLS terminated externally" is an assumption, not a measurement — this
+        // process cannot see a load balancer's certificate, and on a first-run
+        // deployment there usually isn't one. Reporting it OK is how the health
+        // page showed a green TLS tile on the same screen that said "No
+        // certificate installed". It is genuinely non-alerting (terminating TLS
+        // upstream is a legitimate topology), so: disabled, stated plainly.
+        return { status: "disabled", title: "TLS certificate", message: "SSL_CERT_PATH is not set — this platform terminates no TLS itself. If TLS is terminated upstream, verify it there; this check cannot.", details: { configured: false } };
       try {
         const fsp = await import("fs");
         const cryptoMod = await import("crypto");
@@ -283,6 +370,8 @@ const PROBES: Probe[] = [
 
 /** The set of checks this engine runs (for the System Health UI). */
 export const MAINTENANCE_CHECKS = PROBES.map((p) => ({ key: p.key, label: p.label }));
+/** Exported so a probe's verdict can be asserted directly, without a health page. */
+export const MAINTENANCE_PROBES: ReadonlyArray<Probe> = PROBES;
 
 // ── Dispatch ────────────────────────────────────────────────────────────────
 
@@ -356,9 +445,12 @@ async function reconcile(r0: ProbeResult & { key: string }): Promise<void> {
   const openRes: any = await db.execute(sql`SELECT id, status FROM maintenance_alerts WHERE check_key = ${r.key} AND resolved_at IS NULL LIMIT 1`);
   const open = (openRes.rows ?? [])[0];
 
-  // "disabled" (optional component intentionally off) is non-alerting, exactly
-  // like "ok" — it never opens an alert and resolves any that was open.
-  if (r.status === "ok" || r.status === "disabled") {
+  // "disabled" (optional component intentionally off) and "not_verified" (never
+  // demonstrated) are non-alerting, exactly like "ok" — neither opens an alert,
+  // and either resolves one that was open. They are NOT healthy, which is what
+  // the persisted check state below is for: alerting and health are different
+  // questions, and this file previously only answered the first one.
+  if (NON_ALERTING.has(r.status)) {
     if (open) {
       // Make the resolve UPDATE authoritative for dispatch (same multi-node race
       // as the opened path): only the node whose UPDATE actually flips
@@ -418,6 +510,65 @@ async function reconcile(r0: ProbeResult & { key: string }): Promise<void> {
   }
 }
 
+/** The last result of one probe, exactly as it was measured (never flattened). */
+export interface CheckState {
+  key: string;
+  status: Status;
+  title: string;
+  message: string;
+  details: Record<string, any>;
+  checkedAt: string;
+}
+
+async function recordCheckState(key: string, r: ProbeResult): Promise<void> {
+  try {
+    await db.execute(sql`
+      INSERT INTO maintenance_check_state (check_key, status, title, message, details, checked_at)
+      VALUES (${key}, ${r.status}, ${r.title}, ${r.message}, ${JSON.stringify(r.details)}::jsonb, NOW())
+      ON CONFLICT (check_key) DO UPDATE
+        SET status = EXCLUDED.status, title = EXCLUDED.title, message = EXCLUDED.message,
+            details = EXCLUDED.details, checked_at = EXCLUDED.checked_at`);
+  } catch (e: any) {
+    log.warn(`recordCheckState(${key}) failed: ${e?.message ?? String(e)}`);
+  }
+}
+
+/**
+ * The last measured status of every check, for the health UI.
+ *
+ * A check with no row has NOT RUN YET (fresh boot — the first cycle is 90s in),
+ * and is reported "not_verified" rather than omitted, so a page rendered in that
+ * window cannot show green for a probe that has never executed.
+ */
+export async function getCheckStates(): Promise<Record<string, CheckState>> {
+  await ensureMaintenanceTable();
+  const out: Record<string, CheckState> = {};
+  for (const c of MAINTENANCE_CHECKS) {
+    out[c.key] = {
+      key: c.key, status: "not_verified", title: c.label,
+      message: "This check has not run yet since the server started.",
+      details: {}, checkedAt: "",
+    };
+  }
+  try {
+    const r: any = await db.execute(sql`SELECT check_key, status, title, message, details, checked_at FROM maintenance_check_state`);
+    for (const row of (r.rows ?? [])) {
+      if (!out[row.check_key]) continue; // a retired check's leftover row
+      out[row.check_key] = {
+        key: row.check_key,
+        status: row.status as Status,
+        title: row.title,
+        message: row.message,
+        details: row.details ?? {},
+        checkedAt: row.checked_at ? new Date(row.checked_at).toISOString() : "",
+      };
+    }
+  } catch (e: any) {
+    log.warn(`getCheckStates failed: ${e?.message ?? String(e)}`);
+  }
+  return out;
+}
+
 /** Per-check enabled map (defaults to enabled for any check without a row). */
 export async function getCheckConfig(): Promise<Record<string, boolean>> {
   await ensureMaintenanceTable();
@@ -443,6 +594,10 @@ export async function setCheckEnabled(key: string, enabled: boolean): Promise<vo
       ON CONFLICT (check_key) DO UPDATE SET enabled = ${enabled}, updated_at = NOW()`);
     if (!enabled) {
       await db.execute(sql`UPDATE maintenance_alerts SET resolved_at = NOW(), last_seen = NOW() WHERE check_key = ${key} AND resolved_at IS NULL`);
+      // Drop the last measured state too. A muted check stops being probed, so
+      // keeping its final reading would show an ever-staler status as fact —
+      // and re-enabling it would flash that stale reading until the next cycle.
+      await db.execute(sql`DELETE FROM maintenance_check_state WHERE check_key = ${key}`);
     }
   } catch (e: any) {
     log.warn(`setCheckEnabled failed: ${e?.message ?? String(e)}`);
@@ -460,6 +615,11 @@ export async function runMaintenanceChecks(): Promise<void> {
     } catch (e: any) {
       result = { status: "critical", title: `${probe.key} check failed`, message: `Probe threw: ${e?.message ?? String(e)}`, details: {} };
     }
+    // Record the measured status BEFORE reconcile. reconcile decides whether to
+    // alert; this decides what the operator is shown, and the two are not the
+    // same question — "not_verified" and "disabled" alert on nothing and must
+    // still never render as healthy.
+    await recordCheckState(probe.key, result);
     try {
       await reconcile({ key: probe.key, ...result });
     } catch (e: any) {
