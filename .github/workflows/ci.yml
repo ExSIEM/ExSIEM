@@ -635,6 +635,22 @@ jobs:
       # /api/ai-analyst was found outside the rule.
       - name: API-key AI read scope (read:logs and use:ai cannot read AI configuration; every mounted /api/ai* route is covered)
         run: npx tsx tests/api-key-ai-read-scope.test.ts
+      # Two more namespaces that took keyAllowsReadToPath's lenient default: the
+      # endpoint-agent fleet (per-host OS/version, heartbeat liveness, and which
+      # hosts are NOT mTLS-pinned) and the executive security brief, which is both
+      # a telemetry summary and a model invocation.
+      - name: API-key agent-fleet and security-brief read scope
+        run: npx tsx tests/api-key-agent-fleet-scope.test.ts
+      # An unreadable role table used to restore the built-in admin set — which
+      # carries backups:* and agents:* that NEITHER seeder grants, so a database
+      # blip widened an admin on a stock install, and cached it for 30s.
+      - name: RBAC fails closed (a role-table outage denies, and is never cached)
+        run: npx tsx tests/rbac-fails-closed.test.ts
+      # A board PDF that printed "manageable" / "0h MTTR, reflecting the team's
+      # operational efficiency" from an all-zeros fallback after a telemetry
+      # failure, and two AI callsites that reached the platform key directly.
+      - name: Executive report and security brief are truthful and governed
+        run: npx tsx tests/report-and-brief-governance.test.ts
       - name: Fleet/API-key wave-2 hardening (shared node SSRF guard on ping+alerts; rotate refuses a revoked/expired source key)
         run: npx tsx tests/fleet-apikey-hardening.test.ts
       - name: API-key rotate grace window may only SHORTEN the retired secret's life (never extends a key whose policy expiry falls inside the window)

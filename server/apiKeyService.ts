@@ -78,6 +78,15 @@ export const API_KEY_SCOPES: ApiScope[] = [
   { id: "read:assets", label: "Read assets", group: "Assets & Network", description: "View asset inventory, network segments, and risk." },
   { id: "write:assets", label: "Manage assets", group: "Assets & Network", description: "Create/update assets, network segments, and discovery." },
   { id: "read:vulnerabilities", label: "Read vulnerabilities", group: "Assets & Network", description: "View vulnerability assessments and exposure data." },
+  // Endpoint-agent fleet reads. Deliberately its own scope rather than folding
+  // into read:assets: the fleet surface is per-host OS/version, heartbeat
+  // liveness, group configuration and certificate-pinning state — i.e. which
+  // hosts are unpatched, which are silent, and which are NOT mTLS-pinned. That
+  // is target selection for the containment endpoints AGENT_RESPOND_RE already
+  // gates, so it earns a grant of its own. No manage:agents partner is defined:
+  // nothing would enforce it on writes, and an advertised-but-unenforced scope
+  // is precisely the cosmetic-scope defect this file has been fixed for twice.
+  { id: "read:agents", label: "Read agent fleet", group: "Assets & Network", description: "View endpoint agent inventory, health, versions, and groups." },
 
   // AI
   { id: "read:ai", label: "Read AI config", group: "AI", description: "View AI harness status, models, task assignments, and metrics." },
@@ -461,6 +470,25 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   { prefixes: ["/api/analytics", "/api/dashboards", "/api/dashboard", "/api/soc-metrics", "/api/soc-gamification", "/api/attack-paths", "/api/statistics"], scopes: ["read:analytics"] },
   { prefixes: ["/api/reports", "/api/report-templates"], scopes: ["read:analytics", "manage:reports"] },
   { prefixes: ["/api/assets", "/api/network-assets", "/api/network"], scopes: ["read:assets"] },
+  // Endpoint-agent fleet. UNMAPPED until now, so it took the lenient default and
+  // any explicitly-scoped key inherited its owner's fleet-discovery capability:
+  // hostnames, IPs, OS and agent versions, log-source paths, cloud metadata
+  // (including IAM role names), heartbeat liveness, group config, live-query
+  // eligibility and certificateFingerprint/authMethod. maskAgent() hides the
+  // enrollment key and its hash and nothing else — which is what it says it does;
+  // this was a missing read scope, not a broken mask.
+  //
+  // ORDERING NOTE: AGENT_INSTALLER_RE is tested BEFORE this prefix loop, so
+  // GET /api/agents/:id/installer keeps its stricter manage:config-only rule and
+  // is not widened by read:agents. That ordering is load-bearing — it mints a
+  // credential.
+  { prefixes: ["/api/agents", "/api/agent-groups", "/api/agent-detection-rules", "/api/agent-version", "/api/fleet"], scopes: ["read:agents", "manage:config"] },
+  // Executive security brief. Aggregates tenant alert/offense/log-volume/category
+  // telemetry AND invokes a model. "/api/security" does not prefix-match it (the
+  // boundary is `pre` or `pre + "/"`), which is exactly why it slipped through to
+  // the default-allow branch — the same boundary that correctly keeps
+  // /api/security-logs out of the audit rule.
+  { prefixes: ["/api/security-brief"], scopes: ["read:analytics", "manage:reports"] },
   { prefixes: ["/api/compliance", "/api/siem/compliance-reports"], scopes: ["read:compliance", "manage:compliance"] },
   // Bulk export — the single most concentrated read in the product, and it was
   // UNMAPPED, so it fell through to the lenient default below. GET

@@ -274,7 +274,7 @@ Unknown scope ids are silently dropped at creation; the catalog is served at `GE
 | Threat Intelligence | `read:ioc`, `write:ioc`, `read:threat-intel`, `manage:threat-intel` |
 | Detection & Response | `read:rules`, `manage:rules`, `read:soar`, `manage:soar`, `respond:actions` |
 | Analytics | `read:ueba`, `manage:ueba`, `read:analytics`, `manage:reports` |
-| Assets & Network | `read:assets`, `write:assets`, `read:vulnerabilities` |
+| Assets & Network | `read:assets`, `write:assets`, `read:vulnerabilities`, `read:agents` |
 | AI | `read:ai`, `use:ai`, `manage:ai` |
 | Compliance | `read:compliance`, `manage:compliance` |
 | Administration | `read:users`, `manage:users`, `read:config`, `manage:config`, `read:audit`, `manage:tenants`, `export:data` |
@@ -283,6 +283,8 @@ Unknown scope ids are silently dropped at creation; the catalog is served at `GE
 Notes:
 - Log ingestion specifically requires `write:logs` — a key scoped only to e.g. `use:ai` cannot ingest.
 - `export:data` gates full backups and per-table exports (the most concentrated exfiltration capability) — nothing else implies it; grant sparingly.
+- `read:agents` gates the endpoint-agent fleet — `GET /api/agents`, `/api/agents/summary`, `/api/agents/:id`, `/api/agent-groups`, `/api/agent-detection-rules`, `/api/agent-version` and `/api/fleet/*`. These were previously unmapped, so any explicitly-scoped key inherited its owner's fleet view. Grant it deliberately: the fleet surface includes per-host OS and agent versions, heartbeat liveness, cloud metadata, and `certificateFingerprint` / `authMethod` — i.e. which hosts are unpatched, which are silent, and which are not mTLS-pinned. `manage:config` also satisfies it. `GET /api/agents/:id/installer` is **not** covered — it mints an enrollment credential and remains `manage:config` only.
+- `GET /api/security-brief` requires `read:analytics` or `manage:reports`. It was previously unmapped and reachable by any scoped key; it is both a tenant telemetry summary and an AI model invocation.
 - Scope violations return `403 {"error": "insufficient_scope", ...}`; per-key rate-limit violations return `429`.
 
 ---

@@ -11,7 +11,7 @@ import cron from "node-cron";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
-import { generateReport } from "./reportGenerator";
+import { generateReport, ReportDataUnavailable } from "./reportGenerator";
 import { storage } from "./storage";
 
 const log = createChildLogger("report-scheduler");
@@ -205,6 +205,15 @@ export function scheduleReport(sched: any): void {
         // last_run_at was already stamped by the claim above.
         log.info("Scheduled report completed", { id, name: sched.name, bytes: pdfBuffer.length, downloadUrl });
       } catch (err: any) {
+        // generateReport now THROWS when a required input cannot be read, so this
+        // path withholds the artifact and the email rather than delivering a
+        // fabricated one. It used to return all-zero metrics, and the run went on
+        // to persist, email executives, and log "Scheduled report completed" — a
+        // blackout was indistinguishable from a quiet month, on the way to a board.
+        if (err instanceof ReportDataUnavailable) {
+          log.error(`Scheduled report WITHHELD (id=${id}, name=${sched.name}): required input "${err.input}" could not be read — nothing was persisted or emailed. ${err.message}`);
+          return;
+        }
         log.error(`Scheduled report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
       }
     },
@@ -367,6 +376,13 @@ export async function runReportNow(id: string, tenantId: string): Promise<{ succ
     log.info("On-demand report completed", { id, name: sched.name, bytes: pdfBuffer.length, downloadUrl });
     return { success: true, message: "Report executed successfully", ...(downloadUrl ? { downloadUrl } : {}) } as any;
   } catch (err: any) {
+    if (err instanceof ReportDataUnavailable) {
+      log.error(`On-demand report WITHHELD (id=${id}): required input "${err.input}" could not be read — nothing was persisted. ${err.message}`);
+      return {
+        success: false,
+        message: `This report cannot be generated: the "${err.input}" input could not be read. No report was produced and nothing was delivered.`,
+      };
+    }
     log.error(`On-demand report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
     return { success: false, message: "Report execution failed. See server logs for details." };
   }

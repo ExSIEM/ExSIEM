@@ -6,13 +6,35 @@
  */
 
 import PDFDocument from 'pdfkit';
-import Anthropic from '@anthropic-ai/sdk';
 import { db } from './db.js';
 import { sql } from 'drizzle-orm';
 import { createChildLogger } from './logger.js';
-import { isOverBudget as aiIsOverBudget, recordUsage as aiRecordUsage, estimateTokens as aiEstimateTokens } from './aiTokenBudget';
+import { aiModelProvider } from './aiModelProvider';
 
 const reportLog = createChildLogger('report-generator');
+
+/**
+ * A report input could not be read.
+ *
+ * collectMetrics used to catch every query failure and return an all-zero
+ * ReportMetrics. Nothing downstream could tell that from a genuinely quiet
+ * period, so a telemetry blackout rendered a PDF marked "CONFIDENTIAL — FOR
+ * BOARD & EXECUTIVE REVIEW" stating the threat landscape "remained at a
+ * manageable level", that detection infrastructure "actively monitored" the
+ * environment with 0 rules, that MTTR was "0 hours, reflecting the team's
+ * operational efficiency", and recommending only that "detection quality
+ * remains strong". It was then cached for an hour, persisted, emailed to
+ * executives, and logged as a completed success.
+ *
+ * Same class, same remedy as RiskDataUnavailable in executiveRiskRoutes.ts:
+ * name the input that failed and let the caller say so.
+ */
+export class ReportDataUnavailable extends Error {
+  constructor(public readonly input: string, cause: unknown) {
+    super(`report input "${input}" is unavailable: ${(cause as any)?.message ?? String(cause)}`);
+    this.name = 'ReportDataUnavailable';
+  }
+}
 
 export interface ReportConfig {
   tenantId: string;
@@ -27,6 +49,14 @@ export interface ReportConfig {
   // and disagreeing with the CSV/JSON of the same report id.
   periodEnd?: Date;
   generatedBy: string;
+  /**
+   * The user this report is generated FOR. Threaded so the AI narrative is
+   * subject to that user's model and task grants — without it the narration
+   * could not be user-scoped at all, which is how it bypassed the ACLs.
+   * Undefined for scheduler runs (no human initiator); the ACL treats that as
+   * unrestricted, which is the pre-existing service-principal behaviour.
+   */
+  userId?: string | null;
 }
 
 export interface ReportMetrics {
@@ -138,7 +168,7 @@ async function collectMetrics(tenantId: string, periodDays: number, periodEnd?: 
         WHERE tenant_id = ${tenantId} AND is_enabled = true
       `);
       detectionRulesActive = Number(((ruleAgg.rows ?? ruleAgg) as Array<Record<string, unknown>>)[0]?.cnt ?? 0);
-    } catch (err: any) { reportLog.debug(`detection rules count failed: ${err?.message ?? String(err)}`); detectionRulesActive = 0; }
+    } catch (err: any) { throw new ReportDataUnavailable("detection-rules", err); }
 
     // Ingested event volume (for the "average daily events" metric). This must
     // come from security_logs, NOT the alert count — alerts are the filtered
@@ -151,7 +181,7 @@ async function collectMetrics(tenantId: string, periodDays: number, periodEnd?: 
         WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND timestamp <= ${endAt}
       `);
       totalEvents = Number(((evtAgg.rows ?? evtAgg) as Array<Record<string, unknown>>)[0]?.cnt ?? 0);
-    } catch (err: any) { reportLog.debug(`event count failed: ${err?.message ?? String(err)}`); totalEvents = 0; }
+    } catch (err: any) { throw new ReportDataUnavailable("event-volume", err); }
 
     // Active users
     let activeUsers = 0;
@@ -160,7 +190,7 @@ async function collectMetrics(tenantId: string, periodDays: number, periodEnd?: 
         SELECT COUNT(*) AS cnt FROM users WHERE tenant_id = ${tenantId}
       `);
       activeUsers = Number(((userAgg.rows ?? userAgg) as Array<Record<string, unknown>>)[0]?.cnt ?? 0);
-    } catch (err: any) { reportLog.debug(`users count failed: ${err?.message ?? String(err)}`); activeUsers = 0; }
+    } catch (err: any) { throw new ReportDataUnavailable("active-users", err); }
 
     return {
       totalAlerts,
@@ -179,23 +209,12 @@ async function collectMetrics(tenantId: string, periodDays: number, periodEnd?: 
       detectionRulesActive,
     };
   } catch (err: any) {
-    reportLog.warn(`Failed to collect some metrics, using defaults: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    return {
-      totalAlerts: 0,
-      criticalAlerts: 0,
-      highAlerts: 0,
-      resolvedAlerts: 0,
-      falsePositiveRate: 0,
-      topAttackCategories: [],
-      topSourceIps: [],
-      epsAverage: 0,
-      offenseCount: 0,
-      openOffenses: 0,
-      closedOffenses: 0,
-      mttrHours: 0,
-      activeUsers: 0,
-      detectionRulesActive: 0,
-    };
+    // Every metric above feeds a number that is PRINTED on a board-addressed
+    // document. There is no honest all-zeros answer to "the query failed", so
+    // this no longer manufactures one — it names the input that could not be
+    // read and lets the caller decide what to tell the operator.
+    if (err instanceof ReportDataUnavailable) throw err;
+    throw new ReportDataUnavailable("alert-metrics", err);
   }
 }
 
@@ -206,7 +225,7 @@ async function collectMetrics(tenantId: string, periodDays: number, periodEnd?: 
 // normalizeAiThreat sanitizers). Tenant name is tenant-controlled and alert
 // categories derive from ingested log content, so neither may carry raw
 // newlines/escapes or megabyte payloads into the prompt.
-function clampPromptField(v: unknown, max = 200): string {
+export function clampPromptField(v: unknown, max = 200): string {
   return String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
 }
 
@@ -260,7 +279,10 @@ async function generateNarrative(
   metrics: ReportMetrics,
   periodDays: number,
   tenantName: string,
-  tenantId: string
+  tenantId: string,
+  // The user who asked for this report. Undefined for scheduler runs, which the
+  // ACL treats as unrestricted — a scheduled report has no human to scope it to.
+  userId?: string | null,
 ): Promise<string> {
   const resolvedRate =
     metrics.totalAlerts > 0
@@ -269,41 +291,34 @@ async function generateNarrative(
 
   const prompt = buildNarrativePrompt(metrics, periodDays, tenantName, resolvedRate);
 
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) {
-    reportLog.info('ANTHROPIC_API_KEY not set — using template narrative');
-    return generateTemplateNarrative(metrics, periodDays, tenantName, resolvedRate);
-  }
-
-  // Respect the tenant's monthly AI token budget: when over the cap, fall back to
-  // the deterministic template narrative instead of calling the model (which would
-  // otherwise incur live cost uncounted against the budget, unlike every other AI
-  // path that gates on isOverBudget/recordUsage).
-  if (await aiIsOverBudget(tenantId)) {
-    reportLog.info('Tenant is over its AI token budget — using template narrative');
-    return generateTemplateNarrative(metrics, periodDays, tenantName, resolvedRate);
-  }
-
+  // Route through the central provider instead of constructing an Anthropic
+  // client from process.env.ANTHROPIC_API_KEY.
+  //
+  // This used to be `new Anthropic({ apiKey })` on a hard-coded model. Every
+  // other AI consumer in the product goes through aiModelProvider, which is
+  // where tenant model enablement, per-user model grants and per-user task
+  // grants are enforced. So a user confined to one approved model, or barred
+  // from report_generation entirely, could still push tenant telemetry to the
+  // platform credential simply by asking for a PDF. The budget was the only
+  // gate, and a budget is not an authorization control.
+  //
+  // chat() applies the task ACL, the model ACL, the tenant's enabled-model set
+  // and the budget, and records usage itself — so the manual isOverBudget and
+  // recordUsage calls that used to sit here are gone rather than double-counted.
+  // It returns null on a clean deny (task not granted, over budget) and throws
+  // when no model is configured at all; both fall back to the deterministic
+  // template, which is what a no-key install already got.
   try {
-    const client = new Anthropic({ apiKey });
-    const message = await client.messages.create({
-      model: 'claude-opus-4-5',
-      max_tokens: 800,
-      messages: [{ role: 'user', content: prompt }],
-    });
-
-    const used = ((message as any)?.usage?.input_tokens ?? 0) + ((message as any)?.usage?.output_tokens ?? 0);
-    const content = message.content[0];
-    if (content.type === 'text') {
-      await aiRecordUsage(tenantId, used > 0 ? used : aiEstimateTokens(prompt + content.text));
-      return content.text;
-    }
-    await aiRecordUsage(tenantId, used > 0 ? used : aiEstimateTokens(prompt));
-    return generateTemplateNarrative(metrics, periodDays, tenantName, resolvedRate);
+    const answer = await aiModelProvider.chat(
+      [{ role: 'user', content: prompt }],
+      { tenantId, taskType: 'report_generation', userId: userId ?? null, maxTokens: 800 },
+    );
+    if (answer?.content) return answer.content;
+    reportLog.info('No AI narrative available (task not granted, over budget, or no enabled model) — using template narrative');
   } catch (err: any) {
-    reportLog.warn(`Claude API call failed, falling back to template: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    return generateTemplateNarrative(metrics, periodDays, tenantName, resolvedRate);
+    reportLog.warn(`AI narrative unavailable, falling back to template: ${err?.message ?? String(err)}`);
   }
+  return generateTemplateNarrative(metrics, periodDays, tenantName, resolvedRate);
 }
 
 function generateTemplateNarrative(
@@ -350,7 +365,7 @@ export async function generateReport(config: ReportConfig): Promise<Buffer> {
   });
 
   const metrics = await collectMetrics(config.tenantId, config.periodDays, config.periodEnd);
-  const narrative = await generateNarrative(metrics, config.periodDays, config.tenantName, config.tenantId);
+  const narrative = await generateNarrative(metrics, config.periodDays, config.tenantName, config.tenantId, config.userId);
 
   return buildPdf(config, metrics, narrative);
 }
