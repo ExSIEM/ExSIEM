@@ -6370,9 +6370,10 @@ const covered = new Set<string>();
      && pf?.fields?.direction === "inbound",
     `3cc: the tracker is the id an admin looks the rule up by (got ${JSON.stringify(pf?.fields)})`);
 
-  // Wazuh had no parser, so one of the most widely deployed HIDS stacks reached
-  // the generic JSON fallback. A level-10 alert — a brute force that SUCCEEDED —
-  // arrived at info with no action, no user and no rule id.
+  // Wazuh/OSSEC ingest is deliberately NOT supported. There was a dedicated
+  // parser; it was removed. What matters here is that its absence stays honest —
+  // no parser may claim a Wazuh alert as a Wazuh record, because a record that
+  // looks parsed is how removed ingest gets mistaken for working ingest.
   const wz: any = parseLogLine(JSON.stringify({ timestamp: "2026-08-20T13:20:00.114+0000",
     rule: { level: 10, description: "Multiple authentication failures followed by a success",
       id: "40112", mitre: { id: ["T1110"], tactic: ["Credential Access"] },
@@ -6381,27 +6382,8 @@ const covered = new Set<string>();
     full_log: "Accepted password for root from 203.0.113.66 port 44231 ssh2",
     data: { srcip: "203.0.113.66", srcport: "44231", dstuser: "root" },
     decoder: { name: "sshd" }, location: "/var/log/secure" }));
-  ok(String(wz?.source ?? "") === "wazuh",
-    `3cc: a Wazuh alert is a Wazuh record (got ${wz?.parserUsed})`);
-  ok(wz?.level === "warn" && wz?.fields?.ruleLevel === 10 && wz?.fields?.ruleId === "40112",
-    `3cc: rule.level is Wazuh's own triage and it is read (got ${wz?.level} ${JSON.stringify(wz?.fields?.ruleLevel)})`);
-  ok(wz?.user === "root" && wz?.sourceIp === "203.0.113.66" && wz?.hostname === "web-7f",
-    `3cc: who, from where, on which agent (got ${wz?.user}/${wz?.sourceIp}/${wz?.hostname})`);
-  // A level-13 alert must outrank a level-3 one, or the banding is decoration.
-  const wzHi: any = parseLogLine(JSON.stringify({ timestamp: "2026-08-20T13:21:00.000+0000",
-    rule: { level: 13, description: "Rootkit detected", id: "510", groups: ["rootcheck"] },
-    agent: { id: "004", name: "web-7f" } }));
-  const wzLo: any = parseLogLine(JSON.stringify({ timestamp: "2026-08-20T13:22:00.000+0000",
-    rule: { level: 3, description: "Login session opened", id: "5501", groups: ["authentication_success"] },
-    agent: { id: "004", name: "web-7f" } }));
-  ok(wzHi?.level === "error" && wzLo?.level === "info",
-    `3cc: Wazuh's 0-15 banding survives (13→${wzHi?.level}, 3→${wzLo?.level})`);
-  // The gate needs the numeric level in range — any object called `rule` is not
-  // a Wazuh alert.
-  const notWz: any = parseLogLine(JSON.stringify({ timestamp: "2026-08-20T13:23:00.000Z",
-    rule: { level: 99, description: "some other product" }, agent: { name: "x" } }));
-  ok(String(notWz?.source ?? "") !== "wazuh",
-    `3cc: a level outside Wazuh's own 0-15 scale is not a Wazuh alert (got ${notWz?.parserUsed})`);
+  ok(!/wazuh|ossec/i.test(String(wz?.source ?? "")) && !/wazuh|ossec/i.test(String(wz?.parserUsed ?? "")),
+    `3cc: no parser claims a Wazuh alert as a Wazuh record (source '${wz?.source}', parser '${wz?.parserUsed}')`);
 }
 
 // ── 3cd. Rules that speak the language the parser writes ───────────────────

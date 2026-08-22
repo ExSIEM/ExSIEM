@@ -80,6 +80,11 @@ const ALLOWED: Array<{ file: string; url: string; why: string; probe: RegExp }> 
     why: "reaches a REMOTE federated node the operator typed in; sending our tenant id to a third-party host would leak it",
     probe: /await fetch\(`\$\{form\.baseUrl\}\/api\/health`\)/,
   },
+  {
+    file: "client/src/pages/mobile-install.tsx", url: "${assessment.origin}/api/health",
+    why: "same reason as the federated node above: a reachability probe against the address the OPERATOR typed for their phone, which is a different origin. It must carry no session cookie and no tenant header — `credentials: \"omit\"` and `mode: \"no-cors\"` are the point of it, and the probe below pins both so this exception cannot quietly become a credentialed call",
+    probe: /mode: "no-cors", credentials: "omit"/,
+  },
 ];
 
 // ── Walk client/src ─────────────────────────────────────────────────────────

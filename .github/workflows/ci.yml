@@ -628,6 +628,13 @@ jobs:
         run: npx tsx tests/license-status-disclosure.test.ts
       - name: API-key read-scope floor (scoped keys can't read sensitive admin namespaces — users/audit/tenants/api-keys/integrations — their scope never granted)
         run: npx tsx tests/api-key-read-scope-floor.test.ts
+      # The AI half of that floor landed in 2.1100.0 with nothing exercising it —
+      # `git grep "read:ai" -- tests/` returned zero hits — so a key scoped
+      # read:logs reading the whole AI configuration surface would have come back
+      # silently. The coverage half reads the mounts out of server/, which is how
+      # /api/ai-analyst was found outside the rule.
+      - name: API-key AI read scope (read:logs and use:ai cannot read AI configuration; every mounted /api/ai* route is covered)
+        run: npx tsx tests/api-key-ai-read-scope.test.ts
       - name: Fleet/API-key wave-2 hardening (shared node SSRF guard on ping+alerts; rotate refuses a revoked/expired source key)
         run: npx tsx tests/fleet-apikey-hardening.test.ts
       - name: API-key rotate grace window may only SHORTEN the retired secret's life (never extends a key whose policy expiry falls inside the window)

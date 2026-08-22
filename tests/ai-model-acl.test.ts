@@ -56,7 +56,25 @@ async function main() {
   let fkRejected = false;
   try { await setUserModelAccess(U, T, [randomUUID()]); } catch { fkRejected = true; }
   check(fkRejected, "granting a non-existent model id is rejected (FK)");
-  await setUserModelAccess(U, T, []); // reset after the partial/failed grant
+
+  // …and the REJECTED replacement left the prior restriction standing.
+  //
+  // This is the behavioural half of the transaction fix. The DELETE and the
+  // INSERTs used to autocommit separately, over a model where no rows means
+  // UNRESTRICTED — so an insert failing after the delete had committed did not
+  // merely fail, it removed the restriction it was replacing. The route returned
+  // an error while the user's authorization had already widened to the whole
+  // tenant model set. The gate for this was a source-shape check that
+  // `db.transaction(...)` wraps both statements; that cannot tell a real
+  // transaction from one whose statements escaped it, which is what this does.
+  const afterFailure = await listUserModelAccess(U);
+  check(afterFailure.length === 1 && afterFailure[0] === idB,
+    "a failed replacement rolls back — the prior restriction survives rather than being cleared",
+    `got ${JSON.stringify(afterFailure)}`);
+  check((await getModelAclState(U)).status === "restricted",
+    "…so the user is still RESTRICTED, not silently promoted to unrestricted");
+
+  await setUserModelAccess(U, T, []); // reset after the failed grant
 
   // 4. clearing the ACL restores tenant default
   await setUserModelAccess(U, T, []);

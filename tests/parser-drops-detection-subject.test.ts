@@ -88,6 +88,17 @@ async function main(): Promise<void> {
   // And the removed third-party HIDS ingest really is gone — such a record must
   // no longer be claimed by a dedicated parser, so removed ingest cannot be
   // mistaken for working ingest.
+  //
+  // This went red once, and the reason is worth keeping. A Wazuh parser was
+  // reinstated, which made the assertion look like a stale expectation to relax.
+  // It was not: that parser bound `const d = obj.data` and read only `d.*`, while
+  // `syscheck` is a TOP-LEVEL key — so it labelled the record `file_integrity`
+  // from rule.groups and then emitted nothing naming the file. Every /etc/passwd
+  // rule above is matched against `message`, so all four were inert against
+  // Wazuh ingest. Wazuh support has since been removed outright, which restores
+  // this assertion's premise; the episode is recorded because "the gate is stale"
+  // and "the gate is right and the new code is wrong" look identical from the
+  // failure line alone.
   const hidsRecord: any = parseLogLine(JSON.stringify({
     timestamp: "2026-06-30T12:05:44.900+0000",
     rule: { level: 7, description: "Integrity checksum changed.", id: "550", groups: ["syscheck"] },
