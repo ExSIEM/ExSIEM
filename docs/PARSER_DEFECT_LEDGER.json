@@ -1204,6 +1204,36 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "eset-reported-threat-none-on-a-trojan-detection",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "eset-defaulted-to-allow-when-the-action-was-unreadable",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "leef-message-was-the-vendor-and-the-event-id",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "vcenter-vpxd-event-principal-and-object-unread",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "kafka-authorizer-decision-had-no-verdict-or-source",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

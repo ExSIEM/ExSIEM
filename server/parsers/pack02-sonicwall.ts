@@ -2744,14 +2744,54 @@ export function parseVMware(line: string): NormalizedLog | null {
   // attacker makes — it filed at info with no action.
   const vobdAudit = line.match(/\[(esx\.audit\.[\w.]+)\]/)?.[1];
   const auditRisky = /ssh\.enabled|shell\.enabled|account|dcui|lockdown\.disabled/i.test(vobdAudit ?? "");
+  // ── vpxd event records ─────────────────────────────────────────────────────
+  // vCenter writes its audit trail as a bracketed sequence:
+  //   Event [id] [seq] [time] [vim.event.<Type>] [severity] [principal]
+  //   [object] [chain] [description]
+  // None of it was read. `message` was the RAW LINE, so the event type, the
+  // principal who acted and the object acted on were reachable only by eye, and
+  // `user` stayed empty unless the line happened to match the "User x@ip logged
+  // in" shape. A PermissionAddedEvent granting the Administrator role to a
+  // service account therefore arrived at `info` with no actor at all — on the
+  // control plane for every virtual machine in the estate.
+  const vimEvent = line.match(/\[(vim\.event\.[\w.]+)\]/)?.[1];
+  let vimSeverity: string | undefined, vimUser: string | undefined,
+      vimObject: string | undefined, vimDesc: string | undefined;
+  if (vimEvent) {
+    const after = line.slice(line.indexOf(`[${vimEvent}]`) + vimEvent.length + 2);
+    // Bounded: a vpxd line has a handful of bracket groups, never hundreds.
+    const groups = [...after.matchAll(/\[([^\]]{0,500})\]/g)].slice(0, 8).map((m) => m[1]);
+    vimSeverity = groups[0];
+    vimUser = groups[1] && groups[1] !== "" ? groups[1] : undefined;
+    vimObject = groups[2] && groups[2] !== "" ? groups[2] : undefined;
+    // The description is the last group and the only one that is a sentence.
+    vimDesc = groups.length ? groups[groups.length - 1] : undefined;
+    if (vimDesc === vimObject || vimDesc === vimUser) vimDesc = undefined;
+  }
+  // Permission, role and user-management events are the ones that change who
+  // can do what to the estate — the same reasoning as `auditRisky` above.
+  const vimRisky = /Permission|Role|User(?:Assigned|Unassigned|Password|Account)|Admin/i.test(vimEvent ?? "");
   return {
     timestamp: new Date(), source: "vmware",
-    level: /error|fail|critical|alert/i.test(line) ? "error" : /warn/i.test(line) || auditRisky ? "warn" : "info",
+    level: /error|fail|critical|alert/i.test(vimSeverity ?? line) ? "error"
+      : /warn/i.test(vimSeverity ?? line) || auditRisky || vimRisky ? "warn" : "info",
     category: /vpxd|vcenter/i.test(line) ? "virtualization" : "hypervisor",
-    message: line, hostname: syslogHost ?? line.match(/\b(esxi\S+|vcenter\S+)/i)?.[0],
+    message: vimEvent
+      ? [vimEvent.replace(/^vim\.event\./, ""),
+         vimUser ? `by ${vimUser}` : "",
+         vimObject ? `on ${vimObject}` : "",
+         vimDesc ? `— ${vimDesc.slice(0, 300)}` : ""].filter(Boolean).join(" ")
+      : line,
+    hostname: syslogHost ?? line.match(/\b(esxi\S+|vcenter\S+)/i)?.[0],
     sourceIp: safeIp(userAt?.[2]),
-    user: safeUser(userAt?.[1]),
-    action: userAt && /logged in/i.test(line) ? "login" : auditRisky ? "modify" : undefined,
+    user: safeUser(userAt?.[1] ?? vimUser),
+    action: userAt && /logged in/i.test(line) ? "login"
+      : auditRisky || vimRisky ? "modify"
+      : vimEvent ? vimEvent.replace(/^vim\.event\./, "").slice(0, 64) : undefined,
+    fields: {
+      ...(vimEvent ? { operation: vimEvent.replace(/^vim\.event\./, "").slice(0, 64) } : {}),
+      ...(vimObject ? { targetObject: vimObject.slice(0, 200) } : {}),
+    },
     rawLine: line, parserUsed: "vmware",
   };
 }
