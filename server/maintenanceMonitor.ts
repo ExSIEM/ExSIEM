@@ -327,9 +327,12 @@ const PROBES: Probe[] = [
           return { status: "warning", title: "License expiring soon", message: `License expires in ${Math.ceil(daysLeft)} day(s) (${lic.expiresAt.toLocaleDateString()})`, details };
         return { status: "ok", title: "License", message: `valid, ${Math.round(daysLeft)} days left`, details };
       } catch (e: any) {
-        // The last surviving `probe error → ok`. Every sibling probe was moved to
-        // "unknown" for exactly this shape; this one was missed, so a license
-        // lookup that throws still rendered a green tile.
+        // The sixth instance of the defect the five above were fixed for, missed
+        // because that sweep matched on the wording `probe error:` and this one
+        // said `probe skipped:`. An unlicensed install does NOT reach here —
+        // getActiveLicense swallows its own DB error and returns type "none",
+        // which the ok path above handles by name — so anything that throws out
+        // to this block is a probe that could not determine license state at all.
         return { status: "unknown", title: "License check failed", message: `Cannot tell whether the license is valid — probe error: ${e?.message ?? String(e)}`, details: {} };
       }
     },
