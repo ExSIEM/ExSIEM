@@ -76,8 +76,23 @@ ok(/leaves an INVALID index behind/.test(opt),
 console.log("\n=== a probe that failed does not report ok ===");
 ok(/"ok" \| "warning" \| "critical" \| "disabled" \| "unknown"/.test(maintCode),
   "there is an `unknown` status distinct from both `ok` (verified healthy) and `disabled` (intentionally off)");
-ok((maintCode.match(/status: "unknown"/g) || []).length === 5,
-  "…and all five probes that used to answer `ok` from their catch block now answer `unknown`");
+// This was `(match(/status: "unknown"/g)).length === 5` — a pinned copy of the
+// count, not the invariant. It went red the moment a probe legitimately gained
+// a SIXTH `unknown` (the ingestion probe reporting a platform that has never
+// received an event), which is the same class of condition this section exists
+// to protect. Read the catch blocks instead: what matters is that no probe
+// answers `ok` when its own check threw, however many probes there are.
+{
+  const probes = maintCode.slice(maintCode.indexOf("const PROBES: Probe[] = ["), maintCode.indexOf("\n];"));
+  // Each `} catch (e: any) {` inside PROBES, up to the end of its return.
+  const catchBodies = probes.split(/\}\s*catch \(e: any\) \{/).slice(1);
+  const firstStatus = catchBodies.map((b) => (b.match(/status:\s*"(\w+)"/) || [])[1]);
+  ok(catchBodies.length >= 5, `every probe's failure path is inspected  [${catchBodies.length} catch blocks in PROBES]`);
+  ok(firstStatus.every((s) => s === "unknown" || s === "critical"),
+    `no probe answers ok from its own catch block — a probe that could not run is not evidence of health  [${firstStatus.join(", ")}]`);
+  ok(firstStatus.filter((s) => s === "unknown").length >= 5,
+    "…and the five that used to return a green `probe error: …` answer `unknown`");
+}
 ok(!/status: "ok", title: "Disk", message: `statfs unavailable/.test(maintCode),
   "the disk probe no longer reports green when it cannot measure — disk exhaustion is a top cause of ingest outage, and a blind probe is not evidence the disk is fine");
 ok(/r0\.status === "unknown" \? \{ \.\.\.r0, status: "warning"/.test(maintCode),

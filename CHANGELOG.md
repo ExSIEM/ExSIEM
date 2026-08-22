@@ -3,6 +3,40 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1096.0] - 2026-08-22
+
+### Fixed
+
+- **The license probe reported green when it could not check.** Its catch block
+  returned `status: "ok"` with `message: "probe skipped: …"` — the same false-OK
+  five sibling probes were fixed for, missed because that sweep matched the
+  wording `probe error:`. It now returns `unknown`, which reconcile surfaces at
+  warning. A fresh unlicensed install is unaffected: `getActiveLicense` handles
+  a missing/absent license without throwing, and the ok path names that case
+  explicitly. `server/maintenanceMonitor.ts`
+
+### Changed
+
+- **`tests/health-and-index-integrity.test.ts` reads the invariant instead of a
+  count.** It asserted `status: "unknown"` appeared exactly five times in
+  `maintenanceMonitor.ts`, so a probe that legitimately gained a sixth turned it
+  red without anything being wrong. It now parses the catch blocks inside
+  `PROBES` and asserts that none of them answers `ok` — which is the property
+  the section is named for, holds for any number of probes, and is what found
+  the license defect above.
+
+### Notes
+
+- The full suite (664 tests) was run against a live Postgres 16 instance. 652
+  passed. Of the 12 failures: one was the count assertion above; six reproduce
+  identically on the pre-merge commit and are pre-existing (`audit-durable-store`,
+  `b47-tenant-scoped-fetch`, `backup-truncation-surfacing`, `extraction-depth`,
+  `parser-drops-detection-subject`, `rule-ledger-baseline-freshness`); three
+  (`api-coverage`, `integration-http`, `threat-map-stream-tenant-scope`) require
+  `npm run build` first and pass once `dist/index.js` exists; and two
+  (`logger-concurrent-rotation`, `apt-alias-consolidation`) pass when run
+  individually and failed only under the suite's parallel load.
+
 ## [2.1095.0] - 2026-08-22
 
 ### Fixed — the product asserting what it has not verified
