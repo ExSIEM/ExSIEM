@@ -60,6 +60,7 @@ import { startRollupRefresher } from "./rollupRefresher";
 import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
 import { cleanupOrphanedExecutions, expireStalePendingApprovals } from "./soarEngine";
+import { startSoarScheduler, stopSoarScheduler } from "./soarScheduler";
 import { startAlertStitching } from "./alertStitchingEngine";
 import { startStorageTiering } from "./storageTieringEngine";
 import { startArtifactLifecycle } from "./artifactLifecycle";
@@ -259,6 +260,7 @@ async function stopSingletonEngines(): Promise<void> {
     ["assetDiscovery",       () => assetDisc.stopAssetDiscovery?.()],
     ["agentHealthSweep",     () => stopAgentHealthSweep()],
     ["approvalExpirySweep",  () => stopApprovalExpirySweep()],
+    ["soarScheduler",        () => stopSoarScheduler()],
     ["maintenanceMonitor",   () => maintenance.stopMaintenanceMonitor?.()],
     ["artifactLifecycle",    () => artifact.stopArtifactLifecycle?.()],
     ["storageTiering",       () => tiering.stopStorageTiering?.()],
@@ -1020,6 +1022,10 @@ async function startServer(): Promise<void> {
 
       // Clean up any SOAR executions orphaned by a previous crash (leader worker only)
       _stagger(() => cleanupOrphanedExecutions().catch(() => {}));
+
+      // Register enabled cron-based SOAR playbooks only on the elected leader.
+      // Reconciliation also applies playbook enable/disable and schedule edits.
+      _stagger(() => startSoarScheduler());
 
       // Expire waiting_approval SOAR executions past their playbook's
       // approvalTimeoutMinutes window (the knob was configurable + shown in the UI

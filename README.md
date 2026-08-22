@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1086.0** | Free & Open Source | Enterprise-Grade Security | **3,903 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1087.0** | Free & Open Source | Enterprise-Grade Security | **3,903 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -119,7 +119,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (v2.1086.0) — rules that read the advice instead of the event.** A cloud posture finding — "IMDSv1 ENABLED … an SSRF could steal the role credentials" — raised four alerts: the rule that owns it, plus a Windows token-theft rule, an Azure rule on an AWS instance, and a generic IMDS rule. Three were matching the sentence that *explains* the risk. That is not the healthy-state class, because the weakness is really there; it is its own class, and the healthy-state audit now carries a second corpus for it, gated at one alert per advisory line. On its first run it found `\bWORM\b` matching "a worm such as EternalBlue" — WORM meaning write-once storage — and, fixing that, a rule alerting on `WORM retention ENABLED`, which is the hardened state. Thirteen more duplicates retired, two of them invisible to the name audit and found by the older, slower instrument.
+> **Latest (2.1087.0)** — **scheduled playbooks had nothing to dispatch them.** A playbook with `triggerType: "scheduled"` stored its cron expression, displayed as enabled, and **no code in the server ever read it** — daily, weekly and monthly response automation could never run. A leader-only scheduler fixes it, verified by watching a contained playbook fire at `00:20:00.016` with `trigger_source: scheduled`. It needed two corrections first, because what sits on the other side of this cron is a **response action**: it rejected only the six-field per-second form, while four five-field spellings of *every minute* pass `cron.validate` — and cooldown is no backstop, since `cooldownMinutes: 0` is accepted and disables the check, making sixty unthrottled containment runs an hour reachable. And each cron task closed over the playbook row read at **registration**, so switching a containment playbook to approval-required did nothing while its schedule text was untouched. Measured live: with the row re-read at fire time, flipping that mid-schedule sent the next run to `waiting_approval` instead of executing it.
+
+> **2.1086.0** — **rules that read the advice instead of the event.** A cloud posture finding — "IMDSv1 ENABLED … an SSRF could steal the role credentials" — raised four alerts: the rule that owns it, plus a Windows token-theft rule, an Azure rule on an AWS instance, and a generic IMDS rule. Three were matching the sentence that *explains* the risk. That is not the healthy-state class, because the weakness is really there; it is its own class, and the healthy-state audit now carries a second corpus for it, gated at one alert per advisory line. On its first run it found `\bWORM\b` matching "a worm such as EternalBlue" — WORM meaning write-once storage — and, fixing that, a rule alerting on `WORM retention ENABLED`, which is the hardened state. Thirteen more duplicates retired, two of them invisible to the name audit and found by the older, slower instrument.
 
 > **2.1085.0** — **four records that named themselves and were not heard.** **ESET** writes `threat_name=`, and the capture required `threat` to be followed immediately by `=` — the underscore made it miss, so the message asserted **`threat=none`** on a Trojan detection. That is not an absence but a claim, and `level` reads the same variable, so it filed at `info` too; `action` defaulted to **`allow`**, an anti-malware product stating the malware was permitted to run. The **LEEF** fallback message was the vendor and the event id — "Trend Micro 4000000" — while a Deep Security block of an Apache Struts OGNL injection carried its signature, severity and action as correctly parsed attributes and displayed none of them. **vCenter** writes its audit trail as a bracketed sequence and none of it was read, so **granting the Administrator role on a datacenter arrived at `info` with no actor**. And `kafka.authorizer.logger` writes one fixed sentence that no generic extractor speaks — the one Kafka line that *is* an access-control decision had no verdict and no source address.
 
@@ -5929,6 +5931,22 @@ npm run db:push        # creates required extensions (pg_trgm) + all tables
 npm run dev            # hot-reload dev server on http://localhost:5000
 ```
 
+Two more `.env` settings matter on a **from-source** install, because `install.sh`
+normally handles both and a `git clone` does not:
+
+| Setting | Why it matters from source |
+|---|---|
+| `BACKUP_DIR` | Where the Backup & Recovery dashboard writes. Unset, it defaults to `/var/lib/exsiem/backups`, which nothing has created for the account you are running as — the dashboard blocks **Create Backup** until it is writable. |
+| `PUBLIC_BASE_URL` | The address other devices reach you at. Unset, the Mobile App page falls back to the browser's own origin, and a QR code built from `http://127.0.0.1:5000` sends a phone to itself. |
+
+Both are documented with the exact commands in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
+
+**Using pnpm?** `pnpm install --frozen-lockfile` is supported and needs no manual
+`pnpm approve-builds` step — the dependency build-script policy is committed in
+`pnpm-workspace.yaml`, and `package.json`'s `engines.pnpm` pins the version that reads
+it (pnpm enforces this and tells you to upgrade rather than failing obscurely). See
+**[GETTING_STARTED.md → Installing with pnpm](GETTING_STARTED.md#installing-with-pnpm)**.
+
 ---
 
 ## Theming & Accent Color
@@ -6055,6 +6073,8 @@ To retheme those too, edit their tokens directly in `client/src/index.css`.
 ### 1. Register your admin account
 
 On first visit to `http://localhost:5000` you'll be taken to the registration page. Create your account — it becomes the system admin.
+
+Registration is followed by an **eight-step setup wizard**: a welcome, then Company Information, Team Setup, Notification Preferences, AI Model Configuration, Network Assets and Security Policies, ending at Launch Platform. Each step is saved as you complete it, and **Launch ExSIEM** records the final one before taking you to the dashboard. Nothing there is irreversible — the answers are kept as setup context, and the live configuration behind each area (models, notification channels, policies) is edited on its own page afterwards.
 
 After registering, visit **Support** (`/support`) to see your installation ID, support tier, and optionally register the installation with your company name for priority support contact.
 

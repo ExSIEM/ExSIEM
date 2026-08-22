@@ -18150,7 +18150,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         triggerConditions: z.any().optional(),
         isEnabled: z.boolean().optional(),
         priority: z.number().int().min(1).max(10).optional(),
+        estimatedDuration: z.number().int().min(0).max(86_400).optional(),
         requiresApproval: z.boolean().optional(),
+        // Preserve create-time governance controls rather than silently falling
+        // back to database defaults. Zero approval timeout explicitly opts out.
+        approvalTimeoutMinutes: z.number().int().min(0).max(10_080).optional(),
+        maxConcurrentExecutions: z.number().int().min(1).max(100).optional(),
         cooldownMinutes: z.number().int().min(0).max(1440).optional(),
         tags: z.array(z.string()).max(50).optional(),
         // Custom icon: an inline image data-URL only (rendered via <img src>,
