@@ -27,21 +27,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTechniqueIds: ["T1078.004"],
   },
   {
-    name: "Container Process Execution via exec",
-    description: "Detects remote command execution inside running containers via kubectl exec or docker exec.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kubectl.*exec.*pod.*shell|docker.*exec.*-it.*bash|kubectl.*exec.*-c.*container.*cmd|k8s.*exec.*running.*pod.*unauthorized|container.*exec.*reverse.*shell|kubectl.*exec.*production.*pod)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "Remote Command Execution Inside Container via exec",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1609"],
-  },
-  {
     name: "Kubernetes Secrets Enumeration",
     description: "Detects bulk enumeration of Kubernetes secrets which may contain credentials and API keys.",
     ruleType: "threshold",
@@ -227,7 +212,10 @@ export const RULES_PACK13: SeedRule[] = [
       // EternalChampion, EternalSynergy), the DoublePulsar implant that follows a
       // successful run, and the Trans2 SESSION_SETUP artefact the exploit leaves
       // on the wire. SMB1 being DISABLED by policy stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(EternalBlue|Eternal[\\s_-]?(Romance|Champion|Synergy)|DoublePulsar|MS17-010|CVE-2017-014[3-8]|\\bSMBv?1\\b[^\\n]{0,60}(Trans2|exploit|buffer[\\s_-]?overflow|overflow)|Trans2[^\\n]{0,40}(SESSION_SETUP|exploit))" },
+      // The family names now need an event word within 60 characters. A posture
+      // report saying "a worm such as EternalBlue could spread laterally" is
+      // ADVICE about a weakness, not a sighting, and the bare name read it as one.
+      { field: "message", operator: "regex", value: "(?i)((EternalBlue|Eternal[\\s_-]?(Romance|Champion|Synergy)|DoublePulsar|MS17-010)[^\\n]{0,60}(exploit|attempt|blocked|detect|traffic|implant|scan|payload|signature)|(exploit|attempt|blocked|detect|traffic|implant|scan)[^\\n]{0,40}(EternalBlue|DoublePulsar|MS17-010)|CVE-2017-014[3-8]|\\bSMBv?1\\b[^\\n]{0,60}(Trans2|exploit|buffer[\\s_-]?overflow|overflow)|Trans2[^\\n]{0,40}(SESSION_SETUP|exploit))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -790,7 +778,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects theft or abuse of Azure Managed Identity tokens from IMDS endpoint.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IMDS.*token.*steal|169\\.254\\.169\\.254.*token.*exfil|managed.*identity.*token.*abuse|azure.*IMDS.*metadata.*exfil|MSI.*token.*steal|managed.*identity.*escalat)" },
+      // Was firing on an AWS posture line, because `IMDS.*token.*steal` matched a
+      // report about EC2 IMDSv1. An AZURE rule accusing an AWS instance is the
+      // wrong-framework class invariant 844 exists for. It now needs Azure, MSI or
+      // managed-identity next to the theft, or the Azure metadata token endpoint
+      // itself — which is a different path from the AWS one.
+      { field: "message", operator: "regex", value: "(?i)((azure|\\bMSI\\b|managed[\\s_-]?identity)[^\\n]{0,60}token[^\\n]{0,40}(steal|stol|theft|exfil|abuse)|token[^\\n]{0,40}(steal|stol|theft|exfil)[^\\n]{0,40}(azure|\\bMSI\\b|managed[\\s_-]?identity)|169\\.254\\.169\\.254[^\\n]{0,60}(identity\\/oauth2|metadata\\/identity)|managed[\\s_-]?identity[^\\n]{0,40}escalat)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -955,21 +948,6 @@ export const RULES_PACK13: SeedRule[] = [
     alertTitle: "Heaven's Gate 32-to-64 Bit Transition Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1055"],
-  },
-  {
-    name: "Kernel Driver Exploitation",
-    description: "Detects exploitation of vulnerable kernel drivers for privilege escalation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BYOVD.*detect|bring.*your.*own.*vuln.*driver|kernel.*driver.*exploit|CVE.*kernel.*driver.*exploit|vulnerable.*driver.*load.*escalat|gdrv.*sys.*exploit|dbutil.*sys.*exploit|mhyprot.*exploit|rtcore.*sys.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Vulnerable Kernel Driver Exploitation (BYOVD)",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1068"],
   },
 
   // ── Batch 68: Email / Phishing Advanced ──────────────────────────────────
@@ -1507,21 +1485,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1546.008"],
   },
-  {
-    name: "Windows COM Object Hijacking",
-    description: "Detects COM object hijacking in HKCU registry for persistence and UAC bypass.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(COM.*hijack.*HKCU|HKCU.*CLSID.*modify.*persist|COM.*object.*hijack.*detect|InprocServer32.*HKCU.*set|COM.*elevation.*moniker.*hijack|CLSID.*user.*hive.*inject)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Windows COM Object Hijacking Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.015"],
-  },
 
   // ── Batch 76: Windows Lateral Movement ───────────────────────────────────
   {
@@ -1576,7 +1539,18 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects suspicious kernel module loading that may indicate rootkit installation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kernel.*module.*rootkit|insmod.*suspicious.*module|LKM.*rootkit.*detect|kernel.*module.*hide.*process|rmmod.*replace.*rootkit|modprobe.*suspicious.*load|kernel.*module.*hook.*syscall)" },
+      // Survivor of a pair with "Linux Kernel Module Rootkit Insertion". Reads
+      // what a rootkit module actually needs: an unsigned or forced insmod, a
+      // module loaded out of /tmp or /dev/shm, a sys_call_table or ftrace hook,
+      // and the public LKM rootkits by name. A signed vendor module stays quiet.
+      // `module verification failed` and `tainting kernel` are the kernel's OWN
+      // wording for an unsigned module, and reading them directly is what the
+      // retired rules were reaching for with `modprobe.*unsigned.*module`. Stated
+      // cost: a DKMS-built vendor module (nvidia, virtualbox) on a host without
+      // the vendor's signing key prints the same line. That is a real alert in a
+      // hardened estate and noise in a workstation fleet — tune per tenant, not
+      // by weakening the rule, because the kernel says nothing else about it.
+      { field: "message", operator: "regex", value: "(?i)((insmod|modprobe)[^\\n]{0,60}(unsigned|unknown|force|\\/tmp\\/|\\/dev\\/shm\\/)|(kernel[\\s_-]?module|\\bLKM\\b)[^\\n]{0,40}(rootkit|hide|hook|unsigned)|(rootkit|hide)[^\\n]{0,40}(kernel[\\s_-]?module|\\bLKM\\b)|(sys_call_table|kallsyms_lookup_name|ftrace_hook)[^\\n]{0,40}(hook|patch|modif)|\\bDiamorphine\\b|\\bReptile\\b[^\\n]{0,20}rootkit|\\bsuterusu\\b|module[\\s_-]?verification[\\s_-]?failed|tainting[\\s_-]?kernel)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1707,7 +1681,11 @@ export const RULES_PACK13: SeedRule[] = [
       // what exposed the duplication, as it has all session. This rule was
       // already the broader of the two; folded in the two things it lacked,
       // CVE-2022-0492 and the Leaky Vessels name.
-      { field: "message", operator: "regex", value: "(?i)(CVE-2019-5736|CVE-2020-15257|CVE-2022-0185|CVE-2022-0492|CVE-2024-21626|leaky[\\s_-]?vessels|runc[^\\n]{0,50}(exploit|overwrit|escape|leaked?[\\s_-]?fd)|containerd[^\\n]{0,24}shim[^\\n]{0,24}exploit|container[^\\n]{0,24}(escape|breakout)|docker[^\\n]{0,24}breakout|namespace[^\\n]{0,16}escape|cgroup[^\\n]{0,24}release_agent|nsenter[^\\n]{0,40}(--target\\s{0,2}1|-t\\s{0,2}1|\\bmount\\b)|\\/proc\\/self\\/exe|cap_sys_admin|--privileged[^\\n]{0,40}(exploit|escape|host))" },
+      // Folded in what "Container Escape Attempt Detected" had that this did not:
+      // /proc/1/root, --pid host, and a bind mount of /proc. The containerd-shim
+      // branch was dropped to make room under the 500-char cap — it is already
+      // covered by the generic container-escape alternative.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2019-5736|CVE-2020-15257|CVE-2022-0185|CVE-2022-0492|CVE-2024-21626|leaky[\\s_-]?vessels|runc[^\\n]{0,50}(exploit|overwrit|escape|leaked?[\\s_-]?fd)|container[^\\n]{0,24}(escape|breakout)|docker[^\\n]{0,24}breakout|namespace[^\\n]{0,16}escape|cgroup[^\\n]{0,24}release_agent|nsenter[^\\n]{0,40}(--target\\s{0,2}1|-t\\s{0,2}1|--mount|\\bmount\\b)|\\/proc\\/(self|1)\\/(exe|root)|--pid[\\s=]{0,2}host|mount[^\\n]{0,20}--bind[^\\n]{0,20}\\/proc|cap_sys_admin)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

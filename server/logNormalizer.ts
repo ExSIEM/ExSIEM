@@ -690,10 +690,23 @@ export function normalizeParsedLine(
 }
 
 function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolean }): NormalizedLogResult {
-  const sourceIp = str(pick(raw, ["src", "src_ip", "srcip", "source_ip", "host.ip", "sourceIp", "c-ip", "remote_addr"]));
-  const destinationIp = str(pick(raw, ["dst", "dst_ip", "dstip", "destination_ip", "dest_ip"]));
-  const srcPort = toInt(pick(raw, ["spt", "src_port", "source_port", "c-port"]));
-  const dstPort = toInt(pick(raw, ["dpt", "dst_port", "destination_port", "s-port"]));
+  // pick() is CASE-SENSITIVE — getNestedValue does a plain `obj[path]` — so every
+  // spelling a producer might send has to appear here literally. The source list
+  // carried camelCase `sourceIp`; the destination list did not, and neither
+  // carried camelCase ports. A JSON producer using the obvious camelCase pair
+  // therefore had its source address extracted and its destination address
+  // silently left in raw_payload: `destinationIp:` returned nothing while
+  // `sourceIp:` worked, which reads as a search bug rather than an ingest one.
+  //
+  // Build 57's pipeline audit (PIPE-001) found it and repaired the two webhook
+  // mappers. The asymmetry is HERE, in the normalizer every ingest path shares —
+  // syslog, OTLP, HEC, agent and the two webhook paths — so fixing it at two
+  // call sites left the rest of them losing the same field.
+  // tests/normalizer-alias-symmetry.test.ts holds the two lists in step.
+  const sourceIp = str(pick(raw, ["src", "src_ip", "srcip", "source_ip", "sourceIp", "host.ip", "c-ip", "remote_addr"]));
+  const destinationIp = str(pick(raw, ["dst", "dst_ip", "dstip", "destination_ip", "destinationIp", "dest_ip", "destIp"]));
+  const srcPort = toInt(pick(raw, ["spt", "src_port", "source_port", "sourcePort", "c-port"]));
+  const dstPort = toInt(pick(raw, ["dpt", "dst_port", "destination_port", "destinationPort", "s-port"]));
   const port = dstPort ?? srcPort;
   const protocol = str(pick(raw, ["proto", "protocol", "transport"]));
 

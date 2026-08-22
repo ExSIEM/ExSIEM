@@ -76,6 +76,27 @@ jobs:
         run: npx tsx tests/onboarding-progress-persistence.test.ts
       - name: Security regression invariants (authz / SSRF / injection / detection)
         run: npx tsx tests/security-regression.test.ts
+      # Both are DB-free source gates for the same class: a screen reporting
+      # state that was true a moment ago, or that was never written at all.
+      - name: Control-plane freshness (no invalidated read is browser-cacheable; interrupted work stops claiming to run)
+        run: npx tsx tests/control-plane-freshness-and-recovery.test.ts
+      - name: B57 remediation (onboarding persists, narrative terminates, source test is visible, Ollama tested natively)
+        run: npx tsx tests/b57-remediation.test.ts
+      - name: Tenant workspace predicate (a selection binds every role; no tenant fails closed)
+        run: npx tsx tests/tenant-workspace-predicate.test.ts
+      - name: B57 extended (tenant source scope, IOC liveness, evidence on stitched offenses)
+        run: npx tsx tests/b57-extended-tenant-ioc.test.ts
+      # The DB-backed rule-verification ratchet skips wherever there is no
+      # database — which is every job but detection-gates. So the BASELINE it
+      # guards went stale unnoticed when five releases retired 51 rules. This
+      # bounds the checked-in baseline by the library the source actually
+      # defines, from source alone.
+      - name: Rule ledger baseline is not stale (bounded by the library that ships)
+        run: npx tsx tests/rule-ledger-baseline-freshness.test.ts
+      - name: Pipeline field extraction (a producer's address pair survives, whichever spelling and transport)
+        run: npx tsx tests/pipeline-field-extraction.test.ts
+      - name: Audit attribution (durable rows name the actor, tenant and affected object)
+        run: npx tsx tests/audit-attribution-durability.test.ts
       - name: Notification chat-injection guards (mrkdwn / markdown escaping)
         run: npx tsx tests/notification-injection.test.ts
       - name: Notification dedup identity / severity mapping / Slack header length
@@ -429,7 +450,7 @@ jobs:
       - name: Agent event loss is reported, not just counted (all four drop paths emit; recovery carries the total; a rule reacts)
         run: npx tsx tests/agent-event-loss-reported.test.ts
       - name: A missing tenant fails closed (tenantPredicate throws rather than silently unscoping a query)
-        run: npx tsx tests/tenant-predicate-fail-closed.test.ts
+        run: npx tsx tests/tenant-workspace-predicate.test.ts
       - name: A containment that did not take is loud (agent grades its own outcome; a rule fires; success stays quiet)
         run: npx tsx tests/containment-failure-is-loud.test.ts
       - name: An expired response action alerts (sweep returns rows, severity follows the verb, one alert per action)
@@ -1210,6 +1231,69 @@ jobs:
             echo "✅ import graph loaded cleanly; reached the DATABASE_URL config check (F-01 fixed)."; exit 0
           fi
           echo "❌ Unexpected startup output — did not reach the DATABASE_URL config check."; exit 1
+
+  # ── The artifact a customer downloads must install (B57-INST-001) ───────────
+  # THE JOB THAT WAS MISSING. Every other job here runs `npm ci` in a checkout,
+  # and a checkout is not what a customer gets: they download the release ZIP
+  # (GitHub builds it with `git archive` from the tag) and run install.sh, which
+  # runs `npm ci` when it finds a package-lock.json.
+  #
+  # Builds 54–57 shipped a package.json whose root overrides conflicted with five
+  # of its own direct dependencies. npm rejects that before it opens a socket —
+  # so `npm ci` could not install ANY of those releases, on any network. It took
+  # an outside auditor to find it, and the reason is worth stating: `npm ci`
+  # catches the EOVERRIDE and reports "The `npm ci` command can only install with
+  # an existing package-lock.json", about a file that is present and valid. The
+  # true cause appears only under --verbose. A human skimming a failed log
+  # reasonably concludes the archive is missing a file.
+  #
+  # WHAT THIS PROVES: the exported tree installs with npm's own clean-install
+  # command and produces the binary install.sh checks for.
+  # WHAT IT DOES NOT: it does not run install.sh. That needs root, a supported
+  # distro and PostgreSQL. It runs install.sh's DEPENDENCY STAGE — the same npm
+  # command with the same flags and the same success test — and asserts against
+  # install.sh's source that those are still the ones it uses, so this gate
+  # cannot drift away from the script it stands in for.
+  release-artifact-installs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          # Deliberately NO npm cache. A warm cache can install a tree the
+          # registry alone would not, which is the opposite of what a first
+          # customer install proves.
+      - name: Export the exact artifact GitHub publishes for a tag
+        run: |
+          set -eu
+          git archive --format=zip -o /tmp/exsiem-release.zip HEAD
+          rm -rf /tmp/release && mkdir -p /tmp/release
+          unzip -q /tmp/exsiem-release.zip -d /tmp/release
+          ls /tmp/release | head
+      - name: The archive must carry the lockfile install.sh branches on
+        run: |
+          set -eu
+          # install.sh: `if [[ -f "$INSTALL_DIR/package-lock.json" ]]` chooses
+          # `npm ci` over `npm install`. A lockfile excluded from the archive
+          # would silently downgrade every customer to an unpinned install.
+          test -f /tmp/release/package.json
+          test -f /tmp/release/package-lock.json
+          test -f /tmp/release/install.sh
+      - name: install.sh still installs the way this job installs
+        run: |
+          set -eu
+          grep -q 'npm ci --no-audit --no-fund' install.sh
+          grep -q 'node_modules/.bin/vite' install.sh
+      - name: npm ci — the command install.sh runs, on the artifact it runs it on
+        working-directory: /tmp/release
+        run: npm ci --no-audit --no-fund
+      - name: …and install.sh's own success test must hold
+        run: test -x /tmp/release/node_modules/.bin/vite
+      - name: The override rules npm enforces, asserted directly
+        working-directory: /tmp/release
+        run: npx tsx tests/dependency-overrides-parity.test.ts
 
   # ── Clean install under pnpm (B55-INST-001) ─────────────────────────────────
   # The suite above installs with npm. This repo also ships pnpm-lock.yaml and

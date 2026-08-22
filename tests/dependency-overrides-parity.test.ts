@@ -147,5 +147,107 @@ console.log("\n=== 5. the release-age gate can actually see the whole lockfile =
     `the release-age policy has no exclusions (${excluded.length ? excluded.join(", ") : "none"})`);
 }
 
+console.log("\n=== 6. no root override conflicts with a direct dependency (B57-INST-001) ===");
+// THE BLOCKER THIS SECTION EXISTS FOR. npm refuses to build a tree when the
+// project root overrides one of its OWN direct dependencies to something other
+// than what that dependency already asks for. arborist's rule, verbatim
+// (node.js assertRootOverrides): for every edge out of the project root,
+//
+//     if (edge.spec !== edge.rawSpec && !edge.spec.startsWith('$')) throw EOVERRIDE
+//
+// The Build 54 release-age pins were written as root overrides, and five of the
+// packages they pinned — @aws-sdk/client-s3, uuid, openid-client, input-otp and
+// @types/pg — are also direct dependencies. So `npm ci` threw before touching
+// the network, and install.sh runs `npm ci` whenever a package-lock.json is
+// present: no new customer could install the shipped artifact at all.
+//
+// What made it survive three releases is the error npm SHOWS. `npm ci` catches
+// the EOVERRIDE from loadVirtual and reports "The `npm ci` command can only
+// install with an existing package-lock.json" — a file sitting right there,
+// valid, lockfileVersion 3. The real cause only appears under --verbose. So the
+// rule is asserted here directly rather than trusted to be legible in CI logs.
+//
+// The fix is the `$name` form: the override says "whatever the root asks for,
+// everywhere in the tree", the pinned version lives in dependencies and nowhere
+// else, and the two can no longer disagree because there is only one of them.
+{
+  const directSpecs: Record<string, string> = {
+    ...(pkg.peerDependencies ?? {}), ...(pkg.dependencies ?? {}),
+    ...(pkg.optionalDependencies ?? {}), ...(pkg.devDependencies ?? {}),
+  };
+  const conflicts: string[] = [];
+  const refs: Array<[string, string]> = [];
+
+  for (const [name, value] of Object.entries(npmOverrides)) {
+    // A nested override ({"postcss": {"nanoid": "..."}}) scopes a SUBTREE and
+    // never applies to the root edge, so it cannot conflict.
+    if (typeof value !== "string") continue;
+    const direct = directSpecs[name];
+    if (direct === undefined) continue;
+    if (value.startsWith("$")) { refs.push([name, value.slice(1)]); continue; }
+    if (value !== direct) conflicts.push(`${name}: direct "${direct}" vs override "${value}"`);
+  }
+
+  ok(conflicts.length === 0,
+    `no root override conflicts with a direct dependency — npm throws EOVERRIDE and reports it as a missing lockfile${conflicts.length ? ":\n      " + conflicts.join("\n      ") : ""}`);
+
+  // A `$name` reference is only legal if the name resolves, and only useful if
+  // what it resolves to is an exact version — `$uuid` pointing at "^13.0.0"
+  // would satisfy npm and quietly un-pin the release-age guard it replaced.
+  for (const [name, ref] of refs) {
+    const target = directSpecs[ref];
+    ok(typeof target === "string",
+      `override "${name}": "$${ref}" resolves to a declared dependency`);
+    ok(typeof target === "string" && /^\d+\.\d+\.\d+(-[\w.]+)?$/.test(target),
+      `"${ref}" is pinned to an exact version (${target ?? "unresolved"}) — a range here would leave the tree-wide pin naming a range`);
+  }
+  // Either legal form is accepted, because npm accepts either: an identical
+  // literal spec on both sides, or a `$name` reference. What must not vary is
+  // that the five packages which are BOTH release-age pinned and direct
+  // dependencies stay pinned to an exact version — a range on either side
+  // un-pins the guard while still satisfying npm.
+  const pinnedAndDirect = ["@aws-sdk/client-s3", "uuid", "openid-client", "input-otp", "@types/pg"];
+  for (const name of pinnedAndDirect) {
+    const spec = directSpecs[name];
+    ok(typeof spec === "string" && /^\d+\.\d+\.\d+$/.test(spec),
+      `${name} is pinned to an exact version (${spec ?? "absent"}) — the release-age pin is only a pin if it names one`);
+  }
+}
+
+console.log("\n=== 7. the npm lockfile carries the pins, and is age-gated like pnpm's ===");
+// The second half of the same defect. package-lock.json had never been
+// regenerated after the Build 54 pins landed, so it still resolved
+// @aws-sdk/client-s3 3.1106.0, openid-client 6.8.3 and @types/pg 8.20.0 — the
+// versions the pins exist to replace — while package.json and pnpm-lock.yaml
+// both said otherwise. The npm lock is the one install.sh installs from.
+{
+  const npmLock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
+  const rootOf = (name: string) => npmLock.packages?.[`node_modules/${name}`]?.version;
+  const directSpecs: Record<string, string> = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+
+  for (const name of ["@aws-sdk/client-s3", "uuid", "openid-client", "input-otp", "@types/pg"]) {
+    ok(rootOf(name) === directSpecs[name],
+      `package-lock.json resolves ${name} to the pinned ${directSpecs[name]} (got ${rootOf(name) ?? "nothing"})`);
+    ok(directSpecs[name] === pnpmOverrides[name],
+      `${name} is pinned to the same version on both sides (npm ${directSpecs[name]} vs pnpm ${pnpmOverrides[name]})`);
+  }
+
+  // npm has no minimumReleaseAge, so regenerating this lock obeys the window
+  // only if something makes it: the audit must READ the file, and the
+  // regeneration command must apply the cutoff.
+  const auditSrc = readFileSync(new URL("../tools/supply-chain-age-audit.mjs", import.meta.url), "utf8");
+  ok(/function lockedVersionsNpm\s*\(/.test(auditSrc) &&
+     /\{ file: "package-lock\.json", parse: lockedVersionsNpm \}/.test(auditSrc),
+    "the release-age gate parses package-lock.json, not only pnpm-lock.yaml");
+  ok(/refusing to audit a subset and call it clean/.test(auditSrc.slice(auditSrc.indexOf("function lockedVersionsNpm"))),
+    "the npm lockfile parser also fails loudly rather than under-counting");
+
+  const regenSrc = readFileSync(new URL("../tools/regenerate-npm-lock.mjs", import.meta.url), "utf8");
+  ok(/minimumReleaseAge/.test(regenSrc) && /--before=/.test(regenSrc),
+    "the npm lockfile is regenerated with --before set from the declared window, not by a bare npm install");
+  ok(pkg.scripts?.["lock:npm"] === "node tools/regenerate-npm-lock.mjs",
+    "…and that command is the documented one (npm run lock:npm)");
+}
+
 console.log(`\n=== dependency-overrides-parity: ${passed} passed, ${failed} failed ===`);
 if (failed) { console.log("FAILURES:\n - " + fails.join("\n - ")); process.exit(1); }

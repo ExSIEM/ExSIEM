@@ -304,21 +304,6 @@ export const RULES_PACK08: SeedRule[] = [
 
   // ── Container Runtime Security ─────────────────────────────────────────────
   {
-    name: "Container Process Execution Anomaly",
-    description: "Detects unexpected process executions inside containers that deviate from baseline.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*exec.*shell.*anomaly|kubectl.*exec.*shell.*container|docker.*exec.*bash.*suspicious|container.*runtime.*unexpected.*process|falco.*detect.*container.*exec)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "Anomalous Process Execution Inside Container",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1609"],
-  },
-  {
     name: "Falco Security Alert - Container Drift",
     description: "Detects Falco alerts indicating container drift (new binary written during runtime).",
     ruleType: "pattern_match",
@@ -1170,7 +1155,13 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects attempts to delete or modify immutable/WORM backup storage.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DeleteObjectVersion|PutObjectLockConfiguration|DeleteObjectLock|BypassGovernanceRetention|object.?lock|\\bWORM\\b|immutab\\w*.{0,24}(\\bdelete|\\bremove|\\bdisable))" },
+      // `\bWORM\b` matched the word "worm" in a posture line reading "a worm such
+      // as EternalBlue could spread laterally". WORM here means write-once storage;
+      // case-insensitively it is also the malware sense, and nothing separated the
+      // two. Every storage term now needs a weakening verb near it — and that fixed
+      // a second defect the decoy exposed: `WORM retention ENABLED` is the hardened
+      // state, and the old pattern alerted on it as a deletion attempt.
+      { field: "message", operator: "regex", value: "(?i)(DeleteObjectVersion|DeleteObjectLock|BypassGovernanceRetention|PutObjectLockConfiguration[^\\n]{0,60}(GOVERNANCE|\\boff\\b|remov|disab)|(object[\\s_.-]?lock|\\bWORM\\b|immutab\\w{0,6})[^\\n]{0,24}(delete|remov|disabl|bypass|shorten|reduc)|(delete|remov|disabl|bypass)[^\\n]{0,24}(object[\\s_.-]?lock|\\bWORM\\b|immutab\\w{0,6}))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -133,7 +133,12 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects known Windows kernel privilege escalation exploits including EternalBlue derivatives and common local privilege escalation CVEs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EternalBlue|MS17-010|CVE-2021-36934.*HiveNightmare|CVE-2022-21999.*SpoolFool|kernel.*exploit.*priv.*esc|win32k.*privilege.*escalation|ntoskrnl.*exploit)" },
+      // Dropped EternalBlue and MS17-010. They belong to the SMB rule named for
+      // them — EternalBlue is a remote SMB exploit, not a local kernel privilege
+      // escalation, and the description's claim about "EternalBlue derivatives"
+      // was doing the work the pattern could not. What is left is the local
+      // privesc set: HiveNightmare, SpoolFool, PrintNightmare, win32k, ntoskrnl.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2021-36934|HiveNightmare|SeriousSAM|CVE-2022-21999|SpoolFool|PrintNightmare|CVE-2021-34527|win32k[^\\n]{0,40}(privilege|escalat|exploit)|ntoskrnl[^\\n]{0,40}exploit|kernel[^\\n]{0,30}exploit[^\\n]{0,30}(privilege|escalat)|\\bKASLR\\b[^\\n]{0,30}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1136,22 +1141,6 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTechniqueIds: ["T1611"],
   },
   {
-    name: "Kubernetes Secret Bulk Enumeration",
-    description: "Detects bulk listing or reading of Kubernetes secrets which may indicate credential harvesting.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "contains", value: "kubernetes" },
-      { field: "message", operator: "regex", value: "(?i)(kubectl.*get.*secrets|list.*secrets.*namespace|secrets.*list.*all|k8s.*secret.*enumerate)" },
-    ],
-    ruleLogic: { threshold: 5, groupBy: "src_ip" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Credential Access",
-    alertTitle: "Kubernetes Secrets Bulk Enumeration",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.007"],
-  },
-  {
     name: "Pod Security Policy Disabled in Kubernetes",
     description: "Detects disabling of Pod Security Policies or Admission Controllers weakening cluster security.",
     ruleType: "pattern_match",
@@ -1540,32 +1529,17 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTechniqueIds: ["T1547.001"],
   },
   {
-    name: "COM Object Hijacking for Persistence",
-    description: "Detects registration of COM objects in HKCU to hijack legitimate COM calls for persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(HKCU.*CLSID.*InprocServer32.*DLL|COM.*hijack.*registry.*HKCU|CLSID.*user.*hive.*new.*entry|COM.*object.*redirect.*malicious))|(?:(COM.*object.*hijack|HKCU.*CLSID.*InprocServer|COM.*hijack.*persist|CLSID.*user.*registry.*hijack|COM.*server.*user.*level.*register|InProcServer32.*HKCU.*hijack))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "COM Object Hijacking for Persistence Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.015"],
-  },
-  {
     name: "Scheduled Task Created via API",
     description: "Detects scheduled task creation using COM APIs or direct WMI bypassing command-line logging.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ITaskService.*RegisterTask.*API|RegisterTaskDefinition.*COM|schtasks.*create.*hidden.*API|Task.*Scheduler.*COM.*bypass|scheduled.*task.*XML.*hidden)" },
+      // Was `ITaskService.*RegisterTask.*API` — five phrasings that all needed the
+      // word "API" in the log. The distinction this rule exists for is real: a
+      // task registered through the COM interface leaves no schtasks.exe command
+      // line, so RegisterTaskDefinition and Schedule.Service are the evidence,
+      // alongside a 4698 whose task definition carries <Hidden>true</Hidden>. An
+      // ordinary schtasks /create belongs to the other scheduled-task rule.
+      { field: "message", operator: "regex", value: "(?i)(RegisterTaskDefinition|ITaskService[^\\n]{0,40}(RegisterTask|NewTask)|Schedule\\.Service[^\\n]{0,40}(CreateObject|RegisterTask)|(^|\\D)4698\\D[^\\n]{0,200}(<Hidden>true|Hidden[\\s:=]{1,3}true)|Task[\\s_-]?Scheduler[^\\n]{0,40}COM[^\\n]{0,30}(bypass|direct))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

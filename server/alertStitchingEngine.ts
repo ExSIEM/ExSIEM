@@ -536,6 +536,24 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
               if (er.length > 0 && await linkToExisting(er[0].id)) return [null];
             }
 
+            // Evidence counters on this row, both deliberately:
+            //
+            // iocCount — IOC-derived alerts now carry the indicator that matched
+            // (fireIocAlert persists `iocs`), so an offense that exists SOLELY
+            // because of an IOC hit stops reporting zero of them (IOC-003).
+            //
+            // logCount — starts at 0 and is set by recordOffenseLogMappings
+            // below to the unique source logs actually mapped (FIND-02), rather
+            // than a flat 1 the Logs tab may not be able to substantiate.
+            //
+            // Kept ABOVE the literal rather than inline: security-regression
+            // invariant 248 asserts `createdBy: "system"` appears within 400
+            // characters of `source: "alert_stitching"` — the narrative engine
+            // early-returns on a null author, so a stitched offense that loses
+            // createdBy silently stops generating narratives. Comments inline
+            // here pushed that distance to 492 and turned a live invariant red.
+            const alertIocs = (alert as any).iocs;
+            const stitchedIocCount = Array.isArray(alertIocs) ? alertIocs.length : 0;
             const [newOffense] = await tx.insert(offenses).values({
               title: alert.title,
               description: buildOffenseNarrative(alert),
@@ -544,10 +562,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
               source: "alert_stitching",
               category: alert.category || "other",
               riskScore: 0,
-              iocCount: 0,
-              // Starts at 0; recordOffenseLogMappings below sets it to the unique source
-              // logs actually mapped (FIND-02), rather than a flat 1 that the Logs tab
-              // may not be able to substantiate.
+              iocCount: stitchedIocCount,
               logCount: 0,
               artifactCount: 0,
               tenantId: alert.tenantId,

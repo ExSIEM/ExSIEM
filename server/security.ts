@@ -620,6 +620,9 @@ const DURABLE_AUDIT_EVENTS: ReadonlySet<string> = new Set([
   'security_alert', 'suspicious_activity', 'tenant_isolation_violation', 'unauthorized_access',
   'audit_log_accessed', 'file_upload',
   'retention_policy_created', 'retention_policy_updated', 'retention_policy_deleted',
+  // Agent credential lifecycle changes must be queryable: a revoked agent should
+  // leave an attributable record even when the caller does not pass req to auditLog.
+  'agent_revoked',
   // Support access must be DURABLE: "who could see this deployment, and when"
   // is a compliance question, and a rotating winston file is not an answer.
   'support_access_granted', 'support_access_revoked', 'support_access_rejected',
@@ -677,6 +680,13 @@ export const auditLog = (eventOrObject: string | any, detailsOrReq?: any, req?: 
     const ip = request ? String((request as any).ip || ((request as any).socket?.remoteAddress) || "").replace(/^::ffff:/i, "") : "";
     const ua = request ? String((request.headers?.["user-agent"] as string) ?? "") : "";
     const outcome = (details && (details.success === false || details.outcome === "failure")) ? "failure" : "success";
+    // Older mutation handlers pass an explicitly server-derived userId/tenantId
+    // inside details but omit the Request argument. Persist those values in the
+    // indexed audit columns as a compatibility fallback so audit filtering and
+    // compliance reporting do not silently see blank actor/tenant dimensions.
+    const durableUserId = userInfo?.id ?? (typeof details?.userId === "string" ? details.userId : null);
+    const durableTenantId = userInfo?.tenantId ?? (typeof details?.tenantId === "string" ? details.tenantId : null);
+    const durableResourceId = details?.resourceId ?? details?.offenseId ?? details?.sourceId ?? details?.agentId ?? details?.ruleId ?? details?.iocId ?? details?.userId ?? details?.id ?? null;
     void (async () => {
       try {
         const { storage } = await import("./storage");
@@ -686,12 +696,12 @@ export const auditLog = (eventOrObject: string | any, detailsOrReq?: any, req?: 
           source: "api",
           description: typeof details?.description === "string" ? details.description.slice(0, 500) : null,
           details: (details ?? null) as any,
-          userId: userInfo?.id ?? null,
-          tenantId: userInfo?.tenantId ?? null,
+          userId: durableUserId,
+          tenantId: durableTenantId,
           ipAddress: ip || null,
           userAgent: ua ? ua.slice(0, 500) : null,
           resourceType: (details?.resourceType ?? null) as any,
-          resourceId: (details?.resourceId ?? details?.offenseId ?? details?.userId ?? details?.id ?? null) as any,
+          resourceId: durableResourceId as any,
           outcome,
         } as any);
       } catch (err: any) {
@@ -755,6 +765,10 @@ function getEventSeverity(event: string, details: any): 'low' | 'medium' | 'high
 
 // Security event types
 export const SecurityEvents = {
+  // Agent credential lifecycle. Named rather than passed as a bare string at the
+  // call site: the durable-audit allowlist is keyed on this exact value, so a
+  // typo would be a silently non-durable security event.
+  AGENT_REVOKED: 'agent_revoked',
   LOGIN_SUCCESS: 'login_success',
   LOGIN_FAILURE: 'login_failure',
   LOGOUT: 'logout',

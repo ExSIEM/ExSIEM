@@ -1102,7 +1102,13 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects access to Kubernetes secrets which may expose credentials and API keys.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(objectRef.*secrets.*get|k8s.*secret.*get|namespaces.*secrets.*credentials|kubectl.*get.*secrets|resource.*secrets.*verb.*get|requestURI.*\\/secrets\\/)" },
+      // The k8s-audit parser normalises an audit event to `get secrets/name
+      // ns=kube-system by dev-user code=200`, so every raw-key branch below was
+      // unreachable on ingested telemetry. The final branch is the verb and the
+      // resource as the parser writes them. `list` and `watch` are included:
+      // listing every Secret in a namespace reads them all, which is the same
+      // exposure as a single get and the shape a token-harvesting script uses.
+      { field: "message", operator: "regex", value: "(?i)(objectRef.*secrets.*get|k8s.*secret.*get|namespaces.*secrets.*credentials|kubectl.*get.*secrets|resource.*secrets.*verb.*get|requestURI.*\\/secrets\\/|\\b(?:get|list|watch)\\s+secrets\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1540,7 +1546,11 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects creation of new IAM users which may be used for persistent backdoor access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(eventName.*CreateUser|CreateUser.*requestParameters|aws.*iam.*CreateUser|CreateUser.*userName)" },
+      // Every branch named a RAW CloudTrail key, and the CloudTrail parser
+      // rewrites the message to `CreateUser by arn:aws:iam::…:user/admin
+      // target=bob` — so none of them could match an ingested record. The last
+      // two branches are that shape, in both orders.
+      { field: "message", operator: "regex", value: "(?i)(eventName.*CreateUser|CreateUser.*requestParameters|aws.*iam.*CreateUser|CreateUser.*userName|\\bCreateUser\\b[^\\n]{0,200}\\barn:aws:iam\\b|\\barn:aws:iam\\b[^\\n]{0,200}\\bCreateUser\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1667,21 +1677,6 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTechniqueIds: ["T1548.001"],
   },
   {
-    name: "Kernel Module Loaded",
-    description: "Detects insmod/modprobe kernel module loading which may install rootkits.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(syscall=175|KERN_MODULE|key=module_insert|insmod.*\\.ko|module_insert|kernel.*module.*loaded.*insmod|insmod.*rootkit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Kernel Module Loaded (Possible Rootkit)",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1547.006"],
-  },
-  {
     name: "Cron Job Created for Persistence",
     description: "Detects crontab modifications or /etc/crontab access used for persistent code execution.",
     ruleType: "pattern_match",
@@ -1695,21 +1690,6 @@ export const RULES_PACK14: SeedRule[] = [
     alertTitle: "Cron Job Created or Modified",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1053.003"],
-  },
-  {
-    name: "LD_PRELOAD Hijacking Detected",
-    description: "Detects LD_PRELOAD environment variable manipulation for shared library hijacking.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LD_PRELOAD.*\\/tmp|ld_preload_hijack|key=ld_preload|a2.*LD_PRELOAD|export.*LD_PRELOAD.*\\/tmp|LD_PRELOAD.*evil)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "LD_PRELOAD Library Hijack Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1574.006"],
   },
   {
     name: "Execution from Temporary Directory",
@@ -2152,7 +2132,12 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects emails with malicious attachments classified by email security gateways.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(classification.*malware.*malwareScore|malwareScore.*[1-9][0-9]|proofpoint.*malware.*attachment|filename.*\\.exe.*malware|classification.*malware.*messageParts)" },
+      // Survivor of a pair with "Email Attachment Malware Detected". Keeps the
+      // Proofpoint fields that only this side had (classification, malwareScore)
+      // and folds in the generic gateway wording the other side read: an
+      // attachment quarantined or blocked with a malware family named, and the
+      // executable extensions a mail gateway strips.
+      { field: "message", operator: "regex", value: "(?i)(classification[^\\n]{0,30}malware|malwareScore[\"'\\s:=]{1,4}[1-9][0-9]|(attachment|filename)[^\\n]{0,60}(quarantin|blocked|stripped)[^\\n]{0,40}(trojan|ransomware|malware|virus|exploit)|(trojan|ransomware|malware|virus)[^\\n]{0,40}(attachment|filename)|filename[^\\n]{0,40}\\.(exe|scr|js|vbs|hta|iso|img|lnk)\\b[^\\n]{0,40}(block|quarantin|malware))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -2285,7 +2270,12 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects an NTLM network logon (Event 4624, LogonType 3) reporting KeyLength 0 — the signature of a pass-the-hash authentication that reuses a stolen NTLM hash rather than the plaintext password.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)\"?AuthenticationPackageName\"?\\s*[:=]\\s*\"?NTLM\"?.{0,200}\"?KeyLength\"?\\s*[:=]\\s*\"?0\"?" },
+      // Both spellings. The first is the RAW Windows JSON, which is the only
+      // thing this rule matched — and conditions resolve `log.message`, so on
+      // parsed telemetry (which is all a SIEM ever stores) it was inert. The
+      // second is what the Windows logon parser writes: `auth=NTLM keyLength=0`.
+      // Either order, because a future field ordering must not silence it again.
+      { field: "message", operator: "regex", value: "(?i)(\"?AuthenticationPackageName\"?\\s*[:=]\\s*\"?NTLM\"?.{0,200}\"?KeyLength\"?\\s*[:=]\\s*\"?0\"?|\\bauth=NTLM\\b[^\\n]{0,120}\\bkeyLength=0\\b|\\bkeyLength=0\\b[^\\n]{0,120}\\bauth=NTLM\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

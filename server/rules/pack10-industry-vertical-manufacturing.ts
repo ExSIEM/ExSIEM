@@ -1461,21 +1461,6 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Threat Hunting Rules ──────────────────────────────────────────────────────
   {
-    name: "Living-Off-the-Land Binary (LOLBin) Abuse Chain",
-    description: "Detects chains of LOLBAS usage patterns that indicate attacker use of trusted binaries for malicious purposes.",
-    ruleType: "sequence",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certutil.*download.*exec|mshta.*vbscript.*exec|wmic.*process.*call.*create|regsvr32.*scrobj.*exec|rundll32.*javascript.*exec|msconfig.*shell.*spawn|pcalua.*exec)" },
-    ],
-    ruleLogic: { threshold: 3 },
-    timeWindowMinutes: 15,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "LOLBin Abuse Chain Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218"],
-  },
-  {
     name: "Parent-Child Process Anomaly Hunt",
     description: "Detects anomalous parent-child process relationships that indicate process hollowing, injection, or unusual spawning.",
     ruleType: "pattern_match",
@@ -1825,21 +1810,6 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Data Protection & Privacy ─────────────────────────────────────────────────
   {
-    name: "GDPR Data Subject Request Data Over-Access",
-    description: "Detects when a GDPR data subject request retrieves an excessive amount of personal data indicating potential abuse.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GDPR.*data.*subject.*access.*request|data.*subject.*request.*excessive|SAR.*data.*over.*collect|personal.*data.*export.*anomaly.*volume|DSAR.*bulk.*export|GDPR.*SAR.*excessive.*records)" },
-    ],
-    ruleLogic: { threshold: 10, groupBy: "user" },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Compliance",
-    alertTitle: "GDPR Data Subject Request Over-Access",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
-  {
     name: "PCI DSS Cardholder Data Detected in Logs",
     description: "Detects presence of cardholder data (PANs) in log files, which violates PCI DSS requirements.",
     ruleType: "pattern_match",
@@ -1876,21 +1846,6 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Zero-Day & Unknown Threat Hunting ────────────────────────────────────────
   {
-    name: "Heap Spray Attack Pattern",
-    description: "Detects heap spray attack patterns used to exploit memory corruption vulnerabilities including browser and document exploits.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(heap.*spray.*detect|heap.*spray.*shellcode|memory.*spray.*pattern|nop.*sled.*memory|heap.*corrupt.*spray|0x0c0c0c0c.*heap.*spray|memory.*allocation.*spray.*pattern)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Exploitation",
-    alertTitle: "Heap Spray Exploitation Attempt",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1203"],
-  },
-  {
     name: "Use-After-Free Memory Exploitation",
     description: "Detects use-after-free memory exploitation attempts against browsers, document readers, or system software.",
     ruleType: "pattern_match",
@@ -1921,7 +1876,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects return-oriented programming chains used to bypass DEP/NX memory protections in exploitation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ROP.*chain.*detect|return.*oriented.*programming.*exploit|ROP.*gadget.*chain|DEP.*bypass.*ROP|NX.*bypass.*ROP.*chain|ret2libc.*exploit|ROP.*shellcode.*substitute)" },
+      // Survivor of a pair, and rewritten: a ROP chain is not something a log
+      // narrates, it is something a MITIGATION reports. Exploit Guard names its
+      // own mitigations — StackPivot, SimExecFlow, Caller — and those, plus the
+      // ret2libc/ret2plt family and an explicit DEP/NX/CFG bypass, are what a
+      // real estate sees. An Exploit Guard policy being applied stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(\\bROP[\\s_-]?(chain|gadget)|return[\\s_-]?oriented[\\s_-]?programming|\\bret2(libc|plt|csu)\\b|(DEP|NX|CFG|ASLR)[^\\n]{0,30}bypass[^\\n]{0,30}(ROP|gadget|chain)|ExploitGuard[^\\n]{0,40}(ROP|StackPivot|Caller|SimExec)|\\bStackPivot\\b|\\bSimExecFlow\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

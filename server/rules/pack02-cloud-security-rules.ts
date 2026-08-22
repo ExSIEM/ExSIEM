@@ -165,21 +165,6 @@ export const RULES_PACK02: SeedRule[] = [
 
   // ── Email / Phishing Detection Rules ──────────────────────────────────────
   {
-    name: "Email Attachment Malware Detected",
-    description: "Detects when an email gateway or endpoint security solution identifies a malicious attachment.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(malicious.*attachment|attachment.*malware|email.*threat.*detected|attachment.*blocked.*(\\btrojan|\\bransomware|\\bmalware|\\bvirus|\\bexploit))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Malware",
-    alertTitle: "Malicious Email Attachment Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1566.001"],
-  },
-  {
     name: "Email Forwarding Rule Created to External Domain",
     description: "Detects when an inbox forwarding rule is created that forwards emails to an external, non-corporate email address.",
     ruleType: "pattern_match",
@@ -234,7 +219,13 @@ export const RULES_PACK02: SeedRule[] = [
       // API-server audit event has. Stays MEDIUM on purpose: exec into a
       // container happens in every cluster every day, and the rule cannot see
       // the namespace-and-identity context that would make it high.
-      { field: "message", operator: "regex", value: "(?i)(pods/exec|\"?subresource\"?\\s*[:=]\\s*\"?exec|requestURI[^\\n]{0,120}/exec\\?|kubectl[^\\n]{0,60}\\bexec\\b|\"?resource\"?\\s*[:=]\\s*\"?pods\"?[^\\n]{0,120}\"?subresource\"?\\s*[:=]\\s*\"?exec|\\bexec\\b[^\\n]{0,40}(\\binto|\\binside)[^\\n]{0,20}(\\bcontainer|\\bpod))" },
+      // Survivor of a pair the name audit could not see either — "Container
+      // Process Execution via exec" shares almost no words with this name. This
+      // rule wins on both ATT&CK id (T1609, Container Administration Command) and
+      // pattern: it already read the audit-log JSON forms, requestURI and
+      // resource/subresource, which the twin did not. Folded in the twin's
+      // docker exec, crictl and Falco branches.
+      { field: "message", operator: "regex", value: "(?i)(pods\\/(exec|attach)|[\"']?subresource[\"']?\\s{0,2}[:=]\\s{0,2}[\"']?(exec|attach)|requestURI[^\\n]{0,120}\\/exec\\?|kubectl[^\\n]{0,60}\\bexec\\b|docker[^\\n]{0,40}\\bexec\\b[^\\n]{0,40}(-it|\\/bin\\/(bash|sh)|\\bbash\\b|\\bsh\\b)|crictl[^\\n]{0,20}exec|Terminal shell in container|\\bexec\\b[^\\n]{0,40}(into|inside)[^\\n]{0,20}(container|pod))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -258,21 +249,6 @@ export const RULES_PACK02: SeedRule[] = [
     alertTitle: "Kubernetes Cluster-Admin Binding Created",
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1098"],
-  },
-  {
-    name: "Container Escape Attempt Detected",
-    description: "Detects known container escape techniques including mounting /proc, /sys, or using nsenter to break out to the host.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(nsenter.*--mount|mount.*--bind.*/proc|docker.*--pid.*host|runc.*override|cgroup.*release_agent.*exploit|/proc/1/root)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Container Escape Attempt",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
   },
   {
     name: "Kubernetes API Server Anonymous Access Attempt",
@@ -1134,7 +1110,12 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects unauthorized access to systems containing GDPR-regulated personal data outside of approved data access workflows.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(gdpr.*data.*access|personal.*data.*export|data.*subject.*record|right.*to.*erasure.*request|privacy.*database.*access)" },
+      // Survivor of a pair with "GDPR Data Subject Request Data Over-Access".
+      // Both described the same access from different angles and neither could
+      // fire. Reads the request vocabulary itself — DSAR, SAR, right to erasure,
+      // portability — and a bulk personal-data export. Training records that
+      // mention GDPR stay quiet.
+      { field: "message", operator: "regex", value: "(?i)((GDPR|DSAR|\\bSAR\\b|data[\\s_-]?subject)[^\\n]{0,60}(access[\\s_-]?request|erasure|portability|export)|right[\\s_-]?to[\\s_-]?(erasure|be[\\s_-]?forgotten)|personal[\\s_-]?data[^\\n]{0,40}(export|bulk|extract))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -1633,7 +1614,15 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // that did not run. This IS that union, written out -- same pattern, same
       // highest-of severity, same unioned technique ids -- so behaviour is
       // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(LD_PRELOAD\\s*=|export\\s+LD_PRELOAD|LD_LIBRARY_PATH=[^\\n]{0,40}/tmp|/etc/ld\\.so\\.preload))|(?:(LD_PRELOAD.*malicious.*lib|LD_PRELOAD.*suspicious.*path|ld.*preload.*inject.*process|shared.*library.*inject.*LD_PRELOAD|/etc/ld\\.so\\.preload.*modified))" },
+      // Survivor of a pair the NAME audit could not see: "Linux LD_PRELOAD
+      // Hijacking" shares only two of three meaningful words and sits under a
+      // different technique id, so it scored below the reporting threshold. The
+      // multiplicity bench found it the moment the twin was rewritten and started
+      // firing — which is the older, more expensive instrument still earning its
+      // place. This rule wins on ATT&CK id (T1574.006 is LD_PRELOAD) and takes
+      // the twin's narrower pattern: a bare `LD_PRELOAD=` matches jemalloc,
+      // faketime and audit shims that ordinary unit files set every boot.
+      { field: "message", operator: "regex", value: "(?i)(LD_PRELOAD[^\\n]{0,60}(\\/tmp\\/|\\/dev\\/shm\\/|\\/var\\/tmp\\/|\\/home\\/)|ld_preload_hijack|key=[\"']?ld_preload|\\/etc\\/ld\\.so\\.preload|LD_AUDIT[^\\n]{0,40}(\\/tmp\\/|\\/dev\\/shm\\/)|LD_LIBRARY_PATH=[^\\n]{0,40}\\/tmp)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1718,7 +1707,10 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects loading of unsigned or unexpected kernel modules which could indicate rootkit installation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\binsmod|\\bmodprobe|kernel.*module.*loaded|lkm.*loaded|rootkit.*module|/dev/kmem.*access)" },
+      // Survivor of a pair with "Kernel Module Loaded". Union of both, minus the
+      // rootkit branches — those belong to "Linux Kernel Module Rootkit", and
+      // carrying them here meant one malicious insmod raised two criticals.
+      { field: "message", operator: "regex", value: "(?i)(\\binsmod\\b[^\\n]{0,60}\\.ko|syscall=175|key=[\"']?module_insert|\\bmodule_insert\\b|KERN_MODULE|(kernel[\\s_-]?module|\\bLKM\\b)[^\\n]{0,30}loaded|\\/dev\\/kmem[^\\n]{0,20}access)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1795,26 +1787,17 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
 
   // ── Windows Advanced Threats ──────────────────────────────────────────────
   {
-    name: "WMI Subscription for Persistence",
-    description: "Detects creation of WMI event subscriptions used for fileless persistence on Windows systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WMI.*subscription.*created|__EventFilter.*created|__EventConsumer.*created|__FilterToConsumerBinding|ActiveScriptEventConsumer|CommandLineEventConsumer.*suspicious)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "WMI Event Subscription Created for Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.003"],
-  },
-  {
     name: "COM Object Hijacking",
     description: "Detects modification of COM object registry keys by non-admin users to hijack legitimate application functionality.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HKCU.*Software.*Classes.*CLSID.*InprocServer32|COM.*hijack|HKCU.*Classes.*\\{[0-9A-F-]{36}\\}.*InprocServer)" },
+      // Survivor of a THREE-way: "COM Object Hijacking for Persistence" and
+      // "Windows COM Object Hijacking" described the same registry write. The
+      // technique is defined by the write landing in the USER hive and shadowing
+      // the machine one, so both surviving branches require HKCU. A first draft
+      // carried a hive-agnostic CLSID branch and fired on an ordinary HKLM
+      // installer write — which is how COM registration normally works.
+      { field: "message", operator: "regex", value: "(?i)(HKCU[^\\n]{0,80}Classes[^\\n]{0,60}CLSID[^\\n]{0,80}(InprocServer32|LocalServer32|TreatAs)|HKEY_CURRENT_USER[^\\n]{0,100}CLSID[^\\n]{0,80}(InprocServer32|LocalServer32)|COM[^\\n]{0,20}(object|server)[^\\n]{0,20}hijack)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1896,7 +1879,13 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // lower severity. Folded in SeImpersonatePrivilege abuse and the rest of the
       // potato family. Named-pipe impersonation deliberately stays with its own
       // rule — the two are different techniques and the boundary is kept clean.
-      { field: "message", operator: "regex", value: "(?i)(ImpersonateLoggedOnUser|DuplicateTokenEx|SeImpersonatePrivilege[^\\n]{0,40}(exploit|abuse|unexpected)|token[^\\n]{0,20}(impersonation|theft|steal)|juicy[\\s_-]?potato|rotten[\\s_-]?potato|sweet[\\s_-]?potato|hot[\\s_-]?potato|printspoofer|incognito[^\\n]{0,20}token)" },
+      // The bare `token.*theft` branch was firing on a CLOUD posture finding — a
+      // hardening report that names IMDSv1 and then explains that an SSRF "could
+      // steal" the role credentials. A rule reading the explanation accuses the
+      // report. This is a Windows technique (T1134.001), so the generic branch now
+      // needs a Windows word next to it: an access/primary/user token, or theft
+      // named alongside a process, SYSTEM or lsass.
+      { field: "message", operator: "regex", value: "(?i)(ImpersonateLoggedOnUser|DuplicateTokenEx|SeImpersonatePrivilege[^\\n]{0,40}(exploit|abuse|unexpected)|(access|primary|windows|user)[\\s_-]?token[^\\n]{0,20}(impersonat|theft|steal|stol)|token[\\s_-]?(impersonation|theft)[^\\n]{0,30}(windows|process|SYSTEM|lsass)|juicy[\\s_-]?potato|rotten[\\s_-]?potato|sweet[\\s_-]?potato|hot[\\s_-]?potato|printspoofer|incognito[^\\n]{0,20}token)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

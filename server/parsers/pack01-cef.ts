@@ -261,9 +261,22 @@ export function parseLEEF(line: string): NormalizedLog | null {
     },
     // Surface msg= alongside the EventID label so the scorer sees the
     // threat description (mirrors the CEF Bug #2 fix).
+    // …and when there is no `msg=` the fallback was the VENDOR and the EVENT
+    // ID: "Trend Micro 4000000". Deep Security, and LEEF generally, names the
+    // event in `name=` and describes it in `desc=` — a blocked Apache Struts
+    // OGNL injection carried its signature name, its severity and its action as
+    // parsed attributes and displayed none of them. Compose from what the
+    // record actually named; the vendor/id form remains the last resort.
     message: extensions.msg
       ? `${eventId || "leef"}: ${extensions.msg}`
-      : `${vendor} ${eventId}`,
+      : ([extensions.name || "",
+          extensions.desc && extensions.desc !== extensions.name ? extensions.desc : "",
+          extensions.cat ? `cat=${extensions.cat}` : "",
+          extensions.act ? `act=${extensions.act}` : "",
+          extensions.sev ? `sev=${extensions.sev}` : "",
+          extensions.src && extensions.dst
+            ? `${extensions.src} → ${extensions.dst}${extensions.dstPort || extensions.dstport ? ":" + (extensions.dstPort || extensions.dstport) : ""}` : ""]
+         .filter(Boolean).join(" ") || `${vendor} ${eventId}`),
     // identSrc is the LEEF "identity source" address — per the IBM QRadar /
     // Juniper JSA LEEF spec it is "an extra IPv4 or IPv6 address" that ties an
     // event to a true user/host identity, NOT a user name. It belongs at the

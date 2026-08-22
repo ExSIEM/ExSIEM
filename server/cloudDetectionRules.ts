@@ -1090,7 +1090,14 @@ const GCP_RULES: CloudRule[] = [
 
 // ── All cloud rules combined ────────────────────────────────────────────────
 
-const ALL_CLOUD_RULES: CloudRule[] = [...AWS_RULES, ...AZURE_RULES, ...GCP_RULES];
+// Exported so the rule library's size is introspectable without a database.
+// tests/rule-ledger-baseline-freshness.test.ts bounds the checked-in
+// verification baseline by what the library actually defines: five releases of
+// duplicate-collision work retired 51 rules and nobody regenerated the
+// baseline, and nothing noticed because the only gate that reads it needs a
+// seeded Postgres. A rule has to be in the library to be seeded, so the library
+// is the bound — and counting it must not itself require the database.
+export const ALL_CLOUD_RULES: CloudRule[] = [...AWS_RULES, ...AZURE_RULES, ...GCP_RULES];
 
 // ── Seed function ────────────────────────────────────────────────────────────
 

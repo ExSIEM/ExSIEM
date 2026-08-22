@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.1077.0",
+  "version": "2.1086.0",
   "engines": {
     "node": ">=20.0.0",
     "pnpm": ">=10.33.0"
@@ -45,6 +45,7 @@
     "verify:db": "node --env-file-if-exists=.env tools/verify-db-gates.mjs",
     "audit:age": "node --env-file-if-exists=.env tools/supply-chain-age-audit.mjs",
     "audit:age:all": "node --env-file-if-exists=.env tools/supply-chain-age-audit.mjs --all",
+    "lock:npm": "node tools/regenerate-npm-lock.mjs",
     "verify:leaks": "node --env-file-if-exists=.env tools/leaked-test-tenants.mjs",
     "verify:leaks:gate": "node --env-file-if-exists=.env tools/leaked-test-tenants.mjs --gate",
     "health:once": "node --env-file-if-exists=.env tools/service-health-recorder.mjs --once",

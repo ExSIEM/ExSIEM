@@ -194,21 +194,6 @@ export const RULES_PACK09: SeedRule[] = [
 
   // ── 1000-Rule Milestone Batch ─────────────────────────────────────────────
   {
-    name: "Windows DCOM Lateral Movement",
-    description: "Detects DCOM-based lateral movement executing code on remote hosts.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DCOM.*lateral.*movement|MMC20.*Application.*remote|ShellWindows.*DCOM.*exec|ShellBrowserWindow.*DCOM.*remote|DCOM.*remote.*code.*exec)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "DCOM-Based Lateral Movement Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.003"],
-  },
-  {
     name: "Windows Subsystem for Linux Abuse",
     description: "Detects misuse of Windows Subsystem for Linux to bypass security controls.",
     ruleType: "pattern_match",
@@ -478,21 +463,6 @@ export const RULES_PACK09: SeedRule[] = [
     alertTitle: "MSSQL Linked Server Lateral Movement",
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1210"],
-  },
-  {
-    name: "Cloud Metadata Service IMDS Abuse",
-    description: "Detects exploitation of Instance Metadata Service endpoints on various cloud providers.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(169\\.254\\.169\\.254.*SSRF.*abuse|IMDS.*exploit.*cloud|instance.*metadata.*SSRF|cloud.*metadata.*service.*SSRF.*exploit|AWS.*GCP.*Azure.*IMDS.*SSRF)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Cloud Instance Metadata Service (IMDS) SSRF Abuse",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.005"],
   },
   {
     name: "XML Signature Wrapping Attack",

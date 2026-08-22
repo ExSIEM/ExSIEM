@@ -129,6 +129,50 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1080.0 ─────────────────────────────────────────────────────────────
+  // The audit's fourth tier, 0.60-0.99. The pairs are getting harder to judge:
+  // at this overlap a name can differ by two real words and still be one
+  // detection, or differ by one and be two. Each of these was read alongside its
+  // twin's PATTERN before being retired, not just its name.
+  "Reflective DLL Injection": "DLL Injection or Reflective Loading",
+  "Container Process Execution Anomaly": "Container Process Execution via exec",
+  "LD_PRELOAD Hijacking Detected": "Linux LD_PRELOAD Hijacking",
+  "Kernel Driver Exploitation": "Kernel Driver Exploitation (BYOVD)",
+  "GDPR Data Subject Request Data Over-Access": "GDPR Data Subject Request System Access",
+  "Living-Off-the-Land Binary (LOLBin) Abuse Chain": "Living-Off-the-Land Binary Execution Chain",
+  "Email Attachment Malware Detected": "Malicious Email Attachment Detected",
+  "Container Escape Attempt Detected": "Container Runtime Escape Detected",
+  "Large File Upload to Personal Storage": "Large File Upload to External Storage",
+  // Two the NAME audit could not see, found by the multiplicity bench the moment
+  // the merges above made their twins fire. "Linux LD_PRELOAD Hijacking" scored
+  // below the reporting threshold against "…Injection"; "Container Process
+  // Execution via exec" shares almost no words with "Kubernetes Pod Exec into
+  // Running Container". This is the audit's stated blind spot, demonstrated —
+  // and the reason the older, slower instrument is still worth running.
+  "Linux LD_PRELOAD Hijacking": "Linux LD_PRELOAD Injection",
+  "Container Process Execution via exec": "Kubernetes Pod Exec into Running Container",
+  // A multi-cloud duplicate, plus a name that was narrower than the rule. The
+  // survivor keys on 169.254.169.254, which is the metadata address on AWS, Azure
+  // and GCP alike — so calling it "AWS EC2" told a responder it covered one cloud
+  // when it covers three.
+  "Cloud Metadata Service IMDS Abuse": "Cloud Instance Metadata Service (IMDS) Abuse",
+  "AWS EC2 Instance Metadata Service Abuse": "Cloud Instance Metadata Service (IMDS) Abuse",
+  // ── 2.1075.0 ─────────────────────────────────────────────────────────────
+  // The audit's third tier, 0.66-0.99. Two three-way clusters this time: COM
+  // object hijacking under three names, and four kernel-module rules that were
+  // really two detections (a module loading, and a module being a rootkit).
+  // "Kubernetes Secret Bulk Enumeration" is the plainest case yet — its first
+  // condition was `contains "kubernetes"`, which is every line a cluster emits.
+  "COM Object Hijacking for Persistence": "COM Object Hijacking",
+  "Windows COM Object Hijacking": "COM Object Hijacking",
+  "Linux Kernel Module Rootkit Insertion": "Linux Kernel Module Rootkit",
+  "Kernel Module Loaded": "Linux Kernel Module Loaded",
+  "Return-Oriented Programming Chain Detected": "Return-Oriented Programming (ROP) Chain Detected",
+  "Heap Spray Attack Pattern": "Heap Spray Shellcode Pattern Detected",
+  "Fast-Flux DNS Infrastructure Detected": "Fast Flux DNS Detected",
+  "Kubernetes Secret Bulk Enumeration": "Kubernetes Secret Enumeration",
+  "Windows DCOM Lateral Movement": "DCOM Lateral Movement Detected",
+  "WMI Subscription for Persistence": "WMI Event Subscription for Persistence",
   // ── 2.1074.0 ─────────────────────────────────────────────────────────────
   // The name-collision audit's second tier. The 1.00-score band is exhausted, so
   // these come from 0.75-0.99: names that differ by a real word rather than by
