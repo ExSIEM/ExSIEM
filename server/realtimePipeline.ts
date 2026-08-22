@@ -426,8 +426,25 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         break;
       }
       case "not_regex": {
+        // Read the SAME surface the positive operator reads. On `message` a
+        // positive regex is matched against message+raw (SEARCHABLE_KEY), while
+        // this negation used to see the parsed `message` alone — so a rule could
+        // match a token that exists only in the raw line, and the not_regex
+        // written to suppress exactly that match could not see it. Every
+        // suppression in the library was unreliable in the same way, silently:
+        // the feed-exclusion idiom, the awareness-training decoys, the
+        // approved-engagement exclusions. Measured on a ServiceNow change record
+        // approving a pen test, whose not_regex matched the text by hand and
+        // still let two rules through.
+        //
+        // The asymmetry also made suppressions UNTESTABLE by reading them: the
+        // pattern is right there beside the positive and looks like it applies.
         const rx = c.regex;
-        checks.push((log) => { const s = String((log as any)[field] ?? ""); return !regexTest(rx, s.length > 4096 ? s.slice(0, 4096) : s); });
+        checks.push((log, lc) => {
+          const s = isMsg ? (lc[SEARCHABLE_KEY] ?? String((log as any)[field] ?? ""))
+                          : String((log as any)[field] ?? "");
+          return !regexTest(rx, s.length > 4096 ? s.slice(0, 4096) : s);
+        });
         break;
       }
       case "gt": {

@@ -129,6 +129,41 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1092.0 ─────────────────────────────────────────────────────────────
+  // Two rules that shipped under one CVE from two different packs. The survivor
+  // already matched the payload itself; the retired one held only prose chains,
+  // every alternative of which was a strict subset of the survivor's first
+  // branch ("spring4shell.*exploit" cannot match anything "spring4shell" does
+  // not). The collision audit scored the pair 0.67 and it sat unreviewed.
+  "Spring4Shell Exploitation Attempt (CVE-2022-22965)": "Spring4Shell Exploitation Attempt",
+  // Both were prose chains for one CVE and one framework, shipped from separate
+  // packs. Rewriting the survivors is what surfaced them: the rewritten rule and
+  // the duplicate fired together on the same evidence line.
+  "PrintNightmare Exploit Detection": "PrintNightmare Exploitation",
+  "Metasploit Framework Activity": "Metasploit Framework Activity Detected",
+  "Metasploit Meterpreter Session Detected": "Metasploit Framework Activity Detected",
+  // WITHDRAWN, not renamed. This was a second prose chain for the same technique
+  // as "EDR Agent Tampered or Uninstalled" and was named for an uninstall it had
+  // no way to observe. The first fix renamed it to cover disabling-in-place
+  // instead — until checking the neighbourhood showed T1562.001 already has five
+  // rules, two of them Defender-specific and both good. Renaming would have made
+  // a sixth rule for ground already covered, which is the backlog this release is
+  // trying to shrink. Its evidence lives in "Windows Defender Real-Time
+  // Protection Disabled", "Windows Defender Exclusion Added" and "Security Tool
+  // Disabled"; nothing is lost by it going away.
+  "Security Agent Uninstall Detected": null,
+  // Renamed only; the pattern was already good. It claimed to have ruled out a
+  // sanctioned engagement, and nothing in it consults a change calendar.
+  "Exploitation Framework Detected Without Authorized Change": "Exploitation or Post-Exploitation Framework Executed",
+  // A three-way cluster for one CVE, found by writing a decoy rather than by
+  // reading names: a WSUS record saying KB4565351 had been APPLIED raised two
+  // criticals, because naming a CVE is what patch reporting does all day.
+  "MS-NRPC Zerologon Exploitation": "Zerologon Exploitation Attempt",
+  "ZeroLogon (CVE-2020-1472) Exploitation": "Zerologon Exploitation Attempt",
+  // Folded into the multi-protocol rule, which now carries the same
+  // outside-the-baseline qualifier this one had. Three rules were alerting on a
+  // single Modbus write, and a Modbus write is what the protocol is FOR.
+  "Modbus Coil / Register Write from Unexpected Host": "OT Protocol Anomaly Detected",
   // ── 2.1089.0 ─────────────────────────────────────────────────────────────
   // A three-way actor cluster: one group split across two verticals plus a
   // general rule, none of which could fire. And a third rule for /etc/passwd,

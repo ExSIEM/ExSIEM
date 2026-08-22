@@ -1006,7 +1006,7 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Unusual rate of cloud API calls, possible credential abuse or automated attack",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AccessDenied.*Describe|Unauthorized.*List|api.*rate.*exceeded|cloud.*api.*unusual)" },
+      { field: "message", operator: "regex", value: "(?i)(AccessDenied.*Describe|Unauthori[sz]ed.*List|api.*rate.*exceeded|cloud.*api.*unusual)" },
     ],
     ruleLogic: { threshold: 20, groupBy: "user" },
     timeWindowMinutes: 5,

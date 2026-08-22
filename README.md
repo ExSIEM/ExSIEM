@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1092.0** | Free & Open Source | Enterprise-Grade Security | **3,879 Log Parsers · 1,568 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1094.0** | Free & Open Source | Enterprise-Grade Security | **3,879 Log Parsers · 1,560 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -28,8 +28,8 @@ pricing, no license key.
 | 95-day investigation across all three tiers (download + decrypt + merge) | **719–745 ms p50** |
 | Recent-window search | **4 ms p50** |
 
-**In the box:** 3,879 log parsers · 1,568 detection rules mapped to MITRE ATT&CK
-(1,488 out-of-box · 49 cloud · 31 AI/MCP), of which **1,547 are enabled on a fresh
+**In the box:** 3,879 log parsers · 1,560 detection rules mapped to MITRE ATT&CK
+(1,480 out-of-box · 49 cloud · 31 AI/MCP), of which **1,539 are enabled on a fresh
 install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · statistical UEBA (self-baseline **and**
@@ -122,7 +122,11 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (v2.1092.0) — the README rule is written down and gated, not remembered.** Several Claude sessions work on this repo at once, and there was no `CLAUDE.md`, no `.claude/` directory, and no line in CONTRIBUTING telling any of them that the front door is part of the change. The only part of README that never drifted is the part `tools/release-notes.mjs` writes; everything a person had to remember did — `BACKUP_DIR`, `PUBLIC_BASE_URL` and `FIELD_ENCRYPTION_KEY` each reached the code and one or two documents while an install guide still described the old world. So a section header in `.env.example` tagged `[first-run]` now declares a setting an operator must choose early, and `tests/first-run-docs-coverage.test.ts` fails the suite unless every install document names it. It found **five live gaps** on its first run — `FIELD_ENCRYPTION_KEY`, listed under `── Required ──`, appeared in no install guide and not in the configuration reference at all.
+> **Latest (2.1094.0)** — **two products that said almost nothing, two that said none.** **Sophos XG** states the rule that fired and where the traffic came from, and the fallback message used neither: a denied inbound RDP attempt from Russia rendered as the two words **"Firewall Deny"**, with both endpoints, the protocol, the interface, the rule id and the source country all parsed or one match away and none of them shown. **Snort 3**'s syslog output omits the `[**]` markers, so the message capture already contains the bracketed classification — which was then appended a second time. **PingFederate** had a parser for its JSON shape only, and `audit.log` is what the product actually writes, so the default deployment's federated-authentication trail reached generic syslog: **a failed SSO assertion for a named subject, from a named address, against a named service provider, arrived with no user, no verdict and no level.** And **Rapid7 InsightIDR** had no parser at all — an "Ingress From Disallowed Country" alert at **HIGH** arrived at `info` with no user and no asset.
+
+> **2.1093.0** — **the shape of a rule predicts whether it has ever fired, and two thirds of the library have the wrong shape.** A "prose chain" is three or more words joined by unbounded `.*` — `lambda.*function.*code.*inject`, `known.*malware.*hash.*executed` — the author describing the attack, or restating the rule's own title, rather than quoting the log. Measured against the verification ledger: **bounded rules are 78.4% PROVEN, prose chains 7.3%**, and **941 of the 1,059 rules the ledger calls UNTESTED are prose chains**. That is not a curiosity — it is nearly the whole untested backlog, and it is why the rules "never match real events". Eleven criticals were rewritten on what the products actually emit (Zerologon's 4742-from-ANONYMOUS-LOGON, PrintNightmare's spooler event 808, Spring4Shell's payload in a web access log, an EDR's hash-and-verdict, `toJSON(secrets)`), each one turning UNTESTED into PROVEN. Writing decoys for them found more than the rewrites did: a **three-way Zerologon cluster** that alerted twice on a WSUS record saying the patch had been *applied*; two ICS rules firing at critical on an ordinary in-baseline Modbus write, which is what the protocol is *for*; a rule titled "Carbon Black/CrowdStrike Sensor Disabled" raising on Microsoft Defender; and an engine defect that made **every `not_regex` in the library unreliable** — negations read the parsed message while positives read message *and* raw line, so a suppression written next to the pattern it suppresses could not see what that pattern matched. Nine duplicates retired, 245 regexes taught that "unauthorised" is spelled with an s outside the US, and invariant 852 now ratchets the prose-chain backlog so it can only shrink.
+
+> **2.1092.0** — **the README rule is written down and gated, not remembered.** Several Claude sessions work on this repo at once, and there was no `CLAUDE.md`, no `.claude/` directory, and no line in CONTRIBUTING telling any of them that the front door is part of the change. The only part of README that never drifted is the part `tools/release-notes.mjs` writes; everything a person had to remember did — `BACKUP_DIR`, `PUBLIC_BASE_URL` and `FIELD_ENCRYPTION_KEY` each reached the code and one or two documents while an install guide still described the old world. So a section header in `.env.example` tagged `[first-run]` now declares a setting an operator must choose early, and `tests/first-run-docs-coverage.test.ts` fails the suite unless every install document names it. It found **five live gaps** on its first run — `FIELD_ENCRYPTION_KEY`, listed under `── Required ──`, appeared in no install guide and not in the configuration reference at all.
 
 > **2.1091.0** — **two independent honesty passes on the same number, both wrong, in opposite directions.** This branch and `main` each audited README.md's headline rule count after it drifted to "1,802+", and the merge conflicted: `main` computed 1,579, this branch 1,547. Reconciling them found that **four** modules seed detection content and neither pass counted the right three. `main` summed out-of-box + cloud + **agent** — counting 42 endpoint rules that seed to a different table and never reach the correlation engine, while omitting the 31 in `aiSecurityRules.ts` that do. This branch pinned the docs to the verification *ledger*, which records what has been PROVEN rather than what SHIPS: it lagged the library by 12 rules and knew nothing of the agent set. The two errors nearly cancelled, which is why neither was caught. Counted from the modules the seeders actually read and split by engine: **1,568 correlation rules** (1,488 + 49 cloud + 31 AI/MCP) and **42 endpoint agent rules**, confirmed against a freshly seeded tenant. The gate also now states what a fresh install *runs* — 1,547, because 21 rules ship switched off until they are tuned — since quoting only the larger figure is the same flattery in a subtler form. Plus six unreached criticals rewritten on real evidence, five duplicates retired including a three-way Lazarus cluster, and two decoys that caught three rules reading a threat feed's *catalogue* as a sighting.
 
@@ -6413,7 +6417,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,568 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,560 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -6541,7 +6545,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,568 out-of-box correlation rules, 3,879 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,560 out-of-box correlation rules, 3,879 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -6618,7 +6622,7 @@ is honest — and the docs say so in the same words.
                     │       │   drops=0 SLO · backpressure sources │
                     │       ▼                                     │
                     │  Real-Time Pipeline                         │
-                    │    ├─ Correlation Engine (1,568 rules)      │
+                    │    ├─ Correlation Engine (1,560 rules)      │
   CEF / LEEF        │    ├─ AI Sampler → AI Models                │
   ──────────────────►    ├─ MITRE Pattern Matcher (60 techniques) │
                     │    ├─ Alert Auto-Enrichment Pipeline         │
@@ -6714,7 +6718,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,568 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,560 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **49 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

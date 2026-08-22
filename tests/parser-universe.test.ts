@@ -4639,7 +4639,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 188;    // may only grow
+  const FIXED_FLOOR = 192;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6662,6 +6662,71 @@ const covered = new Set<string>();
   const mer2: any = parseLogLine("<134>1 1787070700.114 mx-branch-01 security_event ids_alerted signature=1:2019401:3 priority=2 src=203.0.113.67:1234 dst=10.4.2.21:80 message: ET POLICY suspicious download");
   ok(String(mer2?.source ?? "") === "meraki",
     `3cf: the hyphenated hostname still routes (got ${mer2?.parserUsed})`);
+}
+
+// ── 3cg. Two products that said almost nothing, two that said none ─────────
+{
+  // Sophos XG states the rule that fired and where the traffic came from, and
+  // the fallback message used neither: a denied inbound RDP attempt from Russia
+  // rendered as the two words "Firewall Deny".
+  const xg: any = parseLogLine('<30>device="SFW" date=2026-08-20 time=14:32:00 timezone="UTC" device_name="XGS2100" log_id=010101600001 log_type="Firewall" log_component="Firewall Rule" log_subtype="Denied" status="Deny" fw_rule_id=12 in_interface="Port2" src_ip=203.0.113.66 src_country_code=RUS dst_ip=10.4.2.20 protocol="TCP" src_port=44231 dst_port=3389 packets=1 bytes=60');
+  ok(/203\.0\.113\.66:44231/.test(String(xg?.message ?? "")) && /10\.4\.2\.20:3389/.test(String(xg?.message ?? "")),
+    `3cg: a firewall denial names what it denied (got ${xg?.message})`);
+  ok(xg?.fields?.sourceCountry === "RUS" && xg?.fields?.ruleName === "12",
+    `3cg: the rule that fired and where it came from (got ${JSON.stringify(xg?.fields)})`);
+  // Sophos writes `R1` for "no country" (a reserved/private address) — it is a
+  // placeholder, not a country, and must not be reported as one.
+  const xgLocal: any = parseLogLine('<30>device="SFW" date=2026-08-20 time=14:33:00 device_name="XGS2100" log_type="Firewall" log_subtype="Allowed" status="Allow" fw_rule_id=3 src_ip=10.4.2.9 src_country_code=R1 dst_ip=10.4.2.20 protocol="TCP" src_port=5100 dst_port=443');
+  ok(!xgLocal?.fields?.sourceCountry && !/R1/.test(String(xgLocal?.message ?? "")),
+    `3cg: R1 is Sophos' spelling of "no country" (got ${xgLocal?.fields?.sourceCountry})`);
+
+  // Snort 3's syslog output omits the `[**]` markers, so the message capture
+  // runs to `{PROTO}` and already CONTAINS the bracketed classification —
+  // which was then appended a second time.
+  const sn: any = parseLogLine('<33>Aug 20 14:34:00 ids1 snort[1122]: [1:2025644:3] "ET EXPLOIT Possible ETERNALBLUE MS17-010 Echo Response" [Classification: A Network Trojan was detected] [Priority: 1] {TCP} 203.0.113.66:44231 -> 10.4.2.20:445');
+  const snClassCount = (String(sn?.message ?? "").match(/A Network Trojan was detected/g) || []).length;
+  ok(snClassCount === 1,
+    `3cg: the classification appears once, not twice (got ${snClassCount}: ${sn?.message})`);
+  ok(/ETERNALBLUE/.test(String(sn?.message ?? "")) && sn?.level === "error",
+    `3cg: …and the signature and its priority survive (got ${sn?.level})`);
+
+  // PingFederate: only the JSON shape had a parser, and audit.log is what the
+  // product actually writes. A FAILED SSO assertion reached generic syslog.
+  const pf: any = parseLogLine("<134>Aug 20 14:38:00 pf1 PingFederate: 2026-08-20 14:38:00,114| tracking-id:9f2b| subject:jrivera| ip:203.0.113.90| app:SP-Salesforce| connectionid:acme:sp| protocol:SAML20| role:IdP| status:failure| adapterid:HTMLForm| description:Authentication failed");
+  ok(String(pf?.source ?? "") === "pingfederate" && pf?.category === "authentication",
+    `3cg: audit.log is PingFederate's own default layout (got ${pf?.parserUsed})`);
+  ok(pf?.user === "jrivera" && pf?.sourceIp === "203.0.113.90" && pf?.fields?.outcome === "failure",
+    `3cg: subject, address and outcome (got ${pf?.user}/${pf?.sourceIp}/${JSON.stringify(pf?.fields?.outcome)})`);
+  ok(pf?.level === "warn" && /SP-Salesforce/.test(String(pf?.message ?? "")),
+    `3cg: a failed federation names the service provider (got ${pf?.level})`);
+  const pfOk: any = parseLogLine("<134>Aug 20 14:39:00 pf1 PingFederate: 2026-08-20 14:39:00,114| tracking-id:9f2c| subject:jrivera| ip:10.4.2.9| app:SP-Salesforce| protocol:SAML20| role:IdP| status:success| adapterid:HTMLForm");
+  ok(pfOk?.level === "info" && pfOk?.fields?.outcome === "success",
+    `3cg: a successful assertion is not a failure (got ${pfOk?.level})`);
+  // The gate needs subject AND status — naming the product is not enough.
+  const pfNot: any = parseLogLine("<134>Aug 20 14:40:00 pf1 systemd: Started PingFederate service.");
+  ok(String(pfNot?.source ?? "") !== "pingfederate" || pfNot?.parserUsed !== "pingfederate-audit",
+    `3cg: a line that merely mentions PingFederate is not an audit record (got ${pfNot?.parserUsed})`);
+
+  // InsightIDR had no parser, so its own `priority` — the whole of its triage —
+  // went unread and a HIGH alert arrived at info.
+  const idr: any = parseLogLine(JSON.stringify({ alert_type: "Attacker Behavior Detected",
+    alert_id: "9f2b", title: "Suspicious Authentication - Ingress From Disallowed Country",
+    priority: "HIGH", created_at: "2026-08-20T14:46:00Z", disposition: "UNDECIDED",
+    actors: [{ type: "USER", name: "jrivera" }], source_ip: "203.0.113.90",
+    target_asset: "vpn1", rrn: "rrn:idr:us:acme:alert:9f2b" }));
+  ok(String(idr?.source ?? "") === "insightidr" && idr?.level === "error",
+    `3cg: HIGH is not informational (got ${idr?.parserUsed}/${idr?.level})`);
+  ok(idr?.user === "jrivera" && idr?.hostname === "vpn1" && idr?.sourceIp === "203.0.113.90",
+    `3cg: the actor, the asset and the address (got ${idr?.user}/${idr?.hostname})`);
+  // A detection product REPORTS; naming an allow/deny would state an
+  // enforcement decision InsightIDR never made.
+  ok(!idr?.action,
+    `3cg: a detection product does not render a verdict (got ${idr?.action})`);
+  const idrLow: any = parseLogLine(JSON.stringify({ alert_type: "Notable Behavior",
+    title: "First time admin activity", priority: "LOW", created_at: "2026-08-20T14:47:00Z",
+    rrn: "rrn:idr:us:acme:alert:9f2c" }));
+  ok(idrLow?.level === "info",
+    `3cg: LOW stays low, or the banding is decoration (got ${idrLow?.level})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -321,7 +321,7 @@ const MODEL_ABUSE_RULES: AiRule[] = [
       "Repeated 401/403 against a model endpoint from one identity — credential stuffing or scope probing against the AI tenant, which is the way in before any prompt is ever sent.",
     conditions: [
       { field: "category", operator: "regex", value: "(?i)^ai-platform$" },
-      { field: "message", operator: "regex", value: "(?i)outcome=(?:401|403|AccessDenied|PermissionDenied|Unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)outcome=(?:401|403|AccessDenied|PermissionDenied|Unauthori[sz]ed)" },
     ],
     ruleLogic: { type: "ai_model_abuse", sigmaId: "exsiem-ai-0014", atlasTechniqueId: "AML.T0040", owaspLlmId: "LLM10", threshold: 10, groupBy: "user" },
     ruleType: "threshold",
