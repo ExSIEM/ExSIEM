@@ -3,6 +3,77 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1101.0] - 2026-08-22
+
+### Security
+
+- **`/api/ai-analyst` was outside the API-key AI read floor.** `GET
+  /api/ai-analyst/actions` returns `getAvailableActions()` — the catalogue of
+  agentic actions the AI analyst may take — and fell through to
+  `keyAllowsReadToPath`'s lenient default, because `/api/ai-analyst` does not
+  prefix-match `/api/ai` under the `pre` / `pre + "/"` boundary. A key scoped
+  `["read:logs"]` could read it. Found by writing the new gate to read route
+  mounts out of `server/` instead of pinning a hand-listed set of paths.
+  `server/apiKeyService.ts`
+
+### Fixed
+
+- **Wazuh FIM alerts dropped the file they were about, making four detection
+  rules inert.** `parseWazuhAlertJson` bound `const d = obj.data ?? {}` and read
+  only `d.*`, but `syscheck` is a top-level key on a Wazuh alert. The parser
+  recognised `syscheck` in `rule.groups`, labelled the record `file_integrity`,
+  and emitted nothing naming the file. Detection conditions resolve
+  `log.message`, so every `/etc/passwd` rule was unmatched against Wazuh ingest.
+  Wazuh/OSSEC support is **removed** — the parser, its dispatch in
+  `server/logParsers.ts`, and its `parser-universe` coverage. Headline parser
+  counts drop 3,880 → 3,879 in `README.md`, `docs/SUPPORTED_LOG_SOURCES.md` and
+  `docs/DESIGN-PARTNERS.md`.
+
+- **`b47-tenant-scoped-fetch` was red on `client/src/pages/mobile-install.tsx`.**
+  That fetch is a deliberate cross-origin reachability probe against the address
+  an operator typed for their phone, carrying `mode: "no-cors", credentials:
+  "omit"` so no session cookie or tenant header leaves for a third-party host —
+  the same reason `federated-search.tsx` is already exempt. Now a listed
+  exception whose probe pins both properties, so it cannot quietly become a
+  credentialed call.
+
+### Added
+
+- **`tests/api-key-ai-read-scope.test.ts`** — the AI read floor landed in
+  2.1100.0 with nothing exercising it. Asserts `read:logs` and `use:ai` are
+  denied every AI configuration path (invoking AI is not reading how AI is
+  configured), that `read:ai`/`manage:ai` are allowed, and that **every**
+  `/api/ai*` route mounted in `server/` is covered — ground truth rather than a
+  pinned list. CI-wired.
+
+- **A functional ACL rollback assertion** in `tests/ai-model-acl.test.ts`. The
+  existing gate checked only that `db.transaction(...)` wraps the DELETE and
+  INSERTs, which cannot tell a real transaction from one whose statements
+  escaped it. It now fails a replacement for real and asserts the prior
+  restriction survives — the case that used to widen a user's authorization
+  while returning an error.
+
+- **`docs/BUILD61_AUDIT_RECORD.md`** — why the supplied patch was not applied
+  (the gate it breaks, the imports that fail, the fallback it removes), and the
+  parser claim recorded as not reproducing with the evidence.
+
+### Notes
+
+- The supplied patch was **not applied**. All seven of its findings were already
+  fixed in `f7c2263` (2.1100.0), in a stronger form: a three-state `AclState`
+  denying at four model-selection sites, rather than a thrown error a caller can
+  swallow.
+- Full suite re-run against a live Postgres 16 instance with `npm run build`
+  done first: **672 passed, 1 failed** (1379s). The one failure,
+  `backup-truncation-surfacing`, is pre-existing and unrelated — it fails
+  identically on `edfb634`, the commit before this one, and nothing here touches
+  `server/backupService.ts`. Left open rather than papered over.
+- The audit classified `deb-postinst-failure-semantics`,
+  `multinode-connection-exhaustion` and `ingest-node-live-acceptance` as
+  root-required or resource-constrained environment failures. All three **pass**
+  here (0.7s / 23.9s / 85.4s), so that classification did not hold — the
+  constraint was their runner, not the code.
+
 ## [2.1100.0] - 2026-08-22
 
 ### Build 61 audits — AI authorization, container packaging, and a SIEM that could not search for attacks
