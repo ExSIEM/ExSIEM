@@ -3,6 +3,96 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1103.0] - 2026-08-22
+
+### Security
+
+- **An unreadable role table restored the built-in admin permission set.**
+  `resolvePermissions` caught every database error in an empty `catch {}` and
+  fell through to `BUILTIN_PERMISSIONS[roleName]`, defended as "fail-safe, not
+  fail-open: the built-in set is the same privilege the hierarchy would have
+  granted". It is not the same privilege — `BUILTIN_PERMISSIONS.admin` carries
+  `backups:*` and `agents:*` and **neither seeder grants them** — so on a stock
+  install a role-table blip handed an admin two families their persisted row
+  never contained, and cached it for 30s. Resolution is now three-state
+  (`resolved` / `builtin` / `unavailable`) modelled on `server/aiAclState.ts`;
+  `unavailable` denies and is never cached; `requirePermission` answers **503**
+  for it, keeping 403 for a genuine denial. `server/rbac.ts`
+
+- **Two AI features bypassed model and task ACLs.** The executive report
+  narrative and `GET /api/security-brief` each constructed an Anthropic client
+  from `process.env.ANTHROPIC_API_KEY` on a hard-coded model. A tenant token
+  budget was the only gate, and a budget is not an authorization control. The
+  brief never read `req.user`, so per-user grants could not apply even in
+  principle. Both now resolve through `aiModelProvider.chat` under the existing
+  `report_generation` task type, carrying the initiating user; a denial falls
+  back to the deterministic template. `server/reportGenerator.ts`,
+  `server/routes.ts`
+
+- **Two unmapped API-key read namespaces.** `keyAllowsReadToPath` default-allows
+  any GET outside its rule table, and both the endpoint-agent fleet and
+  `/api/security-brief` were outside it — so a key scoped `read:logs` inherited
+  its owner's fleet inventory (per-host OS and agent versions, heartbeat
+  liveness, cloud metadata, `certificateFingerprint` / `authMethod`) and could
+  invoke the brief's model. A new `read:agents` scope covers `/api/agents`,
+  `/api/agent-groups`, `/api/agent-detection-rules`, `/api/agent-version` and
+  `/api/fleet`; the brief requires `read:analytics` or `manage:reports`. The
+  credential-minting `GET /api/agents/:id/installer` is deliberately **not**
+  widened — it stays `manage:config` only. `server/apiKeyService.ts`
+
+- **The security brief sent ingested log categories to the model unfenced.**
+  `POST /api/logs/ingest` is not behind `isAuthenticated` (remote agents carry no
+  cookie) and `category` is unvalidated free text, so an agent token or a
+  `write:logs` key could plant instruction-shaped text that landed inside the
+  instruction sentence. Now clamped, bounded, JSON-serialized and fenced in
+  `<UNTRUSTED_DATA>` — reusing `clampPromptField` from `reportGenerator`, which
+  had already been fixed for exactly this. `period` is also constrained to the
+  three windows the route implements rather than taken raw from the query string.
+
+### Fixed
+
+- **Executive PDF reports fabricated a healthy posture after a telemetry
+  failure.** Every zero fallback in `collectMetrics` is replaced by a typed
+  `ReportDataUnavailable` naming the failed input — including three inner catches
+  that swallowed at `debug` and produced a *mixed* report of real alert counts
+  beside a fabricated "0 detection rules active". The three report routes answer
+  **503**; the throw precedes `reportCache.set` and `reportHistory.unshift`, so
+  nothing fabricated is cached or recorded; the scheduler withholds the artifact
+  and the email and logs `WITHHELD` instead of `completed`.
+  `server/reportGenerator.ts`, `server/routes.ts`, `server/reportScheduler.ts`
+
+### Changed
+
+- **`tests/ai-budget-gating.test.ts` now asserts the property, not the shape.**
+  It searched for `messages.create`, anchored on the literal model id
+  `claude-haiku-4-5-20251001`, and closed with "Both platform-key AI callsites
+  now respect the tenant budget" — encoding the bypass as the intended design. It
+  therefore passed throughout the period both routes bypassed every AI ACL, and
+  would have gone red the moment they were fixed. Second time in two releases a
+  gate broke because it pinned an implementation instead of an invariant.
+
+### Added
+
+- `tests/rbac-fails-closed.test.ts`, `tests/report-and-brief-governance.test.ts`,
+  `tests/api-key-agent-fleet-scope.test.ts` — all CI-wired, each shown to fail on
+  the reintroduced defect. The fleet gate reads route mounts out of `server/` and
+  asks the real matcher, so a namespace added later cannot inherit the lenient
+  default the way these two did.
+- `docs/BUILD62_AUDIT_RECORD.md` — the evidence, the premise correction on the
+  RBAC finding, and the two deliberate non-changes.
+
+### Notes
+
+- The audit modified no source and shipped no patch. Its five probes were adapted
+  and run against this tree before and after: fleet reads went 12/12 allowed →
+  12/12 denied, the brief `read:logs`/`read:alerts`/`use:ai`/`read:ai` → all
+  denied, the RBAC outage `{integrationsDelete, usersDelete, aiUse}` all true →
+  all false, and the report probe stopped producing a PDF at all.
+- **A `read:logs`-scoped key polling `/api/agents` or `/api/security-brief` will
+  now receive 403.** Sessions, unrestricted keys and `admin`-scoped keys are
+  unaffected. This is a deliberate tightening, the same trade accepted when the
+  AI read floor was closed in 2.1101.0.
+
 ## [2.1102.0] - 2026-08-22
 
 ### The gaps left open after 2.1100.0
