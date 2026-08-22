@@ -136,6 +136,24 @@ async function main(): Promise<void> {
           : `the headline states a ${label} count at all (pattern not found — was the banner reworded?)`);
     }
 
+    // A shipped count and an ENABLED count are both true and answer different
+    // questions: 21 of the 1,568 seed switched off, because a sequence rule like
+    // "Recon Followed by Exploitation Attempt" or an Azure sign-in-location rule
+    // is noise until it is tuned to one estate. Quoting only the larger figure is
+    // the same flattery in a subtler form, so the body has to state both.
+    const offByDefault = [
+      ...oob.resolveRuleLibrary(oob.OUT_OF_BOX_RULES, parserEngine.isSafeRegexShape),
+      ...cloud.ALL_CLOUD_RULES,
+      ...aiRules.ALL_AI_SECURITY_RULES,
+    ].filter((r: any) => r.isEnabled === false || r.enabled === false).length;
+    const enabled = detectionRules - offByDefault;
+    const bodyEnabled = /\*\*([\d,]+) are enabled on a fresh\s+install\*\*/.exec(readme);
+    ok(bodyEnabled && Number(bodyEnabled[1].replace(/,/g, "")) === enabled,
+      `the body states the enabled-on-install count  [${bodyEnabled?.[1] ?? "not found"}, source has ${fmt(enabled)}]`);
+    const bodyOff = /(\d+) ship switched off/.exec(readme);
+    ok(bodyOff && Number(bodyOff[1]) === offByDefault,
+      `…and how many ship switched off  [${bodyOff?.[1] ?? "not found"}, source has ${offByDefault}]`);
+
     // Every `·` item in the headline must be something a reader can add up. The
     // 49 cloud rules are inside the 1,568, so listing them alongside inflates the
     // total by sleight of layout rather than by a wrong number — harder to spot

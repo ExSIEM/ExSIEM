@@ -3,6 +3,85 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1091.0] - 2026-08-22
+
+### The rule count: four seeders, two audits, neither right
+
+README.md advertised "1,802+ detection rules" long after duplicate retirement had
+moved the real figure. Both this branch and `main` independently audited it, and
+the merge conflicted on the banner line — `main` said 1,579, this branch 1,547.
+
+Neither was the shipped count. Four modules seed detection content:
+
+| module | seeds into | count |
+| --- | --- | --- |
+| `outOfBoxRules.ts` | `correlation_rules` | 1,488 |
+| `cloudDetectionRules.ts` | `correlation_rules` | 49 |
+| `aiSecurityRules.ts` | `correlation_rules` | 31 |
+| `outOfBoxAgentRules.ts` | `agent_detection_rules` | 42 |
+
+`main`'s gate summed the first, second and **fourth**: it counted 42 endpoint
+rules that never reach the correlation engine and omitted the 31 AI/MCP rules
+that do. This branch's invariant 851 pinned the docs to the verification
+ledger — a record of what has been *proven*, not a manifest of what *ships* —
+which lagged the library by 12 rules and had no knowledge of the agent set. The
+two errors nearly cancelled (1,579 against 1,568), which is precisely why neither
+audit noticed it was measuring the wrong thing.
+
+Verified against a freshly seeded tenant rather than asserted: `default` holds
+exactly **1,568** distinct correlation rules, with no name collisions across the
+three sources.
+
+- `tests/readme-claims-match-source.test.ts` now resolves the out-of-box library
+  through `resolveRuleLibrary` + `isSafeRegexShape` — the seeder's own path, so
+  merged rules and shape-gate-dropped conditions are not counted as shipped —
+  adds `aiSecurityRules`, and reports the agent rules under their own heading,
+  since they run on the endpoint rather than over the log stream.
+- The headline no longer lists cloud rules as a separate `·` item. Those 49 are
+  *inside* the 1,568, and a reader adds up whatever sits beside a dot; each
+  figure being individually true makes it harder to spot than "1,802+". The gate
+  now checks for that absence.
+- The body states both the shipped count and what a fresh install actually runs:
+  **1,547 enabled, 21 switched off**. A sequence rule like "Recon Followed by
+  Exploitation Attempt", or an Azure sign-in-location rule, is noise until it is
+  tuned to one estate — and quoting only the larger number is the same flattery
+  in a subtler form. Both figures are computed from source and gated.
+- Invariant 851 is **retired in place** with its reasoning intact rather than
+  reused, so a reader who finds the number in an old release note lands on the
+  explanation instead of an unrelated check.
+- Six stale figures corrected across README.md and docs/DESIGN-PARTNERS.md:
+  3,903 parsers → 3,879, the rule counts, and "400+ SOAR playbooks" → 52.
+
+### Rules
+
+Six critical rules nothing had ever reached, rewritten on real evidence: etcd
+unauthorized access (`etcdctl` without certs, `client-cert-auth=false`, a direct
+read of `/registry/secrets`), Lazarus, legal DMS bulk export, eBPF rootkits (the
+loader path, not the word "rootkit"), PAM backdoors, LockBit lateral spread.
+
+Five duplicates retired, including a three-way Lazarus cluster that split one
+actor across two verticals plus a general rule, and a **third** `/etc/passwd`
+rule — its name differed by the word "Linux", so the collision audit scored it
+0.75 and it was judged possibly-distinct two releases ago. It is not.
+
+Two decoys written for this batch caught three rules reading a catalogue as an
+event. `\bLazarus\b` in the APT rule fired on an HR record for a new starter
+named Lazarus Chen. And a threat feed being *loaded* lists every family it
+carries: `misp: feed update, 4211 indicators loaded including lockbit hashes`
+raised both "Ransomware Indicator" and "Connection to Known Malware C2
+Infrastructure" — the latter because its MISP branch matched the word
+"indicator" rather than a match verb. The family names stay bare in the
+ransomware rule, because a feed line is not distinguishable by looking at the
+family; a `not_regex` carries the exclusion.
+
+That reverses reasoning from the previous release, which left family names
+unconditional on the grounds that "nothing writes Ryuk for any other reason".
+A feed does.
+
+**Gates:** efficacy 636/636 (floor 636) · false positives 0.00% · multiplicity
+mean 1.44 / 588 detected · every shipped rule reachable · no rule fires on the
+state it protects · security regression 3,092 · repo-integrity 14 · tsc clean.
+
 ## [2.1090.0] - 2026-08-22
 
 ### Fixed — four of these put a value in the user column that no record named
