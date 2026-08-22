@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1094.0] - 2026-08-22
+
+### Fixed
+
+- **Sophos XG's message was two words.** "Firewall Deny", for a denied inbound RDP attempt from Russia. Both endpoints, the protocol, the interface, the rule id and the source country were already parsed or one match away, and none was shown. `R1` is Sophos' spelling of "no country" for a private address and is not reported as one.
+- **Snort 3 printed its classification twice.** Its syslog output omits the `[**]` markers, so the message capture runs all the way to `{PROTO}` and already contains the bracketed `[Classification: …]` — which the separately-extracted value was then appended to.
+- **PingFederate's own default log had no parser.** Only the JSON shape was handled, and `audit.log` is what the product writes; the JSON form exists where someone has configured a structured appender. A FAILED SSO assertion for a named subject, from a named address, against a named service provider, reached generic syslog with no user, no verdict and no level. The gate requires `subject` AND `status`, so a line that merely mentions the product is not claimed.
+- **InsightIDR had no parser.** Its alerts reached the generic JSON fallback and its own `priority` — the whole of its triage — went unread. It renders no action: a detection product REPORTS, and naming an allow/deny would state an enforcement decision InsightIDR never made. Its `disposition` is the analyst's verdict rather than the product's, so it is reported as what it is instead of being promoted to the action column.
+
+### Gates
+
+- parser-universe block **3cg**, fourteen assertions. Each fix fails on revert and none crashes. The block pins what the additions must not cost: Sophos' `R1` placeholder is still not a country, a successful PingFederate assertion is still not a failure, a line merely mentioning PingFederate is still not an audit record, and an InsightIDR `LOW` is still low.
+- Ledger: **192 fixed, 2 open**.
+
 ## [2.1093.0] - 2026-08-22
 
 ### Why the rules were not matching real events
