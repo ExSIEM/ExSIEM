@@ -3,6 +3,51 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1088.0] - 2026-08-22
+
+### Nine more critical rules nothing had ever reached
+Hive ransomware targeting Veeam, HMI remote access, process hollowing, HSM key extraction, HSM admin sessions, IcedID/BokBot, ICS protocol command injection, and the ransomware mass-rename pair — all rewritten on evidence the products actually emit.
+
+### A five-way deception cluster
+`Honey Credential Used in Authentication`, `Honey User Account Login Attempt`, `Honeypot Credentials Used in Production` and `Honeypot Service Accessed` all said the same thing — **a decoy was touched** — in four different vocabularies. None of them could fire, because each needed its own verdict word.
+
+The survivor crosses every deception noun (*pot, net, token, file, credential, account, user, asset, service*) with every access verb, so a fifth spelling will not need a sixth rule. A honeypot being *deployed* stays quiet.
+
+### Three more duplicates, all invisible to the name audit
+Found by the multiplicity bench once the rewrites made their twins fire:
+
+| Retired | Into |
+|---|---|
+| HMI Remote Access Unauthorized | HMI Remote Access from Unexpected Location |
+| Hive Ransomware Indicators | Ransomware Indicator *(a strict subset — the generic rule already read `hive` next to a ransom word)* |
+| IcedID Banking Trojan C2 Communication | IcedID/BokBot Banking Malware |
+
+Plus `Ransomware Mass File Rename` and `Communication with Known Malware C2 Infrastructure`.
+
+### Two training records were raising criticals
+`\bransomware` fired on **"ransomware awareness module completed by 412 staff"**. This is the same class as the deepfake training line two releases ago: a security-education record names the threat and nothing else happens. The generic token now needs an event word within 60 characters — while the **family** names stay unconditional, because nothing writes "Ryuk" or "LockBit" for any other reason.
+
+`\bHive\b` needs a ransom word within 40 characters, because **Apache Hive is a product** and its query logs would otherwise raise a critical every time one ran.
+
+### Two decoys caught over-broad rules mid-batch
+- **`CKA_EXTRACTABLE` matched a key generated correctly.** The PKCS#11 flags are not symmetrical: `CKA_EXTRACTABLE=false` is the *safe* value and `CKA_SENSITIVE=false` is the weakening, so each needs its own value test. A bare attribute match alerted on good key hygiene.
+- **The Modbus rule now reads WRITE function codes only.** A read poll is the overwhelming majority of plant traffic.
+
+### The gate caught a duplicate decoy id
+`repo-integrity` flagged a duplicate benign-template id: a decoy for the Modbus read poll already existed. Mine was dropped rather than renamed — the corpus had already covered that case, and two templates under one id hide one result behind the other.
+
+### Honest limits
+- **1,071 of 1,551 rules (69%) are still UNTESTED** — 291 critical, 582 high. This is the first release where the untested share has fallen below 70%.
+- **111 name-collision pairs remain, 47 sharing a technique** — from 167 / 103 when the audit was written. Three of the merges this release were pairs the audit *cannot* see, which is why the older, slower instrument still runs.
+
+### Gates
+- Detection efficacy **626/626**, floor ratcheted 612 → 626. 14 new scenarios, 8 new benign decoys.
+- False-positive rate **0.00%** across 434 benign templates.
+- Alert multiplicity **1.43**, worst 4.
+- Security-regression 3,093 invariants. Reachability **100%**. Rule ledger DEAD 0, NOISY 0.
+- Healthy-state and advisory checks, dead-branch, collision, claim-gate, repo-integrity: all clean.
+- UNTESTED 1,088 → **1,071**; shipped rules 1,560 → **1,551**.
+
 ## [2.1087.0] - 2026-08-22
 
 Build 57's SOAR audit. The critical finding is real and now verified by watching
