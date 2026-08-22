@@ -3,6 +3,133 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1087.0] - 2026-08-22
+
+Build 57's SOAR audit. The critical finding is real and now verified by watching
+a real scheduled playbook fire on the minute against PostgreSQL 16 — and the
+scheduler that fixes it needed two corrections before it was safe to run, because
+what sits on the other side of this cron is a **response action**, not a report.
+
+### Scheduled playbooks had nothing to dispatch them
+
+`SOAR-001`: a playbook with `triggerType: "scheduled"` stored its cron expression,
+displayed as enabled, and **no code anywhere in the server ever read it.** Daily,
+weekly and monthly automation an operator had configured could never run.
+`server/reportScheduler.ts` had existed for scheduled reports the whole time;
+SOAR simply had no equivalent.
+
+`server/soarScheduler.ts` registers enabled scheduled playbooks on the elected
+leader, reconciles every 60 seconds, and stops on demotion — verified against the
+existing leader lifecycle, so a demoted worker cannot keep dispatching shared
+playbooks alongside the new leader.
+
+Proven live: a contained wait-only playbook on `*/5 * * * *` produced
+
+```
+status completed · trigger_source scheduled · steps_completed 1
+created_at 2026-08-22 00:20:00.016
+```
+
+on the boundary. Before the change, the same playbook produced nothing.
+
+### A syntax check is not a rate limit
+
+The supplied scheduler rejected only node-cron's six-field per-second form. Four
+different five-field spellings of **every minute** pass `cron.validate` — a bare
+star, a step of one, the range `0-59`, and a sixty-entry list — and a schedule
+pinned to a single hour still fires sixty times inside it.
+
+**Cooldown is not a backstop.** `cooldownMinutes` defaults to 5, but the create
+schema accepts `0` and `playbookCooldownActive()` returns false for `0` — so
+`{ schedule: every-minute, cooldownMinutes: 0 }` is reachable and unthrottled:
+sixty containment runs an hour, which is the response storm cooldown exists to
+prevent.
+
+`reportScheduler.ts` learned this for reports and floors them hard — a handful of
+fixed literal minutes — but that rule rejects "every 15 minutes", which is
+legitimate for response automation. So the floor here counts the minute field's
+**actual fires per hour** rather than pattern-matching its spelling: steps,
+ranges and lists are all expanded and measured the same way, and the limit is 12
+per hour (no faster than every five minutes).
+
+| rejected | accepted |
+|---|---|
+| `* * * * *`, a step of one, `0-59`, a 60-entry list, `* 3 * * *` — 60/hour | `*/5` 12/hour · `*/15` 4/hour · `0,30` 2/hour · `0 3 * * *` 1/hour |
+
+### A cron task must obey the settings the playbook has now
+
+Each task closed over the playbook row read at **registration**, and
+reconciliation only re-registers when the expression or timezone changes. So
+switching a containment playbook to approval-required, lengthening its cooldown,
+or deleting it had no effect for as long as the schedule text was untouched — the
+captured row kept firing with its original settings.
+
+The dispatcher takes an id and re-reads the row at fire time now. Measured live,
+mid-schedule, with the cron expression never touched:
+
+```
+00:20:00  requiresApproval false  →  completed          steps_completed 1
+          ── flipped requiresApproval to true, schedule text unchanged ──
+00:25:00  requiresApproval true   →  waiting_approval   steps_completed 0
+```
+
+Under the captured object that second run would have executed its steps. The
+re-read also closes the window between a delete and the next reconcile.
+
+### Two smaller findings, both real
+
+`SOAR-002`: the create schema silently stripped `approvalTimeoutMinutes`,
+`maxConcurrentExecutions` and `estimatedDuration`, so a playbook created with an
+explicit approval timeout or concurrency cap quietly got the database default and
+only a later PATCH could set them. Bounded validation added; verified through the
+real API — a playbook created with timeout 1, concurrency 2 and duration 3
+persisted all three.
+
+`SOAR-003`: a failed or partially-failed run left `error_message` blank because
+the cause lived only inside the `execution_log` JSONB, so the list and detail
+views showed a failed containment with no reason. The first failed step's error
+is copied into the terminal record now, named by step and bounded at 2,000
+characters, and a successful run still leaves it null.
+
+### Gates
+
+- **`soar-scheduler`, 37 assertions**, in CI's `security-gate`. Most of the
+  cadence assertions are executable: every every-minute spelling is rejected and
+  every real cadence accepted, with the fires-per-hour printed. It also pins the
+  leader lifecycle, the fire-time re-read, and the two smaller fixes. Against
+  the shipped code it cannot even resolve the module.
+- `security-regression` **3,093 / 3,093** · `parser-universe` **742 / 742** ·
+  `audit-attribution-durability` **21 / 21** · `pipeline-field-extraction`
+  **33 / 33** · `rule-ledger-baseline-freshness` **7 / 7** ·
+  `b57-extended-tenant-ioc` **28 / 28** · `tenant-workspace-predicate`
+  **17 / 17** · `b57-remediation` **48 / 48** · `control-plane-freshness`
+  **37 / 37** · `repo-integrity` **14 / 14** · `npm test`, `tsc`,
+  `npm run build` clean.
+
+### And the freshness gate from 2.1082.0 earned its place on the way in
+
+Merging the two rule releases that landed during this work made
+`rule-ledger-baseline-freshness` fail immediately: the checked-in baseline
+claimed **1,560** rules while the source library defines **1,550**. Ten rules had
+been retired without regenerating it — the same drift that had gone unnoticed for
+five releases, caught this time in a database-free check before the release was
+cut rather than by an external audit.
+
+Regenerated against a fresh PostgreSQL 16 after the same arithmetic check: the
+library shrank by 28 and PROVEN fell 11 while UNTESTED fell 17, which sums to
+exactly 28 — every lost proof left with a rule, nothing still shipping lost its
+proof. Baseline now **1,532 rules · 459 PROVEN · 1,071 UNTESTED (69.9%) · 0 DEAD
+· 0 NOISY · 2 POLICY**, and `rules:verify` is 7/7 against it.
+
+### The audit's own notes, unchanged
+
+Manual runs stay exempt from cooldown by design — cooldown is an anti-storm
+control on the automatic paths, and an analyst re-running a response after
+investigation is deliberate. Approval expiry remains sweep-based on a five-minute
+leader cadence, so a timed-out approval can stay visible for up to that long.
+The audit did not exercise a multi-worker demotion; the stop path is wired into
+the same singleton list every other leader-only engine uses.
+
 ## [2.1086.0] - 2026-08-22
 
 ### A new defect class: rules that read the advice, not the event
