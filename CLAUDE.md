@@ -24,10 +24,18 @@ the front door still described the old world:
 - `FIELD_ENCRYPTION_KEY` is listed under `── Required ──` and appeared in no install
   guide for months.
 
-`tests/first-run-docs-coverage.test.ts` now enforces the specific case: a section in
-`.env.example` tagged `[first-run]` must have every variable it declares named in
-`README.md`, `GETTING_STARTED.md` and `DEPLOYMENT.md`. Tag the section, and the gate
-does the remembering. The rest of the rule is still yours to keep.
+Two gates enforce the parts that can be enforced:
+
+- `tests/first-run-docs-coverage.test.ts` — a section in `.env.example` tagged
+  `[first-run]` must have every variable it declares named in `README.md`,
+  `GETTING_STARTED.md` and `DEPLOYMENT.md`, with an entry in `docs/CONFIGURATION.md`.
+  Tag the section and the gate does the remembering.
+- `tests/readme-claims-match-source.test.ts` — README's headline counts (parsers,
+  rules, playbooks) recomputed from the sources the seeders use. They had drifted, all
+  in the flattering direction: SOAR playbooks read `400+` against an actual 52.
+
+Both cover *claims*. The rest of the rule — that a user-visible change reaches the
+front door at all — is still yours to keep.
 
 ## Which document owns what
 
