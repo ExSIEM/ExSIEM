@@ -3,6 +3,25 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1085.0] - 2026-08-22
+
+### Fixed
+
+- **ESET reported `threat=none` on a Trojan.** The capture required `threat` to be followed immediately by `=` or `:`, and ESET writes `threat_name=` — the underscore made it miss. The message then asserted there was no threat, which is a claim rather than an absence, and `level` reads the same variable so the detection also filed at `info`. `object_uri` was missed the same way, leaving an empty `object=`.
+- **ESET defaulted to `allow`.** `isBlock ? "deny" : "allow"` meant a line whose action was unreadable stated that the malware had been permitted to run. A product that says nothing about containment now has this parser say nothing either.
+- **The LEEF message was the vendor and the event id.** LEEF names the event in `name=` and describes it in `desc=`; the fallback used neither, so a Deep Security IPS block of an Apache Struts OGNL injection read as "Trend Micro 4000000". `msg=` still wins when present.
+- **vCenter's audit trail was the raw line.** vpxd writes `Event [id] [seq] [time] [vim.event.Type] [severity] [principal] [object] [chain] [description]`, and none of it was read: `user` stayed empty unless the line happened to match the "User x@ip logged in" shape. A PermissionAdded event granting the Administrator role to a service account arrived at `info` with no actor — on the control plane for every virtual machine in the estate.
+- **A Kafka authorization decision had no verdict.** `kafka.authorizer.logger` writes one fixed sentence, and there is no `src=`, no `user=` and no `msg=` in it for the generic extractors to find. A denied read of a cardholder topic arrived at `info` with no action and no source address. Kafka prefixes a principal with its type; the prefix is now its own field rather than glued to the account name, where it would never have joined to the same user from any other source.
+
+### Not shipped
+
+- A LEEF `sev` banding was written and then **measured**: `normalizeLevel` already maps the numeric 1-10 scale correctly (8→error, 2→info), so the change was redundant and would have silently reclassified `sev=7` from warn to error on no evidence. It was removed rather than kept and credited. The gate keeps its assertions, which pin behaviour nothing else pinned.
+
+### Gates
+
+- parser-universe block **3ce**, seventeen assertions. Each shipped fix fails on revert and none crashes. The block pins what the changes must not cost: an ESET line with no readable action still does not report "allow", `msg=` still wins in LEEF, an ordinary `VmPoweredOnEvent` is still `info`, `sev=2` is still not an alert, and an ALLOWED Kafka read is still not a denial.
+- Ledger: **182 fixed, 2 open**.
+
 ## [2.1084.0] - 2026-08-21
 
 Build 57's adversarial authorization and auditability audit. Both findings are
