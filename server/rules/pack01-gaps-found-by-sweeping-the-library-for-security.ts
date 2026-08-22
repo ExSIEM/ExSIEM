@@ -245,7 +245,12 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     ruleType: "pattern_match",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(\\bcrontab|cron\\.d|cron\\.daily|cron\\.hourly|/etc/cron|/var/spool/cron)" },
-      { field: "message", operator: "regex", value: "(?i)(\\breplace|\\binstalled|\\bwritten|\\bcreated|\\bmodified|curl |wget |/bin/sh|/bin/bash|\\bbase64|python -c|perl -e|nc )" },
+      // `nc ` had no left boundary, so it matched the TAIL of any word ending
+      // in "nc" before a space — maintenance, instance, sync, since, balance,
+      // performance — all of which appear routinely in cron output. Paired with
+      // a first condition that any line mentioning crontab satisfies, that made
+      // a HIGH-severity persistence alert fire on ordinary scheduled jobs.
+      { field: "message", operator: "regex", value: "(?i)(\\breplace|\\binstalled|\\bwritten|\\bcreated|\\bmodified|curl |wget |/bin/sh|/bin/bash|\\bbase64|python -c|perl -e|\\bnc )" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1677,7 +1682,16 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
       // then matched the probe payload, exactly as this rule does. Two names,
       // one detection. Union of both, including the ${lower:j} obfuscation and
       // CVE-2021-45105.
-      { field: "message", operator: "regex", value: "(?i)(\\$\\{jndi:|%24%7bjndi|\\$\\{\\s{0,2}\\$\\{|\\$\\{lower:j|\\$\\{upper:j|jndi[\\s_-]{0,4}(ldaps?|\\brmi|\\bdns|\\bcorba|\\biiop|\\bnis)[\\s_-]{0,4}:|CVE-2021-(44228|45046|45105)|\\blog4shell\\b)" },
+      // …and one more path: an IPS, WAF or NGFW that has ALREADY identified the
+      // attempt and reports its own signature name rather than the payload. A
+      // PAN-OS THREAT record normalises to "vulnerability: Apache Log4j Remote
+      // Code Execution Vulnerability" — the payload is gone by the time the
+      // record is stored, so every payload branch above missed the one source
+      // that had already done the detecting. This will also match a scanner
+      // finding that names the same RCE; for the most exploited vulnerability
+      // of the decade that is the side to err on, and the record's own category
+      // distinguishes a detection from a scan result.
+      { field: "message", operator: "regex", value: "(?i)(\\$\\{jndi:|%24%7bjndi|\\$\\{\\s{0,2}\\$\\{|\\$\\{lower:j|\\$\\{upper:j|jndi[\\s_-]{0,4}(ldaps?|\\brmi|\\bdns|\\bcorba|\\biiop|\\bnis)[\\s_-]{0,4}:|CVE-2021-(44228|45046|45105)|\\blog4shell\\b|log4j[^\\n]{0,60}remote[\\s_-]{0,3}code[\\s_-]{0,3}execution)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

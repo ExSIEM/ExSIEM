@@ -82,6 +82,21 @@ jobs:
         run: npx tsx tests/control-plane-freshness-and-recovery.test.ts
       - name: B57 remediation (onboarding persists, narrative terminates, source test is visible, Ollama tested natively)
         run: npx tsx tests/b57-remediation.test.ts
+      - name: Tenant workspace predicate (a selection binds every role; no tenant fails closed)
+        run: npx tsx tests/tenant-workspace-predicate.test.ts
+      - name: B57 extended (tenant source scope, IOC liveness, evidence on stitched offenses)
+        run: npx tsx tests/b57-extended-tenant-ioc.test.ts
+      # The DB-backed rule-verification ratchet skips wherever there is no
+      # database — which is every job but detection-gates. So the BASELINE it
+      # guards went stale unnoticed when five releases retired 51 rules. This
+      # bounds the checked-in baseline by the library the source actually
+      # defines, from source alone.
+      - name: Rule ledger baseline is not stale (bounded by the library that ships)
+        run: npx tsx tests/rule-ledger-baseline-freshness.test.ts
+      - name: Pipeline field extraction (a producer's address pair survives, whichever spelling and transport)
+        run: npx tsx tests/pipeline-field-extraction.test.ts
+      - name: Audit attribution (durable rows name the actor, tenant and affected object)
+        run: npx tsx tests/audit-attribution-durability.test.ts
       - name: Notification chat-injection guards (mrkdwn / markdown escaping)
         run: npx tsx tests/notification-injection.test.ts
       - name: Notification dedup identity / severity mapping / Slack header length
@@ -435,7 +450,7 @@ jobs:
       - name: Agent event loss is reported, not just counted (all four drop paths emit; recovery carries the total; a rule reacts)
         run: npx tsx tests/agent-event-loss-reported.test.ts
       - name: A missing tenant fails closed (tenantPredicate throws rather than silently unscoping a query)
-        run: npx tsx tests/tenant-predicate-fail-closed.test.ts
+        run: npx tsx tests/tenant-workspace-predicate.test.ts
       - name: A containment that did not take is loud (agent grades its own outcome; a rule fires; success stays quiet)
         run: npx tsx tests/containment-failure-is-loud.test.ts
       - name: An expired response action alerts (sweep returns rows, severity follows the verb, one alert per action)

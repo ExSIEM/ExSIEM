@@ -2160,7 +2160,18 @@ export function parseFMC(line: string): NormalizedLog | null {
   const dstPort = line.match(/\bDstPort[=:\s]+(\d+)/i)?.[1];
   const proto = line.match(/\bProtocol[=:\s]+(\w+)/i)?.[1];
   const sid = line.match(/\bSID[=:\s]+(\d+)/i)?.[1];
-  const sigMsg = line.match(/\bMessage[=:\s]+"([^"]+)"/i)?.[1];
+  // The SFIMS syslog form QUOTES the signature name and the FMC key-value form
+  // does not — `Message=SERVER-WEBAPP Log4j JNDI remote code execution attempt`
+  // runs unquoted to end of line. Only the quoted spelling was read, so on the
+  // KV form the Snort rule name — the entire content of an intrusion event, and
+  // the only text that says WHAT was detected — was dropped, and the record
+  // fell to a fallback that rendered a bare `Blocked src -> dst policy=`. Every
+  // rule keyed on a signature name (Log4Shell among them) was therefore dark on
+  // this source. The unquoted capture ends at the next ` Key=` pair.
+  const sigMsg = line.match(/\bMessage[=:\s]+"([^"]+)"/i)?.[1]
+    ?? line.match(/\bMessage\s*[=:]\s*([^"\n]{1,300}?)(?=\s+[A-Z][A-Za-z_]{2,}\s*[=:]|$)/)?.[1]?.trim();
+  const gid = line.match(/\bGID[=:\s]+(\d+)/i)?.[1];
+  const classification = line.match(/\bClassification[=:\s]+([^\s,]{1,64})/i)?.[1];
   const inlineResult = line.match(/\bInlineResult[=:\s]+(\w+)/i)?.[1];
   const policy = line.match(/(?:policy|rule)[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
   const action = inlineResult ?? line.match(/\b(AC_BLOCKED_BY|AC_ALLOW|BLOCKED|ALLOW|DENY)\b/i)?.[1];
@@ -2173,12 +2184,23 @@ export function parseFMC(line: string): NormalizedLog | null {
     category: isIntrusion ? "ids" : "firewall",
     message: sigMsg
       ? `${sigMsg} [SID ${sid || "?"}] ${action || ""} ${src || ""} -> ${dst || ""}`.trim()
-      : `${action || "event"} ${src || ""} -> ${dst || ""} policy=${policy || ""}`,
+      // `policy=` was appended whether or not a policy had been named, so a
+      // record without one ended in an empty assignment — read as "the policy
+      // was blank" rather than "none was stated".
+      : [action || "event",
+         src && dst ? `${src} -> ${dst}` : "",
+         policy ? `policy=${policy}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(src),
     destinationIp: safeIp(dst),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
     protocol: safeProto(proto),
     action: action?.toLowerCase(),
+    fields: {
+      ...(sigMsg ? { threatName: sigMsg.slice(0, 200) } : {}),
+      ...(sid ? { signatureId: `${gid ?? "1"}:${sid}` } : {}),
+      ...(classification ? { category: classification.slice(0, 64) } : {}),
+      ...(policy ? { policyName: policy.slice(0, 128) } : {}),
+    },
     rawLine: line,
     parserUsed: "fmc",
   };

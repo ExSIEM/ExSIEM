@@ -77,7 +77,7 @@ import { claudeService } from './claudeService';
 import { aiModelProvider } from './aiModelProvider';
 import { enqueueNarrativeGeneration } from './incidentNarrativeEngine';
 import { batchLogWriter } from './batchLogWriter';
-import { getPipelineStats, normalizeAiThreat } from './realtimePipeline';
+import { getPipelineStats, normalizeAiThreat, refreshIocCache } from './realtimePipeline';
 import { parseLogFile } from './logParsers';
 import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
@@ -2027,7 +2027,13 @@ async function resolveIngestTenant(req: any): Promise<string | null> {
 export interface IngestableLog {
   timestamp: Date; source: string; level: "error" | "warn" | "info" | "debug";
   category: string; message: string; rawPayload: any;
+  // Transport-normalized fields. Parsers remain authoritative when they derive a
+  // value from the raw message, but a structured transport (agent, OTLP, webhook)
+  // must not lose valid values merely because the generic parser has no matching
+  // textual pattern to extract.
   sourceIp?: string; user?: string; destinationIp?: string;
+  port?: number; protocol?: string; action?: string;
+  normalizedPayload?: any;
   // Optional caller-assigned UUID for the persisted security_logs row. When set,
   // processIngestedLogs uses it instead of minting one internally, so the caller
   // can pre-link the event elsewhere (e.g. an agent-detection alert's
@@ -2116,13 +2122,12 @@ export async function processIngestedLogs(
       sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
       destinationIp: gate.parsedFields.destinationIp ?? log.destinationIp,
       user: gate.parsedFields.user ?? log.user,
-      action: gate.parsedFields.action,
-      // Carry the parser's port/protocol/iocs into their first-class columns.
-      // The syslog path forwards these; this HTTP/OTLP/agent path dropped them,
-      // so IOC-pivot detection + port/protocol network analytics silently saw
-      // NULL for every event that didn't arrive over syslog.
-      port: gate.parsedFields.port,
-      protocol: gate.parsedFields.protocol ?? sc?.protocol,
+      action: gate.parsedFields.action ?? log.action,
+      // Carry parser-derived fields when available, otherwise preserve the
+      // structured transport's normalized values. This makes agent, webhook and
+      // OTLP records searchable on the same first-class fields as syslog events.
+      port: gate.parsedFields.port ?? log.port,
+      protocol: gate.parsedFields.protocol ?? sc?.protocol ?? log.protocol,
       iocs: gate.parsedFields.iocs,
       sourceAgentType: ingestSource,
       // Preserve the enrolled agent UUID end to end (per-log override wins, else
@@ -2131,9 +2136,13 @@ export async function processIngestedLogs(
       sourceAgentId: (log as any).sourceAgentId ?? sourceAgentId,
       ingestBatchId: batchId,
       rawPayload: rp,
-      // ECS tree from the gate's parse (universal normalization — every path
-      // stores it now, not just /api/siem pushes).
-      normalizedPayload: gate.normalizedPayload,
+      // Parser-derived ECS remains authoritative, but merge transport-supplied
+      // normalized data so structured events retain fields the text parser cannot
+      // infer (for example agent destination IP, process, and custom metadata).
+      normalizedPayload: {
+        ...(log.normalizedPayload && typeof log.normalizedPayload === "object" ? log.normalizedPayload : {}),
+        ...(gate.normalizedPayload && typeof gate.normalizedPayload === "object" ? gate.normalizedPayload : {}),
+      },
     };
     if (useQueue) {
       queueRows.push(entry);
@@ -5486,6 +5495,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
 
       const revokedAgent = await storage.revokeAgent(id, userId);
+      auditLog(SecurityEvents.AGENT_REVOKED, {
+        action: "agent_revoked",
+        agentId: id,
+        tenantId: (agent as any).tenantId,
+        userId,
+        resourceType: "agent",
+        resourceId: id,
+        description: `Agent credential revoked: ${(agent as any).name ?? id}`,
+      }, req);
       res.json(maskAgent(revokedAgent));
     } catch (error: any) {
       routeLog.error(`POST /api/agents/:id/revoke failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -5765,7 +5783,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
           // alert/offense can reference this exact security_logs row (F-002).
           // Detection categories are non-telemetry, so they always land here.
           const preLogId = randomUUID();
-          gatedEntries.push({ id: preLogId, timestamp, source, level, category, message, sourceIp: normalizedSourceIp, rawPayload: entry?.metadata || {}, syslog: syslogCanonical });
+          const metadata = entry?.metadata && typeof entry.metadata === "object" ? entry.metadata : {};
+          const destinationIp = entry?.destinationIp ?? entry?.destination_ip ?? metadata?.destinationIp ?? metadata?.destination_ip ?? metadata?.network?.destinationIp ?? metadata?.network?.destination_ip;
+          const user = entry?.user ?? entry?.username ?? entry?.user_name ?? metadata?.user?.name;
+          const action = entry?.action ?? entry?.event_action ?? metadata?.event?.action;
+          const protocol = entry?.protocol ?? metadata?.network?.protocol ?? metadata?.network?.transport;
+          const portRaw = entry?.port ?? entry?.destinationPort ?? entry?.destination_port ?? metadata?.network?.port;
+          const port = Number.isInteger(Number(portRaw)) && Number(portRaw) > 0 && Number(portRaw) <= 65535 ? Number(portRaw) : undefined;
+          const rawPayload = {
+            ...metadata,
+            ...(normalizedSourceIp ? { sourceIp: normalizedSourceIp } : {}),
+            ...(destinationIp ? { destinationIp } : {}),
+            ...(user ? { user } : {}),
+            ...(action ? { action } : {}),
+            ...(protocol ? { protocol } : {}),
+            ...(port ? { port } : {}),
+          };
+          const normalizedPayload = {
+            ...(normalizedSourceIp ? { source: { ip: normalizedSourceIp } } : {}),
+            ...(destinationIp ? { destination: { ip: destinationIp } } : {}),
+            ...(user ? { user: { name: user } } : {}),
+            ...(action ? { event: { action, created: timestamp.toISOString() } } : {}),
+            ...(protocol ? { network: { protocol } } : {}),
+            ...(port ? { destination: { ...(destinationIp ? { ip: destinationIp } : {}), port } } : {}),
+            ...(metadata?.process && typeof metadata.process === "object" ? { process: metadata.process } : {}),
+          };
+          gatedEntries.push({
+            id: preLogId, timestamp, source, level, category, message,
+            sourceIp: normalizedSourceIp, destinationIp, user, action, protocol, port,
+            rawPayload, normalizedPayload, syslog: syslogCanonical,
+          });
 
           if (AGENT_DETECTION_CATEGORIES.has(category)) {
             detectionEntries.push({ category, level, source, message, timestamp, metadata: entry?.metadata || {}, logId: preLogId });
@@ -13442,6 +13489,12 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       try {
         const ioc = await storage.createIocEntry(result.data);
+        // IOC-001. The realtime matcher keeps an in-memory index for
+        // high-throughput lookups, rebuilt on a five-minute timer. Wait for its
+        // atomic refresh before returning so an operator can add an indicator
+        // and reliably detect the very NEXT matching event, rather than
+        // whichever one happens to arrive after the timer.
+        await refreshIocCache();
         CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
         auditLog(SecurityEvents.IOC_CREATED, { iocId: ioc.id, type: ioc.type, value: ioc.value }, req);
         return res.status(201).json(ioc);
@@ -13531,6 +13584,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       const ioc = await storage.updateIocEntry(id, iocParsed.data);
+      // Same index, and this is the direction that fails OPEN. A PATCH setting
+      // isActive=false is how an analyst retires a FALSE POSITIVE, and
+      // refreshIocCache()'s own comment records that a deactivated indicator
+      // once "kept firing alerts forever" — that was fixed by filtering the
+      // rebuild on isActive, but the rebuild still only ran on the timer, so
+      // the retired indicator went on alerting for up to five more minutes.
+      // Editing an indicator's value or threat level has the same lag.
+      await refreshIocCache();
       CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
       auditLog(SecurityEvents.IOC_UPDATED, { iocId: id, changes: Object.keys(updateData) }, req);
       res.json(ioc);
@@ -13550,6 +13611,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (existingIoc as any).tenantId, "IOC")) return;
       
       await storage.deleteIocEntry(id, (req as any).tenantId);
+      // A deleted indicator must stop matching now, not at the next timer tick.
+      // Alerts naming an IOC that no longer exists are unactionable: the analyst
+      // follows the link and finds nothing.
+      await refreshIocCache();
       CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);
       auditLog(SecurityEvents.IOC_DELETED, { iocId: id }, req);
       res.json({ message: "IOC deleted successfully" });
