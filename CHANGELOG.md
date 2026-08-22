@@ -3,6 +3,107 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1093.0] - 2026-08-22
+
+### Why the rules were not matching real events
+
+The single best predictor of a rule that has never fired turns out to be its
+SHAPE. Measured across the whole library against the verification ledger:
+
+| shape | rules | PROVEN |
+| --- | --- | --- |
+| bounded (`[^\n]{0,40}` and friends) | 482 | **78.4%** |
+| one or two `.*` bridges | 60 | 41.7% |
+| prose chain (3+ tokens joined by `.*`) | 1,026 | **7.3%** |
+
+**941 of the 1,059 rules the ledger calls UNTESTED are prose chains.** A prose
+chain demands its tokens in that ORDER on one line, and real vendor output almost
+never obliges — CloudTrail writes `"eventName":"UpdateFunctionCode"`, not
+`lambda.*function.*code.*inject`. Several were the rule's own title spelled as a
+regex: `known.*malware.*hash.*executed`.
+
+Invariant **852** now counts them from source and ratchets the total downward:
+the backlog may shrink, never grow. It is a ratchet rather than a ban because
+failing a thousand rules today would help nobody, and a second assertion keeps
+the ceiling from drifting above the real number — which is exactly how the
+README's counts went wrong.
+
+### Eleven criticals rewritten on real evidence
+
+Each had never fired. Each is now PROVEN, with the vendor line in the corpus:
+
+- **Zerologon** — a DC writes 4742 (computer account changed) from an ANONYMOUS
+  LOGON, or the Netlogon RPC calls the exploit makes. It does not write
+  "Zerologon" next to "detect".
+- **PrintNightmare** — the spooler's own `PrintService/Admin` event **808**, "the
+  print spooler failed to load a plug-in module".
+- **Spring4Shell** — the payload IS the signature, plain and URL-encoded, in an
+  ordinary web access log. The old branch wanted `class.module.classLoader` AND
+  the word "exploit"; an attacker's request says the first and never the second.
+- **EDR tampering**, **known-malware hash**, **Metasploit**, **GitHub Actions
+  secret exfiltration**, **TeamCity CVE-2024-27198**, **GCP over-permissive IAM**,
+  **M365 admin role via Graph**, and **Modbus writes**.
+
+### What the decoys found
+
+Writing a benign line for each rewrite found more defects than the rewrites did.
+
+- **A three-way Zerologon cluster.** A WSUS record — `KB4565351 applied to dc03,
+  remediates CVE-2020-1472` — raised two criticals. Naming a CVE is what patch
+  reporting does all day.
+- **Two ICS rules firing on normal plant operation.** "ICS Protocol Command
+  Injection" and "OT Protocol Anomaly Detected" both alerted at critical on an
+  in-baseline `WRITE_SINGLE_COIL`. A Modbus write is what the protocol is FOR;
+  a plant performs thousands a day. The protocol codes are now condition one and
+  the monitor's own judgement about the SOURCE is condition two.
+- **A rule blaming the wrong vendor.** "Carbon Black/CrowdStrike Sensor Disabled"
+  carried two vendor-agnostic branches, so a Microsoft Defender 5001 raised an
+  alert headed with two products that were not involved — sending the analyst to
+  a console with nothing in it.
+- **A rule named for a check it never performed.** "Exploitation Framework
+  Detected Without Authorized Change" consults no change calendar. Renamed.
+- **Two corpora asserting opposite verdicts on the same evidence.** Two Modbus
+  attack scenarios claimed an "unexpected master" while carrying no evidence of
+  one, and the benign corpus held a near-identical write labelled CLEAN. The rule
+  could satisfy both only by firing on every write in the plant, which it did.
+
+### An engine defect: every `not_regex` was unreliable
+
+A positive regex on `message` is matched against the message **and the raw line**;
+`not_regex` read the parsed `message` alone. So a rule could match a token that
+exists only in the raw line, and the suppression written directly beside it could
+not see that token. Every negation in the library was affected in the same silent
+way — the threat-feed exclusions, the awareness-training decoys, the
+approved-engagement exclusions — and the asymmetry made them untestable by
+reading, because the pattern sits right there next to the positive and looks like
+it applies.
+
+Found by measurement, not by inspection: a ServiceNow change record approving a
+pen test kept raising two alerts while its `not_regex` matched the text by hand.
+Negations now read the same surface positives read.
+
+### "Unauthorised" is spelled with an s outside the US
+
+`unauthorised` — the spelling a UK, Australian or NZ vendor configuration writes —
+matched nothing. 477 occurrences of the `-ize` spellings were in regex values; 245
+were rewritten to `authori[sz]ed` and friends, widening each by exactly one letter
+and creating no new word. Found because an IEC-104 scenario reading "from an
+unauthorised address" stopped matching.
+
+### Nine duplicates retired
+
+Spring4Shell (two rules, one CVE, two packs) · PrintNightmare (two) · Metasploit
+(three, across three packs, all firing together) · Zerologon (three) · Modbus
+writes folded into the multi-protocol rule · and "Security Agent Uninstall
+Detected" **withdrawn** rather than renamed, once checking the neighbourhood
+showed T1562.001 already had five rules covering it.
+
+**Gates:** efficacy 656/656 (floor 636) · false positives 0.00% · multiplicity
+mean 1.44 with detected coverage up 588 → 608 · every shipped rule reachable · no
+rule fires on the state it protects · no rule needs a verdict word on every branch
+· security regression 3,096 · repo-integrity 14 · README claims 19 · tsc clean.
+PROVEN 486 → 490, UNTESTED 1,059 → 1,048 (68.1%), critical UNTESTED 280 → 269.
+
 ## [2.1092.0] - 2026-08-22
 
 ### A rule nobody wrote down
