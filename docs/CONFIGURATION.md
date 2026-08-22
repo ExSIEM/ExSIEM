@@ -305,6 +305,44 @@ used to differ between them — a webhook could be saved and then never delivere
 and an EDR collector honoured the flag when polling but not when being
 configured.
 
+## Legacy Forwarder Ingest
+
+The BindPlane and Fluent Bit endpoints (`POST /api/bindplane/logs/:agentId`,
+`/api/fluentbit/logs/:agentId`) take a **non-secret identifier** in the path and
+a **secret in a header**.
+
+| Variable | Default | Description |
+|---|---|---|
+| `EXSIEM_REQUIRE_FORWARDER_SECRET` | `false` | Refuse identifier-only ingest for tenants that have not yet been given a forwarder secret. Leave it off during migration; set it once every collector has been updated. |
+
+**Generate a secret:** `POST /api/tenants/:id/forwarder-secret` (admin). The raw
+value is returned **once** — only its SHA-256 is stored, and no route can hand it
+back. Configure the collector with `X-API-Key: <secret>` (or
+`Authorization: Bearer <secret>`).
+
+Setting a secret makes it **mandatory for that tenant from the next request**,
+and there is no way back to identifier-only ingest once one exists. A tenant with
+no secret keeps ingesting on the identifier alone — so upgrading does not break
+deployed forwarders — and logs a deprecation warning hourly until one is set.
+
+> Why: the agent ID used to be the entire credential. A value carried in a URL
+> path is recorded by every reverse proxy and load balancer that sees the
+> request, kept in browser history, and captured in screenshots and support
+> bundles — and it was returned in ordinary tenant API reads besides. Guessing
+> was never the threat; disclosure and replay were.
+
+## Storage Directories
+
+| Variable | Default | Description |
+|---|---|---|
+| `BACKUP_DIR` | `/var/lib/exsiem/backups` | Where database backups are written. Checked at boot: exists, writable by the service user, not world-accessible, owned by the running uid. |
+| `COLD_STORAGE_PATH` | `/var/lib/exsiem/cold` | Cold-tier export destination. Checked at boot the same way. Both checks warn loudly and never block startup — an install that does neither must still serve. |
+
+A from-source install does not create either directory for the service user. The
+cold-tier check exists because an unusable path otherwise surfaces as `EACCES`
+inside a scheduled lifecycle run, days after go-live, on the job whose whole
+purpose is moving data off the hot tier.
+
 ## Request Filtering
 
 | Variable | Default | Description |

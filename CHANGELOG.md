@@ -3,6 +3,46 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1102.0] - 2026-08-22
+
+### The gaps left open after 2.1100.0
+
+2.1100.0 closed seventeen of eighteen Build 61 findings and left three things undone, alongside a set of operational recommendations from both audits. This closes all of them.
+
+**F-003 — the legacy forwarder credential lived in the URL path**
+- `server/forwarderAuth.ts` (new) — `POST /api/bindplane/logs/:agentId` and `/api/fluentbit/logs/:agentId` authenticated by validating that the path segment looked like a UUID and looking up the tenant that owned it. That was the whole check: no header secret, no HMAC, no nonce, no mTLS, nothing hashed at rest. Every tenant read returned the value and the UI rendered it copyable, so anyone who could read tenant metadata held a credential that submits forged events into that tenant's evidence store.
+- Guessing was never the threat. A credential in a URL PATH is recorded by every reverse proxy and load balancer that sees the request, kept in browser history, captured in screenshots and support bundles, and pasted into tickets. Disclosure and replay needed no cleverness.
+- The agent ID stays as a non-secret IDENTIFIER; the credential moves to `X-API-Key` or `Authorization: Bearer`, stored as sha256 and compared with `timingSafeEqual`. Generated once at `POST /api/tenants/:id/forwarder-secret` (admin, audited) and never retrievable — no GET route can return it, and the hash is stripped from every tenant response at every role, replaced by a `forwarderSecretConfigured` boolean.
+- **The deprecation window is the load-bearing part.** Requiring the header immediately would break every deployed forwarder the moment an operator upgraded — silently, on the one component whose job is not to lose events. A tenant with NO secret still ingests on the identifier alone and logs a deprecation warning hourly; setting a secret makes it mandatory for that tenant from the next request, with no fallback once one exists; `EXSIEM_REQUIRE_FORWARDER_SECRET=true` closes the window fleet-wide.
+- Verified on a booted server against PostgreSQL: 401 with no header, 403 with a wrong secret, 201 with the correct one, and 201 plus the warning while unset.
+
+**F-011 — registration order was an unchecked correctness dependency**
+- `server/routes.ts` — `setupSecurity(app)` is commented "must be first" and was registered after TWENTY-THREE direct routes. Express walks the stack in registration order, so the ClickHouse admin pair, audit seal/verify, `/api/logs/reparse`, the maintenance-alert surface and the TLS certificate install endpoint all answered without helmet, without CORS, without the TRACE/TRACK block and outside the global limiter. They carry their own `isAuthenticated`/`requireAdmin`, so this was not an auth hole — it was every other layer silently not applying, to the most sensitive handlers in the file, decided by where in 22,800 lines a handler happened to be typed.
+- Moved above them. Only the nine probe routes now precede it, and that exception is an explicit tested list rather than a property of line numbers.
+- `tests/route-manifest.test.ts` (new) — reads the manifest from source and asserts: nothing but the declared probes precedes `setupSecurity`; no literal path is shadowed by a parameterized sibling registered earlier; no duplicate `(method, path)`; no route names the generic limiter twice. The shadow check tolerates the two places the codebase already defends deliberately (`/api/reports/:id` falls through with `next()` for `"history"`; `/api/tenants/:id` serves `"current"` itself) and was verified to catch a planted shadow — it did not, on its first attempt, and the reason was a bug in its own escape order that made it compare zero pairs while reporting success.
+- The audit's other recommendation — splitting the route surface into domain routers — is not done. A 22,800-line refactor carries more risk than the defects it would prevent, and it is not what makes the order safe; a checked invariant is. This gate keeps holding if the split happens later.
+
+**Deployment prerequisites (both audits, operational follow-up)**
+- `server/storageTieringEngine.ts` — `coldStorageStartupPreflight()` gives the cold-tier directory the boot check the backup directory already had: exists or is creatable, write-probed (a create that succeeds is not a write that succeeds), not world-accessible, owned by the running uid. Its default `/var/lib/exsiem/cold` is not created for the service user by a from-source install, so an unusable path otherwise surfaced as `EACCES` inside a scheduled lifecycle run days after go-live. Warns loudly, never blocks startup.
+- `.github/workflows/ci.yml` — `container-install-smoke` builds both Dockerfiles from a clean checkout, brings up the documented Compose stack on an empty volume, asserts the migrate service exits 0 and the app becomes healthy, and checks both production images carry `VERSION`. `tests/container-artifact-completeness.test.ts` catches the F-001 class statically and cheaply; this catches a build that fails for any other reason. **Not verified locally** — Docker Hub's blob CDN is blocked from this environment, so the job has never run.
+- `packaging-root` — a container lane (root) for `deb-postinst-failure-semantics`, which needs to create `/opt/exsiem-agent`. An audit classified its failure as a sandbox permission gap, correctly, which also means it was proving nothing where it ran. The lane asserts it really is privileged first.
+- `multinode-sized` — the multi-node tests run on `workflow_dispatch` rather than every push. They document instability below four cores and both timed out in an audit's constrained sandbox; wiring them into every PR would manufacture that ambiguity continuously, and a flaky required check gets ignored and then deleted.
+
+**The three "brittle test" classifications were all correct**
+- `tests/backup-truncation-surfacing.test.ts` pinned a literal `action: "backup_created"` while the route selects the action dynamically (`status === 'completed' ? … : "backup_failed"`), so it failed on code that records `truncated` correctly. Now asserts the property; verified to still fail when the flag is removed from the audit event.
+- `tests/b47-tenant-scoped-fetch.test.ts` flagged `client/src/pages/mobile-install.tsx`, whose reachability probe is deliberately cross-origin and `credentials: "omit"` — attaching tenant headers would disclose session context to an operator-supplied external address, the opposite of what the gate protects. The exemption is now EARNED (the call must declare `credentials:"omit"` and target an interpolated origin) rather than listed by filename, so a same-origin call cannot claim it — verified.
+- `tests/parser-drops-detection-subject.test.ts` asserted Wazuh ingest was absent after it had been deliberately re-added, and failed for that wrong reason. The right one was true underneath: the parser bound `const d = obj.data ?? {}` and read only `d.*`, while `syscheck` is a top-level key — so a `/etc/passwd` integrity alert normalized without the path, and every shipped `/etc/passwd`, `/etc/shadow` and `/etc/sudoers` rule was inert on the most-used module of that stack. A stale assertion did not merely fail to catch a defect; it occupied the place where the check for it belonged.
+
+**Wazuh/OSSEC ingest removed, and the removal finished**
+- Per the product owner: Wazuh agents will never talk to ExSIEM, which has its own agents. Both remediations existed (this branch fixed the parser, main removed the support); the removal wins.
+- `server/detectionCoverage.ts` — the removal was complete for INGEST and not for the CLAIM. `SOURCE_PATTERNS` maps a configured source NAME to the telemetry classes a coverage report treats as present, and still listed `wazuh|ossec` under endpoint + process + file + registry — so a source someone named "wazuh" would flip BLIND ATT&CK techniques to COVERED off its name alone, for telemetry no parser can read. It now falls through to `unclassifiedSources`, which downgrades those verdicts to `probable`. Pinned beside the absence assertion with a control that the endpoint pattern still classifies the agents ExSIEM does ingest.
+- Deliberately kept, because they concern other products' agents on a monitored host rather than ingest: `agent/exsiem-ktelemetry.js`'s `SECURITY_TOOL_COMMS` (killing a co-installed Wazuh agent is defense evasion, T1562.001, and ExSIEM's own agent should still see it) and the tamper/stop rules in packs 01, 04 and 05, which match those names in message text from any source.
+
+**Gates**
+- New: `tests/forwarder-credential.test.ts` (34), `tests/route-manifest.test.ts` (17). Both verified to fail on reverting any file they cover.
+- Repaired: `backup-truncation-surfacing`, `b47-tenant-scoped-fetch`, `parser-drops-detection-subject` — each shown to still catch its real defect after the repair.
+- 446 CI gates green; 3,100 security-regression invariants hold; `tsc` clean.
+
 ## [2.1101.0] - 2026-08-22
 
 ### Security

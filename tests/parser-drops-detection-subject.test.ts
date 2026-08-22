@@ -34,7 +34,12 @@
  * benign execution must not match the reverse-shell rules.
  */
 
+import { readFileSync } from "fs";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
 import { parseLogLine } from "../server/logParsers";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 let passed = 0;
 let failed = 0;
@@ -107,6 +112,27 @@ async function main(): Promise<void> {
   }));
   ok(!/wazuh|ossec/i.test(String(hidsRecord?.parserUsed ?? "")),
     `no removed HIDS parser claims the record any more (got '${hidsRecord?.parserUsed}')`);
+
+  // …and the COVERAGE classifier must not credit it either.
+  //
+  // Removing an ingest path in one place and leaving it claimed in another is
+  // how removed ingest gets mistaken for working ingest — the exact reason this
+  // file's premise was restored. server/detectionCoverage.ts maps a configured
+  // SOURCE NAME to the telemetry classes a coverage report treats as present,
+  // and it listed wazuh/ossec under endpoint+process+file+registry. A source
+  // called "wazuh" would have flipped BLIND techniques to COVERED off its name,
+  // for telemetry no parser can read. It now falls through to
+  // unclassifiedSources, which downgrades those verdicts instead of asserting
+  // them.
+  {
+    const cov = readFileSync(join(__dirname, "..", "server", "detectionCoverage.ts"), "utf8");
+    const patterns = cov.slice(cov.indexOf("const SOURCE_PATTERNS"), cov.indexOf("const SOURCE_PATTERNS") + 4000);
+    const live = patterns.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+    ok(!/wazuh|ossec/i.test(live),
+      "no source-name pattern classifies a removed HIDS as present telemetry");
+    ok(/crowdstrike|exsiem\.\?agent/i.test(live),
+      "control: the endpoint pattern still classifies the agents ExSIEM DOES ingest");
+  }
 
   // ── osquery process_events: the ARGUMENTS, not just the executable ─────────
   //

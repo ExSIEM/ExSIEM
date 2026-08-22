@@ -345,6 +345,14 @@ async function startServer(): Promise<void> {
   // but the column was never declared — so every tag_entity step (shipped in
   // out-of-box playbooks) threw "column tags does not exist". Backfill existing
   // DBs; fresh installs get it from shared/schema.ts.
+  // Forwarder secret (audit F-003): the legacy BindPlane/Fluent Bit ingest routes
+  // authenticated on a UUID in the URL path, which was the whole credential.
+  // Fresh installs get these from shared/schema.ts; this backfills existing DBs so
+  // an upgrade can start accepting a header secret without a manual migration.
+  db.execute(sql.raw("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS forwarder_secret_hash TEXT"))
+    .catch((e: any) => startLog.warn(`tenants forwarder_secret_hash migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  db.execute(sql.raw("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS forwarder_secret_set_at TIMESTAMP"))
+    .catch((e: any) => startLog.warn(`tenants forwarder_secret_set_at migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   db.execute(sql.raw("ALTER TABLE alerts ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
     .catch((e: any) => startLog.warn(`alerts tags column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   db.execute(sql.raw("ALTER TABLE offenses ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
@@ -473,6 +481,24 @@ async function startServer(): Promise<void> {
         }
       })
       .catch((e: any) => startLog.warn(`[BackupPreflight] check skipped: ${e?.message ?? String(e)}`));
+
+    // The cold-tier destination gets the same treatment, and for the same
+    // reason: its default (/var/lib/exsiem/cold) is not created for the service
+    // user by a from-source install, so an unusable directory otherwise surfaces
+    // as EACCES inside a scheduled lifecycle run days later — on the job whose
+    // whole purpose is to move data off the hot tier.
+    import("./storageTieringEngine")
+      .then((t) => t.coldStorageStartupPreflight())
+      .then((problems) => {
+        for (const p of problems) startLog.warn(`[ColdTierPreflight] ${p}`);
+        if (problems.length) {
+          startLog.warn(
+            `[ColdTierPreflight] Cold tiering will fail until the above is fixed. ` +
+            `Set COLD_STORAGE_PATH in .env or prepare the directory for the service user.`,
+          );
+        }
+      })
+      .catch((e: any) => startLog.warn(`[ColdTierPreflight] check skipped: ${e?.message ?? String(e)}`));
 
     // Boot is the moment right after the crash or restart that strands a
     // backup: the row says 'running', no process is running it, and nothing

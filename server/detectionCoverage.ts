@@ -205,7 +205,15 @@ export function expandTelemetryClasses(classes: Iterable<TelemetryClass>): Set<T
  */
 const SOURCE_PATTERNS: Array<{ re: RegExp; classes: TelemetryClass[] }> = [
   // Endpoint / EDR / XDR agents — the richest single telemetry family.
-  { re: /crowdstrike|falcon|sentinelone|carbon.?black|cybereason|cortex.?xdr|defender.?(atp|for.?endpoint)|intercept.?x|sophos|trend.?micro|elastic.?(agent|endpoint)|osquery|velociraptor|wazuh|ossec|exsiem.?agent|edr|xdr/i,
+  // `wazuh|ossec` were removed alongside the parsers. This classifier turns a
+  // configured SOURCE NAME into the telemetry classes a coverage report then
+  // treats as present, so leaving them in would credit a source ExSIEM has no
+  // parser for — and is not going to have — with endpoint, process, file AND
+  // registry coverage, flipping BLIND techniques to COVERED off a name alone.
+  // A source called "wazuh" now falls through to `unclassifiedSources`, which is
+  // the conservative outcome the comment above describes: it downgrades BLIND
+  // verdicts to `probable` rather than silently claiming the telemetry exists.
+  { re: /crowdstrike|falcon|sentinelone|carbon.?black|cybereason|cortex.?xdr|defender.?(atp|for.?endpoint)|intercept.?x|sophos|trend.?micro|elastic.?(agent|endpoint)|osquery|velociraptor|exsiem.?agent|edr|xdr/i,
     classes: ["endpoint", "process", "file", "registry"] },
   { re: /sysmon|windows.?(security|event|eventlog)|winlog|wineventlog|wef|winrm|\bwin(dows)?[-_]/i,
     classes: ["endpoint", "process", "auth", "file", "registry"] },

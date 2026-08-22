@@ -128,6 +128,10 @@ jobs:
         run: npx tsx tests/siem-evidence-survives-middleware.test.ts
       - name: No confident answer without data (risk grade, SSRF policy, tenant readiness, coverage counts)
         run: npx tsx tests/no-confident-answer-without-data.test.ts
+      - name: Route manifest (middleware order, no shadowed literals, no duplicate registrations)
+        run: npx tsx tests/route-manifest.test.ts
+      - name: Legacy forwarder ingest needs a hashed header secret, not a URL-path UUID
+        run: npx tsx tests/forwarder-credential.test.ts
       - name: Offense triage context (risk seed, detection category, IOC count, MITRE techniques on correlation alerts)
         run: npx tsx tests/offense-triage-context.test.ts
       - name: Search fallback is a result mode (no "0 matches" beside rendered rows)
@@ -210,8 +214,6 @@ jobs:
         run: npx tsx tests/agent-bundle.test.ts
       - name: Release hygiene (no interpreter caches or build-host artifacts in the tree or tracked)
         run: npx tsx tests/release-hygiene.test.ts
-      - name: Deb postinst failure semantics (activation failure exits non-zero; no-systemd is stated, not hidden)
-        run: npx tsx tests/deb-postinst-failure-semantics.test.ts
       - name: Token-rotation clipboard honesty (copyText contract under denied/insecure/no-DOM; no page claims "copied" while discarding the result)
         run: npx tsx tests/token-rotation-clipboard.test.ts
       - name: Crash-time ingest durability (fatal uncaughtException drains lanes to the spool)
@@ -1291,6 +1293,193 @@ jobs:
             echo "✅ import graph loaded cleanly; reached the DATABASE_URL config check (F-01 fixed)."; exit 0
           fi
           echo "❌ Unexpected startup output — did not reach the DATABASE_URL config check."; exit 1
+
+  # ── Root-capable lane (Build 61 audit, operational follow-up) ───────────────
+  # tests/deb-postinst-failure-semantics.test.ts drives the real Debian postinst,
+  # which writes to /opt/exsiem-agent and /etc/systemd/system. It was running in
+  # the unprivileged security-gate lane, where creating /opt/exsiem-agent fails —
+  # an external audit hit exactly that and classified the failure as a sandbox
+  # permission gap rather than product behaviour, which is the right call and also
+  # means the test was proving nothing there.
+  #
+  # A container job runs as root, so the script reaches the activation block it
+  # exists to check: does a failed `systemctl` exit non-zero, and does a
+  # no-systemd host get told rather than congratulated.
+  packaging-root:
+    runs-on: ubuntu-latest
+    container: node:22
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - name: Confirm this lane is actually privileged (or the test proves nothing)
+        run: |
+          set -euo pipefail
+          [ "$(id -u)" = "0" ] || { echo "not root — this lane exists to be root"; exit 1; }
+          mkdir -p /opt/exsiem-agent && rmdir /opt/exsiem-agent
+          echo "root-capable: /opt is writable"
+      - name: Deb postinst failure semantics (activation failure exits non-zero; no-systemd is stated, not hidden)
+        run: npx tsx tests/deb-postinst-failure-semantics.test.ts
+
+  # ── Resource-sized lane, on demand (Build 61 audit, operational follow-up) ───
+  # The multi-node tests launch real manager/ingest nodes with multiple workers
+  # and a real connection budget. On a 4-core runner they are not a signal: an
+  # audit ran multinode-connection-exhaustion and ingest-node-live-acceptance in a
+  # constrained sandbox, both timed out after ~200s, and it correctly recorded
+  # them as inconclusive rather than as defects.
+  #
+  # Wiring them into every push would manufacture exactly that ambiguity on every
+  # PR, and a flaky required check gets ignored and then deleted. They run on
+  # demand instead (workflow_dispatch), so there is a button to press on a sized
+  # host — which is what the audit asked for, and better than a red X nobody
+  # trusts.
+  multinode-sized:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DATABASE_URL: postgresql://exsiem_mn:exsiem_mn_pw@localhost:5432/exsiem_mn
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Report the resources this run actually had
+        run: |
+          echo "cores: $(nproc)"; echo "memory:"; free -h || true
+          [ "$(nproc)" -ge 4 ] || echo "WARNING: fewer than 4 cores — these tests document instability below that."
+      - name: Start PostgreSQL and create a fresh database
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql || sudo service postgresql start
+          for i in $(seq 1 30); do pg_isready -h localhost && break || sleep 2; done
+          sudo -u postgres psql -c "CREATE USER exsiem_mn WITH PASSWORD 'exsiem_mn_pw' SUPERUSER;"
+          sudo -u postgres psql -c "CREATE DATABASE exsiem_mn OWNER exsiem_mn;"
+      - run: npx drizzle-kit push --force
+      - name: Multi-node connection-budget exhaustion and recovery
+        run: npx tsx tests/multinode-connection-exhaustion.test.ts
+        timeout-minutes: 20
+      - name: Real multi-worker ingest node acceptance
+        run: npx tsx tests/ingest-node-live-acceptance.test.ts
+        timeout-minutes: 20
+
+  # ── The container install path must actually build and migrate (F-001) ──────
+  # THE OTHER JOB THAT WAS MISSING, and the one that would have caught F-001.
+  #
+  # deploy/Dockerfile's builder stage copied client/, server/, shared/,
+  # migrations/ and scripts/ — not tools/ — and then ran `npm run build`, whose
+  # package `prebuild` script is tools/fetch-world-atlas.cjs. The build died with
+  # MODULE_NOT_FOUND before Vite or esbuild started. The same stage is what
+  # docker-compose builds for its mandatory `migrate` service, whose command is
+  # `node tools/db-push.cjs --force`, and the app waits on
+  # service_completed_successfully. So the documented production installation
+  # path could not build, and could not have migrated if it had.
+  #
+  # Nothing caught it because every container check in this repo reads the
+  # COMPOSE FILE, which references both missing files perfectly happily. A
+  # reference and a payload are different facts.
+  #
+  # tests/container-artifact-completeness.test.ts now compares them statically —
+  # it parses each stage's COPYs and asserts every file that stage runs is a file
+  # it carries. That is fast, runs in the security gate, and catches exactly this
+  # class. It cannot catch a build that fails for some OTHER reason, which is
+  # what this job is for.
+  #
+  # WHAT THIS PROVES: both Dockerfiles build from a clean checkout with no host
+  # node_modules; the compose migrate service completes against an EMPTY database;
+  # the app then reports healthy; and the packaged image knows its own version
+  # (F-009 — the root image omitted VERSION, so /api/health reported its
+  # hard-coded "2.0.0" fallback).
+  # WHAT IT DOES NOT: it does not exercise ClickHouse, nginx TLS, the AI service
+  # or any ingest protocol. It answers "does the documented install path come up
+  # on an empty volume", which is the question F-001 answered no to.
+  container-install-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build deploy/Dockerfile — both stages, clean context
+        run: |
+          set -euo pipefail
+          # The builder stage is the one F-001 broke, and it is also what the
+          # migrate service runs, so build it explicitly rather than only as an
+          # intermediate of the production target.
+          docker build -f deploy/Dockerfile --target builder -t exsiem-deploy:builder .
+          docker build -f deploy/Dockerfile --target production -t exsiem-deploy:prod .
+
+      - name: The builder stage carries the files it is commanded to run
+        run: |
+          set -euo pipefail
+          for f in tools/db-push.cjs tools/fetch-world-atlas.cjs; do
+            docker run --rm --entrypoint sh exsiem-deploy:builder -c "test -f /app/$f"               || { echo "❌ F-001 regression: /app/$f absent from the builder stage"; exit 1; }
+            echo "✅ builder carries $f"
+          done
+          docker run --rm --entrypoint sh exsiem-deploy:prod -c "test -f /app/tools/db-push.cjs"             || { echo "❌ production stage lacks tools/db-push.cjs, which entrypoint.sh prefers"; exit 1; }
+          echo "✅ production carries tools/db-push.cjs"
+
+      - name: Bring up the documented Compose stack on an empty volume
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          # Only the variables the stack refuses to start without. Everything
+          # else is optional by design and left unset on purpose, so this also
+          # proves a minimal install works.
+          cat > .env <<'ENVEOF'
+          DB_PASSWORD=ci-postgres-password
+          CLICKHOUSE_PASSWORD=ci-clickhouse-password
+          REDIS_PASSWORD=ci-redis-password
+          ENVEOF
+          echo "SESSION_SECRET=$(openssl rand -hex 48)" >> .env
+          echo "FIELD_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
+
+          # The migration service is the gate: the app service declares
+          # `depends_on: migrate: service_completed_successfully`.
+          docker compose up -d --wait postgres
+          docker compose up migrate
+          MIGRATE_RC=$(docker compose ps -a --format json migrate | python3 -c 'import sys,json;print(json.loads(sys.stdin.read().splitlines()[0])["ExitCode"])')
+          echo "migrate exit code: $MIGRATE_RC"
+          [ "$MIGRATE_RC" = "0" ] || { docker compose logs migrate; echo "❌ migrate did not exit 0"; exit 1; }
+
+          docker compose up -d exsiem
+          for i in $(seq 1 60); do
+            if docker compose exec -T exsiem curl -fsS http://localhost:5000/api/health >/dev/null 2>&1; then
+              echo "✅ app healthy after ${i}0s"; break
+            fi
+            [ "$i" = "60" ] && { docker compose logs exsiem | tail -80; echo "❌ app never became healthy"; exit 1; }
+            sleep 10
+          done
+
+      # F-009: the root production stage omitted VERSION, so every runtime version
+      # read fell back to a literal — health.ts to "2.0.0", updateService and AI
+      # agent identity to "unknown". Checked by reading the file out of each
+      # image rather than over HTTP: /api/health deliberately returns only
+      # {status, timestamp} (F-013 withholds the exact version from an
+      # unauthenticated probe) and /api/health/detailed is admin-gated, so asking
+      # the API would have tested nothing here.
+      - name: Both production images carry VERSION (F-009)
+        run: |
+          set -euo pipefail
+          EXPECTED=$(tr -d '[:space:]' < VERSION)
+          docker build -t exsiem-root:prod .
+          for image in exsiem-deploy:prod exsiem-root:prod; do
+            GOT=$(docker run --rm --entrypoint sh "$image" -c "cat /app/VERSION 2>/dev/null" | tr -d '[:space:]')
+            echo "$image -> '${GOT:-<absent>}' (VERSION file says '$EXPECTED')"
+            [ "$GOT" = "$EXPECTED" ] || { echo "FAIL: $image does not carry VERSION $EXPECTED"; exit 1; }
+          done
+          echo "OK: both production images carry VERSION $EXPECTED"
+
+      - name: Compose logs on failure
+        if: failure()
+        working-directory: deploy
+        run: docker compose logs --tail 200 || true
+
+      - name: Tear down
+        if: always()
+        working-directory: deploy
+        run: docker compose down -v || true
 
   # ── The artifact a customer downloads must install (B57-INST-001) ───────────
   # THE JOB THAT WAS MISSING. Every other job here runs `npm ci` in a checkout,

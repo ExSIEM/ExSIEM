@@ -179,6 +179,7 @@ import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNo
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
 import { isPrivateHost, isMetadataHost, isPublicFetchUrlSafe, safeFetchJson, guardedFetch, privateOutboundAllowed } from './lib/ssrfGuard';
+import { authenticateForwarder, generateForwarderSecret } from './forwarderAuth';
 import { aiDashboardService } from './aiDashboardService';
 import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification, sendTwilioNotification, isAllowedWebhookUrl } from './integrationService';
@@ -2243,6 +2244,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/metrics', prometheusMetrics);
   app.get('/api/metrics/prometheus', prometheusMetrics);
 
+  // Security middleware — helmet, CORS, the TRACE/TRACK block, input validation,
+  // the global /api rate limiter and tenant quotas.
+  //
+  // It is commented "must be first" and was registered after TWENTY-THREE direct
+  // routes, because handlers accumulated at the top of this function over time
+  // and each one landed above it. Express walks the stack in registration order,
+  // so a route registered before an `app.use` never passes through it: the
+  // ClickHouse admin routes, the audit seal/verify pair, /api/logs/reparse, the
+  // maintenance-alert surface and — most pointedly — the TLS certificate
+  // install endpoint all answered without helmet headers, without CORS, without
+  // the method block and outside the global limiter. They carry their own
+  // isAuthenticated/requireAdmin, so this was not an auth hole; it was every
+  // other layer silently not applying, decided by where in a 22,800-line file a
+  // handler happened to be typed.
+  //
+  // The probe routes above stay first ON PURPOSE — a load balancer must be able
+  // to reach /api/health and /metrics without a session, CORS negotiation or a
+  // rate-limit bucket. That exception is now an explicit, tested list rather
+  // than a property of line numbers: see tests/route-manifest.test.ts.
+  setupSecurity(app);
+
   // GET /api/clickhouse/status
   app.get("/api/clickhouse/status", apiLimiter, isAuthenticated, async (_req, res) => {
     try {
@@ -2492,9 +2514,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Security middleware (must be first)
-  setupSecurity(app);
-  
   // Auth middleware
   await setupAuth(app);
 
@@ -4062,10 +4081,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
  * forwarder, which a credential-format change would.
  */
 function maskForwarderIds<T extends Record<string, any> | null | undefined>(tenant: T, reveal: boolean): T {
-  if (!tenant || reveal) return tenant;
+  if (!tenant) return tenant;
+  // The SECRET HASH is stripped for everyone, at every role, always. An offline
+  // dictionary attack on a sha256 needs only the digest, and no caller has a
+  // reason to read it — the UI needs to know whether a secret EXISTS, which is
+  // what forwarderSecretConfigured says.
+  const { forwarderSecretHash: _hash, ...rest } = tenant as any;
+  const base = {
+    ...rest,
+    forwarderSecretConfigured: typeof _hash === "string" && _hash.length > 0,
+  };
+  if (reveal) return base as T;
   const mask = (v: unknown) =>
     typeof v === "string" && v.length > 4 ? `••••••••-••••-••••-••••-••••${v.slice(-4)}` : v;
-  return { ...(tenant as any), bindplaneAgentId: mask((tenant as any).bindplaneAgentId), fluentbitAgentId: mask((tenant as any).fluentbitAgentId) } as T;
+  return { ...base, bindplaneAgentId: mask(base.bindplaneAgentId), fluentbitAgentId: mask(base.fluentbitAgentId) } as T;
 }
 
   // Tenant management routes
@@ -4349,6 +4378,61 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
   // Fluent Bit routes, so rotation immediately invalidates the old endpoint —
   // the ingest routes look the ID up per-request, no cache to flush there.
   // Admins may rotate their own tenant's IDs; superadmins any tenant's.
+  // Generate (or rotate) the tenant's FORWARDER SECRET — the credential the
+  // legacy BindPlane/Fluent Bit collectors present as X-API-Key.
+  //
+  // The raw value is returned exactly once, here, and never again: only its
+  // sha256 is stored. Setting a secret makes it mandatory for that tenant from
+  // the next ingest request, which is deliberate — a half-enforced credential is
+  // not a credential. Rotating invalidates the previous one immediately, with no
+  // cache to flush, because the ingest routes read the tenant per request.
+  app.post("/api/tenants/:id/forwarder-secret", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
+      const isSuper = currentUser?.role === "superadmin";
+      const id = req.params.id === "current" ? (req as any).tenantId : req.params.id;
+      if (!id) return res.status(400).json({ message: "Tenant context required" });
+      if (!isSuper && id !== (req as any).tenantId) return res.status(403).json({ message: "Access denied" });
+      const tenant = await storage.getTenantById(id);
+      if (!tenant) return res.status(404).json({ message: "Tenant not found" });
+
+      const { rawSecret, secretHash } = generateForwarderSecret();
+      await db.update(tenantsTable)
+        .set({ forwarderSecretHash: secretHash, forwarderSecretSetAt: new Date() } as any)
+        .where(eq(tenantsTable.id, id));
+      try {
+        const c = CacheService.getInstance();
+        c.delete("query", "tenants:all");
+        c.delete("query", `tenant:${id}`);
+      } catch { /* cache delete is best-effort */ }
+
+      auditLog(SecurityEvents.CONFIG_CHANGED, {
+        action: "forwarder_secret_rotated",
+        resourceType: "tenant",
+        resourceId: id,
+        tenantId: id,
+        rotated: (tenant as any).forwarderSecretHash ? true : false,
+      }, req);
+
+      res.json({
+        // Shown ONCE. There is no route that can return it again.
+        secret: rawSecret,
+        setAt: new Date().toISOString(),
+        rotated: Boolean((tenant as any).forwarderSecretHash),
+        usage: {
+          header: "X-API-Key",
+          alternative: "Authorization: Bearer <secret>",
+          fluentbit: `POST ${process.env.PUBLIC_BASE_URL ?? ""}/api/fluentbit/logs/${(tenant as any).fluentbitAgentId ?? "<agent-id>"}`,
+          bindplane: `POST ${process.env.PUBLIC_BASE_URL ?? ""}/api/bindplane/logs/${(tenant as any).bindplaneAgentId ?? "<agent-id>"}`,
+        },
+        warning: "Store this now — it is not recoverable. Ingest for this tenant requires it from the next request.",
+      });
+    } catch (error: any) {
+      routeLog.error(`POST /api/tenants/:id/forwarder-secret failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to generate forwarder secret" });
+    }
+  });
+
   app.post("/api/tenants/:id/rotate-agent-id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const currentUser = await storage.getUser((req as any).user?.claims?.sub || (req as any).user?.id);
@@ -6374,10 +6458,16 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         return res.status(400).json({ message: "No log data received" });
       }
 
-      // Find tenant by Fluent Bit agent ID
+      // Resolve the tenant from the path IDENTIFIER — lookup, not authentication.
+      // Conflating the two is the defect: this route used to stop here.
       const tenant = await storage.getTenantByFluentbitAgentId(agentId);
       if (!tenant) {
         return res.status(404).json({ message: "Invalid Fluent Bit agent ID" });
+      }
+      // AUTHENTICATE (audit F-003). See server/forwarderAuth.ts.
+      {
+        const auth = authenticateForwarder(req, tenant as any, "fluentbit");
+        if (!auth.ok) return res.status(auth.status).json({ message: auth.message });
       }
 
       // Create a temporary file entry for processing
@@ -6438,10 +6528,15 @@ function maskForwarderIds<T extends Record<string, any> | null | undefined>(tena
         return res.status(400).json({ message: "No file uploaded" });
       }
 
-      // Find tenant by BindPlane agent ID
+      // Resolve the tenant from the path IDENTIFIER — lookup, not authentication.
       const tenant = await storage.getTenantByBindplaneAgentId(agentId);
       if (!tenant) {
         return res.status(404).json({ message: "Invalid BindPlane agent ID" });
+      }
+      // AUTHENTICATE (audit F-003). See server/forwarderAuth.ts.
+      {
+        const auth = authenticateForwarder(req, tenant as any, "bindplane");
+        if (!auth.ok) return res.status(auth.status).json({ message: auth.message });
       }
 
       const fileData = {
