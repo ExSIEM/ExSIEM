@@ -64,7 +64,13 @@ cp .env.example .env
 
 # Edit .env with your values:
 # DATABASE_URL=postgresql://exsiem:changeme_strong_password@localhost:5432/exsiem_db
-# SESSION_SECRET=$(openssl rand -hex 32)
+# SESSION_SECRET=$(openssl rand -base64 64)
+# FIELD_ENCRYPTION_KEY=$(openssl rand -base64 32)  <- stored credentials, forensic
+#     signatures and the audit seal chain; falls back to SESSION_SECRET, which
+#     means rotating that one invalidates every existing signature and seal
+# PUBLIC_BASE_URL=https://siem.example.com  <- the address OTHER devices reach you
+#     at. Unset, the mobile QR code is built from your own browser origin, and a
+#     phone scanning http://127.0.0.1:5000 resolves it to itself
 # BACKUP_DIR=/var/lib/exsiem/backups   <- see step 3b; unset means backups fail at first use
 nano .env
 

@@ -212,7 +212,13 @@ sudo EXSIEM_ALLOW_UNSUPPORTED_OS=1 bash install.sh --yes --offline
 
 3. Add or update tests as needed
 
-4. Update documentation if required
+4. Update documentation **in the same commit**, not as a follow-up. If the change
+   touches install steps, environment variables, first-run behaviour or a user-visible
+   feature, `README.md` is part of the change — the front door has drifted behind the
+   code three times, and each time an external auditor found it before we did. Put the
+   detail in `docs/CONFIGURATION.md` and have README point at it. A new setting an
+   operator must choose early goes in a `[first-run]` section of `.env.example`, which
+   `tests/first-run-docs-coverage.test.ts` then holds the install guides to.
 
 5. Commit your changes with clear messages:
    ```bash

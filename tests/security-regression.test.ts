@@ -17083,9 +17083,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     const i = src.indexOf(`name: "${name}"`);
     return i < 0 ? "" : src.slice(i, src.indexOf("\n  },", i));
   };
-  ok(/0x\)\?\(05\|06\|15\|16/.test(bodyOf("OT Protocol Anomaly Detected")) ||
-     /05\|06\|15\|16/.test(bodyOf("OT Protocol Anomaly Detected")),
-    "842: the OT rule reads the Modbus WRITE function codes (5/6/15/16), not the word `unauthorized`");
+  // The OT rule still reads the protocol codes, which is what this check was
+  // written to protect — but it no longer fires on them ALONE, and that change
+  // is deliberate. A Modbus write IS what the protocol is for: a plant performs
+  // thousands a day, and on an ordinary in-baseline write from the benign corpus
+  // this rule alerted at CRITICAL. Firing on every write in the plant is a worse
+  // failure than depending on a qualifier, so the codes are now condition one and
+  // the ICS monitor's own judgement is condition two.
+  //
+  // That qualifier is not the verdict adjective this invariant warns about. It is
+  // predominantly a fact about the SOURCE — not in the baseline, unexpected
+  // master, rogue client — which the monitor is uniquely placed to know and the
+  // SIEM is not. The distinction that matters is between a product restating a
+  // conclusion ("suspicious activity detected") and a product reporting an
+  // observation the log alone cannot supply.
+  const otBody = bodyOf("OT Protocol Anomaly Detected");
+  ok(/05\|06\|0F\|10\|15\|16/.test(otBody) || /05\|06\|15\|16/.test(otBody),
+    "842: the OT rule still reads the Modbus WRITE function codes (5/6/15/16)");
+  ok(/not\[\\s_-\]in|baseline|allow\[\\s_-\]\?list|rogue/.test(otBody),
+    "842: …and qualifies them with a fact about the source, so an ordinary in-baseline plant write does not raise a critical");
   ok(/4d\|53/.test(bodyOf("EtherNet\/IP Unauthorized Tag Write")),
     "842: the EtherNet/IP rule reads CIP write services 0x4D / 0x53");
   ok(/8003\|8004/.test(bodyOf("AppLocker\/WDAC Policy Bypass")) && /3076\|3077/.test(bodyOf("AppLocker\/WDAC Policy Bypass")),
@@ -17138,8 +17154,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     const i = src.indexOf(`name: "${name}"`);
     return i < 0 ? "" : stripComments(src.slice(i, src.indexOf("alertTitle", i)));
   };
+  // Repointed by BEHAVIOUR, not spelling. "Metasploit Framework Activity" and
+  // "Metasploit Meterpreter Session Detected" were merged into the rule below —
+  // three rules for one framework across three packs, all firing together. The
+  // invariant is about the surviving rule, whatever it is called.
   const FOREIGN: Record<string, RegExp> = {
-    "Metasploit Framework Activity": /sliver|cobalt|\bbrute\s*ratel|\bhavoc\b/i,
+    "Metasploit Framework Activity Detected": /sliver|cobalt|\bbrute\s*ratel|\bhavoc\b/i,
     "Sliver C2 Framework Activity": /metasploit|meterpreter|cobalt/i,
   };
   for (const [name, foreign] of Object.entries(FOREIGN)) {
@@ -17288,6 +17308,79 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
   ok(offenders.length === 0,
     `850: every rule regex passes the shape gate the seeder applies — a refused condition is dropped silently and the rule ships dead${offenders.length ? " — " + offenders.slice(0, 5).join(", ") : ""}`);
+}
+
+// ── 851. RETIRED — superseded by tests/readme-claims-match-source.test.ts ────
+//
+// This checked that the "1,802+ detection rules" figure in README.md and
+// docs/DESIGN-PARTNERS.md matched what ships, after the number sat still through
+// eleven releases of duplicate retirement and drifted 16% high. The intent was
+// right and the check is still enforced — just not from here, and not against
+// the number this one used.
+//
+// It pinned the docs to the verification LEDGER's baseline, and a ledger is a
+// record of what has been PROVEN, not a manifest of what is SHIPPED. Two ways
+// that reads wrong: it lagged the library by 12 newly added rules, and it knew
+// nothing of the 42 endpoint-agent rules, which seed to a different table
+// entirely. It reported 1,547 against a true 1,568.
+//
+// readme-claims-match-source.test.ts recomputes all four figures from the
+// modules the seeders actually read — including aiSecurityRules.ts, which both
+// this check and that file's first draft missed — and keeps the anti-double-count
+// rule for cloud rules. Retired in place: the number is not reused, so a future
+// reader who finds "851" in an old release note lands on this explanation
+// instead of an unrelated check.
+
+// ── 852. The prose-chain backlog may shrink but never grow ──────────────────
+{
+  // The single best predictor of a rule that has never fired is its SHAPE. A
+  // "prose chain" is three or more words joined by unbounded `.*` bridges —
+  //     lambda.*function.*code.*inject
+  //     known.*malware.*hash.*executed
+  // — which is the author describing the attack, or restating the rule's own
+  // title, rather than quoting the log. It demands those tokens in that ORDER on
+  // one line, and real vendor output almost never obliges: CloudTrail writes
+  // "eventName":"UpdateFunctionCode", an EDR writes a hash and a verdict.
+  //
+  // Measured against the verification ledger, by shape:
+  //
+  //     bounded (`[^\n]{0,40}` and friends)   482 rules   78.4% PROVEN
+  //     one or two `.*` bridges                60 rules   41.7% PROVEN
+  //     prose chain (3+ tokens)             1,026 rules    7.3% PROVEN
+  //
+  // 941 of the 1,059 rules the ledger calls UNTESTED are prose chains. That is
+  // not a coincidence to note and move past: it is the shape of nearly the whole
+  // untested backlog, and rewriting one on real evidence has turned it PROVEN
+  // every time it has been tried.
+  //
+  // A RATCHET, NOT A BAN. Failing every prose chain today would fail the build
+  // on a thousand rules and help nobody. What must not happen is the backlog
+  // GROWING while it is worked down, because a new rule in this shape ships
+  // enabled, counts toward the advertised total, and protects no one.
+  //
+  // Counted from source like invariant 850 above — no database, no imports — so
+  // it answers in milliseconds and cannot go stale against a seeded tenant.
+  const chainFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const CHAIN = /[A-Za-z]{3,}(?:\.\*|\.\+)[A-Za-z]{3,}(?:\.\*|\.\+)[A-Za-z]{3,}/;
+  let chains = 0, conditions = 0;
+  for (const f of chainFiles) {
+    if (!existsSync(join(ROOT, f))) continue;
+    for (const m of read(f).matchAll(/operator: "(?:not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const rx = m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"');
+      conditions++;
+      if (CHAIN.test(rx)) chains++;
+    }
+  }
+  // Ratchet: lower this whenever a batch is rewritten. Never raise it.
+  const CEILING = 1024;
+  ok(chains <= CEILING,
+    `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
+  // And keep the ceiling honest — one left far above the real number stops
+  // ratcheting anything, which is exactly how the README's counts drifted.
+  ok(chains >= CEILING - 40,
+    `852: the ceiling still tracks the real count — lower it to ${chains}  [ceiling ${CEILING}]`);
 }
 
 console.log("\n═══════════════════════════════════════════════════");

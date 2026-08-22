@@ -16,7 +16,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects bulk data exports from Salesforce by users not authorized for data export operations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Salesforce.*bulk.*export.*non-admin|Salesforce.*report.*download.*large|SFDC.*data.*export.*unauthorized|Salesforce.*API.*bulk.*query.*suspicious)" },
+      { field: "message", operator: "regex", value: "(?i)(Salesforce.*bulk.*export.*non-admin|Salesforce.*report.*download.*large|SFDC.*data.*export.*unauthori[sz]ed|Salesforce.*API.*bulk.*query.*suspicious)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -31,7 +31,10 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects privileged role assignments in Microsoft 365 made directly via Graph API, potentially bypassing normal admin workflows.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(graph.*api.*role.*assignment|Microsoft.*365.*admin.*role.*API|directoryrole.*member.*add.*api|m365.*global.*admin.*graph)" },
+      // Rewritten on real evidence. Entra ID's audit log writes the operation name
+      // verbatim -- "Add member to role" -- with the role in targetResources, or the
+      // Graph route itself. "graph.*api.*role.*assignment" matched none of it.
+      { field: "message", operator: "regex", value: "(?i)(Add member to role[^\\n]{0,300}(Global(\\s|%20)?Administrator|Privileged(\\s|%20)?Role(\\s|%20)?Administrator|Privileged(\\s|%20)?Authentication(\\s|%20)?Administrator|Application(\\s|%20)?Administrator|User(\\s|%20)?Administrator|Exchange(\\s|%20)?Administrator|SharePoint(\\s|%20)?Administrator)|\\/(directoryRoles|roleManagement\\/directory\\/roleAssignments)[^\\n]{0,80}(members\\/\\$ref|roleAssignments)|(graph\\.microsoft\\.com)[^\\n]{0,120}(directoryRoles|roleManagement\\/directory))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -67,7 +70,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects access to high-sensitivity tickets (incident, security, HR) in ITSM platforms by users outside the expected group.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ServiceNow.*sensitive.*ticket.*unauthorized|JIRA.*security.*issue.*unauthorized.*access|ITSM.*ticket.*classification.*sensitive.*wrong.*user)" },
+      { field: "message", operator: "regex", value: "(?i)(ServiceNow.*sensitive.*ticket.*unauthori[sz]ed|JIRA.*security.*issue.*unauthori[sz]ed.*access|ITSM.*ticket.*classification.*sensitive.*wrong.*user)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -101,7 +104,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects attempts to access resources across micro-segmentation boundaries without proper ZTNA authorization.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(micro.*segment.*bypass|ZTNA.*unauthorized.*segment|east.*west.*traffic.*policy.*violation|lateral.*movement.*ztna.*block|zero.*trust.*segment.*access.*denied)" },
+      { field: "message", operator: "regex", value: "(?i)(micro.*segment.*bypass|ZTNA.*unauthori[sz]ed.*segment|east.*west.*traffic.*policy.*violation|lateral.*movement.*ztna.*block|zero.*trust.*segment.*access.*denied)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "source_ip" },
     timeWindowMinutes: 10,
@@ -443,7 +446,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects employees applying unauthorized discounts, price overrides, or refunds above their approval threshold in financial systems.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(discount.*override.*exceed|price.*manual.*adjust.*unauthorized|refund.*exceed.*threshold|approval.*limit.*exceeded.*override)" },
+      { field: "message", operator: "regex", value: "(?i)(discount.*override.*exceed|price.*manual.*adjust.*unauthori[sz]ed|refund.*exceed.*threshold|approval.*limit.*exceeded.*override)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -546,7 +549,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects mail servers accepting and relaying email from unauthorized external senders, enabling spam and phishing abuse.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(open.*relay.*detected|mail.*relay.*unauthorized.*sender|smtp.*relay.*external.*unauthenticated|postfix.*open.*relay|exim.*relay.*all)" },
+      { field: "message", operator: "regex", value: "(?i)(open.*relay.*detected|mail.*relay.*unauthori[sz]ed.*sender|smtp.*relay.*external.*unauthenticated|postfix.*open.*relay|exim.*relay.*all)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -650,7 +653,7 @@ export const RULES_PACK05: SeedRule[] = [
       // still on the vendor default password. Cipher suite 0 is the one that
       // matters — it accepts ANY password — and the BMC logs it as `cipher=0`,
       // not as "unauthorized".
-      { field: "message", operator: "regex", value: "(?i)(IPMI[^\\n]{0,60}(unauthorized|\\banonymous|cipher[^\\n]{0,12}0\\b|null\\s?auth)|cipher=0\\b[^\\n]{0,60}(\\bprivilege|ADMINISTRATOR|\\badmin)|(\\biDRAC|\\biLO|\\bBMC|\\bIMM|\\bXClarity)[^\\n]{0,80}(unauthorized|unexpected[^\\n]{0,10}login|session opened[^\\n]{0,60}(\\badmin|\\broot))|ipmitool[^\\n]{0,60}(-C\\s*0|user list|user set password))" },
+      { field: "message", operator: "regex", value: "(?i)(IPMI[^\\n]{0,60}(unauthori[sz]ed|\\banonymous|cipher[^\\n]{0,12}0\\b|null\\s?auth)|cipher=0\\b[^\\n]{0,60}(\\bprivilege|ADMINISTRATOR|\\badmin)|(\\biDRAC|\\biLO|\\bBMC|\\bIMM|\\bXClarity)[^\\n]{0,80}(unauthori[sz]ed|unexpected[^\\n]{0,10}login|session opened[^\\n]{0,60}(\\badmin|\\broot))|ipmitool[^\\n]{0,60}(-C\\s*0|user list|user set password))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -715,7 +718,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects modifications to proxy auto-configuration (PAC) files that could redirect traffic through attacker-controlled proxies.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(proxy.*pac.*file.*modified|\\.pac.*file.*changed|WPAD.*modified|proxy.*auto-config.*tampered|wpad\\.dat.*unauthorized.*change)" },
+      { field: "message", operator: "regex", value: "(?i)(proxy.*pac.*file.*modified|\\.pac.*file.*changed|WPAD.*modified|proxy.*auto-config.*tampered|wpad\\.dat.*unauthori[sz]ed.*change)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -730,7 +733,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects unauthorized changes to DNS server configurations that could enable DNS hijacking or cache poisoning.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DNS.*server.*config.*changed|named\\.conf.*modified|DNS.*forwarder.*changed.*unauthorized|resolv\\.conf.*tampered|DNS.*zone.*transfer.*new.*server)" },
+      { field: "message", operator: "regex", value: "(?i)(DNS.*server.*config.*changed|named\\.conf.*modified|DNS.*forwarder.*changed.*unauthori[sz]ed|resolv\\.conf.*tampered|DNS.*zone.*transfer.*new.*server)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -983,7 +986,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects addition of login items via LSSharedFileList or SMJobBless for user-level persistence on macOS.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LSSharedFileList.*add|login.*item.*add.*suspicious|SMJobBless.*unauthorized|com\\.apple\\.loginitems.*new.*entry|osascript.*login.*item.*add)" },
+      { field: "message", operator: "regex", value: "(?i)(LSSharedFileList.*add|login.*item.*add.*suspicious|SMJobBless.*unauthori[sz]ed|com\\.apple\\.loginitems.*new.*entry|osascript.*login.*item.*add)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1236,7 +1239,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects attempts to bypass or unenroll mobile devices from MDM management.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MDM.*unenroll.*force|device.*management.*bypass|MDM.*profile.*removed.*unauthorized|JAMF.*device.*escape|Intune.*unenroll.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(MDM.*unenroll.*force|device.*management.*bypass|MDM.*profile.*removed.*unauthori[sz]ed|JAMF.*device.*escape|Intune.*unenroll.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1266,7 +1269,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects anomalous Modbus function codes or coil manipulation on OT/ICS networks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Modbus.*function.*code.*0x08|Modbus.*write.*coil.*mass|Modbus.*force.*listen.*mode|ICS.*Modbus.*anomaly|SCADA.*Modbus.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(Modbus.*function.*code.*0x08|Modbus.*write.*coil.*mass|Modbus.*force.*listen.*mode|ICS.*Modbus.*anomaly|SCADA.*Modbus.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1281,7 +1284,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects unauthorized broad-scope MQTT topic subscriptions used for IoT espionage.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(MQTT.*subscribe.*#.*wildcard|MQTT.*unauthorized.*topic.*all|mqtt.*\\+\\/\\+.*subscribe.*anon|IoT.*MQTT.*espionage.*subscription)" },
+      { field: "message", operator: "regex", value: "(?i)(MQTT.*subscribe.*#.*wildcard|MQTT.*unauthori[sz]ed.*topic.*all|mqtt.*\\+\\/\\+.*subscribe.*anon|IoT.*MQTT.*espionage.*subscription)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -1346,7 +1349,12 @@ export const RULES_PACK05: SeedRule[] = [
       // every framework scenario in the corpus, and "it is a beacon" is what the
       // Sliver, Cobalt Strike and Metasploit rules already say. This rule is
       // about KNOWN infrastructure — a feed, a category, a signature.
-      { field: "message", operator: "regex", value: "(?i)(command[\\s_-]?and[\\s_-]?control|botnet[^\\n]{0,4}(c&?c|command)|\\bbotnets?\\b[^\\n]{0,20}(block|categor|denied)|\\bET\\s{0,2}(CNC|TROJAN)|ETPRO[\\s_-]?TROJAN|A Network Trojan was detected|(threat[\\s_-]?(feed|list|intel)|blocklist|blackhole|\\bIOC\\b)[^\\n]{0,40}(match|\\bhit\\b|block)|(MISP|AlienVault|OTX|Recorded[\\s_-]?Future)[^\\n]{0,40}(match|\\bhit\\b|indicator))" },
+      // The MISP/OTX branch matched the word "indicator", so `misp: feed update,
+      // 4211 indicators loaded` read as an indicator MATCH. A feed reporting how
+      // many indicators it now holds is inventory. The branch needs a match or hit
+      // verb, which is the same distinction the threat-feed branch beside it
+      // already made.
+      { field: "message", operator: "regex", value: "(?i)(command[\\s_-]?and[\\s_-]?control|botnet[^\\n]{0,4}(c&?c|command)|\\bbotnets?\\b[^\\n]{0,20}(block|categor|denied)|\\bET\\s{0,2}(CNC|TROJAN)|ETPRO[\\s_-]?TROJAN|A Network Trojan was detected|(threat[\\s_-]?(feed|list|intel)|blocklist|blackhole|\\bIOC\\b)[^\\n]{0,40}(match|\\bhit\\b|block)|(MISP|AlienVault|OTX|Recorded[\\s_-]?Future)[^\\n]{0,40}(match|\\bhit\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1405,7 +1413,7 @@ export const RULES_PACK05: SeedRule[] = [
       // attributes a LEGITIMATE policy edit touches — versionNumber,
       // gPCMachineExtensionNames — are deliberately NOT matched, because an admin
       // editing a policy is the most ordinary thing in a Windows domain.
-      { field: "message", operator: "regex", value: "(?i)(gPCFileSysPath|\\bSYSVOL[^\\n]{0,120}(ScheduledTasks\\.xml|Groups\\.xml|psscripts\\.ini|\\\\Scripts\\\\)|Set-GPRegistryValue|New-GPLink|Set-GPLink|Set-GPPrefRegistryValue|GPO[^\\n]{0,20}(\\bhijack|\\bunauthoriz))" },
+      { field: "message", operator: "regex", value: "(?i)(gPCFileSysPath|\\bSYSVOL[^\\n]{0,120}(ScheduledTasks\\.xml|Groups\\.xml|psscripts\\.ini|\\\\Scripts\\\\)|Set-GPRegistryValue|New-GPLink|Set-GPLink|Set-GPPrefRegistryValue|GPO[^\\n]{0,20}(\\bhijack|\\bunauthori[sz]))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1456,7 +1464,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects rogue IPv6 RA messages used for network traffic interception (MitM).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rogue.*IPv6.*RA.*detected|Router.*Advertisement.*spoof|IPv6.*RA.*unauthorized.*source|fake.*RA.*flood.*IPv6|mitm.*ipv6.*ra.*inject)" },
+      { field: "message", operator: "regex", value: "(?i)(rogue.*IPv6.*RA.*detected|Router.*Advertisement.*spoof|IPv6.*RA.*unauthori[sz]ed.*source|fake.*RA.*flood.*IPv6|mitm.*ipv6.*ra.*inject)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1501,7 +1509,7 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects rogue DHCP server responses used to redirect traffic or steal credentials.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rogue.*DHCP.*server.*detected|unauthorized.*DHCP.*offer|DHCP.*starvation.*attack|DHCP.*server.*conflict.*unknown|malicious.*DHCP.*gateway)" },
+      { field: "message", operator: "regex", value: "(?i)(rogue.*DHCP.*server.*detected|unauthori[sz]ed.*DHCP.*offer|DHCP.*starvation.*attack|DHCP.*server.*conflict.*unknown|malicious.*DHCP.*gateway)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1614,7 +1622,7 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     description: "Detects access to S3 buckets from different AWS accounts, which may indicate account compromise.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(S3.*cross.*account.*access|GetObject.*assumed.*role.*external.*account|s3.*bucket.*different.*account.*access|cross-account.*S3.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(S3.*cross.*account.*access|GetObject.*assumed.*role.*external.*account|s3.*bucket.*different.*account.*access|cross-account.*S3.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -1646,7 +1654,7 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     description: "Detects protected health information transmitted via email without proper encryption or authorization.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PHI.*email.*unencrypted|health.*record.*email.*external|patient.*data.*email.*unauthorized|HIPAA.*disclosure.*email.*violation|medical.*record.*sent.*external)" },
+      { field: "message", operator: "regex", value: "(?i)(PHI.*email.*unencrypted|health.*record.*email.*external|patient.*data.*email.*unauthori[sz]ed|HIPAA.*disclosure.*email.*violation|medical.*record.*sent.*external)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1676,7 +1684,7 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     description: "Detects unauthorized modifications to financial records or audit logs violating SOX requirements.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(financial.*record.*modified.*unauthorized|audit.*trail.*deletion.*financial|SOX.*control.*bypass|general.*ledger.*modified.*off.*cycle|financial.*report.*tamper)" },
+      { field: "message", operator: "regex", value: "(?i)(financial.*record.*modified.*unauthori[sz]ed|audit.*trail.*deletion.*financial|SOX.*control.*bypass|general.*ledger.*modified.*off.*cycle|financial.*report.*tamper)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

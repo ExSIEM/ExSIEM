@@ -65,12 +65,21 @@ async function main(): Promise<void> {
 
   const oob = (await import("../server/outOfBoxRules")).OUT_OF_BOX_RULES as any[];
   const cloud = (await import("../server/cloudDetectionRules")).ALL_CLOUD_RULES as any[];
-  const libraryRules = oob.length + cloud.length;
+  // The AI/MCP pack seeds into correlation_rules alongside the other two, and
+  // the ledger tool seeds and measures it. Leaving it out of the bound made the
+  // bound smaller than the thing it bounds: a correctly-regenerated baseline
+  // read as 11 rules "retired", and the only way to satisfy the check was to
+  // regenerate against a database missing that pack — which would have silently
+  // dropped its rules from the ledger to make the gate go green. A bound that
+  // can be met by measuring less is not a bound.
+  const ai = (await import("../server/aiSecurityRules")).ALL_AI_SECURITY_RULES as any[];
+  const libraryRules = oob.length + cloud.length + ai.length;
 
-  ok(oob.length > 1000, `the out-of-box library loaded  [${oob.length} rules + ${cloud.length} cloud = ${libraryRules}]`);
+  ok(oob.length > 1000, `the out-of-box library loaded  [${oob.length} rules + ${cloud.length} cloud + ${ai.length} AI/MCP = ${libraryRules}]`);
   // A silently-empty pack would make the bound below trivially satisfiable, so
   // the count has to be shown to be real before it is used as a bound.
   ok(cloud.length > 20, `…and so did the cloud pack  [${cloud.length} rules]`);
+  ok(ai.length > 10, `…and the AI/MCP pack  [${ai.length} rules]`);
 
   // THE ONE THAT MATTERS. A rule has to be in the library to be seeded, so the
   // library bounds any ledger run. More in the baseline than in the library

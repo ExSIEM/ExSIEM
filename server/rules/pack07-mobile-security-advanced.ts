@@ -48,7 +48,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects unauthorized deployment of AI/ML models without security review.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(shadow.*AI.*model.*deploy|unauthorized.*ML.*model.*prod|unsanctioned.*LLM.*deploy|AI.*model.*deploy.*without.*review|rogue.*AI.*endpoint.*detected)" },
+      { field: "message", operator: "regex", value: "(?i)(shadow.*AI.*model.*deploy|unauthori[sz]ed.*ML.*model.*prod|unsanctioned.*LLM.*deploy|AI.*model.*deploy.*without.*review|rogue.*AI.*endpoint.*detected)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -125,7 +125,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects unauthorized NTP configuration changes that could affect log timestamp integrity.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(NTP.*server.*changed.*unauth|time.*sync.*disable.*host|timedatectl.*NTP.*disable|w32tm.*config.*change.*suspicious|NTP.*pool.*changed.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(NTP.*server.*changed.*unauth|time.*sync.*disable.*host|timedatectl.*NTP.*disable|w32tm.*config.*change.*suspicious|NTP.*pool.*changed.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -159,7 +159,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects eDiscovery searches or content searches performed outside of legal/compliance team.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(eDiscovery.*search.*non-legal|content.*search.*unauthorized.*O365|compliance.*portal.*search.*unusual.*user|O365.*SearchQuery.*unauth|Microsoft.*Purview.*eDiscovery.*unusual)" },
+      { field: "message", operator: "regex", value: "(?i)(eDiscovery.*search.*non-legal|content.*search.*unauthori[sz]ed.*O365|compliance.*portal.*search.*unusual.*user|O365.*SearchQuery.*unauth|Microsoft.*Purview.*eDiscovery.*unusual)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -251,7 +251,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects installation of third-party OAuth apps by users that may exfiltrate data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Google.*Workspace.*OAuth.*app.*install|GSuite.*third.*party.*app.*authorize|GWS.*OAuth.*consent.*suspicious|Google.*app.*script.*install.*unauth|workspace.*marketplace.*install.*flag)" },
+      { field: "message", operator: "regex", value: "(?i)(Google.*Workspace.*OAuth.*app.*install|GSuite.*third.*party.*app.*authori[sz]e|GWS.*OAuth.*consent.*suspicious|Google.*app.*script.*install.*unauth|workspace.*marketplace.*install.*flag)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -300,7 +300,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects unauthorized Remote Function Call (RFC) executions in SAP systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SAP.*RFC.*unauthorized|SAP.*SM49.*OS.*command|SAP.*STRUST.*certificate.*unauth|SAP.*RFC.*critical.*function.*unauth|SAP.*backdoor.*RFC.*call)" },
+      { field: "message", operator: "regex", value: "(?i)(SAP.*RFC.*unauthori[sz]ed|SAP.*SM49.*OS.*command|SAP.*STRUST.*certificate.*unauth|SAP.*RFC.*critical.*function.*unauth|SAP.*backdoor.*RFC.*call)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -460,7 +460,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects cloud resources deployed in regions that violate data residency policies.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloud.*resource.*deploy.*unauthorized.*region|AWS.*resource.*forbidden.*region|Azure.*deployment.*non-compliant.*region|GCP.*region.*violation.*policy|data.*residency.*violation.*cloud)" },
+      { field: "message", operator: "regex", value: "(?i)(cloud.*resource.*deploy.*unauthori[sz]ed.*region|AWS.*resource.*forbidden.*region|Azure.*deployment.*non-compliant.*region|GCP.*region.*violation.*policy|data.*residency.*violation.*cloud)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -636,21 +636,6 @@ export const RULES_PACK07: SeedRule[] = [
     outputSeverity: "critical",
     outputCategory: "Intrusion",
     alertTitle: "ProxyShell Exchange Server Exploitation Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
-    name: "Spring4Shell Exploitation Attempt (CVE-2022-22965)",
-    description: "Detects Spring4Shell data binding RCE exploitation in Spring Framework applications.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Spring4Shell.*exploit|CVE-2022-22965.*spring|class\\.module\\.classLoader.*exploit|Spring.*framework.*RCE.*attempt|spring.*data.*binding.*classLoader)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Spring4Shell (CVE-2022-22965) Exploitation Attempt",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },
@@ -1016,7 +1001,7 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects unauthorized SWIFT payment messages or modifications to SWIFT Alliance system.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SWIFT.*unauthorized.*message|SWIFT.*MT103.*suspicious|SWIFT.*Alliance.*modify.*unauth|SWIFT.*payment.*unusual.*amount|SWIFT.*network.*attack)" },
+      { field: "message", operator: "regex", value: "(?i)(SWIFT.*unauthori[sz]ed.*message|SWIFT.*MT103.*suspicious|SWIFT.*Alliance.*modify.*unauth|SWIFT.*payment.*unusual.*amount|SWIFT.*network.*attack)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1134,7 +1119,11 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects LockBit ransomware lateral movement using SMB and RDP for propagation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LockBit.*lateral.*spread|lockbit.*SMB.*propagate|LockBit.*RDP.*spread|lockbit.*worm.*module|LockBit.*ransom.*spread.*internal)" },
+      // Was `LockBit.*lateral.*spread` in five word orders. LockBit's spread is
+      // visible in its own command line — the -pass, -gspd, -gdel and -gpo
+      // arguments, and LB3.exe — and in the group-policy deployment it prefers. A
+      // feed update that merely lists LockBit hashes stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(LockBit[^\\n]{0,60}(lateral|spread|propagat|\\bSMB\\b|\\bRDP\\b|PsExec|\\bGPO\\b|group[\\s_-]?polic)|\\bLB3\\.exe\\b|-{1,2}(pass|gspd|gdel|gpo)\\b[^\\n]{0,40}lockbit|lockbit[^\\n]{0,40}-{1,2}(pass|gspd|gdel|gpo)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1369,7 +1358,7 @@ export const RULES_PACK07: SeedRule[] = [
       // FileVault demanding recovery because the boot configuration changed, a
       // TPM PCR mismatch so the key will not unseal, a Secure Boot violation, a
       // chassis intrusion switch, or a boot from unauthorised removable media.
-      { field: "message", operator: "regex", value: "(?i)(evil[\\s_-]?maid|cold[\\s_-]?boot[\\s_-]?attack|(BitLocker|FileVault)[^\\n]{0,60}recovery[^\\n]{0,40}(boot[\\s_-]?(config|order)|firmware|\\bTPM\\b|unexpected)|\\bTPM\\b[^\\n]{0,40}\\bPCR\\d?\\b[^\\n]{0,30}(mismatch|changed|unseal)|secure[\\s_-]?boot[^\\n]{0,30}violation|(chassis|case)[^\\n]{0,20}intrusion[^\\n]{0,20}detect|boot\\w{0,3}[^\\n]{0,30}from[^\\n]{0,20}(usb|removable|external)[^\\n]{0,40}(unauthoriz|unexpected))" },
+      { field: "message", operator: "regex", value: "(?i)(evil[\\s_-]?maid|cold[\\s_-]?boot[\\s_-]?attack|(BitLocker|FileVault)[^\\n]{0,60}recovery[^\\n]{0,40}(boot[\\s_-]?(config|order)|firmware|\\bTPM\\b|unexpected)|\\bTPM\\b[^\\n]{0,40}\\bPCR\\d?\\b[^\\n]{0,30}(mismatch|changed|unseal)|secure[\\s_-]?boot[^\\n]{0,30}violation|(chassis|case)[^\\n]{0,20}intrusion[^\\n]{0,20}detect|boot\\w{0,3}[^\\n]{0,30}from[^\\n]{0,20}(usb|removable|external)[^\\n]{0,40}(unauthori[sz]|unexpected))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

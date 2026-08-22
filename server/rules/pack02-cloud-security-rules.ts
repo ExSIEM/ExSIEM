@@ -255,7 +255,7 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects unauthenticated requests to the Kubernetes API server, which may indicate misconfiguration or active probing.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(system:anonymous|anonymous.*unauthorized|401.*anonymous)" },
+      { field: "message", operator: "regex", value: "(?i)(system:anonymous|anonymous.*unauthori[sz]ed|401.*anonymous)" },
     ],
     ruleLogic: { threshold: 5 },
     timeWindowMinutes: 10,
@@ -595,13 +595,14 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects exploitation of Spring Framework RCE (CVE-2022-22965) via class.module.classLoader manipulation.",
     ruleType: "pattern_match",
     conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(class\\.module\\.classLoader|spring\\.context\\.support|ClassPathXmlApplicationContext.*http|CVE-2022-22965|spring4shell))|(?:(Spring4Shell.*detect|CVE-2022-22965|spring.*framework.*RCE|class\\.module\\.classLoader.*exploit|spring.*classLoader.*inject|spring.*data.*binding.*RCE))" },
+      // Absorbs "Spring4Shell Exploitation Attempt (CVE-2022-22965)", which shipped
+      // from another pack as a strict-weaker duplicate: every alternative it held
+      // was already covered here (spring4shell.*exploit is a subset of spring4shell,
+      // and so on down its list). The machine-made union that used to sit here is
+      // rewritten by hand, and the payload's encoded forms are added -- a scanner
+      // sends class%2emodule%2eclassLoader and the bracket form just as often as
+      // the plain one, and only the plain one was matched.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2022-22965|\\bSpring4Shell\\b|class\\.module\\.classLoader|class%2[eE]module%2[eE]classLoader|class\\[[^\\]\\n]{0,14}\\][^\\n]{0,24}\\[[^\\]\\n]{0,14}classLoader|classLoader\\.resources\\.context\\.parent\\.pipeline|spring\\.context\\.support|ClassPathXmlApplicationContext[^\\n]{0,60}https?:)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -856,18 +857,16 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects anomalous usage of industrial control system protocols (Modbus, DNP3, IEC 61850, EtherNet/IP) from unexpected sources.",
     ruleType: "pattern_match",
     conditions: [
-      // Every branch of this rule needed the log to state a CONCLUSION —
-      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
-      // this protocol describes its own traffic that way, so the rule could
-      // not fire on a real estate however the attack went. The reachability
-      // audit passed it because a record built from the rule's own conditions
-      // contains the verdict word — that is the gap a per-BRANCH sweep closes
-      // and a whole-rule one does not.
-      //
-      // The verdict branches STAY: a product that genuinely does say this is
-      // real evidence. What is added is what the protocol actually puts on the
-      // wire, so the rule no longer depends on somebody else's conclusion.
-      { field: "message", operator: "regex", value: "(?i)(modbus[^\\n]{0,30}(unauthoriz|func(tion)?[\\s_-]?code[\\s\"':=]{0,3}(0x)?(05|06|15|16|08|43)\\b|write[\\s_-]?(single|multiple)?[\\s_-]?(coil|register|holding))|dnp3[^\\n]{0,30}(anomal|0x0[56]\\b|direct[\\s_-]?operate|cold[\\s_-]?restart)|iec[\\s_-]?61850[^\\n]{0,20}(violation|\\bGOOSE\\b[^\\n]{0,20}(stNum|inject))|s7comm[^\\n]{0,24}(anomal|write[\\s_-]?var|\\bplc[\\s_-]?stop)|profinet[^\\n]{0,20}unauthoriz|\\bIEC[\\s_-]?104\\b[^\\n]{0,20}(C_SC|C_DC|C_RC)_NA)" },
+      // Split into two conditions, and absorbs "Modbus Coil / Register Write from
+      // Unexpected Host". The single-condition form alerted on ANY Modbus write --
+      // WRITE_SINGLE_COIL, function code 0x06 -- and a write is what an ICS protocol
+      // is FOR. A plant performs thousands a day; on a benign in-baseline write this
+      // rule fired at critical, which is the healthy state raising an alarm. The
+      // protocol vocabulary is now the first condition and the monitor's own verdict
+      // is the second, so the rule only speaks when the ICS monitor says the source
+      // or the command was outside the approved set.
+      { field: "message", operator: "regex", value: "(?i)(modbus[^\\n]{0,40}(func(tion)?[\\s_-]?code[\\s\"':=]{0,3}(0x)?(05|06|0F|10|15|16|08|43)\\b|write[\\s_-]?(single|multiple)?[\\s_-]?(coil|register|holding))|WRITE_(SINGLE|MULTIPLE)_(COIL|REGISTER|HOLDING)S?|dnp3[^\\n]{0,30}(0x0[56]\\b|direct[\\s_-]?operate|cold[\\s_-]?restart)|iec[\\s_-]?61850[^\\n]{0,20}\\bGOOSE\\b|s7comm[^\\n]{0,24}(write[\\s_-]?var|\\bplc[\\s_-]?stop)|\\bprofinet\\b|\\bIEC[\\s_-]?104\\b[^\\n]{0,20}(C_SC|C_DC|C_RC)_NA)" },
+      { field: "message", operator: "regex", value: "(?i)(unauthori[sz]|unapproved|unexpected[\\s_-]?(host|source|master|client|address)|not[\\s_-]in[\\s_-](the[\\s_-])?(baseline|allow[\\s_-]?list|whitelist|approved)|outside[\\s_-](the[\\s_-])?(baseline|approved|allow)|rogue[\\s_-]?(master|client|device)|policy[\\s_-]?violation|baseline[\\s_-]?deviation|\\banomal|forged|inject|manipulat|stNum)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -879,7 +878,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
   },
   {
     name: "PLC Configuration Change Detected",
-    description: "Detects unauthorized modifications to Programmable Logic Controller configurations, which could cause equipment damage or safety hazards.",
+    description: "Detects unauthori[sz]ed modifications to Programmable Logic Controller configurations, which could cause equipment damage or safety hazards.",
     ruleType: "pattern_match",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(plc.*config.*modified|ladder.*logic.*changed|function.*block.*modified|PLC.*program.*download|step7.*download|tia.*portal.*download)" },
@@ -913,7 +912,7 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     ruleType: "pattern_match",
     conditions: [
             // Survivor of a pair the rewrite exposed: "HMI Remote Access Unauthorized"
-      // needed the log to say "unauthorized", so it had never fired and the
+      // needed the log to say "unauthori[sz]ed", so it had never fired and the
       // duplication was invisible. This name is the more precise one — the
       // detectable fact is remote access to an HMI, and whether it was authorised
       // is a question about WHERE it came from. Takes the rewritten pattern, which
@@ -1011,7 +1010,11 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
       // matches phish1042. Found by embedding each rule's own shortest satisfying
       // string mid-word in ordinary log lines — the alphanumeric counterpart to
       // the integer-collision audit, which asks the same question about numbers.
-      { field: "message", operator: "regex", value: "(?i)(apt[^\\n]{0,20}group[^\\n]{0,20}detected|threat[^\\n]{0,20}actor[^\\n]{0,20}match|nation[^\\n]{0,12}state[^\\n]{0,20}indicator|\\bAPT28\\b|\\bAPT29\\b|\\bLazarus\\b|Cozy[^\\n]{0,4}Bear|Fancy[^\\n]{0,4}Bear|\\bSandworm\\b|\\bTurla\\b|\\bTA505\\b)" },
+      // `\bLazarus\b` fired on an HR record for a new starter named Lazarus Chen.
+      // Actor names that are also ordinary words or personal names now need a
+      // context word within 40 characters; APT28, Sandworm and Turla stay bare,
+      // because nothing else is called those.
+      { field: "message", operator: "regex", value: "(?i)(apt[^\\n]{0,20}group[^\\n]{0,20}detected|threat[^\\n]{0,20}actor[^\\n]{0,20}match|nation[^\\n]{0,12}state[^\\n]{0,20}indicator|\\bAPT28\\b|\\bAPT29\\b|Cozy[^\\n]{0,4}Bear|Fancy[^\\n]{0,4}Bear|\\bSandworm\\b|\\bTurla\\b|\\bTA505\\b|(\\bLazarus\\b|\\bWizard[\\s_-]?Spider\\b)[^\\n]{0,40}(group|malware|campaign|activity|infrastructure|attribut|implant|c2))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1098,7 +1101,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
   // ── Data Governance & Compliance ──────────────────────────────────────────
   {
     name: "GDPR Data Subject Request System Access",
-    description: "Detects unauthorized access to systems containing GDPR-regulated personal data outside of approved data access workflows.",
+    description: "Detects unauthori[sz]ed access to systems containing GDPR-regulated personal data outside of approved data access workflows.",
     ruleType: "threshold",
     conditions: [
       // Survivor of a pair with "GDPR Data Subject Request Data Over-Access".
@@ -1134,7 +1137,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
   },
   {
     name: "PCI DSS Cardholder Data Environment Anomaly",
-    description: "Detects unauthorized or anomalous access to systems within the PCI DSS cardholder data environment.",
+    description: "Detects unauthori[sz]ed or anomalous access to systems within the PCI DSS cardholder data environment.",
     ruleType: "threshold",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(\\bcardholder|\\bpan\\b|\\bcvv2?\\b|card.?number|credit.?card|payment.?card|\\bpci\\b|\\bcde\\b)" },
@@ -1180,7 +1183,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // bench only sees rules a SCENARIO reaches, and none of these had one, so
       // 2 rules for one signal cost nothing until the signal arrived. This is
       // the union of the family, at the highest severity any member carried.
-      { field: "message", operator: "regex", value: "(?i)(\\bMOAS\\b|(RPKI|ROA)[^\\n]{0,30}(invalid|not[\\s_-]?found|fail)|origin[\\s_-]?AS[^\\n]{0,30}(mismatch|unexpected|unauthoriz|chang)|(prefix|route)[^\\n]{0,20}hijack|route[\\s_-]?leak|more[\\s_-]?specific[^\\n]{0,40}(announce|advertis)|AS[\\s_-]?path[^\\n]{0,30}(prepend[^\\n]{0,20}anomal|unauthoriz|forged)|bgp[^\\n]{0,20}(anomal|unexpected[\\s_-]?announce))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bMOAS\\b|(RPKI|ROA)[^\\n]{0,30}(invalid|not[\\s_-]?found|fail)|origin[\\s_-]?AS[^\\n]{0,30}(mismatch|unexpected|unauthori[sz]|chang)|(prefix|route)[^\\n]{0,20}hijack|route[\\s_-]?leak|more[\\s_-]?specific[^\\n]{0,40}(announce|advertis)|AS[\\s_-]?path[^\\n]{0,30}(prepend[^\\n]{0,20}anomal|unauthori[sz]|forged)|bgp[^\\n]{0,20}(anomal|unexpected[\\s_-]?announce))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1266,7 +1269,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // that did not run. This IS that union, written out -- same pattern, same
       // highest-of severity, same unioned technique ids -- so behaviour is
       // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(vlan[\\s_-]?hop|double[\\s_-]?(tag|encapsulat)[^\\n]{0,30}(802\\.1q|vlan|frame)|802\\.1q[^\\n]{0,30}double[\\s_-]?(tag|encapsulat)|\\bDTP\\b[^\\n]{0,40}(negotiat|desirable|trunk)[^\\n]{0,30}(unexpected|denied|attempt|access[\\s_-]?port)|native[\\s_-]?vlan[^\\n]{0,30}(mismatch|tagged|inject)|switchport[^\\n]{0,20}mode[^\\n]{0,20}dynamic[^\\n]{0,30}(access[\\s_-]?port|unexpected)|trunk[^\\n]{0,30}(form|negotiat)[^\\n]{0,30}(access[\\s_-]?port|unauthoriz))" },
+      { field: "message", operator: "regex", value: "(?i)(vlan[\\s_-]?hop|double[\\s_-]?(tag|encapsulat)[^\\n]{0,30}(802\\.1q|vlan|frame)|802\\.1q[^\\n]{0,30}double[\\s_-]?(tag|encapsulat)|\\bDTP\\b[^\\n]{0,40}(negotiat|desirable|trunk)[^\\n]{0,30}(unexpected|denied|attempt|access[\\s_-]?port)|native[\\s_-]?vlan[^\\n]{0,30}(mismatch|tagged|inject)|switchport[^\\n]{0,20}mode[^\\n]{0,20}dynamic[^\\n]{0,30}(access[\\s_-]?port|unexpected)|trunk[^\\n]{0,30}(form|negotiat)[^\\n]{0,30}(access[\\s_-]?port|unauthori[sz]))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1280,7 +1283,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
   // ── Wireless Security ─────────────────────────────────────────────────────
   {
     name: "Rogue Wireless Access Point Detected",
-    description: "Detects unauthorized wireless access points connected to the wired network, which could be used for network intrusion.",
+    description: "Detects unauthori[sz]ed wireless access points connected to the wired network, which could be used for network intrusion.",
     ruleType: "pattern_match",
     conditions: [
       // Survivor of THREE rogue-AP rules that all fired on one controller event.
@@ -1496,7 +1499,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects access to vSphere, Hyper-V, or other hypervisor management consoles from IPs outside the approved admin range.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(vsphere.*login.*unexpected|vcenter.*access.*anomaly|esxi.*ssh.*unauthorized|hyper-v.*manager.*unexpected.*ip|prox.*mox.*login.*new.*ip)" },
+      { field: "message", operator: "regex", value: "(?i)(vsphere.*login.*unexpected|vcenter.*access.*anomaly|esxi.*ssh.*unauthori[sz]ed|hyper-v.*manager.*unexpected.*ip|prox.*mox.*login.*new.*ip)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1510,10 +1513,10 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
   // ── Backup & Recovery Tampering ───────────────────────────────────────────
   {
     name: "Backup System Credential Access",
-    description: "Detects unauthorized access or enumeration of backup system credentials and configurations.",
+    description: "Detects unauthori[sz]ed access or enumeration of backup system credentials and configurations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(backup.*credential.*access|veeam.*config.*stolen|commvault.*unauthorized|backup.*exec.*credential|veritas.*unauthorized.*access)" },
+      { field: "message", operator: "regex", value: "(?i)(backup.*credential.*access|veeam.*config.*stolen|commvault.*unauthori[sz]ed|backup.*exec.*credential|veritas.*unauthori[sz]ed.*access)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1545,7 +1548,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects employees accessing documents or systems related to competitors, pricing intelligence, or M&A information outside their normal job function.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(competitor.*analysis|m&a.*document|acquisition.*target|pricing.*intelligence|deal.*room.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(competitor.*analysis|m&a.*document|acquisition.*target|pricing.*intelligence|deal.*room.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 30,
@@ -1655,10 +1658,10 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
   },
   {
     name: "SSH Authorized Keys Modified",
-    description: "Detects modifications to ~/.ssh/authorized_keys files which could allow unauthorized persistent SSH access.",
+    description: "Detects modifications to ~/.ssh/authorized_keys files which could allow unauthori[sz]ed persistent SSH access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(authorized_keys.*modified|authorized_keys.*written|\\.ssh/authorized_keys.*changed|echo.*>>.*authorized_keys)" },
+      { field: "message", operator: "regex", value: "(?i)(authori[sz]ed_keys.*modified|authori[sz]ed_keys.*written|\\.ssh/authori[sz]ed_keys.*changed|echo.*>>.*authori[sz]ed_keys)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1670,7 +1673,7 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
   },
   {
     name: "Sudo Rule Modified for Privilege Escalation",
-    description: "Detects changes to /etc/sudoers or sudoers.d that could grant unauthorized privilege escalation.",
+    description: "Detects changes to /etc/sudoers or sudoers.d that could grant unauthori[sz]ed privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
       // Every alternative needed an English word the logs never carry: "modified",

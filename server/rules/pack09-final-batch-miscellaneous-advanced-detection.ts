@@ -364,7 +364,7 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects unauthorized modifications to CloudFormation stacks that could affect infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CloudFormation.*stack.*modify.*unauth|UpdateStack.*unauthorized|CloudFormation.*template.*tamper|CFN.*stack.*delete.*unauth|CloudFormation.*rollback.*disabled)" },
+      { field: "message", operator: "regex", value: "(?i)(CloudFormation.*stack.*modify.*unauth|UpdateStack.*unauthori[sz]ed|CloudFormation.*template.*tamper|CFN.*stack.*delete.*unauth|CloudFormation.*rollback.*disabled)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1310,7 +1310,7 @@ export const RULES_PACK09: SeedRule[] = [
       // tools — flashrom -w, afuwin, fptw64, chipsec — or through a BMC/iDRAC/iLO
       // flash, or by clearing the EFI variable store. A firmware UPDATE completing
       // stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(\\bflashrom\\b[^\\n]{0,40}-w\\b|\\bafuwin|\\bfptw?64|\\bchipsec\\b[^\\n]{0,40}(write|overwrit)|(BIOS|UEFI|firmware)[^\\n]{0,40}(erase|wipe|overwrit|corrupt|brick)|(BMC|iDRAC|iLO|IPMI)[^\\n]{0,40}firmware[^\\n]{0,30}(write|flash|downgrade)[^\\n]{0,30}(unauthoriz|unsigned)|EFI[^\\n]{0,20}variable[^\\n]{0,30}(delet|wipe|clear))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bflashrom\\b[^\\n]{0,40}-w\\b|\\bafuwin|\\bfptw?64|\\bchipsec\\b[^\\n]{0,40}(write|overwrit)|(BIOS|UEFI|firmware)[^\\n]{0,40}(erase|wipe|overwrit|corrupt|brick)|(BMC|iDRAC|iLO|IPMI)[^\\n]{0,40}firmware[^\\n]{0,30}(write|flash|downgrade)[^\\n]{0,30}(unauthori[sz]|unsigned)|EFI[^\\n]{0,20}variable[^\\n]{0,30}(delet|wipe|clear))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1679,7 +1679,7 @@ operator: "regex", value: "(?i)((?:^|Event\\s?ID\\D{0,4})(4726|4743)\\b|Remove-A
       // Root's own authorized_keys is high-value enough to match on the path
       // alone; for any other account the rule wants an append or a key blob, so
       // a login that merely USES a key stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(/root/\\.ssh/authorized_keys|authorized_keys[^\\n]{0,120}(>>|tee\\s+-a|\\bappend)|(>>|tee\\s+-a)[^\\n]{0,120}authorized_keys|ssh-(\\brsa|\\bed25519|\\bdss|\\becdsa)[^\\n]{0,40}AAAA[^\\n]{0,400}authorized_keys|authorized_keys[^\\n]{0,200}ssh-(\\brsa|\\bed25519|\\bdss|\\becdsa)[^\\n]{0,20}AAAA|authorized_keys2?[^\\n]{0,60}(\\bchmod|\\bchown)[^\\n]{0,40}(600|\\broot))" },
+      { field: "message", operator: "regex", value: "(?i)(/root/\\.ssh/authori[sz]ed_keys|authori[sz]ed_keys[^\\n]{0,120}(>>|tee\\s+-a|\\bappend)|(>>|tee\\s+-a)[^\\n]{0,120}authori[sz]ed_keys|ssh-(\\brsa|\\bed25519|\\bdss|\\becdsa)[^\\n]{0,40}AAAA[^\\n]{0,400}authori[sz]ed_keys|authori[sz]ed_keys[^\\n]{0,200}ssh-(\\brsa|\\bed25519|\\bdss|\\becdsa)[^\\n]{0,20}AAAA|authori[sz]ed_keys2?[^\\n]{0,60}(\\bchmod|\\bchown)[^\\n]{0,40}(600|\\broot))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

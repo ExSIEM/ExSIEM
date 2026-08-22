@@ -696,7 +696,7 @@ export const RULES_PACK03: SeedRule[] = [
       // fire on a real estate however the attack went. The verdict branches stay
       // — a product that genuinely says this is real evidence — and what the
       // system actually records is added alongside.
-      { field: "message", operator: "regex", value: "(?i)((OSIsoft|\\bPI[\\s_-]?(Data[\\s_-]?Archive|Web[\\s_-]?API|Vision|AF)\\b|Wonderware|AVEVA[\\s_-]?Historian|Canary[\\s_-]?Historian|GE[\\s_-]?(Proficy|Historian)|\\bPHD\\b)[^\\n]{0,60}(unauthoriz|denied|anomal|unexpected|bulk[\\s_-]?export|PIWorld)|\\b5450\\b[^\\n]{0,40}(pi|historian)|historian[^\\n]{0,40}(unauthoriz|unexpected[\\s_-]?access|bulk[\\s_-]?(read|export)))" },
+      { field: "message", operator: "regex", value: "(?i)((OSIsoft|\\bPI[\\s_-]?(Data[\\s_-]?Archive|Web[\\s_-]?API|Vision|AF)\\b|Wonderware|AVEVA[\\s_-]?Historian|Canary[\\s_-]?Historian|GE[\\s_-]?(Proficy|Historian)|\\bPHD\\b)[^\\n]{0,60}(unauthori[sz]|denied|anomal|unexpected|bulk[\\s_-]?export|PIWorld)|\\b5450\\b[^\\n]{0,40}(pi|historian)|historian[^\\n]{0,40}(unauthori[sz]|unexpected[\\s_-]?access|bulk[\\s_-]?(read|export)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -854,7 +854,7 @@ export const RULES_PACK03: SeedRule[] = [
       // into `message` — this fires on the physical-access leg of the correlation
       // while keeping the same threat intent, severity, and MITRE mapping.
       { field: "source", operator: "regex", value: "(?i)(\\bLenel|\\bGenetec|Software House|\\bCCURE|\\bMilestone|\\bBosch)" },
-      { field: "message", operator: "regex", value: "(?i)(access\\s+(\\bgranted|\\bdenied)|badge\\s+(\\bdenied|not\\s+authorized|\\bread)|door\\s+(\\bforced|held\\s+open)|anti-?passback|\\bcardholder|invalid\\s+badge)" },
+      { field: "message", operator: "regex", value: "(?i)(access\\s+(\\bgranted|\\bdenied)|badge\\s+(\\bdenied|not\\s+authori[sz]ed|\\bread)|door\\s+(\\bforced|held\\s+open)|anti-?passback|\\bcardholder|invalid\\s+badge)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 30,
@@ -888,7 +888,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects badge access to server rooms or data centers by users not in the approved access control list.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(server.*room.*unauthorized.*access|data.*center.*badge.*denied.*then.*entered|PACS.*server.*room.*anomaly|cage.*access.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(server.*room.*unauthori[sz]ed.*access|data.*center.*badge.*denied.*then.*entered|PACS.*server.*room.*anomaly|cage.*access.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1047,7 +1047,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects unexpected processes accessing the macOS Keychain, which stores passwords, certificates, and sensitive credentials.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(security.*find-generic-password|security.*find-internet-password|keychain.*dump|chainbreaker|keychain.*unauthorized.*access|OSX\\.KeyStealer)" },
+      { field: "message", operator: "regex", value: "(?i)(security.*find-generic-password|security.*find-internet-password|keychain.*dump|chainbreaker|keychain.*unauthori[sz]ed.*access|OSX\\.KeyStealer)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1139,7 +1139,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects use of Windows Remote Management (WinRM) for lateral movement, particularly from unusual source hosts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WinRM.*lateral|Enter-PSSession.*remote|Invoke-Command.*ComputerName|Evil-WinRM|winrm.*unauthorized.*source)" },
+      { field: "message", operator: "regex", value: "(?i)(WinRM.*lateral|Enter-PSSession.*remote|Invoke-Command.*ComputerName|Evil-WinRM|winrm.*unauthori[sz]ed.*source)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1463,7 +1463,7 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
       // Union of both, plus kubeletctl by name and the read-only port 10255. The
       // anonymous/unauthenticated test is bidirectional: a real line puts that
       // word before the port as often as after it.
-      { field: "message", operator: "regex", value: "(?i)(\\bkubeletctl\\b|kubelet[^\\n]{0,60}(unauthenticated|unauthoriz|anonymous)|(10250|10255)[^\\n]{0,40}(anonymous|unauthenticated|unauthoriz|exploit|\\/run\\/|\\/exec\\/)|(anonymous|unauthenticated|unauthoriz)[^\\n]{0,40}(10250|10255)|(curl|wget)[^\\n]{0,40}:10250|kubelet[^\\n]{0,40}(exec|run)[^\\n]{0,30}(unauthoriz|anonymous)|kubelet[^\\n]{0,40}cert[^\\n]{0,20}bypass)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bkubeletctl\\b|kubelet[^\\n]{0,60}(unauthenticated|unauthori[sz]|anonymous)|(10250|10255)[^\\n]{0,40}(anonymous|unauthenticated|unauthori[sz]|exploit|\\/run\\/|\\/exec\\/)|(anonymous|unauthenticated|unauthori[sz])[^\\n]{0,40}(10250|10255)|(curl|wget)[^\\n]{0,40}:10250|kubelet[^\\n]{0,40}(exec|run)[^\\n]{0,30}(unauthori[sz]|anonymous)|kubelet[^\\n]{0,40}cert[^\\n]{0,20}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1549,7 +1549,7 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects attackers abusing cloud event systems (SQS, SNS, Pub/Sub, EventBridge) to trigger functions for code execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SQS.*malicious.*message.*trigger|SNS.*abuse.*function|EventBridge.*unauthorized.*rule|Pub/Sub.*exploit.*trigger|event.*injection.*serverless)" },
+      { field: "message", operator: "regex", value: "(?i)(SQS.*malicious.*message.*trigger|SNS.*abuse.*function|EventBridge.*unauthori[sz]ed.*rule|Pub/Sub.*exploit.*trigger|event.*injection.*serverless)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1566,7 +1566,14 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects tampering with, disabling, or uninstallation of EDR agents, eliminating endpoint visibility.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EDR.*agent.*stopped|CrowdStrike.*tamper|SentinelOne.*disabled|Carbon.*Black.*uninstalled|Defender.*EDR.*stopped|Cortex.*XDR.*tamper|endpoint.*protection.*disabled)" },
+      // Rewritten on real evidence, and narrowed to the REMOVAL path. The prose chain
+      // needed a log naming the vendor and then saying "tamper"; nothing writes that.
+      // What is written is the service-control command or the vendor's own uninstall
+      // tool. Disabling protection while leaving the agent installed is a different
+      // action with a different remediation, and is now its own rule -- these two
+      // used to be near-duplicate prose chains covering neither.
+      { field: "message", operator: "regex", value: "(?i)((sc(\\.exe)?[^\\n]{0,16}(stop|delete)|net[\\s_]stop|systemctl[\\s_](stop|disable|mask)|Stop-Service)[^\\n]{0,60}(CSFalconService|CSAgent|falcon-sensor|SentinelAgent|SentinelOne|cbdefense|CarbonBlack|CylanceSvc|cortex|traps|MsMpEng|WinDefend|\\bSense\\b|sophos|mcafee)|CsUninstallTool|SentinelCtl[^\\n]{0,20}unload|wmic[^\\n]{0,80}(crowdstrike|sentinelone|carbon\\s?black)[^\\n]{0,30}call\\s+uninstall|(EDR|XDR|endpoint[\\s_](protection|security))[^\\n]{0,40}(agent[^\\n]{0,16})?(uninstall|removed|unloaded))" },
+      { field: "message", operator: "not_regex", value: "(?i)((polic|complian|awareness|training|course)[^\\n]{0,30}(complet|assign|pass)|(upgrade|migration)[^\\n]{0,40}(succeeded|completed)|approved[\\s_]maintenance)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1851,7 +1858,7 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects GRE tunnel creation to external or unexpected destinations that could be used for C2 or data exfiltration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GRE.*tunnel.*external|protocol.*47.*unexpected|GRE.*unauthorized.*destination|ip.*proto.*47.*new.*destination)" },
+      { field: "message", operator: "regex", value: "(?i)(GRE.*tunnel.*external|protocol.*47.*unexpected|GRE.*unauthori[sz]ed.*destination|ip.*proto.*47.*new.*destination)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

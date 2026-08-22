@@ -120,8 +120,11 @@ async function main(): Promise<void> {
       monitor.slice(monitor.indexOf(`key: "${key}"`), monitor.indexOf(`key: "${next}"`));
 
     const ingestion = probe("ingestion", "ai_failures");
-    ok(/status: "not_verified"[\s\S]{0,120}No log has ever been ingested/.test(ingestion),
+    ok(/status: "not_verified"[\s\S]{0,120}No event has ever reached this platform/.test(ingestion),
       "an install that has never ingested an event is 'unproven', not OK");
+    ok(/if \(c > 0\)[\s\S]{0,200}status: "ok"/.test(ingestion) &&
+       ingestion.indexOf("SELECT timestamp AS last_at") > ingestion.indexOf("if (c > 0)"),
+      "…and the extra evidence query runs only when the ten-minute window is empty");
     ok(/lastAt && ageH !== null && ageH <= 24[\s\S]{0,200}status: "ok"/.test(ingestion),
       "…while a quiet install with a real event inside 24h still reads OK, so low volume is not a false alarm");
     ok(/p >= 10 && c === 0[\s\S]{0,140}status: "warning"/.test(ingestion),

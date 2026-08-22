@@ -190,29 +190,38 @@ const PROBES: Probe[] = [
       try {
         const cur: any = await db.execute(sql`SELECT COUNT(*)::int AS n FROM security_logs WHERE timestamp >= NOW() - INTERVAL '10 minutes'`);
         const prev: any = await db.execute(sql`SELECT COUNT(*)::int AS n FROM security_logs WHERE timestamp >= NOW() - INTERVAL '20 minutes' AND timestamp < NOW() - INTERVAL '10 minutes'`);
-        // The evidence window. "Is ingestion working?" cannot be answered from a
-        // ten-minute sample on a low-volume install — a quiet Sunday is not a
-        // broken pipeline — but it also must not be answered "yes" by an install
-        // that has never received a single event. One recent event is proof the
-        // path works; none, ever, is proof of nothing.
-        const ever: any = await db.execute(sql`SELECT timestamp AS last_at FROM security_logs ORDER BY timestamp DESC LIMIT 1`);
         const c = Number((cur.rows ?? [])[0]?.n ?? 0);
         const p = Number((prev.rows ?? [])[0]?.n ?? 0);
-        const lastAtRaw = (ever.rows ?? [])[0]?.last_at ?? null;
-        const lastAt = lastAtRaw ? new Date(lastAtRaw) : null;
-        const ageH = lastAt ? (Date.now() - lastAt.getTime()) / 3_600_000 : null;
-        const details = { last10m: c, prev10m: p, lastEventAt: lastAt ? lastAt.toISOString() : null };
+        const details: Record<string, unknown> = { last10m: c, prev10m: p };
         // Only alert if the platform WAS ingesting and then stopped — avoids
-        // false alarms on quiet/new installs.
+        // false alarms on quiet installs.
         if (p >= 10 && c === 0)
           return { status: "warning", title: "Log ingestion stalled", message: `No logs received platform-wide in the last 10 min (was ${p} in the prior 10 min)`, details };
         if (c > 0)
           return { status: "ok", title: "Ingestion", message: `${c} logs in the last 10 min`, details };
+
+        // "Quiet", "quiet for a long time" and "never observed a single event"
+        // are three different answers, and only the empty window pays for the
+        // extra query that tells them apart.
+        //
+        // A fresh install that has ingested nothing at all reported green here,
+        // which told a new administrator their log sources were working before
+        // any source had been connected. But a low-volume install with a real
+        // event this morning is not unproven either — ten minutes is too short a
+        // sample to conclude anything from on its own, so the evidence window is
+        // 24 hours: one event inside it is proof the path works; none, ever, is
+        // proof of nothing.
+        const ever: any = await db.execute(sql`SELECT timestamp AS last_at FROM security_logs ORDER BY timestamp DESC LIMIT 1`);
+        const lastAtRaw = (ever.rows ?? [])[0]?.last_at ?? null;
+        const lastAt = lastAtRaw ? new Date(lastAtRaw) : null;
+        const ageH = lastAt ? (Date.now() - lastAt.getTime()) / 3_600_000 : null;
+        details.lastEventAt = lastAt ? lastAt.toISOString() : null;
+        details.everIngested = lastAt !== null;
         if (lastAt && ageH !== null && ageH <= 24)
           return { status: "ok", title: "Ingestion", message: `quiet now; last event ${ageH < 1 ? `${Math.round(ageH * 60)} min` : `${Math.round(ageH)}h`} ago`, details };
         if (lastAt)
           return { status: "not_verified", title: "Ingestion unproven", message: `No logs in the last 10 min and none in the last 24h — the most recent event was ${Math.round(ageH ?? 0)}h ago. The ingestion path is not currently demonstrated.`, details };
-        return { status: "not_verified", title: "Ingestion unproven", message: "No log has ever been ingested. Configure a source and send real events — a source's built-in test event proves the transport, not the source.", details };
+        return { status: "not_verified", title: "No logs ever received", message: "No event has ever reached this platform — no log source is verified. Connect a source under Log Sources; a source's built-in test event proves the transport, not the source.", details };
       } catch (e: any) {
         return { status: "unknown", title: "Ingestion check failed", message: `Cannot tell whether logs are arriving — probe error: ${e?.message ?? String(e)}`, details: {} };
       }
@@ -332,12 +341,15 @@ const PROBES: Probe[] = [
       const certPath = process.env.SSL_CERT_PATH;
       if (!certPath)
         // "TLS terminated externally" is an assumption, not a measurement — this
-        // process cannot see a load balancer's certificate, and on a first-run
-        // deployment there usually isn't one. Reporting it OK is how the health
+        // probe cannot see a reverse proxy, and on a local first-run install
+        // nothing is terminating TLS at all. Reporting it OK is how the health
         // page showed a green TLS tile on the same screen that said "No
-        // certificate installed". It is genuinely non-alerting (terminating TLS
-        // upstream is a legitimate topology), so: disabled, stated plainly.
-        return { status: "disabled", title: "TLS certificate", message: "SSL_CERT_PATH is not set — this platform terminates no TLS itself. If TLS is terminated upstream, verify it there; this check cannot.", details: { configured: false } };
+        // certificate installed". Saying the assumption out loud is necessary
+        // but not sufficient: an operator reads the badge, not the sentence. It
+        // is genuinely non-alerting (terminating upstream is a legitimate
+        // topology), so it is "not configured", which is neither a fault nor a
+        // green tile.
+        return { status: "disabled", title: "TLS certificate", message: "SSL_CERT_PATH is not set — this process is not terminating TLS. If it is terminated upstream, verify it there; this check cannot.", details: { configured: false } };
       try {
         const fsp = await import("fs");
         const cryptoMod = await import("crypto");

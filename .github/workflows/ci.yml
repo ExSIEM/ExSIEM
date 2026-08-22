@@ -74,6 +74,18 @@ jobs:
         run: npx tsx tests/npm-install-contract.test.ts
       - name: Onboarding progress is persisted, not fabricated
         run: npx tsx tests/onboarding-progress-persistence.test.ts
+      # A setting an operator must choose before the product works has to be
+      # findable in the documents they read. Three audits in a row failed at
+      # installation because a new first-run setting reached .env.example and
+      # the reference, but not the install guides.
+      - name: First-run settings are documented in every install guide
+        run: npx tsx tests/first-run-docs-coverage.test.ts
+      # The product asserting something it has not verified: a wizard certifying
+      # production readiness, an investigation report that looks model-written
+      # when no model answered, an ingestion probe reporting green on a platform
+      # that has never received an event.
+      - name: First-run claims match what was actually verified
+        run: npx tsx tests/first-run-claims.test.ts
       - name: Security regression invariants (authz / SSRF / injection / detection)
         run: npx tsx tests/security-regression.test.ts
       # Both are DB-free source gates for the same class: a screen reporting

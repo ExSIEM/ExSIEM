@@ -328,7 +328,7 @@ export const RULES_PACK08: SeedRule[] = [
             // Survivor of a name-collision pair found by `npm run rules:names`. The
       // union keeps every alternative both sides had; the twin is retired so one
       // event raises one alert.
-      { field: "message", operator: "regex", value: "(?i)((DICOM|PACS|radiology)[^\\n]{0,60}(unauthoriz|unauth\\b|breach|exfil)|(DICOM|PACS)[^\\n]{0,40}(study|patient|image)[^\\n]{0,40}(download|export|copied)[^\\n]{0,40}(bulk|unauthoriz|external)|DICOM[^\\n]{0,30}port[^\\n]{0,10}104[^\\n]{0,30}external|PACS[^\\n]{0,40}access[^\\n]{0,30}unusual)" },
+      { field: "message", operator: "regex", value: "(?i)((DICOM|PACS|radiology)[^\\n]{0,60}(unauthori[sz]|unauth\\b|breach|exfil)|(DICOM|PACS)[^\\n]{0,40}(study|patient|image)[^\\n]{0,40}(download|export|copied)[^\\n]{0,40}(bulk|unauthori[sz]|external)|DICOM[^\\n]{0,30}port[^\\n]{0,10}104[^\\n]{0,30}external|PACS[^\\n]{0,40}access[^\\n]{0,30}unusual)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -349,7 +349,7 @@ export const RULES_PACK08: SeedRule[] = [
       // that did not run. This IS that union, written out -- same pattern, same
       // highest-of severity, same unioned technique ids -- so behaviour is
       // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(LIS.*unauthorized.*access|lab.*information.*system.*unauth|laboratory.*test.*results.*unauth|LIS.*patient.*data.*unusual|clinical.*lab.*system.*access.*alert))|(?:(LIMS.*unauthorized.*access|lab.*information.*system.*breach|laboratory.*data.*exfil|research.*database.*unauthorized|biorepository.*system.*access.*anomaly|sample.*tracking.*system.*tamper))" },
+      { field: "message", operator: "regex", value: "(?i)(?:(LIS.*unauthori[sz]ed.*access|lab.*information.*system.*unauth|laboratory.*test.*results.*unauth|LIS.*patient.*data.*unusual|clinical.*lab.*system.*access.*alert))|(?:(LIMS.*unauthori[sz]ed.*access|lab.*information.*system.*breach|laboratory.*data.*exfil|research.*database.*unauthori[sz]ed|biorepository.*system.*access.*anomaly|sample.*tracking.*system.*tamper))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -682,7 +682,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects code injection or deployment to Azure Function Apps by unauthorized users.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Azure.*Function.*App.*code.*inject|Azure.*Functions.*deploy.*unauth|Microsoft\\.Web.*functionApp.*update.*unauth|Azure.*function.*app.*code.*change|Function.*App.*deployment.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(Azure.*Function.*App.*code.*inject|Azure.*Functions.*deploy.*unauth|Microsoft\\.Web.*functionApp.*update.*unauth|Azure.*function.*app.*code.*change|Function.*App.*deployment.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -714,15 +714,14 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects disabling of Carbon Black or CrowdStrike Falcon sensors on endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      // Was `CrowdStrike.*sensor.*disabled` and four more phrasings. Now reads
-      // the service names themselves — CSFalconService, csagent, cbdefense — the
-      // reduced-functionality mode Falcon reports when it is crippled rather
-      // than stopped, and tamper protection or real-time protection being turned
-      // off. A sensor upgrade stays quiet — the service NAME alone is not
-      // evidence: the CrowdStrike installer cycles CSFalconService on every
-      // version upgrade, which the false-positive bench caught at 100 alerts.
-      // A stop, delete, unload or uninstall verb has to be next to it.
-      { field: "message", operator: "regex", value: "(?i)((stop|delet|disabl|uninstall|kill|terminat|unload)\\w{0,4}[^\\n]{0,40}(CSFalconService|\\bcsagent\\b|cbdefense|cbsensor)|(CSFalconService|\\bcsagent\\b|cbdefense|cbsensor)[^\\n]{0,40}(stopp|delet|disabl|uninstall|kill|terminat|unload)|falcon[\\s_-]?sensor[^\\n]{0,40}(uninstall|stopp|disabl|reduced[\\s_-]?functionality)|carbon[\\s_-]?black[^\\n]{0,40}(service[^\\n]{0,20}stop|uninstall|disabl)|tamper[\\s_-]?protection[^\\n]{0,30}(\\boff\\b|disabl|bypass)|real[\\s_-]?time[\\s_-]?protection[^\\n]{0,20}disabl)" },
+      // Two branches removed, not added. The rule is named for two specific vendors,
+      // but its last two alternatives matched "tamper protection disabled" and
+      // "real-time protection disabled" from ANY product -- so a Microsoft Defender
+      // 5001 raised an alert headed "Carbon Black/CrowdStrike Sensor Disabled" and
+      // sent the analyst to a console with nothing in it. Defender's own events are
+      // already covered by "Windows Defender Real-Time Protection Disabled" and
+      // "Security Tool Disabled"; this rule now only speaks about the vendors it names.
+      { field: "message", operator: "regex", value: "(?i)((stop|delet|disabl|uninstall|kill|terminat|unload)\\w{0,4}[^\\n]{0,40}(CSFalconService|\\bcsagent\\b|cbdefense|cbsensor)|(CSFalconService|\\bcsagent\\b|cbdefense|cbsensor)[^\\n]{0,40}(stopp|delet|disabl|uninstall|kill|terminat|unload)|falcon[\\s_-]?sensor[^\\n]{0,40}(uninstall|stopp|disabl|reduced[\\s_-]?functionality)|carbon[\\s_-]?black[^\\n]{0,40}(service[^\\n]{0,20}stop|uninstall|disabl)|(crowdstrike|carbon[\\s_-]?black)[^\\n]{0,40}tamper[\\s_-]?protection[^\\n]{0,30}(\\boff\\b|disabl|bypass))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -801,7 +800,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects unauthorized commands to power grid SCADA systems (substations, generators).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(power.*grid.*SCADA.*unauth.*command|substation.*control.*unauthorized|generator.*SCADA.*unauth.*command|IEC.*61850.*unauth.*control|power.*system.*control.*attack)" },
+      { field: "message", operator: "regex", value: "(?i)(power.*grid.*SCADA.*unauth.*command|substation.*control.*unauthori[sz]ed|generator.*SCADA.*unauth.*command|IEC.*61850.*unauth.*control|power.*system.*control.*attack)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -899,7 +898,7 @@ export const RULES_PACK08: SeedRule[] = [
       // proxy watching federal data leave for a service that is not FedRAMP
       // authorised. An ATO being RENEWED mentions the same words and stays quiet,
       // because a violation verb has to be within 40 characters.
-      { field: "message", operator: "regex", value: "(?i)(FedRAMP[^\\n]{0,60}(boundary|\\bATO\\b|authoriz\\w{0,4})[^\\n]{0,40}(violat|breach|exceed|outside)|(federal|government|\\bCUI\\b)[^\\n]{0,40}data[^\\n]{0,60}(non-?FedRAMP|unapproved[\\s_-]?(cloud|service)|unauthoriz\\w{0,4}[\\s_-]?(cloud|region))|(unapproved|unsanctioned|shadow)[\\s_-]?(cloud|SaaS|service)[^\\n]{0,40}(upload|transfer|federal|government))" },
+      { field: "message", operator: "regex", value: "(?i)(FedRAMP[^\\n]{0,60}(boundary|\\bATO\\b|authoriz\\w{0,4})[^\\n]{0,40}(violat|breach|exceed|outside)|(federal|government|\\bCUI\\b)[^\\n]{0,40}data[^\\n]{0,60}(non-?FedRAMP|unapproved[\\s_-]?(cloud|service)|unauthori[sz]\\w{0,4}[\\s_-]?(cloud|region))|(unapproved|unsanctioned|shadow)[\\s_-]?(cloud|SaaS|service)[^\\n]{0,40}(upload|transfer|federal|government))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -997,7 +996,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects corporate AR/VR headset sensor data (biometric, spatial) transmitted externally.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(XR.*biometric.*data.*exfil|AR.*VR.*sensor.*data.*external|headset.*spatial.*data.*transmit|Meta.*Quest.*corporate.*data.*exfil|XR.*device.*data.*unauthorized.*send)" },
+      { field: "message", operator: "regex", value: "(?i)(XR.*biometric.*data.*exfil|AR.*VR.*sensor.*data.*external|headset.*spatial.*data.*transmit|Meta.*Quest.*corporate.*data.*exfil|XR.*device.*data.*unauthori[sz]ed.*send)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1046,7 +1045,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects toll fraud attacks on VoIP PBX systems generating fraudulent call charges.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VoIP.*toll.*fraud|PBX.*unauthorized.*international.*call|SIP.*brute.*force.*extension|VoIP.*call.*spike.*international|PBX.*fraud.*expensive.*destination)" },
+      { field: "message", operator: "regex", value: "(?i)(VoIP.*toll.*fraud|PBX.*unauthori[sz]ed.*international.*call|SIP.*brute.*force.*extension|VoIP.*call.*spike.*international|PBX.*fraud.*expensive.*destination)" },
     ],
     ruleLogic: { threshold: 10, groupBy: "user" },
     timeWindowMinutes: 60,
@@ -1093,7 +1092,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects printing of sensitive or classified documents by users without clearance.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sensitive.*document.*print.*unauth|classified.*file.*print.*violation|DLP.*print.*sensitive.*block|confidential.*document.*printer.*unauth|print.*job.*sensitive.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(sensitive.*document.*print.*unauth|classified.*file.*print.*violation|DLP.*print.*sensitive.*block|confidential.*document.*printer.*unauth|print.*job.*sensitive.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1140,7 +1139,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects changes to backup schedules that could affect disaster recovery capabilities.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(backup.*schedule.*modify.*unauth|backup.*job.*disable.*suspicious|disaster.*recovery.*schedule.*change|backup.*window.*remove.*unauthorized|backup.*config.*change.*suspicious)" },
+      { field: "message", operator: "regex", value: "(?i)(backup.*schedule.*modify.*unauth|backup.*job.*disable.*suspicious|disaster.*recovery.*schedule.*change|backup.*window.*remove.*unauthori[sz]ed|backup.*config.*change.*suspicious)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1417,7 +1416,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects corporate users accessing unapproved SaaS applications.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(shadow.*IT.*SaaS.*detect|unapproved.*application.*access|unsanctioned.*cloud.*app.*use|CASB.*shadow.*IT.*detect|unauthorized.*SaaS.*corp.*usage)" },
+      { field: "message", operator: "regex", value: "(?i)(shadow.*IT.*SaaS.*detect|unapproved.*application.*access|unsanctioned.*cloud.*app.*use|CASB.*shadow.*IT.*detect|unauthori[sz]ed.*SaaS.*corp.*usage)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 60,
@@ -1432,7 +1431,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects unauthorized network tap devices connected to corporate infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(network.*tap.*unauthorized|packet.*capture.*device.*unauth|network.*span.*port.*unauth|physical.*tap.*detect.*switch|network.*mirror.*port.*unauth.*add)" },
+      { field: "message", operator: "regex", value: "(?i)(network.*tap.*unauthori[sz]ed|packet.*capture.*device.*unauth|network.*span.*port.*unauth|physical.*tap.*detect.*switch|network.*mirror.*port.*unauth.*add)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1597,7 +1596,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects AWS GuardDuty findings related to cryptocurrency mining activity.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GuardDuty.*CryptoCurrency.*Mining|AWS.*GuardDuty.*bitcoin.*mine|GuardDuty.*finding.*mining.*pool|AWS.*GuardDuty.*UnauthorizedAccess.*cryptominer|GuardDuty.*CryptoCurrency)" },
+      { field: "message", operator: "regex", value: "(?i)(GuardDuty.*CryptoCurrency.*Mining|AWS.*GuardDuty.*bitcoin.*mine|GuardDuty.*finding.*mining.*pool|AWS.*GuardDuty.*Unauthori[sz]edAccess.*cryptominer|GuardDuty.*CryptoCurrency)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1755,7 +1754,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects RPA bots executing unauthorized processes outside their defined workflow.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(RPA.*bot.*unauth.*process|UiPath.*bot.*execute.*unauth|RPA.*workflow.*malicious.*step|automation.*bot.*unauthorized.*exec|RPA.*hijack.*process)" },
+      { field: "message", operator: "regex", value: "(?i)(RPA.*bot.*unauth.*process|UiPath.*bot.*execute.*unauth|RPA.*workflow.*malicious.*step|automation.*bot.*unauthori[sz]ed.*exec|RPA.*hijack.*process)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1772,7 +1771,7 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects unauthorized access to Building Management Systems (BMS/BAS).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BMS.*unauthorized.*access|Building.*Management.*System.*unauth|BAS.*HVAC.*unauth.*command|smart.*building.*control.*attack|BACnet.*unauthorized.*command)" },
+      { field: "message", operator: "regex", value: "(?i)(BMS.*unauthori[sz]ed.*access|Building.*Management.*System.*unauth|BAS.*HVAC.*unauth.*command|smart.*building.*control.*attack|BACnet.*unauthori[sz]ed.*command)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

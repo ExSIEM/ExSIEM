@@ -311,7 +311,15 @@ export function parseSnort(line: string): NormalizedLog | null {
     source: "snort",
     level: priority === "1" ? "error" : priority === "2" ? "warn" : "info",
     category: "ids",
-    message: classification ? `${msg} [${classification}]` : msg,
+    // Shape C — Snort 3's syslog output, which omits the `[**]` markers — makes
+    // the message capture run all the way to `{PROTO}`, so it already CONTAINS
+    // the `[Classification: …]` and `[Priority: N]` brackets. Appending the
+    // separately-extracted classification then printed it twice. Strip the
+    // brackets that have their own home before composing.
+    message: (() => {
+      const body = msg.replace(/\s*\[(?:Classification|Priority):[^\]]*\]/gi, "").trim();
+      return classification ? `${body} [${classification}]` : body;
+    })(),
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort),
@@ -3623,7 +3631,13 @@ export function parseSendmail(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 export function parsePulseSecure(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
-  if (!/PulseSecure|ivanti|pulse_secure|Pulse\s+Secure|primaryUsername=|AUT\d{8}/i.test(line)) return null;
+  // `AUT\d{8}` asked for EIGHT digits and Ivanti Connect Secure writes FIVE —
+  // AUT24326, AUT23458, ADM22668. No real ICS message id has ever matched it,
+  // so that alternative was dead: a line carrying nothing but its message id
+  // (which is the ordinary native shape) reached no VPN parser at all and fell
+  // to generic syslog, where a primary-authentication failure has no user, no
+  // verdict and no level. The prefixes below are ICS's own.
+  if (!/PulseSecure|ivanti|pulse_secure|Pulse\s+Secure|primaryUsername=|\b(?:AUT|ADM|SYS|NWC|WEB|ERR)\d{5,8}\b/i.test(line)) return null;
   const kv: Record<string, string> = {};
   const re = /(\w+)="([^"]*)"|(\w+)=(\S+)/g;
   let m;
@@ -3660,7 +3674,12 @@ export function parsePulseSecure(line: string): NormalizedLog | null {
     // every authentication FAILURE — arrived with no username at all, so a
     // credential-stuffing run against the VPN could not be attributed or counted.
     user: safeUser(kv.primaryUsername || kv.user
-      || line.match(/\]\s+([A-Za-z0-9._\\@-]+)\s*\([^)]*\)\s*\[/)?.[1]
+      // …and the positional form carries an optional REALM prefix,
+      // `Root::jrivera(Users)[]`, whose `::` is not in the name class — so the
+      // realm-qualified shape, which is what an ICS with more than one auth
+      // realm emits, matched nothing and left the account empty again. Take the
+      // part after the realm separator.
+      || line.match(/\]\s+(?:[A-Za-z0-9._-]{1,64}::)?([A-Za-z0-9._\\@-]+)\s*\([^)]*\)\s*\[/)?.[1]
       || line.match(/\bfor user\s+([A-Za-z0-9._\\@-]+)/i)?.[1]),
     rawLine: line,
     parserUsed: "pulse-secure",
