@@ -3,6 +3,66 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1095.0] - 2026-08-22
+
+### Fixed — the product asserting what it has not verified
+
+- **Onboarding no longer certifies production readiness.** The launch step's
+  unconditional "Your ExSIEM platform is ready for production use" is replaced
+  by what the wizard actually did — record an organisation profile — plus the
+  four conditions that make a platform operational (a log source that has
+  delivered events, an alert channel that has passed a send test, an AI model
+  that has answered, a completed backup), each linked to the page that verifies
+  it. `client/src/pages/onboarding.tsx`
+
+- **Both exits from the final step now record it.** The footer *Launch ExSIEM*
+  button was fixed in 2.1077.0; the *Go to Dashboard* button inside the step
+  body was still `window.location.href = "/"`, leaving onboarding at 7 of 8 for
+  anyone who used it. Both run the same completion handler and are disabled
+  while it is in flight.
+
+- **Investigation reports record which engine wrote them.** `analysisSource`
+  (`model` | `rule-based`), `analysisModel`, and `evidenceScope`
+  (`logWindow`, `indicatorsChecked`) are set from whether `runAIAnalysis`
+  returned a result, persisted with the report, and rendered on the offense
+  page. The offense panel is titled "Threat Investigation" and its pre-run copy
+  no longer promises AI analysis on an install that may have no model.
+  `server/autonomousInvestigator.ts`, `client/src/pages/offense-detail.tsx`
+
+- **"Never ingested" is no longer reported as OK.** The ingestion probe warned
+  only on `p >= 10 && c === 0` — ingestion that had been running and stopped —
+  so a platform that had never received an event was green. It now distinguishes
+  never-ingested (`unknown`, surfaced at warning by reconcile) from quiet.
+  `server/maintenanceMonitor.ts`
+
+- **The notification step says what it does.** "Configure how your team receives
+  security alerts" over four checkboxes that create no channel, name no
+  recipient and send no test is now labelled as a preference recorded for later
+  setup, linking to the page that configures delivery.
+
+- **The TLS probe states its assumption.** An unset `SSL_CERT_PATH` reported
+  "TLS terminated externally" as fact; it now says the process is not
+  terminating TLS and that upstream termination is assumed, not verified. The
+  status is unchanged — the probe cannot see a reverse proxy from inside the
+  process — and a set-but-missing certificate remains critical.
+
+### Added
+
+- `docs/FIRST_RUN_BACKLOG.md` — the five design items from the same review
+  (readiness state model, source activation guidance, demo mode, MSSP wording
+  and a single-organisation path, applying the wizard's answers to real
+  configuration, team/MFA on first run, navigation friction), with the
+  reviewer's rationale and current status, plus the two claims that did not
+  reproduce and why.
+
+- `tests/first-run-claims.test.ts` — CI-wired. Pins the report's provenance
+  fields as declared *and populated from the real call*, the client's rendering
+  of both branches, the ingestion probe's never-ingested state and its
+  reachability before the ok return, and the TLS wording. Two new sections in
+  `tests/onboarding-progress-persistence.test.ts` cover the second exit path and
+  the readiness claim. All six invariants were reintroduced as defects and shown
+  red, then restored.
+
 ## [2.1094.0] - 2026-08-22
 
 ### Fixed

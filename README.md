@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1094.0** | Free & Open Source | Enterprise-Grade Security | **3,879 Log Parsers · 1,560 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1095.0** | Free & Open Source | Enterprise-Grade Security | **3,880 Log Parsers · 1,560 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -28,7 +28,7 @@ pricing, no license key.
 | 95-day investigation across all three tiers (download + decrypt + merge) | **719–745 ms p50** |
 | Recent-window search | **4 ms p50** |
 
-**In the box:** 3,879 log parsers · 1,560 detection rules mapped to MITRE ATT&CK
+**In the box:** 3,880 log parsers · 1,560 detection rules mapped to MITRE ATT&CK
 (1,480 out-of-box · 49 cloud · 31 AI/MCP), of which **1,539 are enabled on a fresh
 install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
@@ -122,7 +122,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1094.0)** — **two products that said almost nothing, two that said none.** **Sophos XG** states the rule that fired and where the traffic came from, and the fallback message used neither: a denied inbound RDP attempt from Russia rendered as the two words **"Firewall Deny"**, with both endpoints, the protocol, the interface, the rule id and the source country all parsed or one match away and none of them shown. **Snort 3**'s syslog output omits the `[**]` markers, so the message capture already contains the bracketed classification — which was then appended a second time. **PingFederate** had a parser for its JSON shape only, and `audit.log` is what the product actually writes, so the default deployment's federated-authentication trail reached generic syslog: **a failed SSO assertion for a named subject, from a named address, against a named service provider, arrived with no user, no verdict and no level.** And **Rapid7 InsightIDR** had no parser at all — an "Ingress From Disallowed Country" alert at **HIGH** arrived at `info` with no user and no asset.
+> **Latest (v2.1095.0) — the wizard certified a platform it had never watched.** A new administrator's walkthrough of a fresh install found five places where the product asserted something it had not checked — the same defect as the backup that reported success while writing nothing. The setup wizard declared **"Your ExSIEM platform is ready for production use"** unconditionally, in the same box that then listed uploading logs and configuring AI keys as things still to do; it now says the organisation profile is recorded and names the four things that actually turn an installed platform into an operating one. A second exit from the final step — the green *Go to Dashboard* button in the middle of the page — was still a raw redirect, so an operator who pressed it instead of the footer button got the already-fixed defect back and sat at 7 of 8 permanently. **Investigation reports carried no provenance:** every narrative field is `aiOutput?.x || <rule-based fallback>` and the AI path returns null when no model answers, so a report written by the correlation engine on an install with no model configured rendered identically to a model-written one, under a panel titled "AI Investigation". And the ingestion probe reported green on a platform that had **never received a single event** — it warned only when ingestion had been running and stopped, so "quiet" and "no source has ever delivered anything" were the same tile, on the first day, when a new administrator most needs to be told the pipeline is unproven. The review's "fabricated analysis" claim does not reproduce: the counts are computed over the related-log window, a wider set than the offense's own artifact panel, which is why 7 IOC matches sat beside 0 artifacts — the report now states that scope. The five remaining items are product design, not defects, and are recorded in `docs/FIRST_RUN_BACKLOG.md` rather than dressed up as fixes.
+
+> **2.1094.0** — **two products that said almost nothing, two that said none.** **Sophos XG** states the rule that fired and where the traffic came from, and the fallback message used neither: a denied inbound RDP attempt from Russia rendered as the two words **"Firewall Deny"**, with both endpoints, the protocol, the interface, the rule id and the source country all parsed or one match away and none of them shown. **Snort 3**'s syslog output omits the `[**]` markers, so the message capture already contains the bracketed classification — which was then appended a second time. **PingFederate** had a parser for its JSON shape only, and `audit.log` is what the product actually writes, so the default deployment's federated-authentication trail reached generic syslog: **a failed SSO assertion for a named subject, from a named address, against a named service provider, arrived with no user, no verdict and no level.** And **Rapid7 InsightIDR** had no parser at all — an "Ingress From Disallowed Country" alert at **HIGH** arrived at `info` with no user and no asset.
 
 > **2.1093.0** — **the shape of a rule predicts whether it has ever fired, and two thirds of the library have the wrong shape.** A "prose chain" is three or more words joined by unbounded `.*` — `lambda.*function.*code.*inject`, `known.*malware.*hash.*executed` — the author describing the attack, or restating the rule's own title, rather than quoting the log. Measured against the verification ledger: **bounded rules are 78.4% PROVEN, prose chains 7.3%**, and **941 of the 1,059 rules the ledger calls UNTESTED are prose chains**. That is not a curiosity — it is nearly the whole untested backlog, and it is why the rules "never match real events". Eleven criticals were rewritten on what the products actually emit (Zerologon's 4742-from-ANONYMOUS-LOGON, PrintNightmare's spooler event 808, Spring4Shell's payload in a web access log, an EDR's hash-and-verdict, `toJSON(secrets)`), each one turning UNTESTED into PROVEN. Writing decoys for them found more than the rewrites did: a **three-way Zerologon cluster** that alerted twice on a WSUS record saying the patch had been *applied*; two ICS rules firing at critical on an ordinary in-baseline Modbus write, which is what the protocol is *for*; a rule titled "Carbon Black/CrowdStrike Sensor Disabled" raising on Microsoft Defender; and an engine defect that made **every `not_regex` in the library unreliable** — negations read the parsed message while positives read message *and* raw line, so a suppression written next to the pattern it suppresses could not see what that pattern matched. Nine duplicates retired, 245 regexes taught that "unauthorised" is spelled with an s outside the US, and invariant 852 now ratchets the prose-chain backlog so it can only shrink.
 
@@ -6545,7 +6547,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,560 out-of-box correlation rules, 3,879 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,560 out-of-box correlation rules, 3,880 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -6615,7 +6617,7 @@ is honest — and the docs say so in the same words.
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,879 parsers, all formats)    │
+  ──────────────────►  Log Parser (3,880 parsers, all formats)    │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Zero-Drop Ingest (spool → durable queue)   │
@@ -6727,7 +6729,7 @@ is honest — and the docs say so in the same words.
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,879 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,880 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
 
 **52 SOAR Playbooks** seeded out of the box (plus 10 starter templates in the builder), including incident response for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more.
 
@@ -6735,7 +6737,7 @@ is honest — and the docs say so in the same words.
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,879 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,880 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 Parser quality is enforced in CI with a **real-data corpus**: 397 authentic vendor log lines across firewalls, EDR, cloud, IDS/WAF/proxy, web/DB/OS, and email/VPN/network (`tests/fixtures/parser-corpus/`). Every line must route to its vendor parser (never a generic fallback) and extract the expected fields (source IP, action, user, protocol, port) — see `tests/parser-corpus.test.ts`.
 
