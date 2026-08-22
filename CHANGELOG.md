@@ -3,6 +3,77 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1089.0] - 2026-08-22
+
+The front door was counting a product that no longer exists.
+
+`README.md`'s headline is the first factual claim anyone reads, and every number
+in it moves when detection content is added or retired. Nothing checked them, so
+they drifted — all in the flattering direction:
+
+| claim | README said | source has |
+|---|---|---|
+| Log Parsers | 3,903 | **3,879** |
+| Detection Rules | 1,802+ | **1,583** |
+| Cloud Rules | 50+ | **49** |
+| SOAR Playbooks | 400+ | **52** |
+
+The SOAR figure was overstated roughly **sevenfold**. Counting the builder's ten
+starter templates as well still only reaches 62.
+
+None of this was invented. Five releases of duplicate-rule retirement and
+ordinary content churn moved the real numbers while the README kept its own —
+the same way the rule-verification baseline went stale for the same reason, and
+for the same lack of anything recomputing it. `tools/release-notes.mjs` has
+always rewritten the version and inserted the release banner on every cut, so the
+*version* was never wrong; the claims beside it were never touched by anything.
+
+Detection Rules is now stated as what actually ships and is checkable:
+**1,492 correlation + 49 cloud + 42 agent = 1,583**.
+
+### Counted from source, on every run
+
+`tests/readme-claims-match-source.test.ts` recomputes all four from the same
+modules the seeders use — `OUT_OF_BOX_RULES`, `ALL_CLOUD_RULES`,
+`OUT_OF_BOX_AGENT_RULES`, `OUT_OF_BOX_PLAYBOOKS` — plus the distinct
+`parserUsed:` identities across the parser sources, exactly as
+`parser-universe` counts them. No database, so it runs in CI's `security-gate`
+alongside the other source-truth gates.
+
+It checks the headline **and** the three places the body repeats a count, since a
+corrected headline over a stale body is still a wrong README, and it pins the
+version line to `VERSION`.
+
+**Exact numbers, not floors.** `400+` survived being seven times too high
+precisely because a floor reads as true no matter how far the real number falls —
+and a floor cannot catch the direction this actually drifted, which was
+retirement. So the gate rejects any headline count written as `N+`: the README is
+now edited whenever the library is, which is the whole point.
+
+Restoring the shipped claims fails it with all five, naming each.
+
+### It caught a drift on the way in
+
+Merging the rule release that landed during this work moved the correlation
+library again, and the gate failed on the merge — headline **1,592**, source
+**1,583** — before anything was cut. Nine more rules had been retired. That is
+the intended behaviour and the reason for exact counts: the README is now edited
+in step with the library rather than years after it.
+
+The rule-verification baseline had drifted the same way in the same merge (1,551
+claimed, 1,541 defined). Regenerated after the usual arithmetic check — the
+library shrank by 28 while PROVEN fell 11 and UNTESTED fell 17, summing to
+exactly 28, so every lost proof left with a rule. Baseline now **1,523 rules ·
+467 PROVEN · 1,054 UNTESTED · 0 DEAD · 0 NOISY · 2 POLICY**; `rules:verify` 7/7.
+
+### Gates
+
+- **`readme-claims-match-source`, 15 assertions**, in CI's `security-gate`.
+- `security-regression` **3,093 / 3,093** · `soar-scheduler` **37 / 37** ·
+  `audit-attribution-durability` **21 / 21** · `pipeline-field-extraction`
+  **33 / 33** · `rule-ledger-baseline-freshness` **7 / 7** · `repo-integrity`
+  **14 / 14** · `tsc` clean.
+
 ## [2.1088.0] - 2026-08-22
 
 ### Nine more critical rules nothing had ever reached

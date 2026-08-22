@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1088.0** | Free & Open Source | Enterprise-Grade Security | **3,903 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1089.0** | Free & Open Source | Enterprise-Grade Security | **3,879 Log Parsers · 1,583 Detection Rules · 49 Cloud Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -119,7 +119,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (v2.1088.0) — a five-way deception cluster, and two training records raising criticals.** Four rules said "a decoy was touched" in four vocabularies and none could fire; the survivor crosses every deception noun with every access verb. `\bransomware` was firing on "ransomware awareness module completed" — the same class as the deepfake training line — and `\bHive\b` on Apache Hive query logs. Two decoys caught over-broad rules mid-batch: `CKA_EXTRACTABLE` matched a key generated *correctly*, because the PKCS#11 flags are not symmetrical. Nine more unreached criticals rewritten, five more duplicates retired, three of them invisible to the name audit. UNTESTED falls below 70% for the first time.
+> **Latest (2.1089.0)** — **the front door was counting a product that no longer exists.** README.md's headline is the first factual claim anyone reads, and nothing ever checked it: **3,903** log parsers against **3,879** in source, **1,802+** detection rules against **1,583**, **50+** cloud rules against **49**, and **400+** SOAR playbooks against **52** — overstated roughly sevenfold. Five releases of duplicate-rule retirement moved the real numbers while the README kept its own, the same way the rule-verification baseline went stale, and for the same reason: nothing recomputed it. All four are now counted from the same modules the seeders use, plus the distinct `parserUsed:` identities the parser suite counts, and checked on every run — headline and the three places the body repeats a count. The gate also rejects any count written as `N+`, because a floor reads as true no matter how far the real number falls, which is exactly how `400+` survived.
+
+> **2.1088.0** — **a five-way deception cluster, and two training records raising criticals.** Four rules said "a decoy was touched" in four vocabularies and none could fire; the survivor crosses every deception noun with every access verb. `\bransomware` was firing on "ransomware awareness module completed" — the same class as the deepfake training line — and `\bHive\b` on Apache Hive query logs. Two decoys caught over-broad rules mid-batch: `CKA_EXTRACTABLE` matched a key generated *correctly*, because the PKCS#11 flags are not symmetrical. Nine more unreached criticals rewritten, five more duplicates retired, three of them invisible to the name audit. UNTESTED falls below 70% for the first time.
 
 > **2.1087.0** — **scheduled playbooks had nothing to dispatch them.** A playbook with `triggerType: "scheduled"` stored its cron expression, displayed as enabled, and **no code in the server ever read it** — daily, weekly and monthly response automation could never run. A leader-only scheduler fixes it, verified by watching a contained playbook fire at `00:20:00.016` with `trigger_source: scheduled`. It needed two corrections first, because what sits on the other side of this cron is a **response action**: it rejected only the six-field per-second form, while four five-field spellings of *every minute* pass `cron.validate` — and cooldown is no backstop, since `cooldownMinutes: 0` is accepted and disables the check, making sixty unthrottled containment runs an hour reachable. And each cron task closed over the playbook row read at **registration**, so switching a containment playbook to approval-required did nothing while its schedule text was untouched. Measured live: with the row re-read at fire time, flipping that mid-schedule sent the next run to `waiting_approval` instead of executing it.
 
@@ -6703,16 +6705,16 @@ is honest — and the docs say so in the same words.
 
 **1,802+ Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
-**50+ Cloud Detection Rules** — built-in coverage across three major cloud platforms:
+**49 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more
 - **15 Azure AD rules**: MFA disabled, impossible travel, token theft indicators, suspicious OAuth app consent, and more
 - **10 GCP Audit rules**: service account key creation, project-level IAM changes, public Cloud Storage bucket, and more
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,903 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,879 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
 
-**400+ SOAR Playbooks** including incident response templates for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more.
+**52 SOAR Playbooks** seeded out of the box (plus 10 starter templates in the builder), including incident response for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more.
 
 ---
 
