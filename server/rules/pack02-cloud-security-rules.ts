@@ -52,26 +52,13 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects assignment of the Global Administrator role in Azure AD, the highest privilege role in Microsoft 365 / Entra ID.",
     ruleType: "pattern_match",
     conditions: [
-      // Gate on `category contains "AuditLogs"`, NOT `source` — same fix as the sibling
-      // OAuth-consent / conditional-access AAD-audit rules below. The "Add member to
-      // role" event is handled by parseAzureLog, which sets source = obj.resourceId
-      // (e.g. "/tenants/.../providers/Microsoft.aadiam") — it never contains "azure-ad"
-      // (that source value is emitted only by parseAzureADSignIn, whose sign-in message
-      // can't contain "Add member to role"). So the old `source contains "azure-ad"`
-      // gate made this rule INERT. parseAzureLog sets category = obj.category =
-      // "AuditLogs" for AAD role-assignment events (verified), and surfaces the role
-      // name from targetResources.modifiedProperties into the message, so the
-      // operation+role regex below is the real discriminator.
-      // The category condition is gone for the same reason. A tenant that ships
-      // Entra audit as raw JSON — or any line the JSON parser declines — lands in
-      // category "raw", and this rule went quiet on a Global Administrator grant.
-      // The message pattern names the role and the operation; it does not need the
-      // parser to have succeeded as well.
-      // Survivor of THREE rules on one Entra role assignment — this one, "Azure AD
-      // Privileged Role Assignment" and "O365 Global Admin Role Assigned", all
-      // critical, all saying the same sentence. Union covers both field orders and
-      // Privileged Role Administrator, which is the other role worth this alarm.
-      { field: "message", operator: "regex", value: "(?i)((Add member to role|RoleAssignment|roleAssignment)[^\\n]{0,400}(Global Administrator|Company Administrator|Privileged Role Administrator|62e90394-69f5-4237-9190-012177145e10)|(Global Administrator|Company Administrator)[^\\n]{0,300}(Add member to role|RoleAssignment|role[^\\n]{0,10}assign)|(\\bGlobal|\\bCompany|Privileged Role)\\s+Administrator[^\\n]{0,20}(\\badded|\\bgranted|\\bassigned)|Role\\.DisplayName[^\\n]{0,60}Global Administrator)" },
+      // Absorbs "Microsoft 365 Admin Role Added via Graph API", which was rewritten on
+      // real evidence one release earlier and then turned out to co-fire with this
+      // rule on 100% of their joint events. This is the better of the two -- it
+      // carries the role's directory GUID, which survives a display-name change --
+      // so the rewrite is retired into it rather than the other way round, and only
+      // the Graph route it lacked is added.
+      { field: "message", operator: "regex", value: "(?i)((Add member to role|RoleAssignment)[^\\n]{0,200}(Global Administrator|Company Administrator|Privileged Role Administrator|62e90394-69f5-4237-9190-012177145e10)|(Global|Company) Administrator[^\\n]{0,200}(Add member to role|RoleAssignment|role[^\\n]{0,10}assign)|(Global|Company|Privileged Role) Administrator[^\\n]{0,20}(\\badded|\\bgranted|\\bassigned)|Role\\.DisplayName[^\\n]{0,40}Global Admin|\\/(directoryRoles|roleManagement\\/directory)[^\\n]{0,70}(members\\/\\$ref|roleAssignments))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1527,11 +1514,24 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     mitreTechniqueIds: ["T1078"],
   },
   {
-    name: "Backup Job Disabled or Deleted",
+    name: "Backup Service or Job Disabled or Deleted",
     description: "Detects disabling or deletion of backup jobs which could prevent recovery after a ransomware attack.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(backup.*job.*disabled|backup.*schedule.*deleted|veeam.*job.*removed|backup.*policy.*deleted|snapshot.*policy.*disabled|CommVault.*job.*deleted)" },
+      // Rewritten on real evidence and renamed for the ground it now covers. It was a
+      // prose chain ("backup.*job.*disabled") that had never fired, and the gap it
+      // left was only found by removing backup vendors from "Security Tool Disabled"
+      // to fit that rule under the shape-gate cap -- on the assumption that six
+      // backup rules already owned this. The efficacy corpus said otherwise: all six
+      // detect backup DESTRUCTION (a repository deleted, a snapshot purged, a job
+      // removed), and none of them saw a backup SERVICE being stopped, which is what
+      // ransomware does first. A pre-existing scenario went red, which is how the
+      // assumption got caught before it shipped.
+      //
+      // The first branch is the service-control command naming a backup product; the
+      // second is the vendor's own "agent stopped"; the third keeps the job/schedule
+      // ground the old rule claimed but could not reach.
+      { field: "message", operator: "regex", value: "(?i)(((net|sc)[^\\n]{0,6}(stop|delete|config)|Stop-Service|taskkill|Set-Service)[^\\n]{0,60}\\b(veeam|acronis|commvault|networker|netbackup|rubrik|cohesity|datto|backupexec|bacula|arcserve|shadowprotect)|(veeam|commvault|acronis|netbackup|rubrik|cohesity|datto)[^\\n]{0,50}(service|agent)[^\\n]{0,40}(stopp|disabl|halt)|backup[^\\n]{0,24}(job|schedule|polic|plan|service)[^\\n]{0,40}(disabl|delet|remov|suspend)|(Disable|Remove)-VBR\\w{0,12})" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

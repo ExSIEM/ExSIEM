@@ -129,6 +129,35 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1098.0 ─────────────────────────────────────────────────────────────
+  // Found by the multiplicity bench, not by reading names: a single container
+  // escape raised FOUR alerts, and two of them were this pair reading the same
+  // hostPath spec. The survivor is named for what is actually observed — a
+  // writable mount is a PRECONDITION for an escape, not an escape — and it
+  // carries the readOnly logic the retired rule lacked, which is what stopped it
+  // alerting on a read-only timezone mount.
+  "Container Escape via Host Mount": "Writable Host Path Mounted in Container",
+  // The multiplicity bench named all three of these: rules that fired together on
+  // 100% of the events they shared. Reading their names would not have found any
+  // of them.
+  //
+  // "Antivirus Process Tampering" was a third rule for `sc stop <sensor>`. The
+  // split kept is by ACTION — protection STOPPED (Security Tool Disabled) versus
+  // the agent REMOVED (EDR Agent Tampered or Uninstalled) — because those have
+  // different remediations. Its unique verbs and seven service names were unioned
+  // into the survivor.
+  "Antivirus Process Tampering": "Security Tool Disabled",
+  // Retired into the rule it duplicated, even though this one had been rewritten
+  // on real evidence a release earlier. The Azure rule is the better of the two:
+  // it carries the directory role GUID, which keeps matching after a display-name
+  // change. Being newly written is not a reason to survive.
+  "Microsoft 365 Admin Role Added via Graph API": "Azure Global Administrator Role Assigned",
+  // A prose chain ("7z.*-p.*\\.zip") that is a strict subset of the rewritten
+  // staging rule, which reads the same archiver flags without the ordering.
+  "Archive File Created with Unusual Password": "Data Staging Before Exfiltration",
+  // Renamed because its scope grew: it now reads the backup SERVICE being stopped,
+  // not only a job or schedule being deleted.
+  "Backup Job Disabled or Deleted": "Backup Service or Job Disabled or Deleted",
   // ── 2.1092.0 ─────────────────────────────────────────────────────────────
   // Two rules that shipped under one CVE from two different packs. The survivor
   // already matched the payload itself; the retired one held only prose chains,

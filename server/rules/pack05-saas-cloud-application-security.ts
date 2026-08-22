@@ -27,24 +27,6 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTechniqueIds: ["T1530"],
   },
   {
-    name: "Microsoft 365 Admin Role Added via Graph API",
-    description: "Detects privileged role assignments in Microsoft 365 made directly via Graph API, potentially bypassing normal admin workflows.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Rewritten on real evidence. Entra ID's audit log writes the operation name
-      // verbatim -- "Add member to role" -- with the role in targetResources, or the
-      // Graph route itself. "graph.*api.*role.*assignment" matched none of it.
-      { field: "message", operator: "regex", value: "(?i)(Add member to role[^\\n]{0,300}(Global(\\s|%20)?Administrator|Privileged(\\s|%20)?Role(\\s|%20)?Administrator|Privileged(\\s|%20)?Authentication(\\s|%20)?Administrator|Application(\\s|%20)?Administrator|User(\\s|%20)?Administrator|Exchange(\\s|%20)?Administrator|SharePoint(\\s|%20)?Administrator)|\\/(directoryRoles|roleManagement\\/directory\\/roleAssignments)[^\\n]{0,80}(members\\/\\$ref|roleAssignments)|(graph\\.microsoft\\.com)[^\\n]{0,120}(directoryRoles|roleManagement\\/directory))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "M365 Admin Role Added via Graph API",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1098.003"],
-  },
-  {
     name: "Slack / Teams Data Exfiltration via Webhook",
     description: "Detects use of collaboration platform webhooks (Slack, Teams) to exfiltrate data out of the organization.",
     ruleType: "pattern_match",
@@ -203,7 +185,13 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects attempts to bypass Windows Protected Process Light protections to access LSASS or security software processes.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bPPLdump|PPL.*bypass|Protected.*Process.*Light.*bypass|lsass.*PPL.*bypass|\\bPPLKiller|mimidrv\\.sys)" },
+      // Kept the three real tokens it already had (PPLdump, PPLKiller, mimidrv.sys) and
+      // replaced the prose branches with the vulnerable drivers actually loaded to
+      // strip PPL. Bring-your-own-vulnerable-driver is how this is done in practice:
+      // the signed driver is loaded legitimately and then used to clear the
+      // protection bit, so the driver NAME is the observable, not the phrase
+      // "PPL bypass".
+      { field: "message", operator: "regex", value: "(?i)(\\bPPLdump\\b|\\bPPLKiller\\b|\\bPPLBlade\\b|\\bmimidrv\\.sys|\\bRTCore64\\.sys|\\bDBUtil_2_3\\.sys|\\bdbutildrv2\\.sys|\\bgdrv\\.sys|\\bPROCEXP15[0-9]\\.sys|\\bkprocesshacker\\.sys|_PS_PROTECTED_SIGNER|Protected[\\s_-]?Process[\\s_-]?Light[^\\n]{0,40}(bypass|disabl|strip|unprotect|remov)|(lsass|PPL)[^\\n]{0,40}protection[^\\n]{0,30}(removed|stripped|disabled|cleared))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1120,30 +1108,6 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTechniqueIds: ["T1078.004","T1078.001"],
   },
   {
-    name: "Container Escape via Host Mount",
-    description: "Detects containers mounting sensitive host directories indicating container escape attempt.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Survivor of a pair with "Container Sensitive Mount Detection" — same
-      // technique, same paths, two criticals per pod. Union of both, plus the two
-      // things neither read: the Docker socket mounted into a container, and
-      // privileged together with hostPID. A hostPath mount of /var/log/pods, which
-      // is what every log shipper does, stays quiet.
-      // The docker.sock branch moved out to "Docker Socket Exposed or Mounted in
-      // Container", which is named for it. This rule keeps the host paths that
-      // only it reads: /etc, /proc, /sys, /root, a full-root bind, and privileged
-      // together with hostPID.
-      { field: "message", operator: "regex", value: "(?i)(hostPath[^\\n]{0,80}(\\/etc\\b|\\/proc\\b|\\/sys\\b|\\/root\\b)|-v\\s{0,3}\\/:\\/|--volume\\s{0,3}\\/:\\/|privileged[\\s:=\"']{1,4}true[^\\n]{0,80}hostPID|hostPID[^\\n]{0,80}privileged)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Container Host Mount Escape Attempt",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1611"],
-  },
-  {
     name: "Pod Security Policy Disabled in Kubernetes",
     description: "Detects disabling of Pod Security Policies or Admission Controllers weakening cluster security.",
     ruleType: "pattern_match",
@@ -1301,7 +1265,14 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects creation of ransomware note files across multiple directories.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(READ_ME\\.txt.*created|DECRYPT.*INSTRUCTIONS.*dropped|HOW_TO_DECRYPT.*file|YOUR_FILES_ARE_ENCRYPTED.*note|\\.onion.*contact.*ransom.*note)" },
+      // Rewritten on real evidence. "READ_ME.txt.*created" needed the filename and the
+      // word "created" in that order; a Sysmon file-create event writes
+      // TargetFilename and no verb at all. The note filenames below are the ones
+      // families actually drop. Bare README.txt is deliberately NOT among them --
+      // every source tree on earth has one, and the extension anchor plus the
+      // HOW_TO / RESTORE / RECOVER stems is what separates a ransom note from a
+      // project file.
+      { field: "message", operator: "regex", value: "(?i)((HOW[\\s_-]?TO[\\s_-]?(DECRYPT|BACK[\\s_]?FILES|RESTORE)|RESTORE[\\s_-]?(MY[\\s_-]?)?FILES|RECOVER[\\s_-]?(MY[\\s_-]?)?FILES|DECRYPT[\\s_-]?(MY[\\s_-]?)?FILES|YOUR[\\s_-]?FILES[\\s_-]?ARE[\\s_-]?ENCRYPTED|HELP[\\s_-]?DECRYPT|_readme|#Recovery|readme[\\s_-]?for[\\s_-]?decrypt)[^\\n]{0,24}\\.(txt|hta|html?|rtf)|\\.onion[^\\n]{0,120}(decrypt|ransom|\\bpay\\b|bitcoin|recover)|ransom[\\s_-]?note[^\\n]{0,40}(creat|drop|written|detect))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "host", uniqueField: "file_path" },
     timeWindowMinutes: 5,

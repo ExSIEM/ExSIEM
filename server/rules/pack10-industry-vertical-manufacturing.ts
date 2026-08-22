@@ -775,7 +775,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects exploitation of CVE-2024-38112, a Windows MSHTML platform spoofing vulnerability used in targeted attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-38112|MSHTML.*spoofing.*exploit.*2024|mhtml.*protocol.*handler.*exploit|internet.*explorer.*mshtml.*cve-2024|windows.*mshtml.*rce.*2024|.url.*mhtml.*exploit.*IE)" },
+      // Rewritten on real evidence. The attack is a .url shortcut whose target begins
+      // mhtml: -- that prefix is what forces the retired MSHTML engine to render the
+      // page, and it is written into the file and into the process command line.
+      // The !x-usc: separator is the second half of the same trick.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-38112|mhtml:(https?|file):|URL=\\s{0,3}mhtml:|\\.url\\b[^\\n]{0,140}mhtml:|!x-usc:|(iexplore\\.exe|mshtml\\.dll)[^\\n]{0,70}mhtml:)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1349,7 +1353,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects container escapes followed by access to host GPU/CPU resources for unauthorized computation.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*escape.*host.*resource|pod.*breakout.*host.*cpu|container.*cgroup.*bypass.*host|docker.*escape.*host.*mining|container.*privileged.*escalate.*host)" },
+      // Rewritten on real evidence. "docker.*escape.*host.*mining" is a story, not a
+      // log line. The escapes leave concrete traces: nsenter entering PID 1's
+      // namespaces, a read through /proc/1/root, the cgroup release_agent and
+      // core_pattern writes, and a container asking for the host's PID or network
+      // namespace while privileged.
+      { field: "message", operator: "regex", value: "(?i)(\\bnsenter\\b[^\\n]{0,80}(--target[\\s=]?1\\b|-t\\s{0,2}1\\b)|\\/proc\\/1\\/(root|ns\\/(mnt|pid|net|ipc))|release_agent[^\\n]{0,70}(write|echo|notify_on_release)|\\bcore_pattern\\b[^\\n]{0,40}(\\||echo|tee)|docker\\.sock[^\\n]{0,70}(containers\\/create|\\/exec|curl|POST)|privileged[\\s:=\\\"]{1,4}true[^\\n]{0,90}(hostPID|hostNetwork|hostIPC)[\\s:=\\\"]{1,4}true|unshare[^\\n]{0,40}chroot)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

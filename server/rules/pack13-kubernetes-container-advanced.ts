@@ -689,7 +689,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects chained AssumeRole calls that could indicate privilege escalation.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AssumeRole.*chain.*detect|sts.*AssumeRole.*repeat.*privilege|cross.*account.*role.*hop.*detect|assume.*role.*assume.*role.*chain|role.*chaining.*escalat)" },
+      // Rewritten on real evidence. CloudTrail does not narrate a chain; it records
+      // one AssumeRole at a time, and what makes it CHAINING is the caller already
+      // being an assumed role -- userIdentity.type=AssumedRole, or a principal arn
+      // of arn:aws:sts::<acct>:assumed-role/... issuing sts:AssumeRole. That is a
+      // fact present in a single event, which is why it can be matched at all.
+      { field: "message", operator: "regex", value: "(?i)(AssumeRole[^\\n]{0,300}\\\"?type\\\"?[\\s:=\\\"]{1,4}AssumedRole|\\\"?type\\\"?[\\s:=\\\"]{1,4}AssumedRole[^\\n]{0,300}(sts:)?AssumeRole|arn:aws:sts::[0-9]{12}:assumed-role[^\\n]{0,240}(sts:)?AssumeRole|role[\\s_-]?chain(ing)?[^\\n]{0,40}(detect|escalat|privilege|abuse))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "sourceIp" },
     timeWindowMinutes: 10,
@@ -1024,7 +1029,11 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects exploitation of Ivanti Connect Secure vulnerabilities (CVE-2024-21887/22024).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Ivanti.*CVE-2024-21887|Ivanti.*CVE-2023-46805|Ivanti.*command.*inject.*detect|Ivanti.*auth.*bypass.*detect|pulse.*secure.*zero.*day|Ivanti.*VPN.*exploit)" },
+      // Rewritten on real evidence. The exploit is a request, and a request is what the
+      // web tier logs: the auth-bypass path traversal and the command-injection
+      // endpoint appear verbatim in access logs. "Ivanti.*command.*inject.*detect"
+      // required the appliance to diagnose its own compromise.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2023-46805|CVE-2024-21887|CVE-2024-21893|CVE-2024-22024|CVE-2025-0282|\\/api\\/v1\\/totp\\/user-backup-code|\\/api\\/v1\\/license\\/keys-status|\\/api\\/v1\\/configuration\\/users\\/user-roles\\/user-role\\/[^\\n]{0,60};|\\/dana-na\\/[^\\n]{0,70}(\\.\\.[\\/\\\\]|%2e%2e)|(Ivanti|Pulse)[\\s_-]?(Connect|Policy)?[\\s_-]?Secure[^\\n]{0,40}(exploit|compromis|zero[\\s_-]?day|web[\\s_-]?shell))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
