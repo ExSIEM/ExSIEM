@@ -85,17 +85,52 @@ async function main(): Promise<void> {
   ok(wrongly.length === 0,
     `an ordinary file change does NOT match the /etc/passwd rules${wrongly.length ? ` (matched: ${wrongly.join(", ")})` : ""}`);
 
-  // And the removed third-party HIDS ingest really is gone — such a record must
-  // no longer be claimed by a dedicated parser, so removed ingest cannot be
-  // mistaken for working ingest.
+  // A THIRD-PARTY HIDS alert must keep the subject too.
+  //
+  // This block used to assert the opposite of what it now asserts: that no
+  // Wazuh/OSSEC parser claimed the record, because third-party HIDS ingest had
+  // been removed. It was later added back deliberately — Wazuh is one of the
+  // most widely deployed open-source HIDS stacks and its alerts were reaching
+  // the generic JSON fallback, arriving at `info` with no rule id — and this
+  // assertion was never revisited. It then failed for the wrong reason: not
+  // "the subject was dropped", which is what this file is named for, but "a
+  // parser exists".
+  //
+  // And while it was failing for the wrong reason, the RIGHT one was true. The
+  // Wazuh parser normalized a /etc/passwd integrity alert to
+  // "Integrity checksum changed. rule=550 level=7 agent=db-primary" — dropping
+  // syscheck.path, the file whose modification IS the detection — so every rule
+  // below was inert on Wazuh FIM events, which is the most-used module of the
+  // stack. A stale assertion did not merely fail to catch a defect; it occupied
+  // the place where the check for it belonged.
   const hidsRecord: any = parseLogLine(JSON.stringify({
     timestamp: "2026-06-30T12:05:44.900+0000",
     rule: { level: 7, description: "Integrity checksum changed.", id: "550", groups: ["syscheck"] },
     agent: { id: "008", name: "db-primary", ip: "10.0.5.10" },
     syscheck: { path: "/etc/passwd", event: "modified" },
   }));
-  ok(!/wazuh|ossec/i.test(String(hidsRecord?.parserUsed ?? "")),
-    `no removed HIDS parser claims the record any more (got '${hidsRecord?.parserUsed}')`);
+  ok(/wazuh/i.test(String(hidsRecord?.parserUsed ?? "")),
+    `a Wazuh alert is claimed by its own parser, not the generic JSON fallback (got '${hidsRecord?.parserUsed}')`);
+  ok(hidsRecord?.category === "file_integrity",
+    `…and is categorised from rule.groups  [${hidsRecord?.category}]`);
+  const hidsMsg = String(hidsRecord?.message ?? "");
+  ok(/\/etc\/passwd/.test(hidsMsg),
+    `…and the subject of the detection survives normalization  [${hidsMsg}]`);
+  for (const r of RULES) {
+    ok(r.re.test(hidsMsg), `rule "${r.name}" fires on the Wazuh FIM alert too`);
+  }
+  ok(String((hidsRecord?.fields as any)?.filePath ?? "") === "/etc/passwd",
+    "…and the path is also a field, so a rule can match it structurally");
+  // Near miss: an ordinary file must not match, or the rules above are vacuous.
+  const benignHids: any = parseLogLine(JSON.stringify({
+    timestamp: "2026-06-30T12:05:44.900+0000",
+    rule: { level: 5, description: "Integrity checksum changed.", id: "550", groups: ["syscheck"] },
+    agent: { id: "008", name: "db-primary", ip: "10.0.5.10" },
+    syscheck: { path: "/var/lib/app/cache.dat", event: "modified" },
+  }));
+  const hidsWrong = RULES.filter((r) => r.re.test(String(benignHids?.message ?? ""))).map((r) => r.name);
+  ok(hidsWrong.length === 0,
+    `an ordinary file change in a Wazuh alert matches none of them${hidsWrong.length ? ` (matched: ${hidsWrong.join(", ")})` : ""}`);
 
   // ── osquery process_events: the ARGUMENTS, not just the executable ─────────
   //

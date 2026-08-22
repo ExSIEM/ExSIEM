@@ -6721,6 +6721,7 @@ is honest — and the docs say so in the same words.
 | **SSO Config** (`/sso-config`) | SAML 2.0 with Okta, Azure AD, Ping Identity, any IdP; SP metadata export; LDAP sync trigger |
 | **Settings** | AI models, notification channels, API keys, retention policies, branding |
 | **Branding** (`/branding`) | Per-tenant logo URL, primary/accent color pickers, custom CSS — changes apply instantly across the UI; admin-only |
+| **Log Sources** (`/log-sources`) | Syslog/HEC/OTLP/agent receivers, plus the legacy BindPlane and Fluent Bit forwarders — which take a **secret in the `X-API-Key` header**, not a credential in the URL path (`POST /api/tenants/:id/forwarder-secret` mints one; see [docs/CONFIGURATION.md](docs/CONFIGURATION.md)) |
 | **EDR Integrations** (`/edr-integrations`) | Pull-based collectors for CrowdStrike, SentinelOne, MS Defender, AWS Security Hub, Okta, GitHub Audit, Cloudflare — configurable poll interval, cursor-deduplication, live connectivity test. On-prem targets need `EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS=true`, which permits RFC1918 and never cloud metadata ([docs/CONFIGURATION.md](docs/CONFIGURATION.md)) |
 | **Asset Risk** | Per-asset 0–100 risk score: criticality weight × alert severity score × exposure multiplier; top-risk summary view; auto-refreshed every 15 min |
 | **Agents** | Native endpoint agent fleet: register, monitor heartbeat/health, push remote config, generate per-OS installers (deb/rpm/PowerShell/macOS); capability badges for FIM, SCA, inventory, dep-scan |

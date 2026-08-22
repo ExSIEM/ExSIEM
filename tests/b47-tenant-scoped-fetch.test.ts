@@ -150,7 +150,24 @@ console.log("\n=== every /api fetch in client/src is tenant-scoped or listed ===
       if (listed) continue;
       if (!/["'`]\/api\//.test(span) && !/\/api\//.test(span)) continue;
       scanned++;
-      if (!/tenantHeaders\(/.test(span)) offenders.push(`${file}:${line}`);
+      if (/tenantHeaders\(/.test(span)) continue;
+      // A CROSS-ORIGIN, credential-omitting probe is not an application request
+      // and must NOT carry tenant headers: client/src/pages/mobile-install.tsx
+      // fetches `${assessment.origin}/api/health` to tell the operator whether
+      // the address they want their phone to use is reachable. The origin is
+      // operator-supplied and external, so attaching a session cookie or
+      // X-Selected-Tenant would disclose session and tenant context to whatever
+      // is at that address — the opposite of what this gate protects. An audit
+      // flagged it and was right to.
+      //
+      // The exemption is EARNED, not listed: the call must itself declare
+      // credentials:"omit" AND target a non-literal origin (a template
+      // interpolation before /api/, i.e. not a same-origin path). A same-origin
+      // call cannot claim it, so this cannot be used to skip a real one.
+      const crossOriginProbe =
+        /credentials:\s*["']omit["']/.test(span) && /\$\{[^}]+\}\/api\//.test(span);
+      if (crossOriginProbe) continue;
+      offenders.push(`${file}:${line}`);
     }
   }
 

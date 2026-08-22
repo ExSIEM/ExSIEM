@@ -72,8 +72,19 @@ async function main() {
 
   console.log("\n=== source: routes + client surface it ===");
   const routes = readFileSync(join(__dirname, "..", "server", "backupRoutes.ts"), "utf8");
-  ok(/action: "backup_created"[^}]*truncated/.test(routes),
-    "backup-created audit event records the truncated flag");
+  // Assert the PROPERTY, not one spelling of it. This pinned
+  // `action: "backup_created"` as a literal, and the route selects the action
+  // dynamically — `status === 'completed' ? "backup_created" : "backup_failed"` —
+  // so it failed on code that records `truncated` correctly. An external audit
+  // spent time disproving it and classified it as a brittle source-shape test,
+  // which it was: a gate that fails on correct code gets deleted, taking the real
+  // check with it.
+  const backupAudit = /auditLog\(SecurityEvents\.DATA_EXPORT, \{[^}]*backup_created[^}]*\}/.exec(routes)?.[0] ?? "";
+  ok(backupAudit.length > 0, "the backup route emits a DATA_EXPORT audit event");
+  ok(/truncated:/.test(backupAudit),
+    "…and that event records the truncated flag, whichever action name it selects");
+  ok(/backup_failed/.test(backupAudit),
+    "…control: the action really is chosen dynamically, which is why the literal match was wrong");
   const soc = readFileSync(join(__dirname, "..", "server", "routes", "socOperations.ts"), "utf8");
   ok(/truncated: metadata\.truncated === true/.test(soc) && /truncatedTables: metadata\.truncatedTables \?\? \[\]/.test(soc),
     "secure-backup POST response includes truncated + truncatedTables");

@@ -2113,9 +2113,21 @@ export function parseWazuhAlertJson(obj: any): NormalizedLog | null {
       : groups.some((g) => /syscheck|rootcheck|integrity/i.test(g)) ? "file_integrity"
       : groups.some((g) => /virus|malware|rootkit/i.test(g)) ? "malware"
       : "host_security",
+    // `syscheck.path` is THE SUBJECT of a file-integrity alert, and it was
+    // dropped: a Wazuh alert about /etc/passwd normalized to
+    // "Integrity checksum changed. rule=550 level=7 agent=db-primary", so every
+    // shipped /etc/passwd, /etc/shadow and /etc/sudoers rule was inert on Wazuh
+    // FIM events — the file whose modification IS the detection never reached
+    // the matcher. Wazuh is one of the most widely deployed HIDS stacks, and
+    // syscheck is its most-used module, so this was the common case.
+    // tests/parser-drops-detection-subject.test.ts exists for exactly this
+    // failure and was pointed at a stale assertion (that Wazuh had no parser at
+    // all) that hid it.
     message: [rule.description,
               `rule=${rule.id ?? ""} level=${lvl}`,
               obj.agent?.name ? `agent=${obj.agent.name}` : "",
+              typeof obj.syscheck?.path === "string" ? `path=${obj.syscheck.path.slice(0, 512)}` : "",
+              typeof obj.syscheck?.event === "string" ? `event=${obj.syscheck.event.slice(0, 32)}` : "",
               d.srcip ? `src=${d.srcip}` : "",
               d.dstuser || d.srcuser ? `user=${d.dstuser ?? d.srcuser}` : "",
               mitreIds.length ? `mitre=${mitreIds.join(",")}` : "",
@@ -2136,6 +2148,10 @@ export function parseWazuhAlertJson(obj: any): NormalizedLog | null {
       ...(typeof obj.location === "string" ? { logSource: obj.location.slice(0, 200) } : {}),
       ...(mitreIds.length ? { mitreTechniqueId: mitreIds[0].slice(0, 16) } : {}),
       ...(groups.length ? { ruleName: groups.join(",").slice(0, 200) } : {}),
+      // Also as a field, so a rule can match the path structurally rather than
+      // only through the message text.
+      ...(typeof obj.syscheck?.path === "string" ? { filePath: obj.syscheck.path.slice(0, 512) } : {}),
+      ...(typeof obj.syscheck?.event === "string" ? { fileEvent: obj.syscheck.event.slice(0, 32) } : {}),
     },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "wazuh",
