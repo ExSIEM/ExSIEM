@@ -338,7 +338,7 @@ import {
   parseGCPSCC, parseGELF, parseGitHubActions, parseGitHubAudit, parseGitLabAudit, parseGraylogSyslog, parseGuardDutySyslog, parseHuntress,
   parseIllumio, parseInsightAppSec, parseInsightIDR, parseInsightVMSyslog, parseIronNet, parseJamf, parseJumpCloud, parseK8sAudit,
   parseKeeperSecurity, parseKongGateway, parseLacework, parseMISP, parseMSDefenderXDR, parseMalwarebytes, parseManageEngineAD, parseMetasploit,
-  parseAuth0TenantLog, parseWazuhAlertJson, parseMicrosoftIntune, parseMimecastSyslog, parseNessusScan, parseNetBox, parseNetskope, parseNozomi, parseOPAGatekeeper, parseOrca,
+  parseAuth0TenantLog, parseWazuhAlertJson, parseInsightIDRAlert, parsePingFederateAudit, parseMicrosoftIntune, parseMimecastSyslog, parseNessusScan, parseNetBox, parseNetskope, parseNozomi, parseOPAGatekeeper, parseOrca,
   parseOsqueryJson, parsePantherSIEM, parsePingFederate, parsePingOneAudit, parsePrismaCloud, parsePrometheusAlert, parseQRadar, parseQRadarJson,
   parseQRadarSyslog, parseQualys, parseQualysSyslog, parseRapid7, parseSailPoint, parseSalesforce, parseSecureworks, parseSecuronix,
   parseSlackAudit, parseSnowflake, parseSnyk, parseSophosUTM, parseSophosXG, parseSophosXGJson, parseStamus, parseStrongDM,
@@ -972,6 +972,10 @@ function parseJSON(line: string): NormalizedLog | null {
     // Wazuh/OSSEC alert — needs rule.level in 0-15 + rule.description + agent
     const wazuh = parseWazuhAlertJson(obj);
     if (wazuh) return wazuh;
+
+    // Rapid7 InsightIDR alert — needs a title plus an rrn or alert_type+priority
+    const insightIdr = parseInsightIDRAlert(obj);
+    if (insightIdr) return insightIdr;
 
     // Auth0 tenant log — needs a known `type` code + date + a client/connection
     const auth0 = parseAuth0TenantLog(obj);
@@ -5212,6 +5216,13 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if (/postfix\/(smtpd|smtp|cleanup|qmgr|bounce|local|pipe|virtual|lmtp)\[/i.test(trimmed)) {
     const parsed = parsePostfix(trimmed);
     if (parsed) return _memoHit(parsePostfix, parsed);
+  }
+
+  // PingFederate audit.log — the product's own default layout, `key:value`
+  // separated by `| `. Requires the product name plus subject/status.
+  if ((NG.has(7367022)||NG.has(7366189)) && /*lit:pingfederate,pf-audit*/ /\bPingFederate\b|\bpf-audit\b/i.test(trimmed)) {
+    const parsed = parsePingFederateAudit(trimmed);
+    if (parsed) return _memoHit(parsePingFederateAudit, parsed);
   }
 
   // 48. Pulse Secure / Ivanti VPN

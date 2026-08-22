@@ -1422,8 +1422,22 @@ export function parseSophosXG(line: string): NormalizedLog | null {
   // don't match (they lack the `name`/`=` that follows).
   const user = line.match(/\buser(?:_?name)?="?([^"\s]+)"?/i)?.[1];
   const sigMsg = line.match(/\bsignature_msg="([^"]+)"/)?.[1];
+  // Sophos states the rule that fired and where the traffic came from, and the
+  // fallback message used neither: a denied inbound RDP attempt from Russia
+  // rendered as the two words "Firewall Deny". Everything below is already
+  // parsed or one match away, and none of it was shown.
+  const fwRule = line.match(/\bfw_rule_id=(\d+)/i)?.[1];
+  const srcCountry = line.match(/\bsrc_country_code="?([A-Z0-9]{2,4})"?/)?.[1];
+  const inIface = line.match(/\bin_interface="([^"]+)"/i)?.[1];
+  const srcPortXg = line.match(/\bsrc_port=(\d+)/i)?.[1];
   const msg = line.match(/\bmessage="([^"]+)"/)?.[1]
-    || (sigMsg ? `${logType || "event"} ${action || ""}: ${sigMsg}` : `${logType || "event"} ${action || ""}`);
+    || [`${logType || "event"} ${action || ""}`.trim(),
+        sigMsg ? `: ${sigMsg}` : "",
+        src && dst ? ` ${src}${srcPortXg ? ":" + srcPortXg : ""} → ${dst}${dstPort ? ":" + dstPort : ""}` : "",
+        proto ? ` ${proto}` : "",
+        srcCountry && srcCountry !== "R1" ? ` src_country=${srcCountry}` : "",
+        inIface ? ` in=${inIface}` : "",
+        fwRule && fwRule !== "0" ? ` rule=${fwRule}` : ""].filter(Boolean).join("");
   const isDeny = /deny|drop|block/i.test(action || "");
   return {
     timestamp: ts ? new Date(`${ts[1]}T${ts[2]}`) : new Date(),
@@ -1437,6 +1451,12 @@ export function parseSophosXG(line: string): NormalizedLog | null {
     protocol: safeProto(proto),
     user: safeUser(user),
     action: isDeny ? "deny" : "allow",
+    fields: {
+      ...(fwRule && fwRule !== "0" ? { ruleName: fwRule.slice(0, 32) } : {}),
+      ...(srcCountry && srcCountry !== "R1" ? { sourceCountry: srcCountry.slice(0, 4) } : {}),
+      ...(inIface ? { interface: inIface.slice(0, 32) } : {}),
+      ...(srcPortXg ? { sourcePort: srcPortXg.slice(0, 6) } : {}),
+    },
     rawLine: line,
     parserUsed: "sophos-xg",
   };
@@ -2355,6 +2375,119 @@ export function parsePingFederate(obj: any): NormalizedLog | null {
     protocol: safeProto(obj.protocol || obj.authn_protocol),
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "pingfederate",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// PingFederate audit.log (the product's own default layout, over syslog)
+//   2026-08-20 14:38:00,114| tracking-id:9f2b| subject:jrivera| ip:203.0.113.90|
+//   app:SP-Salesforce| connectionid:acme:sp| protocol:SAML20| role:IdP|
+//   status:failure| adapterid:HTMLForm| description:Authentication failed
+//
+// Only the JSON shape had a parser, and audit.log is what PingFederate actually
+// writes — the JSON form exists only where someone has configured a structured
+// appender. So the default deployment's federated-authentication trail reached
+// generic syslog: a FAILED SSO assertion for a named subject, from a named
+// address, against a named service provider, arrived with no user, no verdict
+// and no level. The fields are `key:value` separated by `| `, and `subject`
+// and `status` are the two that matter.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parsePingFederateAudit(line: string): NormalizedLog | null {
+  if (_isJsonDoc(line)) return null;
+  if (!/\bPingFederate\b|\bpf-audit\b/i.test(line)) return null;
+  // `subject:` and `status:` together are audit.log's own shape. Requiring both
+  // keeps this from claiming any pipe-separated line that mentions the product.
+  const kv: Record<string, string> = {};
+  for (const part of line.split("|")) {
+    const m = /^\s*([a-z][a-z0-9_-]{1,32})\s*:\s*(.*?)\s*$/i.exec(part);
+    if (m) kv[m[1].toLowerCase()] = m[2];
+  }
+  if (kv.subject === undefined || kv.status === undefined) return null;
+  const failed = /fail|error|denied|reject/i.test(kv.status);
+  return {
+    // audit.log leads with its own `yyyy-MM-dd HH:mm:ss,SSS` stamp; the syslog
+    // envelope's time is the relay's, not the event's.
+    timestamp: _flexibleEventTime(line.match(/\b(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})(?:[.,]\d{1,6})?/)?.[1]) ?? new Date(),
+    source: "pingfederate",
+    level: failed ? "warn" : "info",
+    category: "authentication",
+    message: [`${kv.role || "SSO"} ${kv.status}`,
+              kv.subject ? `subject=${kv.subject}` : "",
+              kv.app ? `app=${kv.app}` : "",
+              kv.protocol ? `protocol=${kv.protocol}` : "",
+              kv.connectionid ? `connection=${kv.connectionid}` : "",
+              kv.adapterid ? `adapter=${kv.adapterid}` : "",
+              kv.description ? `— ${kv.description.slice(0, 200)}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(kv.ip),
+    // Federated authentication is one of the event classes where allow/deny
+    // genuinely IS the outcome.
+    action: failed ? "deny" : "allow",
+    user: safeUser(kv.subject),
+    protocol: safeProto(kv.protocol),
+    application: kv.app,
+    fields: {
+      outcome: failed ? "failure" : "success",
+      ...(kv.protocol ? { authProtocol: kv.protocol.slice(0, 32) } : {}),
+      ...(kv.connectionid ? { targetObject: kv.connectionid.slice(0, 128) } : {}),
+      ...(kv.adapterid ? { operation: kv.adapterid.slice(0, 64) } : {}),
+      ...(kv["tracking-id"] ? { sessionId: kv["tracking-id"].slice(0, 64) } : {}),
+    },
+    rawLine: line,
+    parserUsed: "pingfederate-audit",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Rapid7 InsightIDR alert / investigation
+//   { "alert_type": "...", "title": "...", "priority": "HIGH", "created_at": "...",
+//     "actors": [{ "type": "USER", "name": "..." }], "source_ip": "...",
+//     "target_asset": "...", "rrn": "rrn:idr:…" }
+//
+// InsightIDR had no parser, so its alerts reached the generic JSON fallback and
+// its own `priority` — the whole of its triage — went unread. An "Ingress From
+// Disallowed Country" alert at HIGH arrived at `info` with no user and no
+// action, indistinguishable from any other JSON document.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseInsightIDRAlert(obj: any): NormalizedLog | null {
+  if (typeof obj?.title !== "string") return null;
+  // `rrn:` is Rapid7's own resource-name scheme; `alert_type` + `priority`
+  // together are the alert shape. Either identifies the product without
+  // relying on a marker no record sends.
+  const isRrn = typeof obj?.rrn === "string" && /^rrn:/.test(obj.rrn);
+  if (!isRrn && !(typeof obj?.alert_type === "string" && obj?.priority !== undefined)) return null;
+  const prio = String(obj.priority ?? "").toUpperCase();
+  const actors: any[] = Array.isArray(obj.actors) ? obj.actors : [];
+  const userActor = actors.find((a) => typeof a?.name === "string"
+    && (a?.type === undefined || /user|account|principal/i.test(String(a.type))));
+  return {
+    timestamp: _flexibleEventTime(obj.created_at ?? obj.detected_at ?? obj.timestamp) ?? new Date(),
+    source: "insightidr",
+    // InsightIDR's documented priority set is LOW | MEDIUM | HIGH | CRITICAL.
+    level: prio === "CRITICAL" || prio === "HIGH" ? "error" : prio === "MEDIUM" ? "warn" : "info",
+    category: "threat",
+    message: [obj.title,
+              obj.alert_type ? `type=${obj.alert_type}` : "",
+              prio ? `priority=${prio}` : "",
+              userActor?.name ? `actor=${userActor.name}` : "",
+              obj.target_asset ? `asset=${obj.target_asset}` : "",
+              // `disposition` is the analyst's verdict, not the product's, so it
+              // is reported as what it is rather than promoted to `action`.
+              obj.disposition && obj.disposition !== "UNDECIDED" ? `disposition=${obj.disposition}` : ""]
+             .filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.source_ip ?? obj.src_ip),
+    destinationIp: safeIp(obj.destination_ip ?? obj.dest_ip),
+    user: safeUser(userActor?.name),
+    hostname: typeof obj.target_asset === "string" ? obj.target_asset : undefined,
+    // A detection product REPORTS; it does not permit or deny. Naming an
+    // allow/deny here would state an enforcement decision InsightIDR never made.
+    fields: {
+      ...(obj.alert_type ? { alertType: String(obj.alert_type).slice(0, 128) } : {}),
+      ...(prio ? { statedSeverity: prio.toLowerCase().slice(0, 16) } : {}),
+      ...(obj.disposition ? { disposition: String(obj.disposition).slice(0, 64) } : {}),
+      ...(typeof obj.rrn === "string" ? { alertId: obj.rrn.slice(0, 200) } : {}),
+    },
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "insightidr",
   };
 }
 

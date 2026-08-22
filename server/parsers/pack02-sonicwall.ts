@@ -311,7 +311,15 @@ export function parseSnort(line: string): NormalizedLog | null {
     source: "snort",
     level: priority === "1" ? "error" : priority === "2" ? "warn" : "info",
     category: "ids",
-    message: classification ? `${msg} [${classification}]` : msg,
+    // Shape C — Snort 3's syslog output, which omits the `[**]` markers — makes
+    // the message capture run all the way to `{PROTO}`, so it already CONTAINS
+    // the `[Classification: …]` and `[Priority: N]` brackets. Appending the
+    // separately-extracted classification then printed it twice. Strip the
+    // brackets that have their own home before composing.
+    message: (() => {
+      const body = msg.replace(/\s*\[(?:Classification|Priority):[^\]]*\]/gi, "").trim();
+      return classification ? `${body} [${classification}]` : body;
+    })(),
     sourceIp: safeIp(srcIp),
     destinationIp: safeIp(dstIp),
     port: safePort(dstPort),
