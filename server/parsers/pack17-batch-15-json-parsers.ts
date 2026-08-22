@@ -1258,8 +1258,23 @@ export function parseTrendMicroSyslog(line: string): NormalizedLog | null {
 export function parseESETSyslog(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\beset\b|nod32/i.test(line)) return null;
-  const threat = line.match(/Threat detected:\s*([^,\n]+)/)?.[1]?.trim() || line.match(/\bthreat[=:]\s*([^\s,]+)/i)?.[1];
-  const object = line.match(/Object:\s*([^,\n]+)/)?.[1]?.trim() || line.match(/\bfile[=:]\s*([^\s,]+)/i)?.[1];
+  // `\bthreat[=:]` requires `threat` to be followed immediately by = or :, and
+  // ESET PROTECT writes `threat_name=Win32/Agent.ABC` — the underscore made it
+  // miss. The message then asserted `threat=none`, which is not an absence but
+  // a CLAIM: a Trojan detection reported that there was no threat, and `level`
+  // is derived from the same variable, so it also filed at `info`.
+  const threat = line.match(/Threat detected:\s*([^,\n]+)/)?.[1]?.trim()
+    || line.match(/\bthreat_name[=:]\s*"([^"]{1,200})"/i)?.[1]
+    || line.match(/\bthreat_name[=:]\s*([^\s,]{1,200})/i)?.[1]
+    || line.match(/\bthreat[=:]\s*([^\s,]+)/i)?.[1];
+  const threatType = line.match(/\bthreat_type[=:]\s*"?([^"\s,]{1,64})/i)?.[1];
+  // Same shape for the object: ESET names it `object_uri`, and only a bare
+  // `file=` was looked for, so the path the threat was found at was dropped and
+  // the message ended in an empty `object=`.
+  const object = line.match(/Object:\s*([^,\n]+)/)?.[1]?.trim()
+    || line.match(/\bobject_uri[=:]\s*"([^"]{1,400})"/i)?.[1]
+    || line.match(/\bobject_uri[=:]\s*([^\s,]{1,400})/i)?.[1]
+    || line.match(/\bfile[=:]\s*([^\s,]+)/i)?.[1];
   // ERA/PROTECT syslog is quoted KV: user="DOMAIN\jdoe" account="jdoe"
   // hostname="EP-01" ipv4="10.0.0.5" — strip the quotes when capturing.
   const user = line.match(/User:\s*([^\s,\n]+)/)?.[1]
@@ -1275,11 +1290,30 @@ export function parseESETSyslog(line: string): NormalizedLog | null {
     source: "eset",
     level: threat ? "error" : "info",
     category: "endpoint-security",
-    message: `[ESET] threat=${threat || "none"} object=${object || ""} action=${action || ""}`,
+    // Every clause was appended unconditionally, so an absent object or action
+    // rendered as `object= action=` — read as blank rather than absent — and
+    // `threat=none` stated an outcome the record never made.
+    message: ["[ESET]",
+              threat ? `threat=${threat}` : "",
+              threatType ? `type=${threatType}` : "",
+              object ? `object=${object}` : "",
+              action ? `action=${action}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     sourceIp: safeIp(srcIp || extractIPs(line)[0]),
     hostname,
-    action: isBlock ? "deny" : "allow",
+    // `isBlock ? "deny" : "allow"` asserted ALLOW whenever the action was
+    // unreadable — on an anti-malware product, a statement that the threat was
+    // permitted to run. ESET states its containment in `action_taken`; when it
+    // says nothing, neither does this.
+    action: isBlock ? "deny"
+      : /^(?:no action|not cleaned|cleaning failed|error)/i.test(action || "") ? "allow"
+      : undefined,
+    fields: {
+      ...(threat ? { threatName: threat.slice(0, 200) } : {}),
+      ...(threatType ? { threatType: threatType.slice(0, 64) } : {}),
+      ...(object ? { filePath: object.slice(0, 400) } : {}),
+      ...(action ? { disposition: action.slice(0, 128) } : {}),
+    },
     rawLine: line,
     parserUsed: "eset",
   };
