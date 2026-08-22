@@ -3,6 +3,48 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1097.0] - 2026-08-22
+
+### Build 60 audit — operational-readiness reporting, SOC-handoff context, and deployment-model onboarding
+
+**System Health told the truth about alerts and nothing about health (critical, raised twice)**
+- `server/maintenanceMonitor.ts` — status vocabulary extended with `not_verified`: a capability expected on this deployment that has never been demonstrated. It is non-alerting (a first-day install is not broken) and is never reported as healthy, which is the distinction the audit asked for and the file did not have.
+- Ingestion is `not_verified` until a real event has been ingested, and again if nothing has arrived in 24 h; a quiet install with a recent event still reads OK, so low volume is not a false alarm, and a genuine stall is still a warning.
+- AI health is `disabled` with no enabled model, `not_verified` with a model that has never been called, and only OK on measured inferences — zero-of-zero-errored is no longer a pass.
+- Backups are `not_verified` until one exists ("recovery is undemonstrated"), rather than OK for having no failed backup to find.
+- An unset `SSL_CERT_PATH` is `disabled` and says so — this platform then terminates no TLS and cannot vouch for an upstream terminator. A set-but-missing certificate is still critical.
+- The license probe's `catch` returned `ok` with `probe skipped: …` — the last survivor of the false-OK pattern every sibling probe was moved off. Now `unknown`.
+- New `maintenance_check_state` table records the last result of every probe, alerting or not, and `GET /api/maintenance-alerts/config` ships it. A check that has not run yet reports `not_verified`, so a page loaded inside the 90-second first-run window cannot show green. Muting a check drops its state instead of freezing a stale reading as fact.
+- `client/src/pages/system-health.tsx` — per-check status comes from the measurement (an open alert still wins), with distinct badges for Verified / Not verified / Not configured / Check failed. The banner reads "All checks verified" only when every enabled check is, otherwise names how many are not, and states that service health is not a go-live gate. "Run checks now" refetches the statuses.
+
+**A critical offense reached the analyst at 0/100, category "other", no IOCs, no MITRE (P0)**
+- `server/realtimePipeline.ts` — the compiled correlation rule now carries `mitreTechniqueIds` and the alert INSERT writes them. The column is populated across the shipped rule library and `alerts` has always had a matching column; nothing connected them, which is why correlation offenses showed no techniques, no kill-chain stage (tactics are derived from exactly that field) and a structurally depressed SmartScore.
+- Offenses are seeded with `seedRiskScore(severity)` at creation — the same base term SmartScore uses, so it is a floor refined upward with evidence, not a rival number. Previously the column default 0 stood until a best-effort sweep over offenses touched in the last five minutes happened to catch it.
+- `server/alertStitchingEngine.ts` — that sweep now also picks up any open offense still at an unscored 0, newest-first and equally bounded, so missing the window once is no longer permanent.
+- `canonicalAlertCategory()` maps a rule's detection category onto the `alerts.category` enum, and the offense keeps the rule's specific category. The alert row's hard-coded `"other"` had already been routed around for SOAR triggers; the offense path was missed, so every correlation offense was filed as "other".
+- IOCs in the triggering evidence are counted at creation with the same extractor the stitcher uses — only stitched offenses ever had `ioc_count` bumped.
+
+**Natural-language search reported zero matches beside three rendered rows (P1)**
+- `server/searchConsistency.ts` — `servesFallback` changes the sentence for the surface that REPLACES the rows: the zero is attributed to the executed query by name, and the rows on screen are named as evidence-store matches. The structured ExQL surfaces, which really do display a zero, keep their original accurate wording.
+- `client/src/pages/log-search.tsx` — the page now reads `hotStoreFallback` and `fallbackReason` (sent since B50-UI-002 and ignored), rendering a dedicated banner, labelling the count "Evidence-Store Matches", and telling the analyst to retry only when indexing lag is the actual cause.
+
+**Onboarding asked an internal SOC how many clients it has (P2)**
+- `client/src/pages/onboarding.tsx` — the wizard follows the industry already chosen. A managed service provider is unchanged; an internal or public-sector SOC gets "Monitored Business Units" with "Single organization — no external clients", organisation-worded headings and placeholders, and copy that no longer promises to connect clients it does not have.
+
+**The front door, again**
+- `README.md`, `docs/DESIGN-PARTNERS.md`, `docs/SUPPORTED_LOG_SOURCES.md` — the previous release corrected the headline and three body counts and left six more: the opening "In the box" paragraph, the Works Day One bullet, two architecture-diagram labels, the Out-of-Box Detection heading, the Log Parser Coverage paragraph, and both docs files. All corrected to 3,879 parsers / 1,492 correlation rules / 1,583 detection rules / 49 cloud rules / 52 playbooks / 5 builder templates.
+- `tests/readme-claims-match-source.test.ts` now SWEEPS every claim across the three files rather than naming individual lines — a per-line gate is a list that must itself be maintained. It matches thousands-grouped figures and `N+` floors only, so changelog tallies ("15 parsers added") do not trip it.
+
+**Merge with 2.1095.0**
+- That release reached the same first-run finding from the Build 59 side and made "never ingested" `unknown` (which reconcile escalates to an alerting warning) and the unset-`SSL_CERT_PATH` message honest while leaving it `ok`. The merged form keeps the finer vocabulary — `not_verified` is non-alerting because a first-day install is not an incident to page an operator about, and `disabled` is not a green tile no matter how carefully the sentence beneath it is worded — and keeps that release's cheap-query shape: the extra evidence query runs only when the ten-minute window is empty. `tests/first-run-claims.test.ts` is reconciled to the merged design rather than reverted, and gained the UI half it did not have.
+- The merged README's four "1,560 correlation rules" claims were the detection total (1,480 correlation + 49 cloud + 31 AI/MCP); the new sweep found them immediately.
+
+**Gates**
+- New: `tests/health-status-truthfulness.test.ts` (46), `tests/offense-triage-context.test.ts` (59), `tests/search-fallback-result-mode.test.ts` (17), `tests/onboarding-deployment-model.test.ts` (21). Each verified to fail on reverting any one of the files it covers.
+- `tests/security-regression.test.ts` — the ClickHouse `disabled` invariant accepted only one expression shape and broke on the refactor; it now accepts either shape while requiring the same thing, and gained the missing half: a non-alerting status must not render as a green OK. Verified to still fail when the UI regresses. 3,094 invariants.
+- `tests/rule-ledger-baseline-freshness.test.ts` — the freshness bound was `out-of-box + cloud`, omitting the AI/MCP pack that seeds into the same table and that the ledger tool measures. The bound was therefore smaller than the thing it bounded: a correctly-regenerated baseline read as rules "retired", and the only way to go green was to regenerate against a database missing that pack — silently dropping its rules from the ledger. A bound that can be met by measuring less is not a bound. Baseline regenerated against a fully seeded library (1,539 measured of 1,560; 489 PROVEN, 1,048 UNTESTED, 0 NOISY, 0 DEAD).
+- Repaired two more gates that had been red on main against correct code: `tests/audit-durable-store.test.ts` (its 1,600-char window stopped short of the catch once the AUDIT-001 attribution fallbacks were added, and it pinned a literal that became a named local) and `tests/extraction-depth.test.ts` (asserted `labels === undefined` after the normalizer grew a second, raw-text-independent label tier; now asserts the residual harvest specifically). `tests/parser-count-consistency.test.ts` is green with the README corrections.
+
 ## [2.1096.0] - 2026-08-22
 
 ### Fixed
