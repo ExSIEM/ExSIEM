@@ -91,17 +91,24 @@ relaxing an assertion — the detection rules that went quiet here left no other
 
 ## Residual full-suite failures, honestly classified
 
-The auditor reported 665 passed / 6 failed. Their six, against what this container can
-actually establish:
+The auditor reported 665 passed / 6 failed and classified three of the six as environmental.
+The full 673-file suite was re-run here against a live Postgres 16 instance, with
+`npm run build` done first: **672 passed, 1 failed** in 1379s.
 
-| Test | Status here |
+| Their failure | Result here |
 |---|---|
 | `b47-tenant-scoped-fetch` | **Fixed** (above) |
 | `parser-drops-detection-subject` | **Fixed** — and it was a real detection gap, not a stale test |
-| `backup-truncation-surfacing` | Reproduces; pre-existing, not investigated in this pass |
-| `deb-postinst-failure-semantics` | **Not exercised here** — needs a root-capable package test |
-| `multinode-connection-exhaustion` | **Not exercised here** — needs a resource-sized multi-node environment |
-| `ingest-node-live-acceptance` | **Not exercised here** — needs a live ingest node |
+| `deb-postinst-failure-semantics` | **Passes** (0.7s) |
+| `multinode-connection-exhaustion` | **Passes** (23.9s) |
+| `ingest-node-live-acceptance` | **Passes** (85.4s) |
+| `backup-truncation-surfacing` | **Still fails** — `backup-created audit event records the truncated flag` |
 
-The last three are stated as not exercised rather than as passing. Nothing in this container
-establishes them either way.
+Those three were classified as "root-required packaging" and "resource-constrained
+multi-node" cases. They ran and passed here, so that classification does not hold in this
+environment; whatever constrained them was the auditor's runner, not the code.
+
+`backup-truncation-surfacing` is **pre-existing and unrelated to this change** — it fails
+identically (20 passed, 1 failed) on `edfb634`, the commit before this one, and nothing in
+this change touches `server/backupService.ts` or the audit-event path. It is left open, not
+fixed and not papered over.
