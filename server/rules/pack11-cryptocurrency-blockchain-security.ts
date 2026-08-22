@@ -286,27 +286,6 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Linux/Unix Advanced Threats ───────────────────────────────────────────────
   {
-    name: "Linux LD_PRELOAD Hijacking",
-    description: "Detects use of LD_PRELOAD environment variable to inject malicious shared libraries into processes.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(LD_PRELOAD.*malicious|LD_PRELOAD.*inject|LD_PRELOAD.*hijack|LD_PRELOAD.*\\.so.*suspicious|export.*LD_PRELOAD.*malware|ld_preload.*rootkit))|(?:(LD_PRELOAD.*suspicious|LD_PRELOAD.*malicious.*lib|ld.*preload.*inject.*detect|ld.*preload.*rootkit|LD_PRELOAD.*system.*lib.*override|ld.*preload.*hook.*detect|ld_preload.*hijack))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "LD_PRELOAD Library Injection Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1574.006"],
-  },
-  {
     name: "Linux SUID Bit Abuse for Privilege Escalation",
     description: "Detects exploitation of SUID/SGID binaries for local privilege escalation on Linux systems.",
     ruleType: "pattern_match",
@@ -1717,7 +1696,11 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects Bring Your Own Vulnerable Driver (BYOVD) attacks loading signed vulnerable drivers for kernel-level access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BYOVD.*attack|bring.*your.*own.*vulnerable.*driver|vulnerable.*driver.*load.*signed|kernel.*driver.*exploit.*signed|LOLDriver.*exploit|signed.*driver.*exploit.*kernel|gdrv.*sys.*exploit|mhyprot.*exploit)" },
+      // Survivor of a pair with "Kernel Driver Exploitation". The union is the
+      // driver list: gdrv, dbutil_2_3, mhyprot, RTCore64, WinRing0, iqvw64e,
+      // Truesight, viragt64, aswArPot — the signed-but-vulnerable drivers actually
+      // used in the wild. A WHQL-signed graphics driver loading stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(\\bBYOVD\\b|bring[\\s_-]?your[\\s_-]?own[\\s_-]?vulnerable[\\s_-]?driver|\\bLOLDriver|(gdrv|dbutil_2_3|mhyprot2?|RTCore64|WinRing0|iqvw64e|Truesight|viragt64|aswArPot)\\.sys|vulnerable[\\s_-]?driver[^\\n]{0,40}(load|sign|escalat|exploit)|kernel[\\s_-]?driver[^\\n]{0,40}exploit)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

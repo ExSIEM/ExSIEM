@@ -304,21 +304,6 @@ export const RULES_PACK08: SeedRule[] = [
 
   // ── Container Runtime Security ─────────────────────────────────────────────
   {
-    name: "Container Process Execution Anomaly",
-    description: "Detects unexpected process executions inside containers that deviate from baseline.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*exec.*shell.*anomaly|kubectl.*exec.*shell.*container|docker.*exec.*bash.*suspicious|container.*runtime.*unexpected.*process|falco.*detect.*container.*exec)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "Anomalous Process Execution Inside Container",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1609"],
-  },
-  {
     name: "Falco Security Alert - Container Drift",
     description: "Detects Falco alerts indicating container drift (new binary written during runtime).",
     ruleType: "pattern_match",

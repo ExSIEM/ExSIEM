@@ -1430,7 +1430,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects abuse of sudo privileges to run commands as root beyond authorized scope.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sudo.*ALL.*privesc|sudo.*NOPASSWD.*exploit|sudoers.*misconfigure.*exploit|sudo.*-l.*list.*exploit|sudo.*command.*injection|sudo.*ALL.*any.*command|GTFObins.*sudo.*privesc)" },
+      // Was seven `sudo.*<verdict>` phrasings. Sudo abuse is visible in the
+      // command line: `sudo -l` enumeration, a NOPASSWD ALL entry appearing in
+      // sudoers, or one of the GTFOBins shells — find -exec, awk BEGIN{system(),
+      // vim -c, less, env, nice, tee. `sudo apt-get update` stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(sudo[^\\n]{0,20}-l\\b|NOPASSWD[\\s:]{0,3}ALL|\\bGTFOBins\\b|sudo[^\\n]{0,20}(find|vim?|less|more|awk|nmap|perl|python[0-9]?|ruby|env|nice|tee|man)\\b[^\\n]{0,60}(-exec|BEGIN\\{|!\\/bin\\/|-c\\s|system\\()|(visudo|sudoers)[^\\n]{0,60}(ALL[\\s:=)]{0,3}ALL|NOPASSWD))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

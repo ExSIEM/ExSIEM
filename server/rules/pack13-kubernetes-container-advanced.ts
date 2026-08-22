@@ -27,21 +27,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTechniqueIds: ["T1078.004"],
   },
   {
-    name: "Container Process Execution via exec",
-    description: "Detects remote command execution inside running containers via kubectl exec or docker exec.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kubectl.*exec.*pod.*shell|docker.*exec.*-it.*bash|kubectl.*exec.*-c.*container.*cmd|k8s.*exec.*running.*pod.*unauthorized|container.*exec.*reverse.*shell|kubectl.*exec.*production.*pod)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Execution",
-    alertTitle: "Remote Command Execution Inside Container via exec",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1609"],
-  },
-  {
     name: "Kubernetes Secrets Enumeration",
     description: "Detects bulk enumeration of Kubernetes secrets which may contain credentials and API keys.",
     ruleType: "threshold",
@@ -956,21 +941,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1055"],
   },
-  {
-    name: "Kernel Driver Exploitation",
-    description: "Detects exploitation of vulnerable kernel drivers for privilege escalation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BYOVD.*detect|bring.*your.*own.*vuln.*driver|kernel.*driver.*exploit|CVE.*kernel.*driver.*exploit|vulnerable.*driver.*load.*escalat|gdrv.*sys.*exploit|dbutil.*sys.*exploit|mhyprot.*exploit|rtcore.*sys.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Vulnerable Kernel Driver Exploitation (BYOVD)",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1068"],
-  },
 
   // ── Batch 68: Email / Phishing Advanced ──────────────────────────────────
   {
@@ -1703,7 +1673,11 @@ export const RULES_PACK13: SeedRule[] = [
       // what exposed the duplication, as it has all session. This rule was
       // already the broader of the two; folded in the two things it lacked,
       // CVE-2022-0492 and the Leaky Vessels name.
-      { field: "message", operator: "regex", value: "(?i)(CVE-2019-5736|CVE-2020-15257|CVE-2022-0185|CVE-2022-0492|CVE-2024-21626|leaky[\\s_-]?vessels|runc[^\\n]{0,50}(exploit|overwrit|escape|leaked?[\\s_-]?fd)|containerd[^\\n]{0,24}shim[^\\n]{0,24}exploit|container[^\\n]{0,24}(escape|breakout)|docker[^\\n]{0,24}breakout|namespace[^\\n]{0,16}escape|cgroup[^\\n]{0,24}release_agent|nsenter[^\\n]{0,40}(--target\\s{0,2}1|-t\\s{0,2}1|\\bmount\\b)|\\/proc\\/self\\/exe|cap_sys_admin|--privileged[^\\n]{0,40}(exploit|escape|host))" },
+      // Folded in what "Container Escape Attempt Detected" had that this did not:
+      // /proc/1/root, --pid host, and a bind mount of /proc. The containerd-shim
+      // branch was dropped to make room under the 500-char cap — it is already
+      // covered by the generic container-escape alternative.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2019-5736|CVE-2020-15257|CVE-2022-0185|CVE-2022-0492|CVE-2024-21626|leaky[\\s_-]?vessels|runc[^\\n]{0,50}(exploit|overwrit|escape|leaked?[\\s_-]?fd)|container[^\\n]{0,24}(escape|breakout)|docker[^\\n]{0,24}breakout|namespace[^\\n]{0,16}escape|cgroup[^\\n]{0,24}release_agent|nsenter[^\\n]{0,40}(--target\\s{0,2}1|-t\\s{0,2}1|--mount|\\bmount\\b)|\\/proc\\/(self|1)\\/(exe|root)|--pid[\\s=]{0,2}host|mount[^\\n]{0,20}--bind[^\\n]{0,20}\\/proc|cap_sys_admin)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

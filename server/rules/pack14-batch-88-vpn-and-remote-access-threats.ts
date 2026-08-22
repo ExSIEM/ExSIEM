@@ -1682,21 +1682,6 @@ export const RULES_PACK14: SeedRule[] = [
     mitreTechniqueIds: ["T1053.003"],
   },
   {
-    name: "LD_PRELOAD Hijacking Detected",
-    description: "Detects LD_PRELOAD environment variable manipulation for shared library hijacking.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LD_PRELOAD.*\\/tmp|ld_preload_hijack|key=ld_preload|a2.*LD_PRELOAD|export.*LD_PRELOAD.*\\/tmp|LD_PRELOAD.*evil)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "LD_PRELOAD Library Hijack Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1574.006"],
-  },
-  {
     name: "Execution from Temporary Directory",
     description: "Detects process execution from /tmp or /var/tmp which is suspicious on production systems.",
     ruleType: "pattern_match",
@@ -2137,7 +2122,12 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects emails with malicious attachments classified by email security gateways.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(classification.*malware.*malwareScore|malwareScore.*[1-9][0-9]|proofpoint.*malware.*attachment|filename.*\\.exe.*malware|classification.*malware.*messageParts)" },
+      // Survivor of a pair with "Email Attachment Malware Detected". Keeps the
+      // Proofpoint fields that only this side had (classification, malwareScore)
+      // and folds in the generic gateway wording the other side read: an
+      // attachment quarantined or blocked with a malware family named, and the
+      // executable extensions a mail gateway strips.
+      { field: "message", operator: "regex", value: "(?i)(classification[^\\n]{0,30}malware|malwareScore[\"'\\s:=]{1,4}[1-9][0-9]|(attachment|filename)[^\\n]{0,60}(quarantin|blocked|stripped)[^\\n]{0,40}(trojan|ransomware|malware|virus|exploit)|(trojan|ransomware|malware|virus)[^\\n]{0,40}(attachment|filename)|filename[^\\n]{0,40}\\.(exe|scr|js|vbs|hta|iso|img|lnk)\\b[^\\n]{0,40}(block|quarantin|malware))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

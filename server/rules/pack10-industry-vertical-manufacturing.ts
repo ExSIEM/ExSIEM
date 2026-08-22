@@ -1461,21 +1461,6 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Threat Hunting Rules ──────────────────────────────────────────────────────
   {
-    name: "Living-Off-the-Land Binary (LOLBin) Abuse Chain",
-    description: "Detects chains of LOLBAS usage patterns that indicate attacker use of trusted binaries for malicious purposes.",
-    ruleType: "sequence",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certutil.*download.*exec|mshta.*vbscript.*exec|wmic.*process.*call.*create|regsvr32.*scrobj.*exec|rundll32.*javascript.*exec|msconfig.*shell.*spawn|pcalua.*exec)" },
-    ],
-    ruleLogic: { threshold: 3 },
-    timeWindowMinutes: 15,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "LOLBin Abuse Chain Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218"],
-  },
-  {
     name: "Parent-Child Process Anomaly Hunt",
     description: "Detects anomalous parent-child process relationships that indicate process hollowing, injection, or unusual spawning.",
     ruleType: "pattern_match",
@@ -1824,21 +1809,6 @@ export const RULES_PACK10: SeedRule[] = [
   },
 
   // ── Data Protection & Privacy ─────────────────────────────────────────────────
-  {
-    name: "GDPR Data Subject Request Data Over-Access",
-    description: "Detects when a GDPR data subject request retrieves an excessive amount of personal data indicating potential abuse.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GDPR.*data.*subject.*access.*request|data.*subject.*request.*excessive|SAR.*data.*over.*collect|personal.*data.*export.*anomaly.*volume|DSAR.*bulk.*export|GDPR.*SAR.*excessive.*records)" },
-    ],
-    ruleLogic: { threshold: 10, groupBy: "user" },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Compliance",
-    alertTitle: "GDPR Data Subject Request Over-Access",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
   {
     name: "PCI DSS Cardholder Data Detected in Logs",
     description: "Detects presence of cardholder data (PANs) in log files, which violates PCI DSS requirements.",

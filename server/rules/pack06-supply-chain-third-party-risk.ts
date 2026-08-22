@@ -816,21 +816,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078"],
   },
-  {
-    name: "Large File Upload to Personal Storage",
-    description: "Detects large file uploads to personal cloud storage (Dropbox, Google Drive personal) from corporate devices.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(upload.*dropbox.*personal.*large|google.*drive.*personal.*upload.*corp|onedrive.*personal.*large.*upload|icloud.*upload.*corp.*data|personal.*cloud.*upload.*sensitive)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "user" },
-    timeWindowMinutes: 30,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Corporate Data Uploaded to Personal Cloud Storage",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1567.002"],
-  },
 
   // ── Threat Actor Technique Clustering ────────────────────────────────────
   {
@@ -1000,27 +985,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "Process Hollowing Code Injection Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1055.012"],
-  },
-  {
-    name: "Reflective DLL Injection",
-    description: "Detects reflective DLL injection that loads DLLs without touching disk.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(reflective.*DLL.*inject|ReflectiveDllInjection|LoadRemoteLibraryR.*inject|reflective.*PE.*load.*memory|in-memory.*DLL.*inject.*disk))|(?:(reflective.*DLL.*inject|ReflectiveDllInjection.*detect|pe.*load.*memory.*reflect|dll.*inject.*no.*disk|in.*memory.*dll.*inject|reflective.*load.*pe.*detect|meterpreter.*reflective.*inject))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Reflective DLL Injection Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1055.001"],
   },
   {
     name: "Atom Bombing Code Injection",
