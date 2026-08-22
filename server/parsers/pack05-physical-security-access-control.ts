@@ -2,7 +2,8 @@
 // Parser bodies are byte-verbatim; only `export` was added. Dispatch ORDER is
 // defined solely by server/logParsers.ts — adding a parser here does nothing
 // until the barrel's dispatch chain calls it.
-import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, extractHostname, extractIPs, extractTimestamp, mapSeverity, safeIp, safeUser } from "./common";
+import { NormalizedLog, _extActor, _extRiskLevel, _extSyslogBody, _extVerdict, _isJsonDoc, extractHostname, extractIPs, extractTimestamp, mapSeverity, normalizeLevel, safeIp, safeUser,
+} from "./common";
 
 
 // ── Batch 185 — Physical Security / Access Control (Lenel, Software House, Genetec, Milestone XProtect, Bosch Video) ──────────────────────────────────────────────
@@ -1796,16 +1797,33 @@ export function parseRabbitMqSyslog(line: string): NormalizedLog | null {
   const sevMatch = line.match(/\b(?:severity|threat_level|risk_level|risklevel|priority|criticality)"?\s*[=:]\s*"?(\w+)"?/i);
   const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
   const srcMatch = line.match(/\b(?:src|src_ip|srcip|source_ip|sourceip|client_ip|clientip|client_host|remote_ip|remoteip|remote_addr)"?\s*[=:]\s*"?([\d.]+)"?/i);
+  // RabbitMQ writes its own fixed sentence for a rejected connection and none
+  // of the generic extractors speak it: there is no `src=`, no `user=` and no
+  // `msg=` in "Error on AMQP connection <0.912.0> (203.0.113.66:44231 ->
+  // 10.4.2.30:5672, state: starting): PLAIN login refused: user 'guest' -
+  // invalid credentials". A refused login against the broker from an external
+  // address therefore arrived at `info` with no principal, no verdict and no
+  // peer — the one AMQP line that is an authentication decision.
+  const mqRefused = /\blogin refused\b|\bauthentication failure\b|\baccess refused\b/i.test(line);
+  const mqUser = line.match(/\buser\s+'([^']{1,128})'/i)?.[1];
+  const mqPeer = line.match(/\((\d{1,3}(?:\.\d{1,3}){3}):\d+\s*->/)?.[1];
+  const mqLevel = line.match(/\[(error|warning|warn|info|debug)\]/i)?.[1];
   return {
     timestamp: ts || new Date().toISOString(),
     source: "RabbitMQ",
-    level: sevMatch ? mapSeverity(sevMatch[1]) : _extRiskLevel(line),
-    category: "security",
-    message: msgMatch?.[1] || _extSyslogBody(line),
+    level: sevMatch ? mapSeverity(sevMatch[1])
+      : mqLevel ? normalizeLevel(mqLevel)
+      : _extRiskLevel(line),
+    category: mqRefused ? "authentication" : "security",
+    message: mqRefused
+      ? [`login refused`, mqUser ? `user=${mqUser}` : "", mqPeer ? `from=${mqPeer}` : "",
+         line.match(/\blogin refused:\s*(?:user\s+'[^']*'\s*-\s*)?(.{1,120})$/i)?.[1]?.trim() ?? ""].filter(Boolean).join(" ")
+      : (msgMatch?.[1] || _extSyslogBody(line)),
     hostname: host,
-    sourceIp: safeIp(srcMatch?.[1]),
-    action: _extVerdict(line),
-    user: safeUser(_extActor(line)),
+    sourceIp: safeIp(srcMatch?.[1] ?? mqPeer),
+    action: mqRefused ? "deny" : _extVerdict(line),
+    user: safeUser(_extActor(line) ?? mqUser),
+    ...(mqRefused ? { fields: { outcome: "failure" } } : {}),
     rawLine: line,
     parserUsed: "parseRabbitMqSyslog",
   };

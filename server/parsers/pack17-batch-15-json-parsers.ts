@@ -2438,6 +2438,66 @@ export function parsePingFederateAudit(line: string): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// Snyk issue / webhook payload
+//   { "project": { "name", "origin" }, "org": { "name" },
+//     "newIssues": [{ "pkgName", "pkgVersions", "priorityScore",
+//       "issueData": { "title", "severity", "cvssScore",
+//                      "identifiers": { "CVE": [...] }, "exploitMaturity" } }] }
+//
+// Snyk had no parser, so a dependency finding reached the generic JSON fallback
+// with its own severity unread: a CRITICAL prototype-pollution CVE at CVSS 9.8
+// with `exploitMaturity: "mature"` — a working public exploit — arrived at
+// `info`, indistinguishable from any other JSON document.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseSnykIssue(obj: any): NormalizedLog | null {
+  const issues: any[] = Array.isArray(obj?.newIssues) ? obj.newIssues
+    : Array.isArray(obj?.issues) ? obj.issues
+    : obj?.issueData ? [obj] : [];
+  const first = issues[0];
+  const d = first?.issueData ?? first;
+  if (!d || typeof d?.severity !== "string") return null;
+  // `issueData` alongside a Snyk project or org is Snyk's own shape; the
+  // `SNYK-` identifier prefix is its own too. Requiring one of them keeps this
+  // from claiming any JSON that happens to carry a severity.
+  const looksSnyk = obj?.project !== undefined || obj?.org !== undefined
+    || /^SNYK-/i.test(String(d?.id ?? first?.id ?? ""));
+  if (!looksSnyk) return null;
+  const sev = d.severity.toLowerCase();
+  const cve: string | undefined = Array.isArray(d?.identifiers?.CVE) ? d.identifiers.CVE[0] : undefined;
+  const cvss = typeof d?.cvssScore === "number" ? d.cvssScore : undefined;
+  // Snyk states whether a working exploit exists, which is the difference
+  // between a finding to schedule and one to act on today.
+  const mature = /mature|proof of concept/i.test(String(d?.exploitMaturity ?? ""));
+  return {
+    timestamp: _flexibleEventTime(obj?.timestamp ?? d?.disclosureTime ?? d?.publicationTime) ?? new Date(),
+    source: "snyk",
+    level: sev === "critical" || sev === "high" ? "error" : sev === "medium" ? "warn" : "info",
+    category: "vulnerability",
+    message: [d.title ?? "issue",
+              cve ? `${cve}` : "",
+              `severity=${sev}`,
+              cvss !== undefined ? `cvss=${cvss}` : "",
+              first?.pkgName ? `pkg=${first.pkgName}${Array.isArray(first.pkgVersions) && first.pkgVersions[0] ? "@" + first.pkgVersions[0] : ""}` : "",
+              obj?.project?.name ? `project=${obj.project.name}` : "",
+              mature ? `exploit=${d.exploitMaturity}` : "",
+              issues.length > 1 ? `(+${issues.length - 1} more)` : ""].filter(Boolean).join(" "),
+    // A scanner REPORTS a finding; it permits and denies nothing, so no verdict
+    // is invented for it.
+    hostname: typeof obj?.project?.name === "string" ? obj.project.name : undefined,
+    fields: {
+      statedSeverity: sev.slice(0, 16),
+      ...(cve ? { cveId: cve.slice(0, 32) } : {}),
+      ...(cvss !== undefined ? { cvssScore: cvss } : {}),
+      ...(first?.pkgName ? { targetObject: String(first.pkgName).slice(0, 200) } : {}),
+      ...(d?.exploitMaturity ? { exploitMaturity: String(d.exploitMaturity).slice(0, 64) } : {}),
+      ...(issues.length ? { findingCount: issues.length } : {}),
+    },
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "snyk",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // Rapid7 InsightIDR alert / investigation
 //   { "alert_type": "...", "title": "...", "priority": "HIGH", "created_at": "...",
 //     "actors": [{ "type": "USER", "name": "..." }], "source_ip": "...",
