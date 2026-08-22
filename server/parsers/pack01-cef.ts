@@ -5,6 +5,7 @@
 import {
   NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _isJsonDoc, _parseRfc3164Utc, _suricataObserved, extractHashIocs, extractIPs,
   extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
+  USER_PROSE_STOPWORDS,
 } from "./common";
 import { parseAzureADSignIn } from "./pack02-sonicwall";
 import { parseAzureBlobJson, parseAzureNSGFlowJson } from "./pack12-batch-80-json-parsers";
@@ -522,7 +523,16 @@ export function parseAuthLog(line: string): NormalizedLog | null {
   // captures 'admin'.
   const genericUser     = body.match(/\buser\s+(\S+?)(?:\s+from\b|\s+by\b|\s*$|[,;])/i)?.[1]
                         ?? body.match(/\bfor\s+(\S+?)(?:\s+from\b|\s+by\b|\s*$)/i)?.[1]
-                        ?? body.match(/\buser\s+([A-Za-z_][\w.@-]*)/i)?.[1];
+                        // …and this last fallback fires on ANY syslog body containing the
+                        // word "user" followed by a word, which in ordinary English prose is
+                        // constantly true. The stop-list lives in common.ts and is shared
+                        // with parseLogLine's post-parse enrichment, which harvests the same
+                        // shape — two divergent copies meant a word stopped in one still
+                        // slipped through the other.
+                        ?? (() => {
+                          const c = body.match(/\buser\s+([A-Za-z_][\w.@-]*)/i)?.[1];
+                          return c && !USER_PROSE_STOPWORDS.test(c) ? c : undefined;
+                        })();
   // 'su: (to root) alice on pts/0' — the "(to X)" form is su's signature
   // for a successful invocation. The user is the second token after.
   const suUser          = body.match(/^\(to\s+\S+\)\s+(\S+)\s+on\b/i)?.[1];

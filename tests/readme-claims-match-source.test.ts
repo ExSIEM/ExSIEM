@@ -8,8 +8,7 @@
  *
  *   claim              README      actual
  *   Log Parsers        3,903       3,879
- *   Detection Rules    1,802+      1,592
- *   Cloud Rules        50+         49
+ *   Detection Rules    1,802+      1,568
  *   SOAR Playbooks     400+        52   (+10 builder templates)
  *
  * The SOAR figure was overstated roughly sevenfold. None of it was deception —
@@ -21,6 +20,30 @@
  * So the counts are recomputed here from the same sources the seeders use, with
  * no database: a rule has to be in the library to be seeded, and a parser
  * identity has to appear in the parser source to exist.
+ *
+ * WHICH RULES THE HEADLINE NUMBER COUNTS. Four modules seed detection content,
+ * and its first draft summed the wrong three — outOfBoxRules + cloud + AGENT —
+ * which both counted 42 rules that never reach the correlation engine and
+ * omitted the 31 in aiSecurityRules.ts that do. The two errors nearly cancelled
+ * (1,579 against a true 1,568), which is exactly why it went unnoticed. The
+ * split that matters to a reader is by ENGINE, because it decides what a rule
+ * can see:
+ *
+ *   correlation engine (`correlation_rules`)  outOfBoxRules 1,488
+ *                                             cloudDetectionRules  49
+ *                                             aiSecurityRules      31  = 1,568
+ *   endpoint agent (`agent_detection_rules`)  outOfBoxAgentRules   42
+ *
+ * Confirmed against a freshly seeded tenant: the `default` tenant holds exactly
+ * 1,568 distinct correlation rules, with no name collisions between the three
+ * sources. The agent rules are real shipped detections and are counted — under
+ * their own heading, since they run on the endpoint, not over the log stream.
+ *
+ * WHY NO SEPARATE "CLOUD RULES" IN THE HEADLINE. It used to sit between the
+ * rule and playbook counts as its own `·` item, where a reader adds it to the
+ * total — the same flattering arithmetic this file exists to stop, since those
+ * 49 are already inside the 1,568. The breakdown lives in the body instead,
+ * and the headline is checked below for its absence.
  *
  * WHY EXACT AND NOT "AT LEAST". A floor ("1,500+") cannot catch the direction
  * this drifted — retirement — and a claim that quietly rounds up is the thing
@@ -65,33 +88,43 @@ const fmt = (n: number) => n.toLocaleString("en-US");
 
 async function main(): Promise<void> {
   const readme = read("README.md");
-  const [oob, cloud, playbooks, agentRules] = await Promise.all([
+  const [oob, cloud, aiRules, playbooks, agentRules, parserEngine] = await Promise.all([
     import("../server/outOfBoxRules"),
     import("../server/cloudDetectionRules"),
+    import("../server/aiSecurityRules"),
     import("../server/outOfBoxPlaybooks"),
     import("../server/outOfBoxAgentRules"),
+    import("../server/customParserEngine"),
   ]) as any[];
 
-  const correlation = oob.OUT_OF_BOX_RULES.length;
+  // Resolved, not raw. resolveRuleLibrary is what the seeder inserts: it merges
+  // same-named entries and drops conditions whose regex fails the shape gate, so
+  // OUT_OF_BOX_RULES.length is an upper bound on what a tenant receives, not the
+  // count. It needs the same isSafeRegexShape the seeder passes — resolving with
+  // a permissive predicate yields a different library.
+  const correlation = oob.resolveRuleLibrary(oob.OUT_OF_BOX_RULES, parserEngine.isSafeRegexShape).length;
   const cloudRules = cloud.ALL_CLOUD_RULES.length;
+  const ai = aiRules.ALL_AI_SECURITY_RULES.length;
   const agent = (Object.values(agentRules).find((v) => Array.isArray(v)) as any[])?.length ?? 0;
-  const detectionRules = correlation + cloudRules + agent;
+  const detectionRules = correlation + cloudRules + ai;      // everything the correlation engine runs
   const seededPlaybooks = playbooks.OUT_OF_BOX_PLAYBOOKS.length;
   const parsers = parserIdentityCount();
 
   console.log("\n=== the libraries loaded, so the numbers below are real ===");
-  ok(correlation > 1000, `correlation rules  ${fmt(correlation)}`);
+  ok(correlation > 1000, `out-of-box rules   ${fmt(correlation)}`);
   ok(cloudRules > 20, `cloud rules        ${cloudRules}`);
-  ok(agent > 10, `agent rules        ${agent}`);
+  ok(ai > 10, `AI/MCP rules       ${ai}`);
+  ok(agent > 10, `agent rules        ${agent}   (endpoint engine, counted separately)`);
   ok(seededPlaybooks > 10, `SOAR playbooks     ${seededPlaybooks}`);
   ok(parsers > 1000, `parser identities  ${fmt(parsers)}`);
+  console.log(`  → correlation-engine total ${fmt(detectionRules)}`);
 
   console.log("\n=== README.md states those same numbers ===");
   {
     const claims: Array<[string, number, RegExp]> = [
       ["Log Parsers", parsers, /\*\*([\d,]+) Log Parsers/],
       ["Detection Rules", detectionRules, /·\s*([\d,]+) Detection Rules/],
-      ["Cloud Rules", cloudRules, /·\s*([\d,]+) Cloud Rules/],
+      ["Endpoint Agent Rules", agent, /·\s*([\d,]+) Endpoint Agent Rules/],
       ["SOAR Playbooks", seededPlaybooks, /·\s*([\d,]+) SOAR Playbooks/],
     ];
     for (const [label, actual, re] of claims) {
@@ -102,6 +135,14 @@ async function main(): Promise<void> {
           ? `the headline says ${fmt(stated)} ${label}, source has ${fmt(actual)}`
           : `the headline states a ${label} count at all (pattern not found — was the banner reworded?)`);
     }
+
+    // Every `·` item in the headline must be something a reader can add up. The
+    // 49 cloud rules are inside the 1,568, so listing them alongside inflates the
+    // total by sleight of layout rather than by a wrong number — harder to spot
+    // than "1,802+", because each figure on its own is true.
+    const headlineLine = /\*\*Version [\d.]+\*\*[^\n]*/.exec(readme)?.[0] ?? "";
+    ok(!/·\s*[\d,]+\s*(Cloud|AI|MCP)[- ]?\w*\s*Rules/i.test(headlineLine),
+      "the headline does not list a rule subset as its own additive item");
 
     // The body repeats two of them; a corrected headline over a stale body is
     // still a wrong README.
@@ -122,7 +163,7 @@ async function main(): Promise<void> {
     // reads as true no matter how far the real number falls.
     const headline = /\*\*Version [\d.]+\*\*[^\n]*/.exec(readme)?.[0] ?? "";
     ok(headline.length > 0, "the version headline line is present");
-    ok(!/\d\+\s+(Log Parsers|Detection Rules|Cloud Rules|SOAR Playbooks)/.test(headline),
+    ok(!/\d\+\s+(Log Parsers|Detection Rules|Endpoint Agent Rules|Cloud Rules|SOAR Playbooks)/.test(headline),
       `no headline count is written as "N+"  [${headline.slice(headline.indexOf("|") + 1).trim().slice(0, 90)}…]`);
   }
 

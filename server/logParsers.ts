@@ -19,6 +19,7 @@
 import {
   NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _msgOrSummary, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
   normalizeAction, normalizeLevel, parseCsvLine, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
+  USER_PROSE_STOPWORDS,
 } from "./parsers/common";
 import {
   parseAIControlPlaneJson, parseAuditd, parseAuthLog, parseAzureLog, parseCEF, parseCiscoSyslog, parseCloudTrail, parseCloudflare,
@@ -5046,7 +5047,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // Meraki appliance is not obliged to put the word "meraki" in its syslog:
   // the hostname is typically the device model prefix ("mx-branch-01"). Keep
   // the two in step, or a fix to the parser is dead code.
-  if ((NG.has(6712431)||NG.has(7697004)||NG.has(6384741)||NG.has(7562595)||NG.has(6649445)||NG.has(7633264)) && /*lit:flows,urls,alerts,security_event,events,type*/ /\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|\bevents\b|type=\w+/.test(trimmed) && (/meraki/i.test(trimmed) || /\b(?:mx|ms|mr|mv|mg)-[a-z0-9-]+\b/i.test(trimmed))) {
+  if ((NG.has(6712431)||NG.has(7697004)||NG.has(6384741)||NG.has(7562595)||NG.has(6649445)||NG.has(7633264)) && /*lit:flows,urls,alerts,security_event,events,type*/ /\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|\bevents\b|type=\w+/.test(trimmed) && (/meraki/i.test(trimmed) || /\b(?:mx|ms|mr|mv|mg)-[a-z0-9-]+\b/i.test(trimmed) || /\b(?:MX|MS|MR|MV|MG)\d+/i.test(trimmed))) {
     const parsed = parseMeraki(trimmed);
     if (parsed) return _memoHit(parseMeraki, parsed);
   }
@@ -5214,7 +5215,12 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   }
 
   // 48. Pulse Secure / Ivanti VPN
-  if ((NG.has(7370092)||NG.has(6911585)||NG.has(7369321)||NG.has(6387060)) && /*lit:pulsesecure,ivanti,pulse_secure,primaryusername,aut*/ /PulseSecure|ivanti|pulse_secure|primaryUsername=|AUT\d{8}/i.test(trimmed)) {
+  // The pre-filter carried its own copy of the parser's guard, `AUT\d{8}` bug
+  // included — eight digits where Ivanti Connect Secure writes five. Widening
+  // the parser alone would have been dead code, exactly as the Meraki note
+  // above says. The extra 3-gram hashes are ICS's other message-id prefixes, so
+  // a record carrying only an ADM/SYS/NWC/WEB/ERR id still reaches the parser.
+  if ((NG.has(7370092)||NG.has(6911585)||NG.has(7369321)||NG.has(6387060)||NG.has(6382701)||NG.has(7567731)||NG.has(7239523)||NG.has(7824738)||NG.has(6648434)) && /*lit:pulsesecure,ivanti,pulse_secure,primaryusername,aut,adm,sys,nwc,web,err*/ /PulseSecure|ivanti|pulse_secure|primaryUsername=|\b(?:AUT|ADM|SYS|NWC|WEB|ERR)\d{5,8}\b/i.test(trimmed)) {
     const parsed = parsePulseSecure(trimmed);
     if (parsed) return _memoHit(parsePulseSecure, parsed);
   }
@@ -13560,7 +13566,12 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     if (!result.user) {
       const m = /(?:^|[\s,;(\[])(?:for\s+)?user(?:name)?\s+([A-Za-z0-9._\\@-]{2,64})(?=[,;)\]\s]|$)/i.exec(line);
       const cand = m?.[1];
-      if (cand && !/^(found|none|unknown|name|id|list|account|access|agent|data|input|error|is|was|not|no|the|a|an)$/i.test(cand)) {
+      // The stop-list is shared with the generic syslog parser's own harvest of
+      // this shape (server/parsers/common.ts). It used to be a separate copy
+      // here, missing "directory" among others, so a word stopped there still
+      // arrived through this path: "for the user directory service" wrote
+      // `directory` into the user column of a record that names no principal.
+      if (cand && !USER_PROSE_STOPWORDS.test(cand)) {
         const u = safeUser(cand);
         if (u) result.user = u;
       }

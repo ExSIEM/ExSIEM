@@ -1547,19 +1547,46 @@ export function parseSAP(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/\bSAP\b|R\/3|ABAP|BASIS|SapIDS/i.test(line)) return null;
   if (!/\b(AU[A-Z]|Logon|Logoff|Failed|RFC|transaction|tcode|SU01)\b/i.test(line)) return null;
-  const user = line.match(/user[=:\s]+"?([^"',\s]+)"?/i)?.[1];
-  const tcode = line.match(/tcode[=:\s]+"?([^"',\s]+)"?/i)?.[1];
-  const client = line.match(/client[=:\s]+"?([^"',\s]+)"?/i)?.[1];
-  const ip = line.match(/(?:terminal|workstation|ip)[=:\s]+"?([0-9.]+)"?/i)?.[1];
+  // The separator class was `[=:\s]+`, so a BARE SPACE counted: any English
+  // sentence containing the word "user" handed its next word to the user
+  // column. SM20's own wording — "User master record for user JRIVERA changed"
+  // — therefore produced `user=master`, a fabricated principal that every
+  // groupBy-user rule and every UEBA baseline treats as a real account. An
+  // explicit `user=` / `user:` key is required now, plus SAP's own "for user
+  // NAME" phrasing; SAP account names are uppercase alphanumeric, max 12.
+  const user = line.match(/\buser\s*[=:]\s*"?([^"',\s]+)"?/i)?.[1]
+    ?? line.match(/\bfor\s+user\s+([A-Z0-9_.\-]{1,12})\b/)?.[1];
+  // Same trap, same fix, on the two fields either side of it.
+  const tcode = line.match(/\btcode\s*[=:]\s*"?([^"',\s]+)"?/i)?.[1];
+  const client = line.match(/\bclient\s*[=:]\s*"?([^"',\s]+)"?/i)?.[1];
+  const ip = line.match(/\b(?:terminal|workstation|ip)\s*[=:]\s*"?([0-9.]+)"?/i)?.[1];
   const isFailure = /fail|denied|locked|invalid|unauthorized/i.test(line);
+  // Granting a role or profile, and any change to a user master record, is the
+  // SAP segregation-of-duties event — SAP_ALL is total authorization — and it
+  // read at `info` with the grant itself nowhere in the record.
+  const isAuthzChange = /\buser master record\b|\brole\s+\S+\s+(?:assigned|removed)|\bprofile\s+\S+\s+(?:assigned|removed)|\bSAP_ALL\b|\bSAP_NEW\b/i.test(line);
+  // SM20's descriptive text is the tail of the line, and it was dropped
+  // entirely: the message named three fields and not the event.
+  const detail = (line.match(/\bTerminal\s*=\s*[0-9.]+\s+(.{1,300})$/i)?.[1]
+    ?? line.match(/\bSAP:\s*(.{1,300})$/)?.[1])?.trim();
   return {
     timestamp: new Date(),
     source: "sap",
-    level: isFailure ? "warn" : "info",
+    level: isFailure || isAuthzChange ? "warn" : "info",
     category: "authentication",
-    message: `SAP event user=${user || ""} tcode=${tcode || ""} client=${client || ""}`,
+    // Only the parts the record carried — `tcode= client=` used to be appended
+    // whether or not either was present.
+    message: ["SAP event",
+              user ? `user=${user}` : "",
+              tcode ? `tcode=${tcode}` : "",
+              client ? `client=${client}` : "",
+              detail ? `— ${detail}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(ip),
     user: safeUser(user),
+    fields: {
+      ...(tcode ? { operation: tcode.slice(0, 32) } : {}),
+      ...(isAuthzChange ? { category: "authorization_change" } : {}),
+    },
     rawLine: line,
     parserUsed: "sap",
   };

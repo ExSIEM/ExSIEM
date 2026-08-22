@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.1089.0",
+  "version": "2.1090.0",
   "engines": {
     "node": ">=20.0.0",
     "pnpm": ">=10.33.0"

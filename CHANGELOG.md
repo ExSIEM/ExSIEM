@@ -3,6 +3,22 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1090.0] - 2026-08-22
+
+### Fixed — four of these put a value in the user column that no record named
+
+- **SAP invented a user from prose.** The separator class was `[=:\s]+`, so a bare space counted and any English sentence containing the word "user" handed over its next word. SM20's own wording — "User master record for user JRIVERA changed: role SAP_ALL assigned" — produced `user=master`. The grant itself was absent from the message and the record filed at `info`; SAP_ALL is total authorization.
+- **Two divergent copies of the same stop-list.** Two places harvest a space-separated principal — the generic syslog parser and parseLogLine's post-parse enrichment — and each had grown its own list of prose words to refuse, so a word stopped in one still arrived through the other. "RFC call succeeded for the user directory service" wrote `directory` into the user column of a record that names no principal. One list now, in `common.ts`, used by both. This is the same divergent-copy failure the release-notes banner patterns hit.
+- **The shared extractors did not treat `|` as a delimiter**, and a great many products are pipe-delimited with no surrounding spaces. A username swallowed the rest of the segment — `ACME\jrivera|action=Blocked|object=…` in the user column, a name that joins to nothing anywhere and gives the column unbounded cardinality.
+- **…and the verdict half is sharper.** With no `|` terminator the capture could not end at the pipe, so it skipped the real `action=Blocked` and matched the LATER `result=Success` key instead: a blocked event reporting its outcome as a success.
+- **Ivanti Connect Secure's message-id guard asked for eight digits.** ICS writes five — AUT24326, ADM22668 — so no real record ever matched that alternative, in either the parser's guard or the dispatch pre-filter's own copy of it. A primary authentication failure fell to generic syslog with no user, no verdict and no level. Its positional principal also carries an optional realm prefix, `Root::jrivera(Users)[]`, whose `::` is not in the name class, so the realm-qualified shape left the account empty again.
+- **Meraki's pre-filter never learned the model-number hostname.** The parser's guard had been widened to accept `MX84-BRANCH` and the pre-filter had not, so the parser was never called — and the comment sitting directly above that pre-filter predicts exactly this: *"Keep the two in step, or a fix to the parser is dead code."* An ETERNALBLUE IDS alert at Meraki priority 1 arrived as generic key-value text at `info` with neither endpoint.
+
+### Gates
+
+- parser-universe block **3cf**, seventeen assertions. Each fix fails on revert and none crashes. The block pins what the changes must not cost: SAP's explicit `user=` key still wins, a genuine "for user alice" is still harvested, the space-delimited and JSON extractor forms are untouched, and Meraki's lowercase hyphenated hostname still routes.
+- Ledger: **188 fixed, 2 open**.
+
 ## [2.1089.0] - 2026-08-22
 
 The front door was counting a product that no longer exists.
