@@ -276,21 +276,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1056.001"],
   },
-  {
-    name: "IcedID Banking Trojan C2 Communication",
-    description: "Detects IcedID (BokBot) banking trojan characteristic C2 communication patterns.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IcedID.*C2.*beacon|BokBot.*communication|icedid.*gzip.*http.*C2|IcedID.*cookie.*inject|bokbot.*banking.*trojan)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "IcedID Banking Trojan C2 Communication",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071.001"],
-  },
 
   // ── Social Engineering & Human Factor ────────────────────────────────────
   {
@@ -501,21 +486,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     alertTitle: "Safety Instrumented System Bypass Attempt",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T0838"],
-  },
-  {
-    name: "HMI Remote Access Unauthorized",
-    description: "Detects unauthorized remote access to Human-Machine Interface systems in OT environments.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HMI.*remote.*access.*unauthorized|SCADA.*HMI.*external.*login|Wonderware.*remote.*unauth|FactoryTalk.*unauthorized.*access|HMI.*external.*IP.*access)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Unauthorized Remote Access to HMI System",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T0822"],
   },
 
   // ── API Security ──────────────────────────────────────────────────────────

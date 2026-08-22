@@ -602,7 +602,14 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // still common words on their own (play, hive, akira, conti) additionally
       // require ransomware context, because a boundary alone would not save
       // "the play button" or "archive hive".
-      { field: "message", operator: "regex", value: "(?i)(\\bransomware|\\bwannacry\\b|\\bpetya\\b|\\bryuk\\b|\\block ?bit\\b|\\bblackcat\\b|\\brevil\\b|ransom\\s*note|files\\s+encrypted|\\b(conti|clop|hive|akira|play)\\b[^\\n]{0,40}(\\bransom|\\bencrypt|\\.onion|\\bextortion|leak\\s*site))" },
+      // The bare `\bransomware` token fired on "ransomware awareness module
+      // completed" — a training record. Same class as the deepfake training line
+      // two releases ago: a security-education log mentions the threat by name and
+      // nothing else. The generic token now needs an event word within 60
+      // characters; the FAMILY names stay unconditional, because nothing writes
+      // "Ryuk" or "LockBit" for any other reason. Absorbed the generic ransom-note
+      // filenames from the retired Hive rule so a note alone still fires.
+      { field: "message", operator: "regex", value: "(?i)(ransomware[^\\n]{0,60}(detect|encrypt|note|deploy|execut|payload|infect|attack|activity|incident|extort)|(detect|encrypt|deploy|block|quarantin)\\w{0,4}[^\\n]{0,40}ransomware|\\bwannacry\\b|\\bpetya\\b|\\bryuk\\b|\\block ?bit\\b|\\bblackcat\\b|\\brevil\\b|ransom\\s*note|files\\s+encrypted|HOW[._-]?TO[._-]?DECRYPT|RECOVER-[A-Za-z0-9]{3,12}-FILES|\\b(conti|clop|hive|akira|play)\\b[^\\n]{0,40}(\\bransom|\\bencrypt|\\.onion|\\bextortion|leak\\s*site))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -1985,20 +1992,5 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     alertTitle: "Cloud Storage Exfiltration - Bulk Upload Tooling Executed",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1567.002"],
-  },
-  {
-    name: "Ransomware Mass File Rename",
-    description: "A file-integrity or EDR product reported a mass rename to an encryption extension (.locked/.encrypted/.crypt…). This coverage lived in the retired 'Ransomware Activity - Mass Rename or Ransom Note' at threshold 1; folding it into 'Ransomware Ransom Note Created' kept the PATTERN but not the SEMANTICS — that survivor needs three note-events per host, so a single mass-rename verdict (the strongest line a monitoring product emits, already summarizing thousands of renames) no longer alerted. A verdict that itself aggregates the burst is an incident on first sight, which is what justifies threshold 1 here.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mass\\s+file\\s+rename[^\\n]{0,80}\\.(\\blocked|\\bencrypted|crypt\\w{0,8})|\\bfiles\\s+renamed\\b[^\\n]{0,60}\\.(\\blocked|\\bencrypted|crypt\\w{0,8}))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Ransomware Mass File Rename Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
   },
 ];

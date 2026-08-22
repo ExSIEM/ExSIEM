@@ -1164,7 +1164,17 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects Hive/Play ransomware targeting Veeam backup infrastructure before encryption.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Veeam.*backup.*delete.*ransom|backup.*server.*access.*ransomware|Veeam.*service.*stop.*suspicious|backup.*catalog.*destroy.*ransomware|ransomware.*backup.*target.*Veeam)" },
+      // Was `Veeam.*backup.*delete.*ransom`. Hive leaves a `.hive` extension and a
+      // HOW_TO_DECRYPT note, and its Veeam play is a service stop or credential
+      // dump followed by a repository delete. `\bHive\b` needs a ransom word
+      // within 40 characters, because Apache Hive is a product and its query logs
+      // would otherwise raise a critical every time one ran.
+      // Rescoped to the play its name describes. The generic `.hive` extension and
+      // ransom-note branches moved to "Ransomware Indicator", which already read
+      // the family names — carrying them here put four alerts on one event. What
+      // is left is the correlation only this rule can make: backup infrastructure
+      // named alongside the ransomware that targeted it.
+      { field: "message", operator: "regex", value: "(?i)((Veeam|backup[\\s_-]?(server|repositor\\w{0,3}|catalog))[^\\n]{0,80}(ransom|\\bhive\\b|encrypt)|(ransom|\\bhive\\b)[^\\n]{0,80}(Veeam|backup[\\s_-]?(server|repositor\\w{0,3}|catalog))[^\\n]{0,40}(target|delet|destroy|stop))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1317,36 +1327,6 @@ export const RULES_PACK07: SeedRule[] = [
   },
 
   // ── Deception Technology Integration ──────────────────────────────────────
-  {
-    name: "Honeypot Service Accessed",
-    description: "Detects any access to internal honeypot services indicating attacker presence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(honeypot.*accessed|canary.*token.*triggered|deception.*service.*hit|honeynet.*connection.*detect|canary.*alert.*internal.*access)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Internal Honeypot Service Accessed - Attacker Detected",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1046"],
-  },
-  {
-    name: "Honey Credential Used in Authentication",
-    description: "Detects use of honey credentials (fake passwords seeded in decoy files) for authentication.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(honey.*credential.*auth.*attempt|canary.*password.*used|decoy.*credential.*login|honey.*token.*auth.*trigger|deception.*credential.*authentication)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Honey Credential Used - Active Credential Theft Confirmed",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1078"],
-  },
   {
     name: "Canary File Accessed - Data Exfiltration Alert",
     description: "Detects access to canary/honey files placed in sensitive directories to detect exfiltration.",

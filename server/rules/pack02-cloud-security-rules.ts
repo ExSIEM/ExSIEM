@@ -912,7 +912,13 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects remote access to Human Machine Interface (HMI) systems from IPs outside the approved operator network.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(hmi.*remote.*access|scada.*vnc|wonderware.*remote|intouch.*remote|ignition.*remote.*unexpected|hmi.*rdp)" },
+            // Survivor of a pair the rewrite exposed: "HMI Remote Access Unauthorized"
+      // needed the log to say "unauthorized", so it had never fired and the
+      // duplication was invisible. This name is the more precise one — the
+      // detectable fact is remote access to an HMI, and whether it was authorised
+      // is a question about WHERE it came from. Takes the rewritten pattern, which
+      // reads the HMI products by name, plus Ignition, which it had missed.
+      { field: "message", operator: "regex", value: "(?i)((HMI|Wonderware|FactoryTalk|WinCC|iFIX|Cimplicity|InTouch|Ignition)[^\\n]{0,60}(remote[\\s_-]?(access|desktop|login|session)|\\bRDP\\b|\\bVNC\\b|TeamViewer|AnyDesk)|(remote[\\s_-]?(access|desktop|session)|\\bRDP\\b|\\bVNC\\b)[^\\n]{0,40}(HMI|Wonderware|FactoryTalk|WinCC|iFIX))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -995,21 +1001,6 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
   },
 
   // ── Threat Intelligence & IOC Matching ────────────────────────────────────
-  {
-    name: "Communication with Known Malware C2 Infrastructure",
-    description: "Detects outbound connections to IP addresses or domains confirmed as active malware command-and-control infrastructure by threat intelligence feeds.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(c2.*blocked|malware.*c2.*detected|threat.*intel.*match.*c2|known.*bad.*ip.*connection|IOC.*match.*command.*control)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Connection to Known Malware C2 Infrastructure",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
   {
     name: "APT Threat Actor TTP Pattern Detected",
     description: "Detects behavioral patterns associated with known Advanced Persistent Threat (APT) groups based on MITRE ATT&CK threat intelligence.",

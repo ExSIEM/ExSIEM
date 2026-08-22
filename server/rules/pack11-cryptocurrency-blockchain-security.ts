@@ -905,21 +905,6 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Deception Technology ──────────────────────────────────────────────────────
   {
-    name: "Honeypot Credentials Used in Production",
-    description: "Detects use of honeypot/canary credentials in production systems indicating credential theft.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(honeypot.*credential.*used|canary.*token.*triggered|honey.*credential.*access.*production|deception.*credential.*active|canary.*file.*accessed|honey.*account.*login.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 1,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Honeypot/Canary Credential Used - Active Attacker",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1078"],
-  },
-  {
     name: "Honeynet Traffic - Internal Attacker Detected",
     description: "Detects traffic to internal honeypots from internal network indicating insider threat or lateral movement.",
     ruleType: "pattern_match",

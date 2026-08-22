@@ -1698,7 +1698,13 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects attempts to extract cryptographic keys from Hardware Security Modules.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HSM.*key.*extraction.*attempt|Hardware.*Security.*Module.*tamper|HSM.*wrap.*key.*unauth|PKCS.*HSM.*key.*export.*unauth|HSM.*private.*key.*extract)" },
+      // Was `HSM.*key.*extraction.*attempt`. Reads PKCS#11 directly: C_WrapKey,
+      // and the two attribute flags that make a key exportable. Note they are not
+      // symmetrical — CKA_EXTRACTABLE=false is the SAFE setting and
+      // CKA_SENSITIVE=false is the weakening, so each needs its own value test.
+      // The first draft matched a bare CKA_EXTRACTABLE and alerted on a key
+      // generated correctly.
+      { field: "message", operator: "regex", value: "(?i)(C_WrapKey|CKA_EXTRACTABLE[^\\n]{0,20}(true|\\b1\\b)|CKA_SENSITIVE[^\\n]{0,20}(false|\\b0\\b)|(HSM|Luna|nShield|CloudHSM|Thales)[^\\n]{0,60}(key[\\s_-]?(export|extract|wrap|clone)|tamper)|key[\\s_-]?(export|extract|clone)[^\\n]{0,40}(HSM|Luna|nShield|CloudHSM))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1713,7 +1719,11 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects unauthorized administrative sessions to HSM devices.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(HSM.*admin.*session.*unauth|Hardware.*Security.*Module.*admin.*unauth|HSM.*SO.*login.*unauth|HSM.*admin.*access.*unusual|Thales.*HSM.*admin.*unauth)" },
+      // Was `HSM.*admin.*session.*unauth`. An HSM names its own roles — security
+      // officer, crypto officer, partition login — and those next to a session
+      // are the event. An application authenticating to a partition is normal
+      // operation and stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((HSM|Luna|nShield|CloudHSM|Thales)[^\\n]{0,60}((security[\\s_-]?officer|\\bSO\\b|crypto[\\s_-]?officer|admin)[^\\n]{0,30}(login|logon|session|auth)|partition[^\\n]{0,20}login)|(security[\\s_-]?officer|crypto[\\s_-]?officer)[^\\n]{0,40}(HSM|Luna|nShield))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

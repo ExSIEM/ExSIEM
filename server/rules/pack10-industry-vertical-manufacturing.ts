@@ -957,7 +957,10 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects IcedID (BokBot) banking malware used as an initial access broker and for credential theft.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(icedid.*malware|bokbot.*detect|icedid.*C2|icedid.*cookie.*steal|icedid.*man.*in.*browser|bokbot.*banking|icedid.*cobalt.*strike.*drop|icedid.*loader)" },
+      // Survivor of a pair with "IcedID Banking Trojan C2 Communication". Both
+      // needed a verdict word next to the family name; the family names are
+      // unambiguous on their own, and PhotoLoader is the third alias.
+      { field: "message", operator: "regex", value: "(?i)(\\bIcedID\\b|\\bBokBot\\b|\\bPhotoLoader\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
