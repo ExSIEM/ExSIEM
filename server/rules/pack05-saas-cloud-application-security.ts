@@ -1346,7 +1346,12 @@ export const RULES_PACK05: SeedRule[] = [
       // every framework scenario in the corpus, and "it is a beacon" is what the
       // Sliver, Cobalt Strike and Metasploit rules already say. This rule is
       // about KNOWN infrastructure — a feed, a category, a signature.
-      { field: "message", operator: "regex", value: "(?i)(command[\\s_-]?and[\\s_-]?control|botnet[^\\n]{0,4}(c&?c|command)|\\bbotnets?\\b[^\\n]{0,20}(block|categor|denied)|\\bET\\s{0,2}(CNC|TROJAN)|ETPRO[\\s_-]?TROJAN|A Network Trojan was detected|(threat[\\s_-]?(feed|list|intel)|blocklist|blackhole|\\bIOC\\b)[^\\n]{0,40}(match|\\bhit\\b|block)|(MISP|AlienVault|OTX|Recorded[\\s_-]?Future)[^\\n]{0,40}(match|\\bhit\\b|indicator))" },
+      // The MISP/OTX branch matched the word "indicator", so `misp: feed update,
+      // 4211 indicators loaded` read as an indicator MATCH. A feed reporting how
+      // many indicators it now holds is inventory. The branch needs a match or hit
+      // verb, which is the same distinction the threat-feed branch beside it
+      // already made.
+      { field: "message", operator: "regex", value: "(?i)(command[\\s_-]?and[\\s_-]?control|botnet[^\\n]{0,4}(c&?c|command)|\\bbotnets?\\b[^\\n]{0,20}(block|categor|denied)|\\bET\\s{0,2}(CNC|TROJAN)|ETPRO[\\s_-]?TROJAN|A Network Trojan was detected|(threat[\\s_-]?(feed|list|intel)|blocklist|blackhole|\\bIOC\\b)[^\\n]{0,40}(match|\\bhit\\b|block)|(MISP|AlienVault|OTX|Recorded[\\s_-]?Future)[^\\n]{0,40}(match|\\bhit\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -48,7 +48,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized access to legal case management systems containing privileged information.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(legal.*case.*management.*unauth|law.*firm.*DMS.*unauth.*access|Clio.*Filevine.*unauth.*legal|attorney.*client.*privileged.*unauth|legal.*document.*management.*breach)" },
+      // Was `legal.*case.*management.*unauth`. A legal DMS is identifiable by
+      // product — iManage, NetDocuments, Clio, Filevine, Worldox, ProLaw,
+      // Relativity — and the detectable event is a bulk export or mass download,
+      // not the word "unauthorized". An attorney opening their own matter stays
+      // quiet.
+      { field: "message", operator: "regex", value: "(?i)((Clio|Filevine|NetDocuments|iManage|Worldox|ProLaw|Relativity)[^\\n]{0,60}(bulk[\\s_-]?(export|download)|unauthoriz|mass[\\s_-]?download)|(matter|case)[\\s_-]?(file|document)[^\\n]{0,40}(bulk|mass)[^\\n]{0,20}(export|download)|attorney[\\s_-]?client[^\\n]{0,40}privileg\\w{0,3}[^\\n]{0,40}(unauthoriz|export|denied))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1430,21 +1435,6 @@ export const RULES_PACK10: SeedRule[] = [
     alertTitle: "APT29 WellMess Malware Activity",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1071.001"],
-  },
-  {
-    name: "Lazarus Group DPRK Financial Attack Pattern",
-    description: "Detects Lazarus Group (DPRK) attack patterns targeting financial institutions for cryptocurrency theft.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(lazarus.*group.*financial|DPRK.*APT.*banking|hidden.*cobra.*malware|lazarus.*SWIFT.*fraud|lazarus.*crypto.*exchange.*hack|APT38.*financial.*sector|bluenoroff.*malware)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "APT",
-    alertTitle: "Lazarus Group Financial Attack Pattern",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1657"],
   },
   {
     name: "TA453 Charming Kitten Spearphishing",

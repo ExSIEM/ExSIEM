@@ -609,7 +609,15 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // characters; the FAMILY names stay unconditional, because nothing writes
       // "Ryuk" or "LockBit" for any other reason. Absorbed the generic ransom-note
       // filenames from the retired Hive rule so a note alone still fires.
+      // The family names stayed unconditional here last release, on the reasoning
+      // that "nothing writes Ryuk for any other reason". That was wrong, and a
+      // decoy proved it: a THREAT FEED being loaded lists every family it carries.
+      // The names stay bare — a feed line is not distinguishable by looking at the
+      // family — and the not_regex below carries the exclusion instead.
       { field: "message", operator: "regex", value: "(?i)(ransomware[^\\n]{0,60}(detect|encrypt|note|deploy|execut|payload|infect|attack|activity|incident|extort)|(detect|encrypt|deploy|block|quarantin)\\w{0,4}[^\\n]{0,40}ransomware|\\bwannacry\\b|\\bpetya\\b|\\bryuk\\b|\\block ?bit\\b|\\bblackcat\\b|\\brevil\\b|ransom\\s*note|files\\s+encrypted|HOW[._-]?TO[._-]?DECRYPT|RECOVER-[A-Za-z0-9]{3,12}-FILES|\\b(conti|clop|hive|akira|play)\\b[^\\n]{0,40}(\\bransom|\\bencrypt|\\.onion|\\bextortion|leak\\s*site))" },
+      // A catalogue, not a sighting. Negations read the parsed message alone,
+      // which is the right scope here: the feed wording is in the message.
+      { field: "message", operator: "not_regex", value: "(?i)((feed|indicator|\\bIOC\\b|signature|ruleset)[^\\n]{0,40}(updat|load|import|sync|refresh)|(updat|load|import|sync)\\w{0,3}[^\\n]{0,30}(indicator|\\bIOC\\b)s?\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,

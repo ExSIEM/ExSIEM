@@ -1119,7 +1119,14 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects indicators associated with Lazarus Group (HIDDEN COBRA) North Korean APT.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Lazarus.*Group.*detect|HIDDEN.*COBRA.*detect|BLINDINGCAN.*detect|Dacls.*malware|FASTCash.*detect|ELECTRICFISH.*detect|Lazarus.*cryptocurrency.*theft|HOPLIGHT.*detect|Operation.*Dream.*Job.*detect)" },
+      // Survivor of THREE Lazarus rules. "Lazarus Group Cryptocurrency Attack
+      // Pattern" and "Lazarus Group DPRK Financial Attack Pattern" split one
+      // actor across two verticals and neither could fire. The union is the name
+      // set: the group aliases (HIDDEN COBRA, APT38, BlueNoroff, Andariel) and the
+      // malware families (BLINDINGCAN, HOPLIGHT, ELECTRICFISH, Dacls, FASTCash,
+      // AppleJeus, TraderTraitor, BeaverTail, InvisibleFerret). `\bLazarus\b`
+      // needs a context word, because it is also a personal name.
+      { field: "message", operator: "regex", value: "(?i)(\\bLazarus\\b[^\\n]{0,40}(group|malware|campaign|activity|infrastructure|attribut)|HIDDEN[\\s_-]?COBRA|\\bAPT38\\b|\\bBlueNoroff\\b|\\bAndariel\\b|BLINDINGCAN|HOPLIGHT|ELECTRICFISH|\\bDacls\\b|FASTCash|AppleJeus|TraderTraitor|BeaverTail|InvisibleFerret|Operation[\\s_-]?Dream[\\s_-]?Job)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1500,7 +1507,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects use of eBPF programs for rootkit-like hiding or keylogging capabilities.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(eBPF.*rootkit|bpf.*program.*hide.*process|ebpf.*keylog.*detect|BPFDoor.*detect|bpftool.*suspicious.*prog|eBPF.*network.*tap.*detect|bpf.*hide.*port.*detect)" },
+      // Was `eBPF.*rootkit`. Now reads the loader path an eBPF rootkit has to
+      // take: bpftool prog load, a raw bpf(BPF_PROG_LOAD) with a kprobe or socket
+      // filter program type, a pin under /sys/fs/bpf — plus BPFDoor and Symbiote
+      // by name. Cilium loading programs for pod networking stays quiet, which is
+      // why the generic eBPF branch still needs a rootkit verb.
+      { field: "message", operator: "regex", value: "(?i)(\\bBPFDoor\\b|\\bSymbiote\\b[^\\n]{0,30}(rootkit|malware|linux)|bpftool[^\\n]{0,40}prog[^\\n]{0,20}load|BPF_PROG_TYPE_(KPROBE|TRACEPOINT|SOCKET_FILTER)|bpf\\([^\\n]{0,20}BPF_PROG_LOAD|\\/sys\\/fs\\/bpf[^\\n]{0,40}(pin|obj)|eBPF[^\\n]{0,40}(rootkit|\\bhid|keylog|backdoor|\\btap\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

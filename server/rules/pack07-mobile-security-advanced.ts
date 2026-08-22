@@ -1134,7 +1134,11 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects LockBit ransomware lateral movement using SMB and RDP for propagation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(LockBit.*lateral.*spread|lockbit.*SMB.*propagate|LockBit.*RDP.*spread|lockbit.*worm.*module|LockBit.*ransom.*spread.*internal)" },
+      // Was `LockBit.*lateral.*spread` in five word orders. LockBit's spread is
+      // visible in its own command line — the -pass, -gspd, -gdel and -gpo
+      // arguments, and LB3.exe — and in the group-policy deployment it prefers. A
+      // feed update that merely lists LockBit hashes stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(LockBit[^\\n]{0,60}(lateral|spread|propagat|\\bSMB\\b|\\bRDP\\b|PsExec|\\bGPO\\b|group[\\s_-]?polic)|\\bLB3\\.exe\\b|-{1,2}(pass|gspd|gdel|gpo)\\b[^\\n]{0,40}lockbit|lockbit[^\\n]{0,40}-{1,2}(pass|gspd|gdel|gpo)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

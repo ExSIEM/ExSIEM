@@ -789,21 +789,6 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
 
   // ── Threat Actor Technique Clustering ────────────────────────────────────
   {
-    name: "Lazarus Group Cryptocurrency Attack Pattern",
-    description: "Detects Lazarus Group techniques targeting cryptocurrency exchanges and DeFi protocols.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Lazarus.*Group.*crypto.*attack|HIDDEN.*COBRA.*technique|Lazarus.*DeFi.*target|BlindingCan.*RAT|Lazarus.*cryptocurrency.*theft|DPRK.*crypto.*attack)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Lazarus Group Cryptocurrency Attack Pattern",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1657"],
-  },
-  {
     name: "Sandworm Destructive Attack Indicator",
     description: "Detects Sandworm (GRU) attack indicators including NotPetya/Industroyer-style activity.",
     ruleType: "pattern_match",
@@ -923,7 +908,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects unauthorized modification of PAM modules for authentication backdoor installation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/etc/pam\\.d.*modified|PAM.*module.*replaced|libpam.*unauthorized.*change|PAM.*backdoor.*install|pam_unix\\.so.*modified)" },
+      // Survivor of a pair with "Linux PAM Module Modification" — the same file,
+      // the same technique, two names. A PAM backdoor is a file event: a write
+      // under /etc/pam.d, pam_unix.so replaced or failing its package hash,
+      // pam_exec.so appearing in a stack, or an unexpected .so in the security
+      // directory. Config management validating PAM stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(\\/etc\\/pam\\.d[^\\n]{0,60}(modif|chang|writ|tamper|replac|nametype=(CREATE|DELETE))|pam_unix\\.so[^\\n]{0,40}(modif|replac|tamper|hash[\\s_-]?mismatch)|pam_exec\\.so[^\\n]{0,40}(added|inject|new)|\\/lib\\w{0,8}\\/security\\/[^\\n]{0,40}\\.so[^\\n]{0,40}(unknown|unsigned|unexpected)|PAM[^\\n]{0,30}(backdoor|credential[\\s_-]?harvest))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1328,7 +1318,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
       // that did not run. This IS that union, written out -- same pattern, same
       // highest-of severity, same unioned technique ids -- so behaviour is
       // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(etcd.*direct.*access.*unauth|etcdctl.*unauthorized|etcd.*port.*2379.*external|kubernetes.*etcd.*bypass.*API|etcd.*secret.*direct.*read))|(?:(etcd.*unauthorized.*access|kubernetes.*etcd.*direct.*access|etcd.*port.*2379.*unauthorized|etcd.*credential.*expose|etcd.*backup.*unauthorized.*download|k8s.*etcd.*exposed))" },
+      // Was `etcd.*direct.*access.*unauth` and eleven more verdicts. etcd states
+      // this itself: etcdctl run without client certs, port 2379 reached from
+      // outside the control plane, `client-cert-auth=false`, or a direct read of
+      // /registry/secrets — which is the whole cluster's secrets in plaintext. A
+      // healthy cluster reporting its members stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(etcdctl[^\\n]{0,60}(--insecure|--endpoints|get[^\\n]{0,20}\\/registry)|\\b2379\\b[^\\n]{0,60}(unauthenticated|anonymous|external|unauthoriz|exposed)|(unauthenticated|anonymous|external|unauthoriz|exposed)[^\\n]{0,40}\\b2379\\b|etcd[^\\n]{0,50}(no[\\s_-]?client[\\s_-]?cert|client-cert-auth[\\s:=]{1,3}false|insecure)|\\/registry\\/secrets\\/)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

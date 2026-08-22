@@ -17277,6 +17277,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `850: every rule regex passes the shape gate the seeder applies — a refused condition is dropped silently and the rule ships dead${offenders.length ? " — " + offenders.slice(0, 5).join(", ") : ""}`);
 }
 
+// ── 851. The advertised rule count must be the one that ships ───────────────
+{
+  // The README, the docs and the design-partner brief all quoted "1,802+
+  // detection rules". The library that actually ships had 1,551 — the figure had
+  // not moved while 96 duplicate rules were retired over eleven releases, and it
+  // was overstating the product by 16%. It also listed "50+ Cloud Rules"
+  // SEPARATELY from that total, which double-counted the 49 already inside it.
+  //
+  // A marketing number that drifts is the same defect as a rule that cannot fire:
+  // it reads as a claim about the product and nothing checks it. This pins it to
+  // the verification ledger's baseline, which is itself gated.
+  const ledger = JSON.parse(read("tests/fixtures/rule-verification-ledger.json"));
+  const shipped = Object.keys(ledger.byRule ?? {}).length;
+  ok(shipped > 0, "851: the verification ledger baseline was readable");
+
+  // Any "<number> detection rules" / "correlation rules" claim in the docs must
+  // be the shipped count. Matched loosely on purpose — the phrasing varies
+  // ("out-of-box correlation rules", "ATT&CK-mapped detection rules") and the
+  // point is the NUMBER, not the sentence around it.
+  const claimRe = /([\d,]{3,})\+?\s*(?:out-of-box\s+)?(?:ATT&CK-mapped\s+)?(?:correlation|detection)\s+rules/gi;
+  const offenders: string[] = [];
+  for (const f of ["README.md", "docs/DESIGN-PARTNERS.md"]) {
+    if (!existsSync(join(ROOT, f))) continue;
+    const text = read(f);
+    // The changelog banners quote the count as it stood at that release, which is
+    // history and must NOT be rewritten. Only check the live prose above them.
+    const live = text.split("\n").filter((l) => !l.trimStart().startsWith(">")).join("\n");
+    for (const m of live.matchAll(claimRe)) {
+      const n = Number(m[1].replace(/,/g, ""));
+      if (n !== shipped) offenders.push(`${f}: "${m[0].trim()}" (ships ${shipped})`);
+    }
+  }
+  ok(offenders.length === 0,
+    `851: the advertised rule count matches the library that ships${offenders.length ? " — " + offenders.slice(0, 4).join("; ") : ""}`);
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -917,4 +917,15 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T0855", desc: "Modbus write-single-register from an unexpected master", line: "<134>Aug 22 09:30:00 ics-ids01 modbus: Modbus function code 0x06 write single register from 10.9.9.9" },
   { technique: "T0855", desc: "IEC-104 single command from an unauthorised address", line: "<134>Aug 22 09:31:00 ics-ids01 iec104: IEC-104 C_SC_NA_1 single command from an unauthorised address" },
   { technique: "T1486", desc: "Files renamed in bulk with a LockBit extension", line: "<134>Aug 22 09:35:00 fs01 fsrm: 4120 files renamed with the .lockbit extension on the finance share" },
+  // ── 2.1089.0 — six more criticals nothing had ever reached ───────────────
+  { technique: "T1552.007", desc: "etcd secrets read directly with etcdctl", line: "<134>Aug 22 11:01:00 node-4 etcd: etcdctl --insecure-skip-tls-verify get /registry/secrets/ --prefix" },
+  { technique: "T1552.007", desc: "etcd client certificate auth switched off", line: "<134>Aug 22 11:02:00 node-4 kubelet: etcd started with client-cert-auth=false" },
+  { technique: "T1071.001", desc: "BLINDINGCAN implant staged on a workstation", line: "<134>Aug 22 11:05:00 ws-4471 edr: BLINDINGCAN implant staged, Lazarus group attribution" },
+  { technique: "T1071.001", desc: "TraderTraitor campaign infrastructure contacted", line: "<134>Aug 22 11:06:00 ti01 intel: TraderTraitor campaign infrastructure observed from 10.2.3.4" },
+  { technique: "T1213", desc: "Bulk export from a legal document management system", line: "<134>Aug 22 11:10:00 dms01 imanage: iManage bulk export of 4120 documents by user jdoe" },
+  { technique: "T1014", desc: "eBPF program loaded with a kprobe program type", line: "<85>Aug 22 11:15:00 lnx01 auditd: bpf(BPF_PROG_LOAD) with BPF_PROG_TYPE_KPROBE from pid 4412 uid=0" },
+  { technique: "T1014", desc: "BPFDoor implant listening on a raw socket", line: "<85>Aug 22 11:16:00 lnx01 edr: BPFDoor implant detected listening on a raw socket" },
+  { technique: "T1556.003", desc: "PAM stack modified on the SSH service", line: "<85>Aug 22 11:20:00 lnx01 auditd: type=SYSCALL nametype=CREATE name=\"/etc/pam.d/sshd\" modified by uid=0 auid=1001" },
+  { technique: "T1556.003", desc: "pam_unix.so fails its package hash", line: "<85>Aug 22 11:21:00 lnx01 aide: pam_unix.so replaced, package hash mismatch reported by rpm -V" },
+  { technique: "T1486", desc: "LockBit spreading over SMB", line: "<134>Aug 22 11:25:00 srv-12 edr: LockBit lateral spread over SMB to 41 hosts" },
 ];

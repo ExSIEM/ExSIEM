@@ -316,21 +316,6 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTechniqueIds: ["T1053.003"],
   },
   {
-    name: "Linux /etc/passwd or /etc/shadow Modification",
-    description: "Detects unauthorized modification of /etc/passwd or /etc/shadow files used for local account manipulation.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(/etc/passwd.*modified|/etc/shadow.*write|passwd.*file.*unauthorized.*modify|shadow.*file.*tamper|/etc/passwd.*new.*entry|echo.*>>/etc/passwd|adduser.*unauthorized)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Linux /etc/passwd or /etc/shadow Modified",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1136.001"],
-  },
-  {
     name: "Linux Shared Memory Exploitation",
     description: "Detects exploitation of Linux shared memory (shmem/tmpfs) for inter-process communication in malware.",
     ruleType: "pattern_match",

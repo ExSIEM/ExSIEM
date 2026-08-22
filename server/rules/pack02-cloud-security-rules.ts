@@ -1011,7 +1011,11 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
       // matches phish1042. Found by embedding each rule's own shortest satisfying
       // string mid-word in ordinary log lines — the alphanumeric counterpart to
       // the integer-collision audit, which asks the same question about numbers.
-      { field: "message", operator: "regex", value: "(?i)(apt[^\\n]{0,20}group[^\\n]{0,20}detected|threat[^\\n]{0,20}actor[^\\n]{0,20}match|nation[^\\n]{0,12}state[^\\n]{0,20}indicator|\\bAPT28\\b|\\bAPT29\\b|\\bLazarus\\b|Cozy[^\\n]{0,4}Bear|Fancy[^\\n]{0,4}Bear|\\bSandworm\\b|\\bTurla\\b|\\bTA505\\b)" },
+      // `\bLazarus\b` fired on an HR record for a new starter named Lazarus Chen.
+      // Actor names that are also ordinary words or personal names now need a
+      // context word within 40 characters; APT28, Sandworm and Turla stay bare,
+      // because nothing else is called those.
+      { field: "message", operator: "regex", value: "(?i)(apt[^\\n]{0,20}group[^\\n]{0,20}detected|threat[^\\n]{0,20}actor[^\\n]{0,20}match|nation[^\\n]{0,12}state[^\\n]{0,20}indicator|\\bAPT28\\b|\\bAPT29\\b|Cozy[^\\n]{0,4}Bear|Fancy[^\\n]{0,4}Bear|\\bSandworm\\b|\\bTurla\\b|\\bTA505\\b|(\\bLazarus\\b|\\bWizard[\\s_-]?Spider\\b)[^\\n]{0,40}(group|malware|campaign|activity|infrastructure|attribut|implant|c2))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
