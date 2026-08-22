@@ -3,6 +3,98 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1099.0] - 2026-08-22
+
+### Thirteen more prose-chain criticals, rewritten on real evidence
+
+Continuing the shape work from 2.1093.0: a "prose chain" is three or more words
+joined by unbounded `.*`, which demands those tokens in that order on one line.
+Measured against the ledger, rules of that shape are 7.3% PROVEN against 78.4%
+for bounded ones. Each of these had never fired:
+
+- **Process Doppelgänging** — the technique IS the NTFS transaction API sequence:
+  `NtCreateTransaction`, a `SEC_IMAGE` section mapped from a transacted file,
+  `NtRollbackTransaction` so nothing ever touched disk.
+- **Kernel rootkits** — `kallsyms_lookup_name("sys_call_table")`, an ftrace or
+  kprobe registration on a syscall, the taint line the kernel prints for an
+  out-of-tree module. The old rule waited for a product to announce a rootkit.
+- **Ivanti Connect Secure** — the auth-bypass traversal and the command-injection
+  endpoint, which the web tier logs verbatim.
+- **CVE-2024-38112** — the `mhtml:` prefix in a `.url` shortcut, which is what
+  forces the retired MSHTML engine to render the page.
+- **Container escape** — `nsenter --target 1`, `/proc/1/root`, a `release_agent`
+  write, the docker socket. Not `docker.*escape.*host.*mining`.
+- **Data staging** — an archiver invoked with a PASSWORD or split-volume flag,
+  which is what separates packing data for egress from the nightly backup that
+  compresses the same directory.
+- Plus **ransom notes**, **skeleton key**, **SAML manipulation**, **AWS role
+  chaining**, **writable hostPath mounts**, **PPL bypass** (the BYOVD driver
+  names, since the driver is the observable), and **Empire's C2 URIs**.
+
+### What the decoys found
+
+- **"LSASS Process Memory Accessed" fired on every handle to lsass.** Its second
+  condition accepted the bare tokens `process access` and `granted access`, and
+  Windows opens a handle to lsass constantly — wininit, svchost, the AV engine,
+  Task Manager drawing a process list. Measured on a benign wininit handle at
+  `GrantedAccess: 0x1000`, it alerted at critical. 0x1000 is
+  PROCESS_QUERY_LIMITED_INFORMATION and cannot read a byte; dumping credentials
+  needs PROCESS_VM_READ. The access mask is the discriminator and the rule now
+  reads it.
+- **A writable-hostPath rule alerting on a read-only mount.** Expressed as a
+  negation rather than a literal `readOnly:false`, because Kubernetes defaults
+  hostPath to read-write — a spec with no `readOnly` key at all is writable, and
+  requiring the literal would miss exactly that case.
+
+### Four rule pairs firing together on 100% of their shared events
+
+Named by the multiplicity bench. Reading their names would not have found any:
+
+| retired | into | why |
+| --- | --- | --- |
+| Container Escape via Host Mount | Writable Host Path Mounted in Container | Same hostPath spec. The survivor is named for what is observed — a writable mount is a precondition for an escape, not an escape. |
+| Antivirus Process Tampering | Security Tool Disabled | A third rule for `sc stop <sensor>`. The split kept is by ACTION: protection stopped here, agent removed in the EDR rule. |
+| Microsoft 365 Admin Role Added via Graph API | Azure Global Administrator Role Assigned | Retired a rule rewritten one release earlier. The Azure rule carries the directory role GUID, so it survives a display-name change. Being newly written is not a reason to survive. |
+| Archive File Created with Unusual Password | Data Staging Before Exfiltration | A strict subset of the rewritten staging rule. |
+
+### An assumption that caught itself
+
+Merging the AV rules took the pattern to 630 characters, past the seeder's
+500-char shape gate — which drops the condition silently and ships the rule
+enabled and dead. The obvious fix, splitting verb and target into two AND-ed
+conditions, made `net stop spooler` raise a critical: the line came from **Sysmon**,
+and `sysmon` is in the product list. With verb and product in separate conditions
+the REPORTING product reads exactly like the TARGETED one. The proximity bound
+was load-bearing.
+
+Fitting inside the cap therefore meant cutting vendors, and the candidates were
+veeam / acronis / commvault — dropped on the reasoning that six backup rules
+already owned that ground. **They did not.** All six detect backup DESTRUCTION —
+a repository deleted, a snapshot purged, a job removed — and none of them saw a
+backup SERVICE being stopped, which is what ransomware does first. A pre-existing
+scenario went red and said so before it shipped.
+
+The fix replaced a dead rule rather than adding one: "Backup Job Disabled or
+Deleted" was itself a prose chain that had never fired, so it was rewritten to
+cover the service-stop case and renamed **"Backup Service or Job Disabled or
+Deleted"** for the ground it now holds.
+
+### Gates
+
+Two invariants were repointed by BEHAVIOUR rather than spelling. One pinned the
+literal strings `csfalcon` and `msmpeng` in the rule source, and failed the
+moment the vendor list was compressed to `ms(mpeng|sense)` to fit the shape cap —
+even though the rule still matches MsMpEng perfectly. It now compiles the pattern
+and feeds it the command lines an attacker runs. The apply tooling also gained a
+pre-write length check, having twice now written an over-length pattern that both
+tsc and the type system were happy with.
+
+**efficacy 680/680** (floor 636, was 656) · **false positives 0.00%** ·
+**multiplicity 1.44** with detected coverage 588 → 630 · every shipped rule
+reachable · no rule fires on the state it protects · security regression **3,099**
+· repo-integrity 14 · README claims 21 · tsc clean. PROVEN 490 → 499, UNTESTED
+1,048 → 1,034, critical UNTESTED 269 → 255. Prose-chain ratchet 1,024 → 1,007.
+
 ## [2.1098.0] - 2026-08-22
 
 ### Fixed
