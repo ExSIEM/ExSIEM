@@ -103,6 +103,10 @@ jobs:
         run: npx tsx tests/pipeline-field-extraction.test.ts
       - name: Audit attribution (durable rows name the actor, tenant and affected object)
         run: npx tsx tests/audit-attribution-durability.test.ts
+      - name: SOAR scheduler (scheduled playbooks dispatch, leader-only, cadence-floored, no stale settings)
+        run: npx tsx tests/soar-scheduler.test.ts
+      - name: README claims match the source (parser, rule, cloud and playbook counts)
+        run: npx tsx tests/readme-claims-match-source.test.ts
       - name: Notification chat-injection guards (mrkdwn / markdown escaping)
         run: npx tsx tests/notification-injection.test.ts
       - name: Notification dedup identity / severity mapping / Slack header length

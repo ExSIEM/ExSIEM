@@ -3,6 +3,344 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1091.0] - 2026-08-22
+
+### The rule count: four seeders, two audits, neither right
+
+README.md advertised "1,802+ detection rules" long after duplicate retirement had
+moved the real figure. Both this branch and `main` independently audited it, and
+the merge conflicted on the banner line — `main` said 1,579, this branch 1,547.
+
+Neither was the shipped count. Four modules seed detection content:
+
+| module | seeds into | count |
+| --- | --- | --- |
+| `outOfBoxRules.ts` | `correlation_rules` | 1,488 |
+| `cloudDetectionRules.ts` | `correlation_rules` | 49 |
+| `aiSecurityRules.ts` | `correlation_rules` | 31 |
+| `outOfBoxAgentRules.ts` | `agent_detection_rules` | 42 |
+
+`main`'s gate summed the first, second and **fourth**: it counted 42 endpoint
+rules that never reach the correlation engine and omitted the 31 AI/MCP rules
+that do. This branch's invariant 851 pinned the docs to the verification
+ledger — a record of what has been *proven*, not a manifest of what *ships* —
+which lagged the library by 12 rules and had no knowledge of the agent set. The
+two errors nearly cancelled (1,579 against 1,568), which is precisely why neither
+audit noticed it was measuring the wrong thing.
+
+Verified against a freshly seeded tenant rather than asserted: `default` holds
+exactly **1,568** distinct correlation rules, with no name collisions across the
+three sources.
+
+- `tests/readme-claims-match-source.test.ts` now resolves the out-of-box library
+  through `resolveRuleLibrary` + `isSafeRegexShape` — the seeder's own path, so
+  merged rules and shape-gate-dropped conditions are not counted as shipped —
+  adds `aiSecurityRules`, and reports the agent rules under their own heading,
+  since they run on the endpoint rather than over the log stream.
+- The headline no longer lists cloud rules as a separate `·` item. Those 49 are
+  *inside* the 1,568, and a reader adds up whatever sits beside a dot; each
+  figure being individually true makes it harder to spot than "1,802+". The gate
+  now checks for that absence.
+- The body states both the shipped count and what a fresh install actually runs:
+  **1,547 enabled, 21 switched off**. A sequence rule like "Recon Followed by
+  Exploitation Attempt", or an Azure sign-in-location rule, is noise until it is
+  tuned to one estate — and quoting only the larger number is the same flattery
+  in a subtler form. Both figures are computed from source and gated.
+- Invariant 851 is **retired in place** with its reasoning intact rather than
+  reused, so a reader who finds the number in an old release note lands on the
+  explanation instead of an unrelated check.
+- Six stale figures corrected across README.md and docs/DESIGN-PARTNERS.md:
+  3,903 parsers → 3,879, the rule counts, and "400+ SOAR playbooks" → 52.
+
+### Rules
+
+Six critical rules nothing had ever reached, rewritten on real evidence: etcd
+unauthorized access (`etcdctl` without certs, `client-cert-auth=false`, a direct
+read of `/registry/secrets`), Lazarus, legal DMS bulk export, eBPF rootkits (the
+loader path, not the word "rootkit"), PAM backdoors, LockBit lateral spread.
+
+Five duplicates retired, including a three-way Lazarus cluster that split one
+actor across two verticals plus a general rule, and a **third** `/etc/passwd`
+rule — its name differed by the word "Linux", so the collision audit scored it
+0.75 and it was judged possibly-distinct two releases ago. It is not.
+
+Two decoys written for this batch caught three rules reading a catalogue as an
+event. `\bLazarus\b` in the APT rule fired on an HR record for a new starter
+named Lazarus Chen. And a threat feed being *loaded* lists every family it
+carries: `misp: feed update, 4211 indicators loaded including lockbit hashes`
+raised both "Ransomware Indicator" and "Connection to Known Malware C2
+Infrastructure" — the latter because its MISP branch matched the word
+"indicator" rather than a match verb. The family names stay bare in the
+ransomware rule, because a feed line is not distinguishable by looking at the
+family; a `not_regex` carries the exclusion.
+
+That reverses reasoning from the previous release, which left family names
+unconditional on the grounds that "nothing writes Ryuk for any other reason".
+A feed does.
+
+**Gates:** efficacy 636/636 (floor 636) · false positives 0.00% · multiplicity
+mean 1.44 / 588 detected · every shipped rule reachable · no rule fires on the
+state it protects · security regression 3,092 · repo-integrity 14 · tsc clean.
+
+## [2.1090.0] - 2026-08-22
+
+### Fixed — four of these put a value in the user column that no record named
+
+- **SAP invented a user from prose.** The separator class was `[=:\s]+`, so a bare space counted and any English sentence containing the word "user" handed over its next word. SM20's own wording — "User master record for user JRIVERA changed: role SAP_ALL assigned" — produced `user=master`. The grant itself was absent from the message and the record filed at `info`; SAP_ALL is total authorization.
+- **Two divergent copies of the same stop-list.** Two places harvest a space-separated principal — the generic syslog parser and parseLogLine's post-parse enrichment — and each had grown its own list of prose words to refuse, so a word stopped in one still arrived through the other. "RFC call succeeded for the user directory service" wrote `directory` into the user column of a record that names no principal. One list now, in `common.ts`, used by both. This is the same divergent-copy failure the release-notes banner patterns hit.
+- **The shared extractors did not treat `|` as a delimiter**, and a great many products are pipe-delimited with no surrounding spaces. A username swallowed the rest of the segment — `ACME\jrivera|action=Blocked|object=…` in the user column, a name that joins to nothing anywhere and gives the column unbounded cardinality.
+- **…and the verdict half is sharper.** With no `|` terminator the capture could not end at the pipe, so it skipped the real `action=Blocked` and matched the LATER `result=Success` key instead: a blocked event reporting its outcome as a success.
+- **Ivanti Connect Secure's message-id guard asked for eight digits.** ICS writes five — AUT24326, ADM22668 — so no real record ever matched that alternative, in either the parser's guard or the dispatch pre-filter's own copy of it. A primary authentication failure fell to generic syslog with no user, no verdict and no level. Its positional principal also carries an optional realm prefix, `Root::jrivera(Users)[]`, whose `::` is not in the name class, so the realm-qualified shape left the account empty again.
+- **Meraki's pre-filter never learned the model-number hostname.** The parser's guard had been widened to accept `MX84-BRANCH` and the pre-filter had not, so the parser was never called — and the comment sitting directly above that pre-filter predicts exactly this: *"Keep the two in step, or a fix to the parser is dead code."* An ETERNALBLUE IDS alert at Meraki priority 1 arrived as generic key-value text at `info` with neither endpoint.
+
+### Gates
+
+- parser-universe block **3cf**, seventeen assertions. Each fix fails on revert and none crashes. The block pins what the changes must not cost: SAP's explicit `user=` key still wins, a genuine "for user alice" is still harvested, the space-delimited and JSON extractor forms are untouched, and Meraki's lowercase hyphenated hostname still routes.
+- Ledger: **188 fixed, 2 open**.
+
+## [2.1089.0] - 2026-08-22
+
+The front door was counting a product that no longer exists.
+
+`README.md`'s headline is the first factual claim anyone reads, and every number
+in it moves when detection content is added or retired. Nothing checked them, so
+they drifted — all in the flattering direction:
+
+| claim | README said | source has |
+|---|---|---|
+| Log Parsers | 3,903 | **3,879** |
+| Detection Rules | 1,802+ | **1,583** |
+| Cloud Rules | 50+ | **49** |
+| SOAR Playbooks | 400+ | **52** |
+
+The SOAR figure was overstated roughly **sevenfold**. Counting the builder's ten
+starter templates as well still only reaches 62.
+
+None of this was invented. Five releases of duplicate-rule retirement and
+ordinary content churn moved the real numbers while the README kept its own —
+the same way the rule-verification baseline went stale for the same reason, and
+for the same lack of anything recomputing it. `tools/release-notes.mjs` has
+always rewritten the version and inserted the release banner on every cut, so the
+*version* was never wrong; the claims beside it were never touched by anything.
+
+Detection Rules is now stated as what actually ships and is checkable:
+**1,492 correlation + 49 cloud + 42 agent = 1,583**.
+
+### Counted from source, on every run
+
+`tests/readme-claims-match-source.test.ts` recomputes all four from the same
+modules the seeders use — `OUT_OF_BOX_RULES`, `ALL_CLOUD_RULES`,
+`OUT_OF_BOX_AGENT_RULES`, `OUT_OF_BOX_PLAYBOOKS` — plus the distinct
+`parserUsed:` identities across the parser sources, exactly as
+`parser-universe` counts them. No database, so it runs in CI's `security-gate`
+alongside the other source-truth gates.
+
+It checks the headline **and** the three places the body repeats a count, since a
+corrected headline over a stale body is still a wrong README, and it pins the
+version line to `VERSION`.
+
+**Exact numbers, not floors.** `400+` survived being seven times too high
+precisely because a floor reads as true no matter how far the real number falls —
+and a floor cannot catch the direction this actually drifted, which was
+retirement. So the gate rejects any headline count written as `N+`: the README is
+now edited whenever the library is, which is the whole point.
+
+Restoring the shipped claims fails it with all five, naming each.
+
+### It caught a drift on the way in
+
+Merging the rule release that landed during this work moved the correlation
+library again, and the gate failed on the merge — headline **1,592**, source
+**1,583** — before anything was cut. Nine more rules had been retired. That is
+the intended behaviour and the reason for exact counts: the README is now edited
+in step with the library rather than years after it.
+
+The rule-verification baseline had drifted the same way in the same merge (1,551
+claimed, 1,541 defined). Regenerated after the usual arithmetic check — the
+library shrank by 28 while PROVEN fell 11 and UNTESTED fell 17, summing to
+exactly 28, so every lost proof left with a rule. Baseline now **1,523 rules ·
+467 PROVEN · 1,054 UNTESTED · 0 DEAD · 0 NOISY · 2 POLICY**; `rules:verify` 7/7.
+
+### Gates
+
+- **`readme-claims-match-source`, 15 assertions**, in CI's `security-gate`.
+- `security-regression` **3,093 / 3,093** · `soar-scheduler` **37 / 37** ·
+  `audit-attribution-durability` **21 / 21** · `pipeline-field-extraction`
+  **33 / 33** · `rule-ledger-baseline-freshness` **7 / 7** · `repo-integrity`
+  **14 / 14** · `tsc` clean.
+
+## [2.1088.0] - 2026-08-22
+
+### Nine more critical rules nothing had ever reached
+Hive ransomware targeting Veeam, HMI remote access, process hollowing, HSM key extraction, HSM admin sessions, IcedID/BokBot, ICS protocol command injection, and the ransomware mass-rename pair — all rewritten on evidence the products actually emit.
+
+### A five-way deception cluster
+`Honey Credential Used in Authentication`, `Honey User Account Login Attempt`, `Honeypot Credentials Used in Production` and `Honeypot Service Accessed` all said the same thing — **a decoy was touched** — in four different vocabularies. None of them could fire, because each needed its own verdict word.
+
+The survivor crosses every deception noun (*pot, net, token, file, credential, account, user, asset, service*) with every access verb, so a fifth spelling will not need a sixth rule. A honeypot being *deployed* stays quiet.
+
+### Three more duplicates, all invisible to the name audit
+Found by the multiplicity bench once the rewrites made their twins fire:
+
+| Retired | Into |
+|---|---|
+| HMI Remote Access Unauthorized | HMI Remote Access from Unexpected Location |
+| Hive Ransomware Indicators | Ransomware Indicator *(a strict subset — the generic rule already read `hive` next to a ransom word)* |
+| IcedID Banking Trojan C2 Communication | IcedID/BokBot Banking Malware |
+
+Plus `Ransomware Mass File Rename` and `Communication with Known Malware C2 Infrastructure`.
+
+### Two training records were raising criticals
+`\bransomware` fired on **"ransomware awareness module completed by 412 staff"**. This is the same class as the deepfake training line two releases ago: a security-education record names the threat and nothing else happens. The generic token now needs an event word within 60 characters — while the **family** names stay unconditional, because nothing writes "Ryuk" or "LockBit" for any other reason.
+
+`\bHive\b` needs a ransom word within 40 characters, because **Apache Hive is a product** and its query logs would otherwise raise a critical every time one ran.
+
+### Two decoys caught over-broad rules mid-batch
+- **`CKA_EXTRACTABLE` matched a key generated correctly.** The PKCS#11 flags are not symmetrical: `CKA_EXTRACTABLE=false` is the *safe* value and `CKA_SENSITIVE=false` is the weakening, so each needs its own value test. A bare attribute match alerted on good key hygiene.
+- **The Modbus rule now reads WRITE function codes only.** A read poll is the overwhelming majority of plant traffic.
+
+### The gate caught a duplicate decoy id
+`repo-integrity` flagged a duplicate benign-template id: a decoy for the Modbus read poll already existed. Mine was dropped rather than renamed — the corpus had already covered that case, and two templates under one id hide one result behind the other.
+
+### Honest limits
+- **1,071 of 1,551 rules (69%) are still UNTESTED** — 291 critical, 582 high. This is the first release where the untested share has fallen below 70%.
+- **111 name-collision pairs remain, 47 sharing a technique** — from 167 / 103 when the audit was written. Three of the merges this release were pairs the audit *cannot* see, which is why the older, slower instrument still runs.
+
+### Gates
+- Detection efficacy **626/626**, floor ratcheted 612 → 626. 14 new scenarios, 8 new benign decoys.
+- False-positive rate **0.00%** across 434 benign templates.
+- Alert multiplicity **1.43**, worst 4.
+- Security-regression 3,093 invariants. Reachability **100%**. Rule ledger DEAD 0, NOISY 0.
+- Healthy-state and advisory checks, dead-branch, collision, claim-gate, repo-integrity: all clean.
+- UNTESTED 1,088 → **1,071**; shipped rules 1,560 → **1,551**.
+
+## [2.1087.0] - 2026-08-22
+
+Build 57's SOAR audit. The critical finding is real and now verified by watching
+a real scheduled playbook fire on the minute against PostgreSQL 16 — and the
+scheduler that fixes it needed two corrections before it was safe to run, because
+what sits on the other side of this cron is a **response action**, not a report.
+
+### Scheduled playbooks had nothing to dispatch them
+
+`SOAR-001`: a playbook with `triggerType: "scheduled"` stored its cron expression,
+displayed as enabled, and **no code anywhere in the server ever read it.** Daily,
+weekly and monthly automation an operator had configured could never run.
+`server/reportScheduler.ts` had existed for scheduled reports the whole time;
+SOAR simply had no equivalent.
+
+`server/soarScheduler.ts` registers enabled scheduled playbooks on the elected
+leader, reconciles every 60 seconds, and stops on demotion — verified against the
+existing leader lifecycle, so a demoted worker cannot keep dispatching shared
+playbooks alongside the new leader.
+
+Proven live: a contained wait-only playbook on `*/5 * * * *` produced
+
+```
+status completed · trigger_source scheduled · steps_completed 1
+created_at 2026-08-22 00:20:00.016
+```
+
+on the boundary. Before the change, the same playbook produced nothing.
+
+### A syntax check is not a rate limit
+
+The supplied scheduler rejected only node-cron's six-field per-second form. Four
+different five-field spellings of **every minute** pass `cron.validate` — a bare
+star, a step of one, the range `0-59`, and a sixty-entry list — and a schedule
+pinned to a single hour still fires sixty times inside it.
+
+**Cooldown is not a backstop.** `cooldownMinutes` defaults to 5, but the create
+schema accepts `0` and `playbookCooldownActive()` returns false for `0` — so
+`{ schedule: every-minute, cooldownMinutes: 0 }` is reachable and unthrottled:
+sixty containment runs an hour, which is the response storm cooldown exists to
+prevent.
+
+`reportScheduler.ts` learned this for reports and floors them hard — a handful of
+fixed literal minutes — but that rule rejects "every 15 minutes", which is
+legitimate for response automation. So the floor here counts the minute field's
+**actual fires per hour** rather than pattern-matching its spelling: steps,
+ranges and lists are all expanded and measured the same way, and the limit is 12
+per hour (no faster than every five minutes).
+
+| rejected | accepted |
+|---|---|
+| `* * * * *`, a step of one, `0-59`, a 60-entry list, `* 3 * * *` — 60/hour | `*/5` 12/hour · `*/15` 4/hour · `0,30` 2/hour · `0 3 * * *` 1/hour |
+
+### A cron task must obey the settings the playbook has now
+
+Each task closed over the playbook row read at **registration**, and
+reconciliation only re-registers when the expression or timezone changes. So
+switching a containment playbook to approval-required, lengthening its cooldown,
+or deleting it had no effect for as long as the schedule text was untouched — the
+captured row kept firing with its original settings.
+
+The dispatcher takes an id and re-reads the row at fire time now. Measured live,
+mid-schedule, with the cron expression never touched:
+
+```
+00:20:00  requiresApproval false  →  completed          steps_completed 1
+          ── flipped requiresApproval to true, schedule text unchanged ──
+00:25:00  requiresApproval true   →  waiting_approval   steps_completed 0
+```
+
+Under the captured object that second run would have executed its steps. The
+re-read also closes the window between a delete and the next reconcile.
+
+### Two smaller findings, both real
+
+`SOAR-002`: the create schema silently stripped `approvalTimeoutMinutes`,
+`maxConcurrentExecutions` and `estimatedDuration`, so a playbook created with an
+explicit approval timeout or concurrency cap quietly got the database default and
+only a later PATCH could set them. Bounded validation added; verified through the
+real API — a playbook created with timeout 1, concurrency 2 and duration 3
+persisted all three.
+
+`SOAR-003`: a failed or partially-failed run left `error_message` blank because
+the cause lived only inside the `execution_log` JSONB, so the list and detail
+views showed a failed containment with no reason. The first failed step's error
+is copied into the terminal record now, named by step and bounded at 2,000
+characters, and a successful run still leaves it null.
+
+### Gates
+
+- **`soar-scheduler`, 37 assertions**, in CI's `security-gate`. Most of the
+  cadence assertions are executable: every every-minute spelling is rejected and
+  every real cadence accepted, with the fires-per-hour printed. It also pins the
+  leader lifecycle, the fire-time re-read, and the two smaller fixes. Against
+  the shipped code it cannot even resolve the module.
+- `security-regression` **3,093 / 3,093** · `parser-universe` **742 / 742** ·
+  `audit-attribution-durability` **21 / 21** · `pipeline-field-extraction`
+  **33 / 33** · `rule-ledger-baseline-freshness` **7 / 7** ·
+  `b57-extended-tenant-ioc` **28 / 28** · `tenant-workspace-predicate`
+  **17 / 17** · `b57-remediation` **48 / 48** · `control-plane-freshness`
+  **37 / 37** · `repo-integrity` **14 / 14** · `npm test`, `tsc`,
+  `npm run build` clean.
+
+### And the freshness gate from 2.1082.0 earned its place on the way in
+
+Merging the two rule releases that landed during this work made
+`rule-ledger-baseline-freshness` fail immediately: the checked-in baseline
+claimed **1,560** rules while the source library defines **1,550**. Ten rules had
+been retired without regenerating it — the same drift that had gone unnoticed for
+five releases, caught this time in a database-free check before the release was
+cut rather than by an external audit.
+
+Regenerated against a fresh PostgreSQL 16 after the same arithmetic check: the
+library shrank by 28 and PROVEN fell 11 while UNTESTED fell 17, which sums to
+exactly 28 — every lost proof left with a rule, nothing still shipping lost its
+proof. Baseline now **1,532 rules · 459 PROVEN · 1,071 UNTESTED (69.9%) · 0 DEAD
+· 0 NOISY · 2 POLICY**, and `rules:verify` is 7/7 against it.
+
+### The audit's own notes, unchanged
+
+Manual runs stay exempt from cooldown by design — cooldown is an anti-storm
+control on the automatic paths, and an analyst re-running a response after
+investigation is deliberate. Approval expiry remains sweep-based on a five-minute
+leader cadence, so a timed-out approval can stay visible for up to that long.
+The audit did not exercise a multi-worker demotion; the stop path is wired into
+the same singleton list every other leader-only engine uses.
+
 ## [2.1086.0] - 2026-08-22
 
 ### A new defect class: rules that read the advice, not the event

@@ -905,7 +905,13 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects any interaction with honeypots, canary tokens, or deception assets which indicates active threat actor presence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(honeypot.*triggered|canary.*token.*accessed|deception.*asset.*interaction|honeynet.*connection|canary.*file.*opened|honey.*credential.*used)" },
+      // Survivor of FIVE rules. "Honey Credential Used in Authentication", "Honey
+      // User Account Login Attempt", "Honeypot Credentials Used in Production" and
+      // "Honeypot Service Accessed" all said the same thing: a deception asset was
+      // touched. The union crosses every noun (pot, net, token, file, credential,
+      // account, user, asset, service) with every verb, so a fifth spelling does
+      // not need a sixth rule. A honeypot being DEPLOYED stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((honey|canary|decoy|deception|trap)[\\s_-]?(pot|net|token|file|credential|account|user|asset|service)[^\\n]{0,50}(trigger|access|used|open|login|logon|auth|\\bhit\\b|interact)|(trigger|access|used|login|auth)\\w{0,4}[^\\n]{0,40}(honeypot|honeytoken|canary[\\s_-]?(token|file|account))|canarytokens?\\.(com|org|net|io)|\\bthinkst\\b[^\\n]{0,30}canary)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -914,21 +920,6 @@ export const RULES_PACK03: SeedRule[] = [
     alertTitle: "Honeypot or Canary Token Triggered",
     mitreTactics: ["TA0007"],
     mitreTechniqueIds: ["T1083"],
-  },
-  {
-    name: "Honey User Account Login Attempt",
-    description: "Detects any login attempt against honeypot user accounts that should never be used, indicating active credential stuffing or insider knowledge.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(honey.*user.*login|decoy.*account.*auth|canary.*account.*access|trap.*account.*logon)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "Honeypot Account Login Attempt",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
   },
   {
     name: "Honey File Accessed",

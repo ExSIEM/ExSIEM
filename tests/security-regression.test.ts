@@ -17277,6 +17277,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `850: every rule regex passes the shape gate the seeder applies — a refused condition is dropped silently and the rule ships dead${offenders.length ? " — " + offenders.slice(0, 5).join(", ") : ""}`);
 }
 
+// ── 851. RETIRED — superseded by tests/readme-claims-match-source.test.ts ────
+//
+// This checked that the "1,802+ detection rules" figure in README.md and
+// docs/DESIGN-PARTNERS.md matched what ships, after the number sat still through
+// eleven releases of duplicate retirement and drifted 16% high. The intent was
+// right and the check is still enforced — just not from here, and not against
+// the number this one used.
+//
+// It pinned the docs to the verification LEDGER's baseline, and a ledger is a
+// record of what has been PROVEN, not a manifest of what is SHIPPED. Two ways
+// that reads wrong: it lagged the library by 12 newly added rules, and it knew
+// nothing of the 42 endpoint-agent rules, which seed to a different table
+// entirely. It reported 1,547 against a true 1,568.
+//
+// readme-claims-match-source.test.ts recomputes all four figures from the
+// modules the seeders actually read — including aiSecurityRules.ts, which both
+// this check and that file's first draft missed — and keeps the anti-double-count
+// rule for cloud rules. Retired in place: the number is not reused, so a future
+// reader who finds "851" in an old release note lands on this explanation
+// instead of an unrelated check.
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

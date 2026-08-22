@@ -129,6 +129,34 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1089.0 ─────────────────────────────────────────────────────────────
+  // A three-way actor cluster: one group split across two verticals plus a
+  // general rule, none of which could fire. And a third rule for /etc/passwd,
+  // which already had a survivor two releases ago — the name differed by the
+  // word "Linux", so the collision audit had it at 0.75 and it was judged then
+  // as possibly distinct. It is not.
+  "Lazarus Group Cryptocurrency Attack Pattern": "Lazarus Group Activity Detected",
+  "Lazarus Group DPRK Financial Attack Pattern": "Lazarus Group Activity Detected",
+  "Linux PAM Module Modification": "Linux PAM Module Backdoor",
+  "Linux /etc/passwd or /etc/shadow Modification": "/etc/passwd or /etc/shadow Modified",
+  // ── 2.1087.0 ─────────────────────────────────────────────────────────────
+  // A FIVE-way deception cluster: four rules describing "a decoy was touched" in
+  // four vocabularies, none of which could fire because each needed its own
+  // verdict word. The survivor crosses every deception noun with every access
+  // verb, so a fifth spelling will not need a sixth rule.
+  "Honey Credential Used in Authentication": "Honeypot / Canary Token Triggered",
+  "Honey User Account Login Attempt": "Honeypot / Canary Token Triggered",
+  "Honeypot Credentials Used in Production": "Honeypot / Canary Token Triggered",
+  "Honeypot Service Accessed": "Honeypot / Canary Token Triggered",
+  "IcedID Banking Trojan C2 Communication": "IcedID/BokBot Banking Malware",
+  "Ransomware Mass File Rename": "Ransomware File Extension Mass Change",
+  "Communication with Known Malware C2 Infrastructure": "Connection to Known Malware C2 Infrastructure",
+  // Exposed the same way as the LD_PRELOAD and container-exec pairs before it:
+  // the rewrite made one side fire, and the multiplicity bench named its twin.
+  "HMI Remote Access Unauthorized": "HMI Remote Access from Unexpected Location",
+  // A strict subset: "Ransomware Indicator" already read `hive` next to a ransom
+  // word, so the Hive-specific rule could only ever add a second alert.
+  "Hive Ransomware Indicators": "Ransomware Indicator",
   // ── 2.1080.0 ─────────────────────────────────────────────────────────────
   // The audit's fourth tier, 0.60-0.99. The pairs are getting harder to judge:
   // at this overlap a name can differ by two real words and still be one

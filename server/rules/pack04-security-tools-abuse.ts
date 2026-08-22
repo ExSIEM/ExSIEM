@@ -1519,7 +1519,11 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects process hollowing through VirtualProtect calls changing memory regions from RW to RX, a hallmark of shellcode injection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VirtualProtect.*PAGE_EXECUTE_READ|memory.*region.*RW.*to.*RX|NtProtectVirtualMemory.*exec.*permission|shellcode.*injection.*memory.*protect)" },
+      // Kept the VirtualProtect core and added what process hollowing actually
+      // does: NtUnmapViewOfSection on a suspended child, and the
+      // WriteProcessMemory -> SetThreadContext -> ResumeThread sequence. A JIT
+      // reserving heap stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(VirtualProtect[^\\n]{0,60}(PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|0x20\\b|0x40\\b)|NtProtectVirtualMemory[^\\n]{0,60}(PAGE_EXECUTE|exec)|(RW|PAGE_READWRITE)[\\s_-]{0,3}(to|->|=>)[\\s_-]{0,3}(RX|PAGE_EXECUTE)|NtUnmapViewOfSection|WriteProcessMemory[^\\n]{0,60}SetThreadContext|SetThreadContext[^\\n]{0,60}ResumeThread)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

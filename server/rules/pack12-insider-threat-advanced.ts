@@ -1479,21 +1479,6 @@ export const RULES_PACK12: SeedRule[] = [
     mitreTechniqueIds: ["T1059.004"],
   },
   {
-    name: "Linux PAM Module Modification",
-    description: "Detects unauthorized modification of PAM (Pluggable Authentication Module) configuration for persistence or credential theft.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PAM.*module.*modify.*unauthorized|/etc/pam\\.d.*unauthorized.*modify|PAM.*backdoor.*inject|pam_unix.*modify.*unauthorized|PAM.*credential.*harvest.*module|/etc/pam\\.d.*tamper)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Linux PAM Module Unauthorized Modification",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1556.003"],
-  },
-  {
     name: "SSH Daemon Configuration Modification",
     description: "Detects unauthorized modifications to SSH daemon configuration that could weaken authentication.",
     ruleType: "pattern_match",

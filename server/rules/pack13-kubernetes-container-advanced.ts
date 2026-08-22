@@ -464,21 +464,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1486"],
   },
-  {
-    name: "Hive Ransomware Indicators",
-    description: "Detects Hive ransomware indicators including the golang-based malware and HAR file encryption.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Hive.*ransomware.*detect|\\.hive.*extension|hive.*ransom.*note|Hive.*golang.*ransomware|hive.*ransomware.*affiliate|hive.*encrypt.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Ransomware",
-    alertTitle: "Hive Ransomware Activity Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
-  },
 
   // ── Advanced Email Security ───────────────────────────────────────────────────
   {
@@ -1134,7 +1119,14 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects indicators associated with Lazarus Group (HIDDEN COBRA) North Korean APT.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Lazarus.*Group.*detect|HIDDEN.*COBRA.*detect|BLINDINGCAN.*detect|Dacls.*malware|FASTCash.*detect|ELECTRICFISH.*detect|Lazarus.*cryptocurrency.*theft|HOPLIGHT.*detect|Operation.*Dream.*Job.*detect)" },
+      // Survivor of THREE Lazarus rules. "Lazarus Group Cryptocurrency Attack
+      // Pattern" and "Lazarus Group DPRK Financial Attack Pattern" split one
+      // actor across two verticals and neither could fire. The union is the name
+      // set: the group aliases (HIDDEN COBRA, APT38, BlueNoroff, Andariel) and the
+      // malware families (BLINDINGCAN, HOPLIGHT, ELECTRICFISH, Dacls, FASTCash,
+      // AppleJeus, TraderTraitor, BeaverTail, InvisibleFerret). `\bLazarus\b`
+      // needs a context word, because it is also a personal name.
+      { field: "message", operator: "regex", value: "(?i)(\\bLazarus\\b[^\\n]{0,40}(group|malware|campaign|activity|infrastructure|attribut)|HIDDEN[\\s_-]?COBRA|\\bAPT38\\b|\\bBlueNoroff\\b|\\bAndariel\\b|BLINDINGCAN|HOPLIGHT|ELECTRICFISH|\\bDacls\\b|FASTCash|AppleJeus|TraderTraitor|BeaverTail|InvisibleFerret|Operation[\\s_-]?Dream[\\s_-]?Job)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1259,7 +1251,13 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects malicious commands injected into ICS/SCADA protocols like Modbus and DNP3.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Modbus.*command.*inject|DNP3.*exploit.*detect|IEC-61850.*manipulat|ICCP.*attack.*detect|Profinet.*inject.*detect|EtherNet.*IP.*malicious.*packet|ICS.*protocol.*inject|SCADA.*command.*forged)" },
+      // Was `Modbus.*command.*inject` and six more verdicts. Now reads the
+      // protocols' own control primitives: the Modbus write function codes,
+      // IEC-104's single/double/regulating command types, an S7comm write or PLC
+      // stop, and a forged Profinet/EtherNet-IP frame. A Modbus READ poll — which
+      // is most ICS traffic — stays quiet. DNP3 is deliberately absent; its two
+      // rules own it.
+      { field: "message", operator: "regex", value: "(?i)(Modbus[^\\n]{0,60}(function[\\s_-]?code[\\s:=]{0,3}(0x)?(05|06|0F|10|15|16|43)\\b|write[\\s_-]?(single|multiple)[\\s_-]?(coil|register)|force[\\s_-]?coil)|IEC[\\s_-]?(104|60870)[^\\n]{0,40}(C_SC_NA|C_DC_NA|C_RC_NA)|S7comm[^\\n]{0,40}(write|stop|plc[\\s_-]?control)|(Profinet|EtherNet\\/IP|\\bCIP\\b)[^\\n]{0,40}(malicious|inject|forged|unauthoriz)|IEC[\\s_-]?61850[^\\n]{0,40}(manipulat|forged|inject))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1509,7 +1507,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects use of eBPF programs for rootkit-like hiding or keylogging capabilities.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(eBPF.*rootkit|bpf.*program.*hide.*process|ebpf.*keylog.*detect|BPFDoor.*detect|bpftool.*suspicious.*prog|eBPF.*network.*tap.*detect|bpf.*hide.*port.*detect)" },
+      // Was `eBPF.*rootkit`. Now reads the loader path an eBPF rootkit has to
+      // take: bpftool prog load, a raw bpf(BPF_PROG_LOAD) with a kprobe or socket
+      // filter program type, a pin under /sys/fs/bpf — plus BPFDoor and Symbiote
+      // by name. Cilium loading programs for pod networking stays quiet, which is
+      // why the generic eBPF branch still needs a rootkit verb.
+      { field: "message", operator: "regex", value: "(?i)(\\bBPFDoor\\b|\\bSymbiote\\b[^\\n]{0,30}(rootkit|malware|linux)|bpftool[^\\n]{0,40}prog[^\\n]{0,20}load|BPF_PROG_TYPE_(KPROBE|TRACEPOINT|SOCKET_FILTER)|bpf\\([^\\n]{0,20}BPF_PROG_LOAD|\\/sys\\/fs\\/bpf[^\\n]{0,40}(pin|obj)|eBPF[^\\n]{0,40}(rootkit|\\bhid|keylog|backdoor|\\btap\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1817,7 +1820,13 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects mass file renaming characteristic of ransomware encryption",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mass.*file.*encrypt|files.*renamed.*\\.encrypted|\\.locked.*extension|ransomware.*extension|\\.ryuk|\\.conti|\\.lockbit|\\.revil|\\.darkside|\\.hive.*encrypt|file.*extension.*change.*bulk|encrypt.*user.*files)" },
+      // Survivor of a pair with "Ransomware Mass File Rename". Union of both: the
+      // generic mass-rename wording and the named family extensions. The threshold
+      // rule "Ransomware File Extension Mass Rename" is deliberately NOT merged
+      // in — it counts renames over a window, which is a different detection from
+      // matching one line, and folding it in would turn alert-on-sight into
+      // alert-after-the-Nth.
+      { field: "message", operator: "regex", value: "(?i)(mass[\\s_-]?file[\\s_-]?(rename|encrypt)|files[\\s_-]?renamed[^\\n]{0,60}\\.(locked|encrypted|crypt\\w{0,8})|\\.(ryuk|conti|lockbit|revil|darkside|hive|locky|wncry|cerber|phobos|makop|akira|basta|royal|rhysida|cactus)\\b[^\\n]{0,40}(extension|encrypt|renam)|(extension|encrypt|renam)\\w{0,4}[^\\n]{0,40}\\.(ryuk|conti|lockbit|revil|darkside|hive|akira|basta)\\b|file[\\s_-]?extension[^\\n]{0,30}chang\\w{0,3}[^\\n]{0,20}bulk)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
