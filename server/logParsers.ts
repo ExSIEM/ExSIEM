@@ -338,7 +338,7 @@ import {
   parseGCPSCC, parseGELF, parseGitHubActions, parseGitHubAudit, parseGitLabAudit, parseGraylogSyslog, parseGuardDutySyslog, parseHuntress,
   parseIllumio, parseInsightAppSec, parseInsightIDR, parseInsightVMSyslog, parseIronNet, parseJamf, parseJumpCloud, parseK8sAudit,
   parseKeeperSecurity, parseKongGateway, parseLacework, parseMISP, parseMSDefenderXDR, parseMalwarebytes, parseManageEngineAD, parseMetasploit,
-  parseAuth0TenantLog, parseWazuhAlertJson, parseInsightIDRAlert, parsePingFederateAudit, parseSnykIssue, parseMicrosoftIntune, parseMimecastSyslog, parseNessusScan, parseNetBox, parseNetskope, parseNozomi, parseOPAGatekeeper, parseOrca,
+  parseAuth0TenantLog, parseInsightIDRAlert, parsePingFederateAudit, parseSnykIssue, parseMicrosoftIntune, parseMimecastSyslog, parseNessusScan, parseNetBox, parseNetskope, parseNozomi, parseOPAGatekeeper, parseOrca,
   parseOsqueryJson, parsePantherSIEM, parsePingFederate, parsePingOneAudit, parsePrismaCloud, parsePrometheusAlert, parseQRadar, parseQRadarJson,
   parseQRadarSyslog, parseQualys, parseQualysSyslog, parseRapid7, parseSailPoint, parseSalesforce, parseSecureworks, parseSecuronix,
   parseSlackAudit, parseSnowflake, parseSnyk, parseSophosUTM, parseSophosXG, parseSophosXGJson, parseStamus, parseStrongDM,
@@ -968,10 +968,6 @@ function parseJSON(line: string): NormalizedLog | null {
     // Darktrace — needs pbid + score + device
     const darktrace = parseDarktrace(obj);
     if (darktrace) return darktrace;
-
-    // Wazuh/OSSEC alert — needs rule.level in 0-15 + rule.description + agent
-    const wazuh = parseWazuhAlertJson(obj);
-    if (wazuh) return wazuh;
 
     // Rapid7 InsightIDR alert — needs a title plus an rrn or alert_type+priority
     const insightIdr = parseInsightIDRAlert(obj);

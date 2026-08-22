@@ -34,7 +34,12 @@
  * benign execution must not match the reverse-shell rules.
  */
 
+import { readFileSync } from "fs";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
 import { parseLogLine } from "../server/logParsers";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 let passed = 0;
 let failed = 0;
@@ -85,52 +90,49 @@ async function main(): Promise<void> {
   ok(wrongly.length === 0,
     `an ordinary file change does NOT match the /etc/passwd rules${wrongly.length ? ` (matched: ${wrongly.join(", ")})` : ""}`);
 
-  // A THIRD-PARTY HIDS alert must keep the subject too.
+  // And the removed third-party HIDS ingest really is gone — such a record must
+  // no longer be claimed by a dedicated parser, so removed ingest cannot be
+  // mistaken for working ingest.
   //
-  // This block used to assert the opposite of what it now asserts: that no
-  // Wazuh/OSSEC parser claimed the record, because third-party HIDS ingest had
-  // been removed. It was later added back deliberately — Wazuh is one of the
-  // most widely deployed open-source HIDS stacks and its alerts were reaching
-  // the generic JSON fallback, arriving at `info` with no rule id — and this
-  // assertion was never revisited. It then failed for the wrong reason: not
-  // "the subject was dropped", which is what this file is named for, but "a
-  // parser exists".
-  //
-  // And while it was failing for the wrong reason, the RIGHT one was true. The
-  // Wazuh parser normalized a /etc/passwd integrity alert to
-  // "Integrity checksum changed. rule=550 level=7 agent=db-primary" — dropping
-  // syscheck.path, the file whose modification IS the detection — so every rule
-  // below was inert on Wazuh FIM events, which is the most-used module of the
-  // stack. A stale assertion did not merely fail to catch a defect; it occupied
-  // the place where the check for it belonged.
+  // This went red once, and the reason is worth keeping. A Wazuh parser was
+  // reinstated, which made the assertion look like a stale expectation to relax.
+  // It was not: that parser bound `const d = obj.data` and read only `d.*`, while
+  // `syscheck` is a TOP-LEVEL key — so it labelled the record `file_integrity`
+  // from rule.groups and then emitted nothing naming the file. Every /etc/passwd
+  // rule above is matched against `message`, so all four were inert against
+  // Wazuh ingest. Wazuh support has since been removed outright, which restores
+  // this assertion's premise; the episode is recorded because "the gate is stale"
+  // and "the gate is right and the new code is wrong" look identical from the
+  // failure line alone.
   const hidsRecord: any = parseLogLine(JSON.stringify({
     timestamp: "2026-06-30T12:05:44.900+0000",
     rule: { level: 7, description: "Integrity checksum changed.", id: "550", groups: ["syscheck"] },
     agent: { id: "008", name: "db-primary", ip: "10.0.5.10" },
     syscheck: { path: "/etc/passwd", event: "modified" },
   }));
-  ok(/wazuh/i.test(String(hidsRecord?.parserUsed ?? "")),
-    `a Wazuh alert is claimed by its own parser, not the generic JSON fallback (got '${hidsRecord?.parserUsed}')`);
-  ok(hidsRecord?.category === "file_integrity",
-    `…and is categorised from rule.groups  [${hidsRecord?.category}]`);
-  const hidsMsg = String(hidsRecord?.message ?? "");
-  ok(/\/etc\/passwd/.test(hidsMsg),
-    `…and the subject of the detection survives normalization  [${hidsMsg}]`);
-  for (const r of RULES) {
-    ok(r.re.test(hidsMsg), `rule "${r.name}" fires on the Wazuh FIM alert too`);
+  ok(!/wazuh|ossec/i.test(String(hidsRecord?.parserUsed ?? "")),
+    `no removed HIDS parser claims the record any more (got '${hidsRecord?.parserUsed}')`);
+
+  // …and the COVERAGE classifier must not credit it either.
+  //
+  // Removing an ingest path in one place and leaving it claimed in another is
+  // how removed ingest gets mistaken for working ingest — the exact reason this
+  // file's premise was restored. server/detectionCoverage.ts maps a configured
+  // SOURCE NAME to the telemetry classes a coverage report treats as present,
+  // and it listed wazuh/ossec under endpoint+process+file+registry. A source
+  // called "wazuh" would have flipped BLIND techniques to COVERED off its name,
+  // for telemetry no parser can read. It now falls through to
+  // unclassifiedSources, which downgrades those verdicts instead of asserting
+  // them.
+  {
+    const cov = readFileSync(join(__dirname, "..", "server", "detectionCoverage.ts"), "utf8");
+    const patterns = cov.slice(cov.indexOf("const SOURCE_PATTERNS"), cov.indexOf("const SOURCE_PATTERNS") + 4000);
+    const live = patterns.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+    ok(!/wazuh|ossec/i.test(live),
+      "no source-name pattern classifies a removed HIDS as present telemetry");
+    ok(/crowdstrike|exsiem\.\?agent/i.test(live),
+      "control: the endpoint pattern still classifies the agents ExSIEM DOES ingest");
   }
-  ok(String((hidsRecord?.fields as any)?.filePath ?? "") === "/etc/passwd",
-    "…and the path is also a field, so a rule can match it structurally");
-  // Near miss: an ordinary file must not match, or the rules above are vacuous.
-  const benignHids: any = parseLogLine(JSON.stringify({
-    timestamp: "2026-06-30T12:05:44.900+0000",
-    rule: { level: 5, description: "Integrity checksum changed.", id: "550", groups: ["syscheck"] },
-    agent: { id: "008", name: "db-primary", ip: "10.0.5.10" },
-    syscheck: { path: "/var/lib/app/cache.dat", event: "modified" },
-  }));
-  const hidsWrong = RULES.filter((r) => r.re.test(String(benignHids?.message ?? ""))).map((r) => r.name);
-  ok(hidsWrong.length === 0,
-    `an ordinary file change in a Wazuh alert matches none of them${hidsWrong.length ? ` (matched: ${hidsWrong.join(", ")})` : ""}`);
 
   // ── osquery process_events: the ARGUMENTS, not just the executable ─────────
   //

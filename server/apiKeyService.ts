@@ -496,6 +496,13 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
       "/api/ai-token-budget", "/api/siem/ai-token-budget",
       "/api/ai-model-status", "/api/ai-cache-stats",
       "/api/ai-agent", "/api/siem/ai-security",
+      // GET /api/ai-analyst/actions returns getAvailableActions() — the
+      // catalogue of agentic actions the analyst may take, which is AI
+      // capability configuration by any reading. It was missed when this rule
+      // was written because "/api/ai-analyst" does not prefix-match "/api/ai"
+      // under the `pre` / `pre + "/"` boundary, so it fell through to the
+      // lenient default like the rest of the family once did.
+      "/api/ai-analyst",
       "/api/ai",
     ], scopes: ["read:ai", "manage:ai"] },
 ];
