@@ -688,7 +688,11 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects manipulation of SAML assertions for authentication bypass or privilege escalation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SAML.*assertion.*tamper|SAML.*signature.*bypass|XML.*signature.*wrap.*SAML|SAMLResponse.*inject.*role|SAML.*attack.*detect)" },
+      // Rewritten on real evidence. An IdP or SP writes the validation OUTCOME --
+      // "signature validation failed", "assertion is not signed" -- never the phrase
+      // "SAML assertion tamper". Signature-wrapping (XSW) is the named technique and
+      // Golden SAML the named attack; both appear verbatim in vendor detections.
+      { field: "message", operator: "regex", value: "(?i)(golden[\\s_-]?SAML|SAMLResponse[^\\n]{0,120}(unsigned|signature[^\\n]{0,30}(invalid|fail|missing|not[\\s_-]?verified))|(assertion|SAMLResponse|Response)[^\\n]{0,60}signature[^\\n]{0,40}(validation[\\s_-]?fail|verification[\\s_-]?fail|invalid|mismatch|missing)|XML[\\s_-]?signature[\\s_-]?wrapping|\\bXSW\\b[^\\n]{0,24}attack|assertion[^\\n]{0,40}(not[\\s_-]?signed|replay(ed)?)|issuer[^\\n]{0,40}(mismatch|untrusted)[^\\n]{0,40}saml)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

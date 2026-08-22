@@ -815,17 +815,33 @@ export function parseArtifactory(line: string): NormalizedLog | null {
   // /repo:artifact. The old code read m[2]/m[3] from a single-group regex, so
   // both were always undefined (user — a security field — was never populated).
   const cols = line.match(/\]\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)/);
-  const user = cols ? cols[3] : "";
-  const artifact = cols ? cols[4] : "";
+  // Artifactory ships TWO access formats and only the space-delimited
+  // request.log shape was handled. `artifactory-access.log` is PIPE-delimited —
+  // `timestamp|trace|ACTION|user/ip|repo:path|size` — so on the format most
+  // deployments forward, the user and the artifact were both empty and the
+  // message rendered as "download  by ": a jar leaving the registry with
+  // neither the account that took it nor its name.
+  const pipeCols = /\|/.test(line)
+    ? line.split("|").map((c) => c.trim())
+    : undefined;
+  const pipeIdx = pipeCols ? pipeCols.findIndex((c) => /^(?:DOWNLOAD|UPLOAD|DEPLOY|DELETE|DENIED)$/i.test(c)) : -1;
+  // `user/ip` share one column; the address half is already read by extractIPs.
+  const pipeUser = pipeIdx > 0 && pipeCols ? pipeCols[pipeIdx + 1]?.split("/")[0] : undefined;
+  const pipeArtifact = pipeIdx > 0 && pipeCols ? pipeCols[pipeIdx + 2] : undefined;
+  const user = (cols ? cols[3] : "") || pipeUser || "";
+  const artifact = (cols ? cols[4] : "") || pipeArtifact || "";
   return {
     timestamp: new Date(),
     source: "artifactory",
     level: /denied|error|fail/i.test(action) ? "warn" : "info",
     category: "devops",
-    message: `${action} ${artifact} by ${user}`.substring(0, 300),
+    // Only the parts the record carried — this used to append " by " whether or
+    // not either half was known.
+    message: [action, artifact, user ? `by ${user}` : ""].filter(Boolean).join(" ").substring(0, 300),
     sourceIp: safeIp(extractIPs(line)[0]),
     action,
     user: safeUser(user),
+    fields: artifact ? { targetObject: artifact.slice(0, 300) } : undefined,
     rawLine: line,
     parserUsed: "artifactory",
   };
@@ -2398,12 +2414,30 @@ export function parseGrafana(line: string): NormalizedLog | null {
   const msg = line.match(/\bmsg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
   const alertname = line.match(/(?:alertname|rule)[=:\s]+"?([^"',\s]+)/i)?.[1];
   const state = line.match(/state[=:\s]+(\S+)/i)?.[1];
+  const gfLogin = line.match(/\b(?:login|username|user)\s*=\s*"?([^"\s]{1,128})/i)?.[1];
+  const gfAddr = line.match(/\b(?:remote_addr|client)\s*=\s*"?([0-9a-fA-F.:]+)/i)?.[1];
+  const gfError = line.match(/\berror\s*=\s*"([^"]{1,200})"/i)?.[1];
+  const gfAuthFail = /invalid username or password|invalid password|unauthorized|login attempt failed/i.test(line);
   return {
     timestamp: new Date(),
     source: "grafana",
     level: normalizeLevel(level),
     category: "monitoring",
-    message: `${msg || ""} ${alertname ? `alert=${alertname}` : ""} ${state ? `state=${state}` : ""}`.trim() || line.substring(0, 200),
+    // Grafana's authn logger states the account being tried in `login=` and the
+    // peer in `remote_addr=`, and neither was read — so "Invalid username or
+    // password" arrived with no principal and no address, which is every field
+    // a brute-force rule needs.
+    message: [msg || "",
+              gfLogin ? `login=${gfLogin}` : "",
+              gfError ? `error=${gfError}` : "",
+              alertname ? `alert=${alertname}` : "",
+              state ? `state=${state}` : ""].filter(Boolean).join(" ").trim() || line.substring(0, 200),
+    sourceIp: safeIp(gfAddr),
+    user: safeUser(gfLogin),
+    // Authentication is one of the few classes where allow/deny genuinely IS
+    // the outcome; anything else Grafana logs gets no verdict invented for it.
+    action: gfAuthFail ? "deny" : undefined,
+    fields: gfAuthFail ? { outcome: "failure" } : undefined,
     rawLine: line,
     parserUsed: "grafana",
   };

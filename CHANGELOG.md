@@ -3,6 +3,113 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1099.0] - 2026-08-22
+
+### Thirteen more prose-chain criticals, rewritten on real evidence
+
+Continuing the shape work from 2.1093.0: a "prose chain" is three or more words
+joined by unbounded `.*`, which demands those tokens in that order on one line.
+Measured against the ledger, rules of that shape are 7.3% PROVEN against 78.4%
+for bounded ones. Each of these had never fired:
+
+- **Process Doppelgänging** — the technique IS the NTFS transaction API sequence:
+  `NtCreateTransaction`, a `SEC_IMAGE` section mapped from a transacted file,
+  `NtRollbackTransaction` so nothing ever touched disk.
+- **Kernel rootkits** — `kallsyms_lookup_name("sys_call_table")`, an ftrace or
+  kprobe registration on a syscall, the taint line the kernel prints for an
+  out-of-tree module. The old rule waited for a product to announce a rootkit.
+- **Ivanti Connect Secure** — the auth-bypass traversal and the command-injection
+  endpoint, which the web tier logs verbatim.
+- **CVE-2024-38112** — the `mhtml:` prefix in a `.url` shortcut, which is what
+  forces the retired MSHTML engine to render the page.
+- **Container escape** — `nsenter --target 1`, `/proc/1/root`, a `release_agent`
+  write, the docker socket. Not `docker.*escape.*host.*mining`.
+- **Data staging** — an archiver invoked with a PASSWORD or split-volume flag,
+  which is what separates packing data for egress from the nightly backup that
+  compresses the same directory.
+- Plus **ransom notes**, **skeleton key**, **SAML manipulation**, **AWS role
+  chaining**, **writable hostPath mounts**, **PPL bypass** (the BYOVD driver
+  names, since the driver is the observable), and **Empire's C2 URIs**.
+
+### What the decoys found
+
+- **"LSASS Process Memory Accessed" fired on every handle to lsass.** Its second
+  condition accepted the bare tokens `process access` and `granted access`, and
+  Windows opens a handle to lsass constantly — wininit, svchost, the AV engine,
+  Task Manager drawing a process list. Measured on a benign wininit handle at
+  `GrantedAccess: 0x1000`, it alerted at critical. 0x1000 is
+  PROCESS_QUERY_LIMITED_INFORMATION and cannot read a byte; dumping credentials
+  needs PROCESS_VM_READ. The access mask is the discriminator and the rule now
+  reads it.
+- **A writable-hostPath rule alerting on a read-only mount.** Expressed as a
+  negation rather than a literal `readOnly:false`, because Kubernetes defaults
+  hostPath to read-write — a spec with no `readOnly` key at all is writable, and
+  requiring the literal would miss exactly that case.
+
+### Four rule pairs firing together on 100% of their shared events
+
+Named by the multiplicity bench. Reading their names would not have found any:
+
+| retired | into | why |
+| --- | --- | --- |
+| Container Escape via Host Mount | Writable Host Path Mounted in Container | Same hostPath spec. The survivor is named for what is observed — a writable mount is a precondition for an escape, not an escape. |
+| Antivirus Process Tampering | Security Tool Disabled | A third rule for `sc stop <sensor>`. The split kept is by ACTION: protection stopped here, agent removed in the EDR rule. |
+| Microsoft 365 Admin Role Added via Graph API | Azure Global Administrator Role Assigned | Retired a rule rewritten one release earlier. The Azure rule carries the directory role GUID, so it survives a display-name change. Being newly written is not a reason to survive. |
+| Archive File Created with Unusual Password | Data Staging Before Exfiltration | A strict subset of the rewritten staging rule. |
+
+### An assumption that caught itself
+
+Merging the AV rules took the pattern to 630 characters, past the seeder's
+500-char shape gate — which drops the condition silently and ships the rule
+enabled and dead. The obvious fix, splitting verb and target into two AND-ed
+conditions, made `net stop spooler` raise a critical: the line came from **Sysmon**,
+and `sysmon` is in the product list. With verb and product in separate conditions
+the REPORTING product reads exactly like the TARGETED one. The proximity bound
+was load-bearing.
+
+Fitting inside the cap therefore meant cutting vendors, and the candidates were
+veeam / acronis / commvault — dropped on the reasoning that six backup rules
+already owned that ground. **They did not.** All six detect backup DESTRUCTION —
+a repository deleted, a snapshot purged, a job removed — and none of them saw a
+backup SERVICE being stopped, which is what ransomware does first. A pre-existing
+scenario went red and said so before it shipped.
+
+The fix replaced a dead rule rather than adding one: "Backup Job Disabled or
+Deleted" was itself a prose chain that had never fired, so it was rewritten to
+cover the service-stop case and renamed **"Backup Service or Job Disabled or
+Deleted"** for the ground it now holds.
+
+### Gates
+
+Two invariants were repointed by BEHAVIOUR rather than spelling. One pinned the
+literal strings `csfalcon` and `msmpeng` in the rule source, and failed the
+moment the vendor list was compressed to `ms(mpeng|sense)` to fit the shape cap —
+even though the rule still matches MsMpEng perfectly. It now compiles the pattern
+and feeds it the command lines an attacker runs. The apply tooling also gained a
+pre-write length check, having twice now written an over-length pattern that both
+tsc and the type system were happy with.
+
+**efficacy 680/680** (floor 636, was 656) · **false positives 0.00%** ·
+**multiplicity 1.44** with detected coverage 588 → 630 · every shipped rule
+reachable · no rule fires on the state it protects · security regression **3,099**
+· repo-integrity 14 · README claims 21 · tsc clean. PROVEN 490 → 499, UNTESTED
+1,048 → 1,034, critical UNTESTED 269 → 255. Prose-chain ratchet 1,024 → 1,007.
+
+## [2.1098.0] - 2026-08-22
+
+### Fixed
+
+- **Abnormal Security's gate required a field the product never sends.** Its Threat Log has no `severity`; it grades an attack by `attackType` and `attackedParty`. So a documented BEC — `threatId` and `attackType` both present — failed the gate and fell through to the Office 365 message-trace path, which accepts any record carrying a sender or a recipient. An auto-remediated Billing Account Update Fraud against a VIP was filed as a plain message trace at `info`, under a different vendor's name, with the attack type, the impersonated party, the sender address and the remediation all discarded. With no severity word to read, the level is now graded the way Abnormal itself does.
+- **Artifactory's pipe-delimited access log was unhandled.** The product ships two formats and only the space-delimited `request.log` shape was read. `artifactory-access.log` is `timestamp|trace|ACTION|user/ip|repo:path|size`, so on the format most deployments forward the user and the artifact were both empty and the message rendered as "download  by ".
+- **A refused AMQP login had no principal and no verdict.** RabbitMQ writes its own fixed sentence — "PLAIN login refused: user 'guest' - invalid credentials" — and none of the generic extractors speak it: there is no `src=`, no `user=`, no `msg=`. The one AMQP line that is an authentication decision arrived at `info`, after the broker had already written `[error]`.
+- **Grafana named no account.** It states the account being tried in `login=` and the peer in `remote_addr=`, and neither was read, so "Invalid username or password" arrived with no principal — every field a brute-force rule needs, absent.
+- **Snyk's webhook payload had no parser.** `{project, newIssues:[{issueData:{…}}]}` is what a SIEM actually receives; the existing parser handles the flat API issue object and the two shapes are disjoint. A CRITICAL prototype-pollution CVE at CVSS 9.8 with `exploitMaturity: "mature"` — a working public exploit — reached the generic JSON fallback at `info`. It renders no action: a scanner reports, and permits and denies nothing.
+
+### Gates
+
+- parser-universe block **3ch**, eighteen assertions. Each fix fails on revert and none crashes. The block pins what the changes must not cost: an Abnormal record that *does* carry a severity still reads it and a low-severity spam stays low, a Grafana health check is still not an authentication decision, a low Snyk finding stays low, and the flat Snyk API issue object still parses.
+- Ledger: **197 fixed, 2 open**.
+
 ## [2.1097.0] - 2026-08-22
 
 ### Build 60 audit — operational-readiness reporting, SOC-handoff context, and deployment-model onboarding

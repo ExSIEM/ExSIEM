@@ -958,4 +958,32 @@ export const SCENARIOS: Scenario[] = [
   { technique: "T1098", desc: "GCP IAM binding granting owner to allUsers", line: "<134>Aug 22 12:45:00 gcp-audit cloudaudit: methodName=SetIamPolicy resource=projects/acme-prod binding members=allUsers role=roles/owner" },
   { technique: "T0855", desc: "Modbus coil write flagged as outside the operator baseline", line: "<134>Aug 22 12:50:00 ics-ids01 nozomi: Modbus WRITE_SINGLE_COIL to PLC-3 from 10.9.9.9 — source not in baseline operator allow-list" },
   { technique: "T1098.003", desc: "Global Administrator granted through the Graph API", line: "<134>Aug 22 12:55:00 entra-audit AuditLogs: Add member to role, targetResources role=Global Administrator, initiatedBy app=Microsoft Graph, actor=svc-automation" },
+  // ── 2.1098.0 — thirteen more prose-chain criticals, on real vendor lines ──
+  { technique: "T1486", desc: "Ransom note dropped across a file share", line: "<134>Aug 22 14:01:00 fs01 Sysmon: File created: Image: C:\\Users\\Public\\lb3.exe TargetFilename: D:\\finance\\HOW_TO_DECRYPT.txt" },
+  { technique: "T1486", desc: "Ransom note naming a Tor payment site", line: "<134>Aug 22 14:02:00 fs01 dlp: file RESTORE-MY-FILES.txt contains lockbitapt2yfbt7lchxejug47kmqvqqxvvjpqkmevv4l3azl3gy6pyd.onion — contact to decrypt and pay" },
+  { technique: "T1556.001", desc: "Skeleton key installed with mimikatz on a DC", line: "<134>Aug 22 14:05:00 dc01 Sysmon: Process Create: mimikatz.exe privilege::debug misc::skeleton, User: CORP\\Administrator" },
+  { technique: "T1556.001", desc: "Remote thread written into LSASS on a domain controller", line: "<134>Aug 22 14:06:00 dc01 edr: CreateRemoteThread into lsass.exe from rundll32.exe pid 4412" },
+  { technique: "T1606.002", desc: "SAML assertion accepted with an invalid signature", line: "<134>Aug 22 14:10:00 idp01 shibboleth: SAMLResponse for user jdoe — signature validation failed, issuer urn:acme:idp" },
+  { technique: "T1606.002", desc: "XML signature wrapping against the SP", line: "<134>Aug 22 14:11:00 sp01 saml: XML signature wrapping detected — Signature element moved, assertion is not signed" },
+  { technique: "T1548.005", desc: "AWS role chaining — an assumed role assuming another", line: "<134>Aug 22 14:15:00 cloudtrail aws: eventName=AssumeRole userIdentity={\"type\":\"AssumedRole\",\"arn\":\"arn:aws:sts::123456789012:assumed-role/build-ci/i-0a1b\"} requestParameters={roleArn=arn:aws:iam::123456789012:role/admin}" },
+  { technique: "T1611", desc: "Container mounting the host root writable", line: "<134>Aug 22 14:20:00 k8s-api audit: pods/create volumes=[{\"hostPath\":{\"path\":\"/etc\"},\"readOnly\":false}] namespace=default user=svc-deploy" },
+  { technique: "T1611", desc: "Docker socket mounted into a container", line: "<134>Aug 22 14:21:00 node-4 dockerd: container create -v /var/run/docker.sock:/var/run/docker.sock image=alpine:latest" },
+  { technique: "T1560.001", desc: "Data staged in a password-protected split archive", line: "<134>Aug 22 14:25:00 ws-4471 Sysmon: Process Create: rar.exe a -hpS3cret! -v100m C:\\Users\\Public\\out.rar D:\\finance\\" },
+  { technique: "T1560.001", desc: "7-Zip packing a share into the temp directory with a password", line: "<134>Aug 22 14:26:00 ws-4471 Sysmon: Process Create: 7z.exe a -pP@ssw0rd123 C:\\Windows\\Temp\\stage.7z \\\\fs01\\finance$" },
+  { technique: "T1562.001", desc: "Vulnerable driver loaded to strip LSASS protection", line: "<134>Aug 22 14:30:00 ws-4471 Sysmon: Driver loaded: C:\\Windows\\Temp\\RTCore64.sys, Signed: true, Signature: MICRO-STAR INTERNATIONAL" },
+  { technique: "T1562.001", desc: "PPLdump run against LSASS", line: "<134>Aug 22 14:31:00 ws-4471 Sysmon: Process Create: PPLdump.exe lsass.exe C:\\Windows\\Temp\\lsass.dmp" },
+  { technique: "T1014", desc: "Kernel module resolving the syscall table", line: "<85>Aug 22 14:35:00 lnx01 kernel: module rk_mod: kallsyms_lookup_name(\"sys_call_table\") resolved, __x64_sys_getdents64 hooked" },
+  { technique: "T1014", desc: "Out-of-tree module tainting the kernel", line: "<85>Aug 22 14:36:00 lnx01 kernel: loading out-of-tree module taints kernel — diamorphine loaded by insmod uid=0" },
+  { technique: "T1055.013", desc: "Process Doppelganging via an NTFS transaction", line: "<134>Aug 22 14:40:00 ws-4471 edr: NtCreateTransaction then NtCreateSection SEC_IMAGE from a transacted file, NtRollbackTransaction by pid 4412" },
+  { technique: "T1190", desc: "Ivanti Connect Secure auth bypass request", line: "<134>Aug 22 14:45:00 ics-vpn access: 10.9.9.9 - - \"GET /api/v1/totp/user-backup-code/../../license/keys-status/ HTTP/1.1\" 200 512" },
+  { technique: "T1190", desc: "Ivanti command injection against user-roles", line: "<134>Aug 22 14:46:00 ics-vpn access: 10.9.9.9 - - \"POST /api/v1/configuration/users/user-roles/user-role/rest-userrole1/web/web-bookmarks/bookmark;id=1 HTTP/1.1\" 200" },
+  { technique: "T1566.002", desc: "CVE-2024-38112 .url shortcut invoking the retired MSHTML engine", line: "<134>Aug 22 14:50:00 ws-4471 Sysmon: File created: TargetFilename: C:\\Users\\jdoe\\Downloads\\invoice.url containing URL=mhtml:https://cdn.example.net/p.html!x-usc:https://cdn.example.net/p.html" },
+  { technique: "T1611", desc: "nsenter used to enter PID 1's namespaces", line: "<85>Aug 22 14:55:00 node-4 auditd: type=EXECVE argc=6 a0=\"nsenter\" a1=\"--target\" a2=\"1\" a3=\"--mount\" a4=\"--\" a5=\"/bin/bash\" uid=0" },
+  { technique: "T1611", desc: "cgroup release_agent written from inside a container", line: "<85>Aug 22 14:56:00 node-4 auditd: echo /cmd > /sys/fs/cgroup/rdma/release_agent, notify_on_release set by pid 4412 in container c9f2" },
+  { technique: "T1059.001", desc: "Empire agent tasking over its default C2 URI", line: "<134>Aug 22 15:00:00 proxy01 squid: 10.1.2.3 GET http://10.9.9.9/admin/get.php 200 4120 \"Mozilla/5.0\" — powershell.exe DownloadString" },
+  // Stopping a backup service was dropped from "Security Tool Disabled" to fit its
+  // pattern under the shape-gate cap. These two prove the ground is still covered
+  // by the six rules that own it, rather than leaving that as an assumption.
+  { technique: "T1490", desc: "Veeam backup service stopped from the command line", line: "<134>Aug 22 15:10:00 bkp01 Sysmon: Process Create: CommandLine: net stop VeeamBackupSvc, User: CORP\\svc-deploy" },
+  { technique: "T1490", desc: "Acronis agent service disabled before encryption", line: "<134>Aug 22 15:11:00 bkp01 Sysmon: Process Create: CommandLine: sc.exe config AcronisAgent start= disabled" },
 ];

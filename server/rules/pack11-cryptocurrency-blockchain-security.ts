@@ -1522,7 +1522,12 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects PowerShell Empire post-exploitation framework activity on endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(powershell.*empire.*agent|empire.*framework.*detect|empire.*stager.*powershell|BC-Security.*empire|empire.*listener.*connect|powershell.*empire.*module.*exec)" },
+      // Rewritten on real evidence. Empire's agent does not log its own name. Its
+      // default C2 profile does though -- the stager and tasking URIs are fixed
+      // strings in the framework, and they show up in proxy and web logs. The
+      // module invocations are the other half, since an operator running
+      // Invoke-Mimikatz through Empire leaves the cmdlet name in script-block logs.
+      { field: "message", operator: "regex", value: "(?i)(\\bInvoke-Empire\\b|\\bEmpireProject\\b|BC[\\s_-]?Security[^\\n]{0,24}Empire|Empire[\\s_-]?(stager|launcher|listener|agent)\\b|\\/admin\\/get\\.php|\\/news\\.php[^\\n]{0,50}(session|SESSIONID)|\\/login\\/process\\.php|(DownloadString|DownloadData)[^\\n]{0,80}(\\/admin\\/get\\.php|\\/login\\/process\\.php|\\/news\\.php))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1631,12 +1636,13 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects process doppelgänging technique which uses NTFS transactions to evade file scanning.",
     ruleType: "pattern_match",
     conditions: [
-      // Survivor of 2 rules that all fired on each other's records.
-      // A library-wide multiplicity sweep found them: the alert-multiplicity
-      // bench only sees rules a SCENARIO reaches, and none of these had one, so
-      // 2 rules for one signal cost nothing until the signal arrived. This is
-      // the union of the family, at the highest severity any member carried.
-      { field: "message", operator: "regex", value: "(?i)(?:(process.*doppelgang|NTFS.*transaction.*process.*inject|transacted.*hollow.*process|NtCreateTransaction.*inject|doppelgang.*evade.*AV|process.*ghosting.*inject))|(?:(process.*doppelgang|NtCreateTransaction.*malicious|NTFS.*transaction.*hollow|doppelgang.*TxF.*inject|process.*doppel.*evade))" },
+      // Rewritten on real evidence, and the machine-made union of two identical
+      // definitions written out by hand. The technique IS the NTFS transaction API
+      // sequence -- create a transaction, write the payload into a transacted file,
+      // map a SEC_IMAGE section from it, roll the transaction back so nothing ever
+      // touched disk. Those API names appear in EDR telemetry; "doppelgang.*evade
+      // .*AV" appears nowhere.
+      { field: "message", operator: "regex", value: "(?i)(process[\\s_-]?doppelg[\\xe4a]ng|process[\\s_-]?ghosting|NtCreateTransaction|CreateFileTransacted[AW]?|NtRollbackTransaction|NtCreateSection[^\\n]{0,90}SEC_IMAGE|SEC_IMAGE[^\\n]{0,60}(transact|TxF)|\\bTxF\\b[^\\n]{0,30}(inject|hollow|load|section))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1664,41 +1670,6 @@ export const RULES_PACK11: SeedRule[] = [
     alertTitle: "Bring Your Own Vulnerable Driver (BYOVD) Attack",
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1068"],
-  },
-  {
-    name: "Antivirus Process Tampering",
-    description: "Detects attempts to terminate, suspend, or tamper with antivirus/EDR processes to disable security tooling.",
-    ruleType: "pattern_match",
-    conditions: [
-      // The three concrete alternatives named the VENDOR ("taskkill crowdstrike"),
-      // but a kill command names the BINARY — `taskkill /F /IM CSFalconService.exe`
-      // — so probing a real Sysmon process-create for exactly that matched nothing,
-      // here or in any other rule. Killing the EDR agent is the step that makes the
-      // rest of an intrusion unobservable, and it was uncovered.
-      //
-      // Listed by the process/service names the agents actually run under, across
-      // the kill verbs an operator has available (taskkill, PowerShell
-      // Stop-Process/Stop-Service, sc stop/delete, net stop, wmic … delete).
-      // The three concrete alternatives named the VENDOR ("taskkill crowdstrike"),
-      // but a kill command names the BINARY — `taskkill /F /IM CSFalconService.exe`
-      // — so probing a real Sysmon process-create for exactly that matched nothing,
-      // here or in any other rule. Killing the EDR agent is the step that makes the
-      // rest of an intrusion unobservable, and it was uncovered.
-      //
-      // Listed by the process/service names the agents actually run under, across
-      // the kill verbs an operator has. Kept under the runtime shape gate's 500-char
-      // ceiling on purpose: a first draft ran to 734 chars, which isSafeRegexShape
-      // REJECTS, and a rejected regex compiles to nothing — the rule would have
-      // shipped enabled and inert, the exact failure this edit set out to fix.
-      { field: "message", operator: "regex", value: "(?i)((?:\\btaskkill|stop-(?:\\bprocess|\\bservice)|sc (?:\\bstop|\\bdelete|\\bconfig)|net stop|\\bpskill)[^\\n]{0,120}(?:\\bcsfalcon|\\bcsagent|sentinelagent|\\bcylancesvc|\\bcbdefense|carbonblack|\\bxagt|\\bwindefend|\\bmsmpeng|\\bmssense|\\bsophos|\\bsavservice|\\bmcshield|\\bekrn|\\btmccsf|elastic-agent|\\bosqueryd|\\bwazuh)|EDR.*process.*terminate|antivirus.*service.*stop.*force|security.*process.*tamper)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Defense Evasion",
-    alertTitle: "Antivirus/EDR Process Tampering Attempt",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1562.001"],
   },
   {
     name: "Endpoint Memory Forensic Evasion",

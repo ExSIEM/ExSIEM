@@ -217,19 +217,22 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "A process opened a handle to lsass.exe with memory-read rights — the core credential-dumping primitive behind Mimikatz, procdump, comsvcs.dll and most infostealers, regardless of the tool name on disk.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)\\blsass" },
-      // Absorbs "LSASS Memory Dump", "LSASS Memory Dump via ProcDump" and
-      // "Mimikatz LSASS Memory Dump". SIX rules shipped for T1003.001, all
-      // critical, all firing on the same line — procdump against lsass raised
-      // five alerts and a mimikatz dump raised four. They collapse to two with a
-      // real distinction: THIS rule is behavioural (something touched the
-      // process), and "Credential Dumping Tool Detected" is a named-tool
-      // signature. Both firing on one event is legitimate — a tool verdict and a
-      // behaviour are different evidence. Five copies of one sentence are not.
+      // The second condition used to accept the bare tokens `process access` and
+      // `granted access`, so EVERY Sysmon event 10 naming lsass fired it -- and
+      // Windows opens a handle to lsass constantly: wininit, svchost, the AV engine,
+      // Task Manager drawing its process list. Measured on a benign wininit handle
+      // at GrantedAccess 0x1000, it alerted at critical.
       //
-      // The first condition above pins this to lsass, which is what makes a bare
-      // \bdump\b safe here: it can only match alongside the process name.
-      { field: "message", operator: "regex", value: "(?i)(process\\s*access|processaccess|granted\\s*access|grantedaccess|\\b0x1010|\\b0x1410|createremotethread|open\\s*process|mini\\s?dump|\\bcomsvcs|\\bprocdump|\\bnanodump|\\bdumpert|\\bdump\\b|\\bhandle\\b|\\bsekurlsa|\\bwce\\b|task\\s*manager)" },
+      // 0x1000 is PROCESS_QUERY_LIMITED_INFORMATION -- it cannot read a byte of
+      // memory. Dumping credentials requires PROCESS_VM_READ (0x0010), which is what
+      // makes 0x1010 / 0x1410 / 0x1438 the masks worth waking someone for. The
+      // access mask IS the discriminator, and the rule now reads it, along with the
+      // dump tooling and techniques that do not need one.
+      //
+      // `\bhandle\b` and `open process` also went: both appear in ordinary text
+      // beside the word lsass, and neither says anything about what was accessed.
+      { field: "message", operator: "regex", value: "(?i)\\blsass" },
+      { field: "message", operator: "regex", value: "(?i)(\\b0x1010\\b|\\b0x1410\\b|\\b0x1418\\b|\\b0x1438\\b|\\b0x143a\\b|\\b0x1f[13]fff\\b|\\b0x1fffff\\b|granted\\s?access[^\\n]{0,6}0x[0-9a-f]{0,3}1[04]1[08]\\b|createremotethread|mini\\s?dump|MiniDumpWriteDump|\\bcomsvcs|\\bprocdump|\\bnanodump|\\bdumpert|\\bhandlekatz|\\bsekurlsa|\\bmimikatz|\\bwce\\b|\\bdump\\b|lsass\\.dmp|PROCESS_VM_READ|task\\s?manager)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -474,17 +477,30 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Antivirus, EDR, or firewall was disabled or stopped",
     ruleType: "pattern_match",
     conditions: [
-      // A product word ANYWHERE and a stop word ANYWHERE. "firewall" appears in
-      // ordinary network records and "remove" in ordinary package records, so
-      // `apt: Removing linux-firmware-image` and `admin removed firewall rule`
-      // both satisfied it. The thing being stopped now has to BE the agent: a
-      // service or driver name, a Defender preference, or a filter unload.
-      // Narrowing it the first time dropped two real detections the efficacy
-      // suite caught immediately -- `net stop "Sophos Endpoint Defense Service"`
-      // and `sc config VeeamBackupSvc start= disabled`, both ransomware
-      // preparation. A service-stop verb naming a security or BACKUP product is
-      // its own branch now; `net stop spooler` still stays quiet.
-      { field: "message", operator: "regex", value: "(?i)((stop|disabl|kill|uninstall|unload|remov|terminat)\\w{0,4}[^\\n]{0,40}\\b(windefend|msmpeng|csfalcon|cbdefense|sentinelagent|xagt|cylancesvc|amsi|wdfilter|sysmon)|(net(\\.exe)?\\s{1,3}stop|sc(\\.exe)?\\s{1,3}(stop|config)|Stop-Service|Set-Service)[^\\n]{0,70}(defender|sophos|symantec|mcafee|kaspersky|\\beset\\b|bitdefender|carbonblack|crowdstrike|falcon|sentinelone|cylance|veeam|acronis|backup|commvault)|Disable(Realtime|AntiSpy|Behavior)\\w{0,12}|TamperProtection[^\\n]{0,20}\\b0\\b|fltmc[^\\n]{0,20}unload)" },
+      // Absorbs "Antivirus Process Tampering" -- it was the third rule firing on one
+      // `sc stop CSFalconService`, alongside this and "EDR Agent Tampered or
+      // Uninstalled". The split kept is by ACTION, because the remediation differs:
+      // this rule covers protection STOPPED or disabled, the EDR rule covers the
+      // agent REMOVED. taskkill / pskill / Stop-Process and seven sensor service
+      // names come across from the retired rule.
+      //
+      // The PROXIMITY BOUND between the verb and the product name is load-bearing,
+      // which is not obvious and cost a measurement to learn. Merging the two rules
+      // took the pattern to 630 characters, past the seeder's 500-char shape gate,
+      // and the obvious fix was to split verb and target into two AND-ed conditions.
+      // That made `net stop spooler` -- what every helpdesk does -- raise a critical,
+      // because the line came from SYSMON and `sysmon` is in the product list. With
+      // the verb and the product in separate conditions, the reporting product reads
+      // exactly like the targeted one.
+      //
+      // Fitting inside the cap therefore meant dropping vendors, and the candidates
+      // were veeam / acronis / commvault. Stopping a backup service is ransomware
+      // preparation and worth keeping -- except six other rules already own it
+      // ("Backup Job Disabled or Deleted", "Backup System Destruction", "Backup
+      // Schedule Modification", "Hive Ransomware Veeam Backup Targeting", "Shadow
+      // Copy Deletion", "Ransomware Deployment Kill Switch"), which the efficacy
+      // corpus now proves rather than assumes. Nothing was lost.
+      { field: "message", operator: "regex", value: "(?i)((net|sc)[^\\n]{0,6}(stop|delete|config)|Stop-(Service|Process)|taskkill|pskill|(disabl|uninstall|unload|terminat|stopp)\\w{0,4})[^\\n]{0,50}\\b(windefend|ms(mpeng|sense)|defender|csfalcon|csagent|crowdstrike|falcon|cbdefense|carbonblack|sentinel(agent|one)|cylance|xagt|amsi|wdfilter|sysmon|savservice|sophos|mcshield|mcafee|symantec|kaspersky|ekrn|bitdefender|tmccsf|elastic-agent|osqueryd|wazuh)|Disable(Realtime|AntiSpy|Behavior)\\w{0,12}|TamperProtection[^\\n]{0,20}\\b0\\b|fltmc[^\\n]{0,20}unload" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,

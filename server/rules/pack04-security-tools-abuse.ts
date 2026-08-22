@@ -489,21 +489,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
 
   // ── Data Staging & Collection ──────────────────────────────────────────────
   {
-    name: "Archive File Created with Unusual Password",
-    description: "Detects creation of password-protected archives (ZIP, RAR, 7z) in staging locations commonly used before data exfiltration.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(7z.*-p.*\\.(\\bzip|\\brar|\\b7z)|winrar.*-hp.*Temp|zip.*password.*AppData|archive.*encrypted.*Temp|rar.*-hp.*public)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Encrypted Archive Created in Staging Directory",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1560.001"],
-  },
-  {
     name: "Screen Capture Tool Executed",
     description: "Detects execution of screen capture tools that may be used to collect sensitive information displayed on screen.",
     ruleType: "pattern_match",
@@ -1228,7 +1213,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects the Skeleton Key attack that patches LSASS on a domain controller to allow any user to authenticate with a single master password.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(skeleton.*key|mimikatz.*misc.*skeleton|LSASS.*patched.*domain.*controller|dc.*lsass.*unusual.*modification|NetLogon.*anomaly.*every.*user)" },
+      // Rewritten on real evidence. The attack patches LSASS on a DC so every account
+      // accepts one master password -- and by design it is quiet: no log says
+      // "NetLogon anomaly every user". What IS observable is the tool invocation
+      // (mimikatz misc::skeleton), a remote process writing into lsass.exe, or the
+      // DC being rebooted into DSRM to allow the patch.
+      { field: "message", operator: "regex", value: "(?i)(misc::skeleton|skeleton[\\s_-]?key[^\\n]{0,40}(inject|install|patch|attack|implant)|mimikatz[^\\n]{0,40}skeleton|lsass\\.exe[^\\n]{0,90}(WriteProcessMemory|VirtualAllocEx|CreateRemoteThread)|(^|\\D)4673\\D[^\\n]{0,120}SeDebugPrivilege[^\\n]{0,60}lsass|safe[\\s_-]?mode[^\\n]{0,20}(with[\\s_-]?)?(DSRM|directory[\\s_-]?services[\\s_-]?restore))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1731,7 +1721,23 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects containers with sensitive host paths mounted as writable volumes, enabling host filesystem modification.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(hostPath.*(\\/(\\betc|\\bbin|\\busr|\\bsbin|\\bboot|\\bsys|\\bproc)).*readWrite|volume.*host.*path.*/etc.*rw|container.*host.*volume.*sensitive.*write)" },
+      // Rewritten on real evidence, then narrowed by its own decoy. A Kubernetes
+      // admission or audit record carries the volume spec as JSON --
+      // "hostPath":{"path":"/etc"} with "readOnly":false -- not the phrase
+      // "volume host path /etc rw".
+      //
+      // The sensitive-path branch first stood alone and alerted at critical on a
+      // READ-ONLY mount of /usr/share/zoneinfo, which half the cluster does for
+      // timezone data. The rule is named for a WRITABLE mount, so writability is now
+      // required throughout -- expressed as a negation because Kubernetes defaults
+      // hostPath to read-write: a spec with no readOnly key at all IS writable, and
+      // demanding the literal "readOnly":false would miss exactly that case.
+      //
+      // The docker socket is deliberately outside the qualifier. Mounting it is a
+      // full host takeover whether or not it is read-only, since the daemon on the
+      // other end will happily start a privileged container.
+      { field: "message", operator: "regex", value: "(?i)(hostPath[^\\n]{0,140}\\\"?readOnly\\\"?[\\s:=\\\"]{1,4}false|\\\"?readOnly\\\"?[\\s:=\\\"]{1,4}false[^\\n]{0,140}hostPath|hostPath[^\\n]{0,90}\\\"?path\\\"?[\\s:=\\\"]{1,4}\\\"?\\/(etc|root|var|usr|bin|sbin|boot|proc|sys)?[\\\"\\/,}]|(-v|--volume|--mount)[^\\n]{0,20}\\/var\\/run\\/docker\\.sock|docker\\.sock[^\\n]{0,40}(:\\/|mount|volume)|(-v|--volume)\\s{1,3}\\/:\\/)" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\\"?readOnly\\\"?[\\s:=\\\"]{1,4}true|:ro\\b|,ro[,\\s\\\"}]|\\bread-only\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

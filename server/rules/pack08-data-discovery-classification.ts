@@ -1480,8 +1480,14 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects data collection and staging patterns preceding exfiltration.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mass.*file.*copy.*staging|archive.*compress.*large|7zip.*archive.*sensitive|zip.*compress.*bulk.*file)" },
-      { field: "message", operator: "regex", value: "(?i)(upload.*external.*large|cloud.*upload.*archive|FTP.*PUT.*large|exfil.*archive.*upload)" },
+      // Rewritten on real evidence. "archive.*compress.*large" is a description of the
+      // behaviour; a process-create event writes the command line. Staging is an
+      // archiver invoked with a PASSWORD or SPLIT-VOLUME flag -- rar a -hp, 7z -p,
+      // -v100m -- which is what separates an attacker packing data for egress from
+      // the backup job that compresses the same directory every night. The second
+      // condition keeps it to the scratch locations staging actually uses.
+      { field: "message", operator: "regex", value: "(?i)((\\brar(\\.exe)?\\b|\\b7z[agr]?(\\.exe)?\\b|\\bwinrar\\b|Compress-Archive|\\bzip(\\.exe)?\\b|\\btar\\b)[^\\n]{0,120}(-hp\\S{0,40}|-p\\S{4,40}|-v\\d{2,}[kmgKMG]\\b|--password)|makecab[^\\n]{0,60}\\/[dD]|\\besentutl\\b[^\\n]{0,40}\\/y)" },
+      { field: "message", operator: "regex", value: "(?i)(\\\\Temp\\\\|\\/tmp\\/|%temp%|\\bappdata\\b|programdata|\\\\Users\\\\Public|\\\\Windows\\\\Tasks|\\/dev\\/shm|\\bstaging\\b|\\\\\\\\[^\\n]{0,40}\\\\[a-z0-9_$-]{1,20}\\$)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,

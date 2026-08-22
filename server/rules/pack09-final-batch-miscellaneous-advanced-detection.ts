@@ -957,7 +957,12 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects system call hooking by rootkits to hide processes or files.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(syscall.*hook.*rootkit|SSDT.*hook.*detect|inline.*hook.*syscall|kernel.*hook.*hide.*process|SSDT.*tamper.*detect)" },
+      // Rewritten on real evidence. "syscall.*hook.*rootkit" waits for a product to
+      // announce a rootkit. The kernel itself is far more forthcoming: the symbol a
+      // hooking module resolves (sys_call_table, kallsyms_lookup_name), the ftrace
+      // or kprobe registration on a syscall entry point, and the taint flag the
+      // kernel prints when an out-of-tree or unsigned module is loaded.
+      { field: "message", operator: "regex", value: "(?i)(sys_call_table|kallsyms_lookup_name[^\\n]{0,60}(sys_|__x64_sys_)|register_kprobe[^\\n]{0,60}(sys_|__x64_sys_)|ftrace[^\\n]{0,40}hook[^\\n]{0,40}(sys_|syscall)|\\bSSDT\\b[^\\n]{0,40}(hook|modif|patch|tamper)|\\bIDT\\b[^\\n]{0,30}(hook|patch)|inline[\\s_-]?hook[^\\n]{0,30}(syscall|sys_|Nt[A-Z])|module[^\\n]{0,40}(taint|unsigned|out-of-tree)[^\\n]{0,60}(load|insmod)|loading out-of-tree module)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

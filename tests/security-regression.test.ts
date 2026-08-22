@@ -16237,9 +16237,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
       "…and excludes the trusted-installer paths that legitimately rewrite those binaries during servicing");
   }
 
-  const avV = condVals(ruleBody("Antivirus Process Tampering")).join("\n");
-  ok(/csfalcon/i.test(avV) && /msmpeng/i.test(avV),
-    "the EDR-tamper rule names the agent BINARIES (CSFalconService, MsMpEng) — a kill command names the binary, never the vendor");
+  // Repointed by BEHAVIOUR after "Antivirus Process Tampering" was retired into
+  // this rule — it was the third rule firing on one `sc stop CSFalconService`,
+  // found by the multiplicity bench rather than by reading names. The invariant
+  // is about whichever rule owns the kill-the-sensor evidence, not about a title.
+  // Asserted by BEHAVIOUR, not by spelling. The literal form of this check —
+  // /csfalcon/ && /msmpeng/ on the source text — failed the moment the vendor list
+  // was compressed to `ms(mpeng|sense)` to fit the 500-char shape cap, even though
+  // the rule still matches MsMpEng perfectly. Invariant 850's comment makes the
+  // same point about the other direction: characters are not free, and a check
+  // that pins one spelling blocks the compression that keeps a rule alive. So
+  // compile the pattern and feed it the command lines an attacker actually runs.
+  const avVals = condVals(ruleBody("Security Tool Disabled"));
+  ok(avVals.length > 0, "the EDR-tamper rule's conditions were located");
+  for (const line of [
+    String.raw`Sysmon: Process Create: CommandLine: sc.exe stop CSFalconService`,
+    String.raw`Sysmon: Process Create: CommandLine: taskkill /F /IM MsMpEng.exe`,
+  ]) {
+    ok(avVals.some((v) => { try { return new RegExp(v, "i").test(line); } catch { return false; } }),
+      `the EDR-tamper rule matches the agent BINARY on the command line — a kill command names the binary, never the vendor  [${line.slice(line.indexOf("CommandLine:") + 13)}]`);
+  }
 
   const whV = condVals(ruleBody("Admission Webhook Modification")).join("\n");
   ok(/webhookconfiguration/i.test(whV) && /delete\|update\|patch/i.test(whV.replace(/\\b/g, "")),
@@ -16255,7 +16272,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Every regex here must pass the runtime shape gate. A rejected regex compiles
   // to NOTHING, so an over-long pattern ships the rule enabled and inert — which
   // is what a 734-char first draft of the EDR rule would have done.
-  for (const label of ["Accessibility Feature Hijacking (Sticky Keys)", "Antivirus Process Tampering",
+  for (const label of ["Accessibility Feature Hijacking (Sticky Keys)", "Security Tool Disabled",
                        "Admission Webhook Modification", "Database Privilege Escalation"] as const) {
     const vals = condVals(ruleBody(label));
     ok(vals.length > 0, `${label}: the regex extractor found conditions — a zero parse would make the shape check vacuous`);
@@ -17396,7 +17413,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 1024;
+  const CEILING = 1007;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
