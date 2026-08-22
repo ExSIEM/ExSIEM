@@ -1879,7 +1879,13 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
       // lower severity. Folded in SeImpersonatePrivilege abuse and the rest of the
       // potato family. Named-pipe impersonation deliberately stays with its own
       // rule — the two are different techniques and the boundary is kept clean.
-      { field: "message", operator: "regex", value: "(?i)(ImpersonateLoggedOnUser|DuplicateTokenEx|SeImpersonatePrivilege[^\\n]{0,40}(exploit|abuse|unexpected)|token[^\\n]{0,20}(impersonation|theft|steal)|juicy[\\s_-]?potato|rotten[\\s_-]?potato|sweet[\\s_-]?potato|hot[\\s_-]?potato|printspoofer|incognito[^\\n]{0,20}token)" },
+      // The bare `token.*theft` branch was firing on a CLOUD posture finding — a
+      // hardening report that names IMDSv1 and then explains that an SSRF "could
+      // steal" the role credentials. A rule reading the explanation accuses the
+      // report. This is a Windows technique (T1134.001), so the generic branch now
+      // needs a Windows word next to it: an access/primary/user token, or theft
+      // named alongside a process, SYSTEM or lsass.
+      { field: "message", operator: "regex", value: "(?i)(ImpersonateLoggedOnUser|DuplicateTokenEx|SeImpersonatePrivilege[^\\n]{0,40}(exploit|abuse|unexpected)|(access|primary|windows|user)[\\s_-]?token[^\\n]{0,20}(impersonat|theft|steal|stol)|token[\\s_-]?(impersonation|theft)[^\\n]{0,30}(windows|process|SYSTEM|lsass)|juicy[\\s_-]?potato|rotten[\\s_-]?potato|sweet[\\s_-]?potato|hot[\\s_-]?potato|printspoofer|incognito[^\\n]{0,20}token)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

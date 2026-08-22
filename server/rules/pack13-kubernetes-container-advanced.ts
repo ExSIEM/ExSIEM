@@ -212,7 +212,10 @@ export const RULES_PACK13: SeedRule[] = [
       // EternalChampion, EternalSynergy), the DoublePulsar implant that follows a
       // successful run, and the Trans2 SESSION_SETUP artefact the exploit leaves
       // on the wire. SMB1 being DISABLED by policy stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(EternalBlue|Eternal[\\s_-]?(Romance|Champion|Synergy)|DoublePulsar|MS17-010|CVE-2017-014[3-8]|\\bSMBv?1\\b[^\\n]{0,60}(Trans2|exploit|buffer[\\s_-]?overflow|overflow)|Trans2[^\\n]{0,40}(SESSION_SETUP|exploit))" },
+      // The family names now need an event word within 60 characters. A posture
+      // report saying "a worm such as EternalBlue could spread laterally" is
+      // ADVICE about a weakness, not a sighting, and the bare name read it as one.
+      { field: "message", operator: "regex", value: "(?i)((EternalBlue|Eternal[\\s_-]?(Romance|Champion|Synergy)|DoublePulsar|MS17-010)[^\\n]{0,60}(exploit|attempt|blocked|detect|traffic|implant|scan|payload|signature)|(exploit|attempt|blocked|detect|traffic|implant|scan)[^\\n]{0,40}(EternalBlue|DoublePulsar|MS17-010)|CVE-2017-014[3-8]|\\bSMBv?1\\b[^\\n]{0,60}(Trans2|exploit|buffer[\\s_-]?overflow|overflow)|Trans2[^\\n]{0,40}(SESSION_SETUP|exploit))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -775,7 +778,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects theft or abuse of Azure Managed Identity tokens from IMDS endpoint.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IMDS.*token.*steal|169\\.254\\.169\\.254.*token.*exfil|managed.*identity.*token.*abuse|azure.*IMDS.*metadata.*exfil|MSI.*token.*steal|managed.*identity.*escalat)" },
+      // Was firing on an AWS posture line, because `IMDS.*token.*steal` matched a
+      // report about EC2 IMDSv1. An AZURE rule accusing an AWS instance is the
+      // wrong-framework class invariant 844 exists for. It now needs Azure, MSI or
+      // managed-identity next to the theft, or the Azure metadata token endpoint
+      // itself — which is a different path from the AWS one.
+      { field: "message", operator: "regex", value: "(?i)((azure|\\bMSI\\b|managed[\\s_-]?identity)[^\\n]{0,60}token[^\\n]{0,40}(steal|stol|theft|exfil|abuse)|token[^\\n]{0,40}(steal|stol|theft|exfil)[^\\n]{0,40}(azure|\\bMSI\\b|managed[\\s_-]?identity)|169\\.254\\.169\\.254[^\\n]{0,60}(identity\\/oauth2|metadata\\/identity)|managed[\\s_-]?identity[^\\n]{0,40}escalat)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

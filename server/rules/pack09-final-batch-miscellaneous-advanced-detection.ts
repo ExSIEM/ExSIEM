@@ -465,21 +465,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1210"],
   },
   {
-    name: "Cloud Metadata Service IMDS Abuse",
-    description: "Detects exploitation of Instance Metadata Service endpoints on various cloud providers.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(169\\.254\\.169\\.254.*SSRF.*abuse|IMDS.*exploit.*cloud|instance.*metadata.*SSRF|cloud.*metadata.*service.*SSRF.*exploit|AWS.*GCP.*Azure.*IMDS.*SSRF)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Cloud Instance Metadata Service (IMDS) SSRF Abuse",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1552.005"],
-  },
-  {
     name: "XML Signature Wrapping Attack",
     description: "Detects XML signature wrapping attacks targeting SAML or other XML-based authentication.",
     ruleType: "pattern_match",

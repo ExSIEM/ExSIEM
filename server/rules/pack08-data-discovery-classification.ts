@@ -1155,7 +1155,13 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects attempts to delete or modify immutable/WORM backup storage.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DeleteObjectVersion|PutObjectLockConfiguration|DeleteObjectLock|BypassGovernanceRetention|object.?lock|\\bWORM\\b|immutab\\w*.{0,24}(\\bdelete|\\bremove|\\bdisable))" },
+      // `\bWORM\b` matched the word "worm" in a posture line reading "a worm such
+      // as EternalBlue could spread laterally". WORM here means write-once storage;
+      // case-insensitively it is also the malware sense, and nothing separated the
+      // two. Every storage term now needs a weakening verb near it — and that fixed
+      // a second defect the decoy exposed: `WORM retention ENABLED` is the hardened
+      // state, and the old pattern alerted on it as a deletion attempt.
+      { field: "message", operator: "regex", value: "(?i)(DeleteObjectVersion|DeleteObjectLock|BypassGovernanceRetention|PutObjectLockConfiguration[^\\n]{0,60}(GOVERNANCE|\\boff\\b|remov|disab)|(object[\\s_.-]?lock|\\bWORM\\b|immutab\\w{0,6})[^\\n]{0,24}(delete|remov|disabl|bypass|shorten|reduc)|(delete|remov|disabl|bypass)[^\\n]{0,24}(object[\\s_.-]?lock|\\bWORM\\b|immutab\\w{0,6}))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

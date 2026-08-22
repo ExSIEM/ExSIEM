@@ -102,7 +102,7 @@ export const RULES_PACK03: SeedRule[] = [
     mitreTechniqueIds: ["T1537"],
   },
   {
-    name: "AWS EC2 Instance Metadata Service Abuse",
+    name: "Cloud Instance Metadata Service (IMDS) Abuse",
     description: "Detects attempts to access EC2 instance metadata service (IMDS) for credential theft from within instances.",
     ruleType: "pattern_match",
     conditions: [

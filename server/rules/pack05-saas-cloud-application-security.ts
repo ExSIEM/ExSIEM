@@ -133,7 +133,12 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects known Windows kernel privilege escalation exploits including EternalBlue derivatives and common local privilege escalation CVEs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EternalBlue|MS17-010|CVE-2021-36934.*HiveNightmare|CVE-2022-21999.*SpoolFool|kernel.*exploit.*priv.*esc|win32k.*privilege.*escalation|ntoskrnl.*exploit)" },
+      // Dropped EternalBlue and MS17-010. They belong to the SMB rule named for
+      // them — EternalBlue is a remote SMB exploit, not a local kernel privilege
+      // escalation, and the description's claim about "EternalBlue derivatives"
+      // was doing the work the pattern could not. What is left is the local
+      // privesc set: HiveNightmare, SpoolFool, PrintNightmare, win32k, ntoskrnl.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2021-36934|HiveNightmare|SeriousSAM|CVE-2022-21999|SpoolFool|PrintNightmare|CVE-2021-34527|win32k[^\\n]{0,40}(privilege|escalat|exploit)|ntoskrnl[^\\n]{0,40}exploit|kernel[^\\n]{0,30}exploit[^\\n]{0,30}(privilege|escalat)|\\bKASLR\\b[^\\n]{0,30}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

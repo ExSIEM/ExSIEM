@@ -151,6 +151,12 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   // and the reason the older, slower instrument is still worth running.
   "Linux LD_PRELOAD Hijacking": "Linux LD_PRELOAD Injection",
   "Container Process Execution via exec": "Kubernetes Pod Exec into Running Container",
+  // A multi-cloud duplicate, plus a name that was narrower than the rule. The
+  // survivor keys on 169.254.169.254, which is the metadata address on AWS, Azure
+  // and GCP alike — so calling it "AWS EC2" told a responder it covered one cloud
+  // when it covers three.
+  "Cloud Metadata Service IMDS Abuse": "Cloud Instance Metadata Service (IMDS) Abuse",
+  "AWS EC2 Instance Metadata Service Abuse": "Cloud Instance Metadata Service (IMDS) Abuse",
   // ── 2.1075.0 ─────────────────────────────────────────────────────────────
   // The audit's third tier, 0.66-0.99. Two three-way clusters this time: COM
   // object hijacking under three names, and four kernel-module rules that were
