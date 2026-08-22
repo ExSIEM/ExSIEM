@@ -3,6 +3,21 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1098.0] - 2026-08-22
+
+### Fixed
+
+- **Abnormal Security's gate required a field the product never sends.** Its Threat Log has no `severity`; it grades an attack by `attackType` and `attackedParty`. So a documented BEC — `threatId` and `attackType` both present — failed the gate and fell through to the Office 365 message-trace path, which accepts any record carrying a sender or a recipient. An auto-remediated Billing Account Update Fraud against a VIP was filed as a plain message trace at `info`, under a different vendor's name, with the attack type, the impersonated party, the sender address and the remediation all discarded. With no severity word to read, the level is now graded the way Abnormal itself does.
+- **Artifactory's pipe-delimited access log was unhandled.** The product ships two formats and only the space-delimited `request.log` shape was read. `artifactory-access.log` is `timestamp|trace|ACTION|user/ip|repo:path|size`, so on the format most deployments forward the user and the artifact were both empty and the message rendered as "download  by ".
+- **A refused AMQP login had no principal and no verdict.** RabbitMQ writes its own fixed sentence — "PLAIN login refused: user 'guest' - invalid credentials" — and none of the generic extractors speak it: there is no `src=`, no `user=`, no `msg=`. The one AMQP line that is an authentication decision arrived at `info`, after the broker had already written `[error]`.
+- **Grafana named no account.** It states the account being tried in `login=` and the peer in `remote_addr=`, and neither was read, so "Invalid username or password" arrived with no principal — every field a brute-force rule needs, absent.
+- **Snyk's webhook payload had no parser.** `{project, newIssues:[{issueData:{…}}]}` is what a SIEM actually receives; the existing parser handles the flat API issue object and the two shapes are disjoint. A CRITICAL prototype-pollution CVE at CVSS 9.8 with `exploitMaturity: "mature"` — a working public exploit — reached the generic JSON fallback at `info`. It renders no action: a scanner reports, and permits and denies nothing.
+
+### Gates
+
+- parser-universe block **3ch**, eighteen assertions. Each fix fails on revert and none crashes. The block pins what the changes must not cost: an Abnormal record that *does* carry a severity still reads it and a low-severity spam stays low, a Grafana health check is still not an authentication decision, a low Snyk finding stays low, and the flat Snyk API issue object still parses.
+- Ledger: **197 fixed, 2 open**.
+
 ## [2.1097.0] - 2026-08-22
 
 ### Build 60 audit — operational-readiness reporting, SOC-handoff context, and deployment-model onboarding
