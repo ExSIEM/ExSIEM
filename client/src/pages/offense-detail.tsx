@@ -141,6 +141,16 @@ interface AIReport {
   severity?: string;
   confidence?: number;
   report?: string;
+  // Provenance. Every narrative field the investigator returns is
+  // `aiOutput?.x || <rule-based fallback>`, so without these a report written
+  // by a model and one written by the fallback path render identically.
+  analysisSource?: "model" | "rule-based";
+  analysisModel?: string | null;
+  // What the structured counts were computed over. The IOC/phase counts come
+  // from the related-log window, not from this offense's own artifact panel —
+  // stating the window stops "7 IOC matches" next to 0 artifacts reading as a
+  // contradiction.
+  evidenceScope?: { logWindow: number; indicatorsChecked: number };
   [key: string]: unknown;
 }
 
@@ -1029,7 +1039,7 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
       <CardHeader className="pb-3">
         <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
           <Brain className="h-4 w-4 text-purple-400" />
-          AI Investigation
+          Threat Investigation
           {report && (
             <Badge className="ml-auto bg-green-900/50 text-green-300 border-green-700 text-xs">
               Complete
@@ -1041,7 +1051,11 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
         {!report && !investigate.isPending && (
           <div className="text-center py-6">
             <Brain className="h-10 w-10 mx-auto mb-3 text-purple-500 opacity-60" />
-            <p className="text-sm text-gray-400 mb-4">Run AI-powered threat investigation to analyze this offense</p>
+            <p className="text-sm text-gray-400 mb-1">Correlate this offense against related logs, indicators and MITRE technique mappings</p>
+            <p className="text-xs text-gray-500 mb-4">
+              A configured AI model writes the narrative when one answers; otherwise the rule-based
+              engine does. The finished report states which one ran.
+            </p>
             <Button
               onClick={() => investigate.mutate()}
               className="bg-purple-700 hover:bg-purple-600 text-white"
@@ -1074,6 +1088,37 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
 
         {report && (
           <div className="space-y-3">
+            {/* Provenance first: which engine wrote the narrative below, and what
+                the counts were computed over. Both are recorded by the server on
+                the report rather than inferred here. */}
+            {report.analysisSource === "model" ? (
+              <div className="flex items-start gap-2 rounded-lg border border-purple-800 bg-purple-900/20 p-2.5">
+                <Brain className="h-3.5 w-3.5 text-purple-300 flex-shrink-0 mt-0.5" />
+                <p className="text-xs text-purple-200" data-testid="text-analysis-source">
+                  Model-backed analysis
+                  {report.analysisModel ? <span className="text-purple-300/80"> — {report.analysisModel}</span> : null}
+                </p>
+              </div>
+            ) : report.analysisSource === "rule-based" ? (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-800 bg-amber-900/20 p-2.5">
+                <Activity className="h-3.5 w-3.5 text-amber-300 flex-shrink-0 mt-0.5" />
+                <p className="text-xs text-amber-200" data-testid="text-analysis-source">
+                  Rule-based analysis — no AI model answered. The narrative below was written by the
+                  correlation engine, not a model.
+                </p>
+              </div>
+            ) : null}
+
+            {report.evidenceScope && (
+              <p className="text-xs text-gray-500" data-testid="text-evidence-scope">
+                Computed over {report.evidenceScope.logWindow} related log
+                {report.evidenceScope.logWindow === 1 ? "" : "s"} and{" "}
+                {report.evidenceScope.indicatorsChecked} extracted indicator
+                {report.evidenceScope.indicatorsChecked === 1 ? "" : "s"} — a wider set than this
+                offense's own artifacts.
+              </p>
+            )}
+
             {summaryText && (
               <div>
                 <p className="text-xs font-medium text-gray-400 mb-1">Summary</p>

@@ -6089,6 +6089,8 @@ On first visit to `http://localhost:5000` you'll be taken to the registration pa
 
 Registration is followed by an **eight-step setup wizard**: a welcome, then Company Information, Team Setup, Notification Preferences, AI Model Configuration, Network Assets and Security Policies, ending at Launch Platform. Each step is saved as you complete it, and **Launch ExSIEM** records the final one before taking you to the dashboard. Nothing there is irreversible — the answers are kept as setup context, and the live configuration behind each area (models, notification channels, policies) is edited on its own page afterwards.
 
+Finishing the wizard means your organisation profile is recorded — **it does not mean the platform is monitoring anything.** The wizard ingests no log, sends no alert and contacts no AI model, so it cannot certify any of them; the four things that turn an installed platform into an operating one are a log source that has actually delivered events, an alert channel that has passed a send test, an AI model that has answered its probe, and a completed backup. Each is verified on its own page (`/log-sources`, `/notifications`, `/ai-models`, `/backup-dashboard`), and **System Health** (`/system-health`) reports what has been verified rather than what has been configured — an install that has never received an event is reported as such, not as green.
+
 After registering, visit **Support** (`/support`) to see your installation ID, support tier, and optionally register the installation with your company name for priority support contact.
 
 ### 2. Load demo data (recommended for pilots)

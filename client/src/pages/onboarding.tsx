@@ -448,7 +448,12 @@ function StepContent({ step, data, onDataChange, onComplete, onPrevious, canProc
       case 7:
         return <SecurityPoliciesStep data={data} onDataChange={onDataChange} />;
       case 8:
-        return <LaunchStep progress={progress} />;
+        // onFinish is the same completion path the footer's Launch button uses.
+        // The step body carries its own "Go to Dashboard" exit, and it used to
+        // redirect on its own — so an operator who left that way never recorded
+        // step 8 and onboarding sat at 7 of 8 forever, which is the defect the
+        // footer button was fixed for. Both exits complete.
+        return <LaunchStep progress={progress} onFinish={handleNext} isLoading={isLoading} />;
       default:
         return null;
     }
@@ -707,14 +712,28 @@ function NotificationStep({ data, onDataChange }: { data: any; onDataChange: (fi
     <div className="space-y-6">
       <div>
         <h3 className="text-lg font-semibold mb-4">Notification Preferences</h3>
-        <p className="text-gray-600 dark:text-gray-300 mb-6">
-          Configure how your team receives security alerts and notifications.
+        {/*
+          This said "Configure how your team receives security alerts" over four
+          checkboxes that collect no recipient, no provider and no test — and are
+          not applied to notification configuration at all. An administrator
+          could finish the step believing alerting worked. Ticking a box here is
+          a stated preference; delivery is set up on its own page, and until it
+          is, nothing is sent anywhere.
+        */}
+        <p className="text-gray-600 dark:text-gray-300 mb-2">
+          Which channels you'd like security alerts delivered through. This records a
+          preference for later setup — it does not configure delivery.
+        </p>
+        <p className="text-sm text-amber-700 dark:text-amber-300 mb-6">
+          No alert is delivered anywhere until a channel is configured and tested on{" "}
+          <a href="/notifications" className="underline">Notification Channels</a>,
+          where you add the recipient or provider and send a test.
         </p>
       </div>
 
       <div className="space-y-6">
         <div className="space-y-4">
-          <h4 className="font-medium">Alert Channels</h4>
+          <h4 className="font-medium">Preferred alert channels</h4>
           {["email", "slack", "teams", "webhook"].map((channel) => (
             <div key={channel} className="flex items-center space-x-3">
               <input
@@ -886,7 +905,11 @@ function SecurityPoliciesStep({ data, onDataChange }: { data: any; onDataChange:
   );
 }
 
-function LaunchStep({ progress }: { progress?: OnboardingProgress }) {
+function LaunchStep({ progress, onFinish, isLoading }: {
+  progress?: OnboardingProgress;
+  onFinish: () => void;
+  isLoading?: boolean;
+}) {
   const completedSteps = progress?.completedSteps?.length || 0;
   const totalSteps = ONBOARDING_STEPS.length;
   const completionPercentage = (completedSteps / totalSteps) * 100;
@@ -898,32 +921,58 @@ function LaunchStep({ progress }: { progress?: OnboardingProgress }) {
       </div>
       
       <div>
-        <h3 className="text-xl font-semibold mb-2">Ready to Launch!</h3>
+        <h3 className="text-xl font-semibold mb-2">Setup recorded</h3>
+        {/*
+          This used to read "Your ExSIEM platform is ready for production use" —
+          unconditionally, in the same box that then listed "Start uploading
+          security logs" and "Configure AI model API keys" as things still to do.
+          The wizard collects an organisation profile. It does not ingest a log,
+          deliver an alert, reach a model or take a backup, so it is not in a
+          position to certify any of them. Say what was actually done.
+        */}
         <p className="text-gray-600 dark:text-gray-300 max-w-2xl mx-auto">
-          Congratulations! You've completed {completedSteps} of {totalSteps} setup steps 
-          ({Math.round(completionPercentage)}% complete). Your ExSIEM platform is ready for production use.
+          You've completed {completedSteps} of {totalSteps} setup steps
+          ({Math.round(completionPercentage)}% complete). Your organisation profile is saved and
+          the platform is installed. Monitoring is not live yet — the checks below are what turn
+          an installed platform into one that is actually observing and able to respond.
         </p>
       </div>
 
-      <div className="bg-green-50 dark:bg-green-900/20 p-6 rounded-lg">
-        <h4 className="font-semibold text-green-900 dark:text-green-100 mb-4">What's Next?</h4>
-        <div className="grid md:grid-cols-2 gap-4 text-left">
-          <div>
-            <h5 className="font-medium text-green-800 dark:text-green-200">Immediate Actions:</h5>
-            <ul className="text-sm text-green-700 dark:text-green-300 mt-2 space-y-1">
-              <li>• Start uploading security logs</li>
-              <li>• Invite your team members</li>
-              <li>• Configure AI model API keys</li>
-            </ul>
-          </div>
-          <div>
-            <h5 className="font-medium text-green-800 dark:text-green-200">Next Steps:</h5>
-            <ul className="text-sm text-green-700 dark:text-green-300 mt-2 space-y-1">
-              <li>• Add client networks</li>
-              <li>• Set up monitoring dashboards</li>
-              <li>• Review threat intelligence</li>
-            </ul>
-          </div>
+      <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/50 p-6 rounded-lg text-left">
+        <h4 className="font-semibold text-amber-900 dark:text-amber-100 mb-1">
+          Before this is production monitoring
+        </h4>
+        <p className="text-sm text-amber-800/80 dark:text-amber-200/80 mb-4">
+          None of these has been verified by the setup wizard. Each links to the page that can
+          prove it.
+        </p>
+        <div className="grid md:grid-cols-2 gap-4">
+          <ul className="text-sm text-amber-800 dark:text-amber-200 space-y-2">
+            <li>
+              • <a href="/log-sources" className="underline">Send telemetry from a real source</a>
+              {" "}— a SIEM with no verified source is not observing anything
+            </li>
+            <li>
+              • <a href="/notifications" className="underline">Configure and test alert delivery</a>
+              {" "}— the preference you chose does not create a channel
+            </li>
+            <li>
+              • <a href="/ai-models" className="underline">Add an AI model and run its test</a>
+              {" "}— until one passes, AI-dependent features fall back or fail
+            </li>
+          </ul>
+          <ul className="text-sm text-amber-800 dark:text-amber-200 space-y-2">
+            <li>
+              • <a href="/users" className="underline">Invite your team and enable MFA</a>
+            </li>
+            <li>
+              • <a href="/backup-dashboard" className="underline">Take a backup and confirm it completed</a>
+            </li>
+            <li>
+              • <a href="/system-health" className="underline">Run the system health checks</a>
+              {" "}— they report what is verified, not what is configured
+            </li>
+          </ul>
         </div>
       </div>
 
@@ -931,13 +980,14 @@ function LaunchStep({ progress }: { progress?: OnboardingProgress }) {
         <Button variant="outline" onClick={() => window.open("/docs", "_blank")}>
           View Documentation
         </Button>
-        <Button 
-          onClick={() => window.location.href = "/"}
+        <Button
+          onClick={onFinish}
+          disabled={isLoading}
           className="bg-green-600 hover:bg-green-700"
           data-testid="button-go-to-dashboard"
         >
           <Rocket className="h-4 w-4 mr-2" />
-          Go to Dashboard
+          {isLoading ? "Finishing setup..." : "Go to Dashboard"}
         </Button>
       </div>
     </div>

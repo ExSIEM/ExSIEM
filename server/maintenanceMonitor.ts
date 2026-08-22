@@ -34,7 +34,10 @@ const log = createChildLogger("maintenance");
 // non-alerting (reconcile treats it like "ok"), but it is reported distinctly so
 // the health UI doesn't show a green "OK" tile for something that isn't installed
 // (an operator could otherwise believe cold-tier storage is active when it isn't).
-// "unknown" = the probe itself FAILED, so health could not be determined.
+// "unknown" = health could not be determined — either the probe itself FAILED,
+// or it ran and found nothing to judge health from (the ingestion probe on a
+// platform that has never received a single event: green there would assert a
+// working log pipeline nobody has verified).
 //
 // Five probes used to return `status: "ok"` with a message like
 // `probe error: …`. "ok" means verified healthy, and nothing downstream reads
@@ -147,11 +150,28 @@ const PROBES: Probe[] = [
         const prev: any = await db.execute(sql`SELECT COUNT(*)::int AS n FROM security_logs WHERE timestamp >= NOW() - INTERVAL '20 minutes' AND timestamp < NOW() - INTERVAL '10 minutes'`);
         const c = Number((cur.rows ?? [])[0]?.n ?? 0);
         const p = Number((prev.rows ?? [])[0]?.n ?? 0);
-        const details = { last10m: c, prev10m: p };
+        const details: Record<string, unknown> = { last10m: c, prev10m: p };
         // Only alert if the platform WAS ingesting and then stopped — avoids
-        // false alarms on quiet/new installs.
+        // false alarms on quiet installs.
         if (p >= 10 && c === 0)
           return { status: "warning", title: "Log ingestion stalled", message: `No logs received platform-wide in the last 10 min (was ${p} in the prior 10 min)`, details };
+        // "Quiet" and "never observed a single event" are not the same status.
+        // A fresh install that has ingested nothing at all reported green here,
+        // which told a new administrator their log sources were working before
+        // any source had been connected. Only the empty-window case pays for
+        // this extra query.
+        if (c === 0 && p === 0) {
+          const ever: any = await db.execute(sql`SELECT EXISTS (SELECT 1 FROM security_logs) AS present`);
+          const present = Boolean((ever.rows ?? [])[0]?.present);
+          details.everIngested = present;
+          if (!present)
+            return {
+              status: "unknown",
+              title: "No logs ever received",
+              message: "No events have ever reached this platform — no log source is verified. Connect a source under Log Sources.",
+              details,
+            };
+        }
         return { status: "ok", title: "Ingestion", message: `${c} logs in the last 10 min`, details };
       } catch (e: any) {
         return { status: "unknown", title: "Ingestion check failed", message: `Cannot tell whether logs are arriving — probe error: ${e?.message ?? String(e)}`, details: {} };
@@ -250,7 +270,10 @@ const PROBES: Probe[] = [
     run: async () => {
       const certPath = process.env.SSL_CERT_PATH;
       if (!certPath)
-        return { status: "ok", title: "TLS certificate", message: "No SSL_CERT_PATH set (TLS terminated externally)", details: { configured: false } };
+        // Say the assumption out loud. This probe cannot see a reverse proxy, so
+        // "no SSL_CERT_PATH" means only that this process is not terminating TLS
+        // — on a local first-run install nothing is terminating it at all.
+        return { status: "ok", title: "TLS certificate", message: "No SSL_CERT_PATH set — this process is not terminating TLS. Assumed terminated upstream (not verified from here).", details: { configured: false } };
       try {
         const fsp = await import("fs");
         const cryptoMod = await import("crypto");

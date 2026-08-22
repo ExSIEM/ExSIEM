@@ -145,6 +145,44 @@ console.log("\n=== Launch completes the final step before it navigates ===");
     "…and the navigation happens in the mutation's success path, so a failed save keeps the operator on the wizard");
 }
 
+console.log("\n=== the OTHER exit from step 8 completes it too ===");
+{
+  // Fixing the footer button left a second door open: the launch step's own
+  // body carries a "Go to Dashboard" button, and it was still a raw
+  // `window.location.href = "/"`. An operator who pressed the obvious green
+  // button in the middle of the page instead of the one in the footer got the
+  // original defect back — 7 of 8, permanently.
+  const idx = page.indexOf('data-testid="button-go-to-dashboard"');
+  ok(idx > 0, "the launch step's Go to Dashboard button located");
+  const goto = page.slice(idx - 400, idx + 300);
+  ok(!/window\.location\.href/.test(goto),
+    "…it does not navigate on its own, bypassing the completion the footer button performs");
+  ok(/onClick=\{onFinish\}/.test(goto),
+    "…it runs the same completion handler, so either exit records step 8");
+  ok(/disabled=\{isLoading\}/.test(goto), "…and is disabled while that completion is in flight");
+
+  // onFinish/isLoading have to actually reach the step, or the assertions above
+  // pass against a prop that is never passed.
+  ok(/<LaunchStep[^>]*onFinish=\{handleNext\}/.test(page),
+    "…and the dispatcher passes handleNext as onFinish, not a local navigation");
+  ok(/<LaunchStep[^>]*isLoading=\{isLoading\}/.test(page), "…and passes the in-flight state through");
+}
+
+console.log("\n=== the launch step does not certify what it has not checked ===");
+{
+  const launchStep = page.slice(page.indexOf("function LaunchStep("));
+  // Strip JSX comment blocks as well as line comments: the fix's own note
+  // quotes the sentence it replaced, and an assertion that trips over the
+  // explanation of the defect is not checking the rendered copy.
+  const body = launchStep
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
+    .split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+  ok(!/ready for production use/.test(body),
+    "the unconditional \"ready for production use\" claim is gone — the wizard ingests no log, delivers no alert and reaches no model, so it cannot certify any of them");
+  ok(/log-sources/.test(body) && /notifications/.test(body) && /ai-models/.test(body),
+    "…and the step points at the pages that can actually verify telemetry, alert delivery and AI reachability");
+}
+
 console.log(`\n${failed === 0 ? "✅" : "❌"} ${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:"); failures.forEach((f) => console.log(`  • ${f}`)); }
 process.exit(failed === 0 ? 0 : 1);
