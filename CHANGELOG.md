@@ -3,6 +3,56 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1086.0] - 2026-08-22
+
+### A new defect class: rules that read the advice, not the event
+A cloud posture finding raised **four** alerts:
+
+```
+Cloud posture: EC2 instance i-0a1b2c3d4e5f has IMDSv1 ENABLED (metadata reachable
+without a session token) — an SSRF could steal the 'app-prod-role' role
+credentials. Set HttpTokens=required (IMDSv2-only).
+```
+
+The posture rule that owns it — correct. Plus a **Windows** token-theft rule, an **Azure** managed-identity rule firing on an **AWS** instance, and a generic IMDS abuse rule. Three of the four were matching the sentence that *explains* the risk.
+
+A posture finding is not a healthy state; the weakness is really there, so it does not belong in the healthy-state corpus. It is its own class: **a real finding, reported by naming the attack it enables.** `tools/rule-healthy-state-audit.mjs` now carries a second corpus for it, gated deliberately weakly at **one alert per line** — an advisory describes one weakness and legitimately has one owner. The gate cannot tell whether the rule that fired is the *right* one, only that the others have stopped.
+
+### What the new gate found on its first run
+One line — `41 hosts have SMBv1 enabled — a worm such as EternalBlue could spread laterally. Remove the SMB1 feature.` — raised three:
+
+- **`\bWORM\b` in the immutable-backup rule matched "a WORM such as EternalBlue".** WORM there means write-once storage; case-insensitively it is also the malware sense, and nothing separated them. Fixing that exposed a second defect the decoy caught: **`WORM retention ENABLED` is the hardened state**, and the rule was alerting on it as a deletion attempt.
+- **`Windows Kernel Exploit Attempt` carried EternalBlue and MS17-010** — a remote SMB exploit, not a local kernel privilege escalation. Its description's claim about "EternalBlue derivatives" was doing the work its pattern could not.
+- **`EternalBlue MS17-010 Exploitation` fired on the bare family name in advice.** It now needs an event word within 60 characters, so a sighting fires it and a sentence about worms does not.
+
+### Two duplicates the name audit is blind to
+The collision audit's fourth tier retired eleven pairs. Then the multiplicity bench found two more that the **name** audit cannot see by construction:
+
+- `Linux LD_PRELOAD Hijacking` vs `Linux LD_PRELOAD Injection` — two of three meaningful words shared, different technique ids, so the pair scored below the reporting threshold.
+- `Container Process Execution via exec` vs `Kubernetes Pod Exec into Running Container` — almost no words in common.
+
+Both became visible the moment the merges above made their twins fire. This is the audit's stated blind spot, demonstrated — and the reason the older, slower instrument is still worth running.
+
+In each case the survivor is the **other** rule: it holds the correct ATT&CK id (T1574.006 for LD_PRELOAD, T1609 for container exec) and, for the Kubernetes pair, already read the audit-log JSON forms — `requestURI`, `resource`/`subresource` — that the twin did not.
+
+### Eleven duplicates from the fourth tier
+`Reflective DLL Injection`, `Container Process Execution Anomaly`, `LD_PRELOAD Hijacking Detected`, `Kernel Driver Exploitation`, `GDPR Data Subject Request Data Over-Access`, `Living-Off-the-Land Binary (LOLBin) Abuse Chain`, `Email Attachment Malware Detected`, `Container Escape Attempt Detected`, `Large File Upload to Personal Storage`, plus the multi-cloud IMDS duplicate.
+
+Six survivors were rewritten rather than unioned. The LD_PRELOAD rule deliberately does **not** read a bare `LD_PRELOAD=*.so` — jemalloc, faketime and audit shims are set that way by ordinary unit files every boot, and alerting on them would bury the real case. Sudo abuse is visible in the command line (`sudo -l`, a `NOPASSWD ALL` entry, a GTFOBins shell), not in a log saying "privesc". The BYOVD union is the driver list itself: gdrv, dbutil_2_3, mhyprot, RTCore64, WinRing0, iqvw64e, Truesight, viragt64, aswArPot.
+
+### A name that was narrower than its rule
+`AWS EC2 Instance Metadata Service Abuse` → **`Cloud Instance Metadata Service (IMDS) Abuse`**. It keys on `169.254.169.254`, which is the metadata address on AWS, Azure *and* GCP — so the old name told a responder it covered one cloud when it covers three.
+
+### Honest limits
+- **1,088 of 1,560 rules (70%) are still UNTESTED** — 307 critical, 583 high.
+- **114 name-collision pairs remain, 50 sharing a technique** — from 167 / 103 when the audit was written. The advisory corpus holds five lines and will only grow when a new instance turns up; like the healthy-state corpus it is *written, not captured*, and a rule that passes can still read prose these five do not cover.
+
+### Gates
+- Detection efficacy **612/612**. False-positive rate **0.00%**. Alert multiplicity **1.43**, worst 4.
+- Security-regression 3,093 invariants. Reachability **100%**. Rule ledger DEAD 0, NOISY 0.
+- Healthy-state clean, **including the new advisory check**. Dead-branch, collision, claim-gate, repo-integrity: all clean.
+- Shipped rules 1,572 → **1,560**.
+
 ## [2.1085.0] - 2026-08-22
 
 ### Fixed
