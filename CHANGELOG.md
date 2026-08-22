@@ -3,6 +3,80 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1092.0] - 2026-08-22
+
+### A rule nobody wrote down
+
+The standing instruction is simple — when something changes, the README changes with
+it. The problem was never agreeing with it; it was that nothing in the tree said so.
+There was no `CLAUDE.md`, no `.claude/` directory, and `CONTRIBUTING.md` never mentioned
+the README once. Several Claude sessions work on this repo simultaneously (three
+session IDs in a week of `git log`, cutting releases minutes apart), and none of them
+could inherit an intention from the others.
+
+The evidence is one-sided. The README surfaces written by `tools/release-notes.mjs` —
+the version line, the "Latest" banner — have never drifted. Every surface a person had
+to remember has:
+
+| Setting | Where it landed | Where it did not |
+|---|---|---|
+| `BACKUP_DIR` | `.env.example`, reference, GETTING_STARTED | README — whose from-source path is the one that breaks without it |
+| `PUBLIC_BASE_URL` | `.env.example`, reference | every install guide |
+| `FIELD_ENCRYPTION_KEY` | `.env.example` under `── Required ──` | every install guide *and* the reference |
+
+This is the third time this repo has learned the same thing. The supply-chain
+release-age window and the pnpm build-script policy both "lived in the auditor's
+environment, not here", and both were fixed by writing the policy into the repo where
+tooling could enforce it. A rule kept in someone's head is the one that drifts.
+
+### Written down
+
+`CLAUDE.md` at the root now carries the working agreements, README rule first: a change
+touching install steps, environment variables, first-run behaviour or a user-visible
+feature updates README **in the same commit**. Alongside it: which document owns what
+(README points, `docs/CONFIGURATION.md` holds the detail — duplicating it is precisely
+how these three drifted apart), never hand-editing the release surfaces, showing every
+new gate fail before trusting it, and testing both package managers because a policy
+declared for one is not a policy for the other.
+
+Every section is something that already went wrong here. None of it is general advice.
+
+### Gated
+
+`tests/first-run-docs-coverage.test.ts` enforces the part that can be enforced. A
+section header in `.env.example` tagged `[first-run]` declares "an operator must decide
+this before the product is useful"; every variable that section names must appear in
+`README.md`, `GETTING_STARTED.md` and `DEPLOYMENT.md`, and have an entry in
+`docs/CONFIGURATION.md`. One tag at the source of truth, four documents held to it —
+and the commented `# NAME=` form counts, because a setting is no less required for
+being shipped commented out, which is exactly the form both missing ones had.
+
+Verified in both directions, per this repo's own rule that a gate which cannot fail is
+decoration: removing README's `PUBLIC_BASE_URL` reference fails the suite naming the
+setting and the file, and untagging a section stops it being demanded.
+
+It found five gaps on its first run, all opposite in direction to the last release's —
+documents missing what README had. The substantive one is `FIELD_ENCRYPTION_KEY`. It is
+listed under `── Required ──` and appeared in no install guide and no reference entry:
+GETTING_STARTED's from-source path said "fill in DATABASE_URL and SESSION_SECRET" and
+stopped. It anchors four things — stored federated-search credentials, forensic-export
+HMACs, signed agent action dispatch, and the audit-trail seal chain — and each falls
+back to `SESSION_SECRET`, so an operator who never set it is sharing one key across
+unrelated trust domains and will silently invalidate every existing forensic signature
+and audit seal the day they rotate their session secret. Now documented in all three
+guides and the reference, with what it protects and why it wants its own key.
+
+`CONTRIBUTING.md` carries the same rule for human contributors, and the gate runs in
+CI's security-gate job.
+
+### The sibling gate
+
+`tests/readme-claims-match-source.test.ts` arrived from another session while this was
+in flight, checking README's headline counts against the sources the seeders use — and
+finding the SOAR playbook figure overstated roughly sevenfold. Same rule approached from
+the other side: that one keeps README's claims true, this one keeps its coverage
+complete. `CLAUDE.md` names both, so the next session finds them together.
+
 ## [2.1091.0] - 2026-08-22
 
 ### The rule count: four seeders, two audits, neither right
