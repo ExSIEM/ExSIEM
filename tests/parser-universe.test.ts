@@ -4639,7 +4639,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 182;    // may only grow
+  const FIXED_FLOOR = 188;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6587,6 +6587,81 @@ const covered = new Set<string>();
   const kfOk: any = parseLogLine("<134>Aug 20 14:11:00 kafka-1 kafka-authorizer: [2026-08-20 14:11:00,114] DEBUG Principal = User:svc-etl is Allowed Operation = Read from host = 10.4.2.9 on resource = Topic:LITERAL:events for request = Fetch with resourceRefCount = 1 (kafka.authorizer.logger)");
   ok(kfOk?.fields?.outcome === "success" && kfOk?.level !== "warn",
     `3ce: an allowed read is not a denial (got ${kfOk?.level}/${JSON.stringify(kfOk?.fields?.outcome)})`);
+}
+
+// ── 3cf. A word, a pipe, three digits, and a hostname ──────────────────────
+{
+  // SAP: the separator class was `[=:\s]+`, so a BARE SPACE counted and any
+  // English sentence containing the word "user" handed over its next word.
+  // SM20's own wording produced `user=master`.
+  const sap: any = parseLogLine("<134>Aug 20 14:50:00 sapprd SAP: AU1 20260820 145000 SAPPRD 000 DDIC 001 SU01 Terminal=10.4.9.31 User master record for user JRIVERA changed: role SAP_ALL assigned");
+  ok(sap?.user === "JRIVERA",
+    `3cf: "User master record" does not name a user called master (got ${sap?.user})`);
+  ok(/SAP_ALL/.test(String(sap?.message ?? "")) && sap?.level === "warn",
+    `3cf: granting SAP_ALL is the event, and it is not routine (got ${sap?.level} ${sap?.message})`);
+  ok(!/\w+=\s(?:\w+=|$)/.test(String(sap?.message ?? "")),
+    `3cf: no empty tcode=/client= assignments (got ${sap?.message})`);
+  // An explicit key still wins, and a line with no principal names none.
+  const sapKv: any = parseLogLine("<134>Aug 20 14:51:00 sapprd SAP: AU5 Logon failed user=BADGUY tcode=SU01 client=001 Terminal=10.4.9.32");
+  ok(sapKv?.user === "BADGUY" && sapKv?.level === "warn",
+    `3cf: the explicit key is still read (got ${sapKv?.user})`);
+  // …and the same prose trap in the generic syslog path, which is where a line
+  // like this actually lands. TWO harvests of the space-separated shape had
+  // grown separate stop-lists, so a word stopped in one still arrived through
+  // the other: "for the user directory service" wrote `directory` into the user
+  // column of a record that names no principal at all. One shared list now.
+  const proseNone: any = parseLogLine("<134>Aug 20 14:52:00 sapprd SAP: AU3 RFC call succeeded for the user directory service");
+  ok(!proseNone?.user,
+    `3cf: a sentence mentioning "the user" names nobody (got ${proseNone?.user})`);
+  const proseNone2: any = parseLogLine("<134>Aug 20 14:53:00 app01 svc: warning - user session expired, no user data found");
+  ok(!proseNone2?.user,
+    `3cf: "user session" and "user data" are not accounts (got ${proseNone2?.user})`);
+  // A real space-separated principal is still harvested.
+  const proseUser: any = parseLogLine("<134>Aug 20 14:54:00 print01 cupsd: Sent 3 pages for user alice");
+  ok(proseUser?.user === "alice",
+    `3cf: a genuine "for user alice" still names alice (got ${proseUser?.user})`);
+
+  // The shared actor/verdict extractors did not treat `|` as a delimiter, and
+  // a great many products are pipe-delimited with no surrounding spaces.
+  const tan: any = parseLogLine("<134>Aug 20 14:48:00 tanium1 Tanium: TaniumAudit|user=ACME\\jrivera|action=Blocked|object=Get Process Details|source_ip=10.4.9.31|result=Success");
+  ok(tan?.user === "ACME\\jrivera",
+    `3cf: a pipe ends the username (got ${tan?.user})`);
+  // …and this is the sharper half: with no `|` terminator the verdict capture
+  // could not end at the pipe, so it skipped the real `action=Blocked` and
+  // matched the LATER `result=Success` key instead — a blocked event reporting
+  // its outcome as a success.
+  ok(!/^success$/i.test(String(tan?.action ?? "")),
+    `3cf: a blocked event does not report Success (got ${tan?.action})`);
+  // Space-delimited and JSON bodies must be untouched by that change.
+  const sp: any = parseLogLine("<134>Aug 20 14:49:00 host product action=blocked src=203.0.113.9 user=bob msg=denied");
+  ok(String(sp?.action ?? "").length > 0 && sp?.user === "bob",
+    `3cf: the space-delimited form still reads (got ${sp?.action}/${sp?.user})`);
+
+  // Ivanti Connect Secure message ids are FIVE digits; the guard — and the
+  // dispatch pre-filter's own copy of it — asked for eight, so no real ICS
+  // record ever matched that alternative.
+  const ics: any = parseLogLine("<134>Aug 20 14:36:00 vpn1 ive[9911]: 2026-08-20 14:36:00 - vpn1 - [203.0.113.90] Root::jrivera(Users)[] - AUT24326: Primary authentication failed for jrivera/AD-acme from 203.0.113.90");
+  ok(String(ics?.source ?? "") === "pulse-secure-vpn" && ics?.category === "vpn",
+    `3cf: an ICS authentication failure reaches the VPN parser (got ${ics?.parserUsed})`);
+  ok(ics?.user === "jrivera",
+    `3cf: the realm-qualified positional form still names the account (got ${ics?.user})`);
+  ok(/^(?:deny|block)/.test(String(ics?.action ?? "")) && ics?.level === "warn",
+    `3cf: a failed VPN authentication is a denial (got ${ics?.action}/${ics?.level})`);
+
+  // Meraki: the parser's guard had been widened to accept a model-number
+  // hostname and the dispatch pre-filter had not — so the parser was never
+  // called. The comment above that pre-filter predicts exactly this.
+  const mer: any = parseLogLine("<134>1 1787070600.114 MX84-BRANCH security_event ids_alerted signature=1:2025644:3 priority=1 timestamp=1787070600.114 dhost=10.4.2.20 direction=ingress protocol=tcp src=203.0.113.66:44231 dst=10.4.2.20:445 message: ET EXPLOIT Possible ETERNALBLUE MS17-010 Echo Response");
+  ok(String(mer?.source ?? "") === "meraki" && mer?.category === "ids",
+    `3cf: an IDS alert from an MX84 is a Meraki IDS alert (got ${mer?.parserUsed}/${mer?.category})`);
+  ok(mer?.sourceIp === "203.0.113.66" && mer?.destinationIp === "10.4.2.20",
+    `3cf: …with both endpoints (got ${mer?.sourceIp} → ${mer?.destinationIp})`);
+  ok(mer?.level === "error" && /ETERNALBLUE/.test(String(mer?.message ?? "")),
+    `3cf: priority 1 is the top of Meraki's scale (got ${mer?.level})`);
+  // The lower-cased hyphenated hostname the pre-filter already knew still works.
+  const mer2: any = parseLogLine("<134>1 1787070700.114 mx-branch-01 security_event ids_alerted signature=1:2019401:3 priority=2 src=203.0.113.67:1234 dst=10.4.2.21:80 message: ET POLICY suspicious download");
+  ok(String(mer2?.source ?? "") === "meraki",
+    `3cf: the hyphenated hostname still routes (got ${mer2?.parserUsed})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
