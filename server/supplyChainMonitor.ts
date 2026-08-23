@@ -28,6 +28,7 @@ import { randomUUID } from "crypto";
 import { db } from "./db";
 import { tenants, securityLogs, alerts } from "@shared/schema";
 import { createChildLogger } from "./logger";
+import { probe, takeCapped } from "./sweepCoverage";
 
 const log = createChildLogger("supply-chain");
 
@@ -937,7 +938,10 @@ export function startSupplyChainMonitor(): void {
       if (scanRunning) return;
       scanRunning = true;
       try {
-        const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(1000);
+        const allTenants = takeCapped(
+          await db.select({ id: tenants.id }).from(tenants).limit(probe(1000)),
+          1000, "supply-chain:tenants", "tenant",
+        );
         for (const tenant of allTenants) {
           try {
             const result = await scanForSupplyChainRisks(tenant.id);

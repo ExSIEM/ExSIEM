@@ -34,6 +34,12 @@ interface LogEntry {
   offenseTitle?: string;
   offenseSeverity?: string;
   offenseStatus?: string;
+  /** Original device payload. `raw` is the verbatim line as received — every
+   *  other field on this row is a parser DERIVATION of it, so this is the only
+   *  thing an analyst can treat as evidence. The API has always returned it;
+   *  no page rendered it until now. */
+  rawPayload?: { raw?: string; parserUsed?: string; [k: string]: unknown } | null;
+  normalizedPayload?: Record<string, unknown> | null;
 }
 
 interface OffenseInfo {
@@ -152,11 +158,13 @@ interface LogResultsListProps {
   onSelectLog: (log: LogEntry) => void;
   onViewOffense: (offenseId: string) => void;
   onCreateOffense: (log: LogEntry) => void;
+  /** Render the verbatim device line instead of the parser's summary. */
+  showRaw: boolean;
 }
 
 // The result cards (up to 200, each fairly heavy) are memoized as a block so
 // typing in the search box doesn't re-reconcile every card on each keystroke.
-const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewOffense, onCreateOffense }: LogResultsListProps) {
+const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewOffense, onCreateOffense, showRaw }: LogResultsListProps) {
   return (
     <div className="space-y-4">
       {logs.map((log) => (
@@ -196,9 +204,29 @@ const LogResultsList = memo(function LogResultsList({ logs, onSelectLog, onViewO
           </div>
 
           <div className="space-y-2">
-            <p className="text-sm font-mono bg-gray-100 dark:bg-gray-700 p-2 rounded">
-              {log.message}
-            </p>
+            {/* Raw mode shows the verbatim device line. Rows whose raw payload
+                was stripped (pre-fix warm-tier data, or installs running
+                EXSIEM_WARM_KEEP_RAW=false) have no original to show, so say so
+                rather than silently falling back to the summary and letting an
+                analyst read a parser derivation as if it were evidence. */}
+            {showRaw ? (
+              log.rawPayload?.raw ? (
+                <pre
+                  className="text-xs font-mono bg-gray-950 text-gray-100 p-2 rounded whitespace-pre-wrap break-all max-h-40 overflow-auto"
+                  data-testid={`text-raw-${log.id}`}
+                >
+                  {log.rawPayload.raw}
+                </pre>
+              ) : (
+                <p className="text-xs font-mono italic text-muted-foreground bg-gray-100 dark:bg-gray-700 p-2 rounded">
+                  no raw payload retained for this event — showing parsed message: {log.message}
+                </p>
+              )
+            ) : (
+              <p className="text-sm font-mono bg-gray-100 dark:bg-gray-700 p-2 rounded">
+                {log.message}
+              </p>
+            )}
 
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
               <div>
@@ -285,6 +313,9 @@ export default function LogSearchPage() {
   const [sourceFilter, setSourceFilter] = useState("all");
   const [searchResults, setSearchResults] = useState<SearchResult | null>(null);
   const [selectedLog, setSelectedLog] = useState<LogEntry | null>(null);
+  // Raw vs parsed rendering of the result list. Off by default so the familiar
+  // parsed view is unchanged; on, every card shows the verbatim device line.
+  const [showRaw, setShowRaw] = useState(false);
   const [selectedOffense, setSelectedOffense] = useState<OffenseInfo | null>(null);
   const [isLogDetailOpen, setIsLogDetailOpen] = useState(false);
   const [isOffenseDetailOpen, setIsOffenseDetailOpen] = useState(false);
@@ -1120,11 +1151,25 @@ export default function LogSearchPage() {
                     <CardTitle>
                       {searchResults.hotStoreFallback ? "Evidence-Store Entries" : "Log Entries"} ({(searchResults.logs ?? []).length})
                     </CardTitle>
+                    <div className="flex items-center gap-2">
+                    <Button
+                      variant={showRaw ? "default" : "outline"}
+                      size="sm"
+                      onClick={() => setShowRaw(v => !v)}
+                      title="Show the verbatim line each device sent, instead of the parser's summary"
+                      data-testid="button-toggle-raw"
+                    >
+                      <FileText className="h-4 w-4 mr-2" />
+                      {showRaw ? "Raw" : "Parsed"}
+                    </Button>
                     <Button variant="outline" size="sm" onClick={() => {
+                      // The raw line is exported alongside the parsed message —
+                      // an export that carried only the parser's summary was
+                      // useless as evidence to hand to anyone downstream.
                       const rows = (searchResults?.logs ?? []).map(log =>
-                        [log.timestamp, log.source, log.level, log.category, log.sourceIp ?? "", log.user ?? "", JSON.stringify(log.message)].join("\t")
+                        [log.timestamp, log.source, log.level, log.category, log.sourceIp ?? "", log.user ?? "", JSON.stringify(log.message), JSON.stringify(log.rawPayload?.raw ?? "")].join("\t")
                       );
-                      const tsv = ["Timestamp\tSource\tLevel\tCategory\tSource IP\tUser\tMessage", ...rows].join("\n");
+                      const tsv = ["Timestamp\tSource\tLevel\tCategory\tSource IP\tUser\tMessage\tRaw", ...rows].join("\n");
                       const blob = new Blob([tsv], { type: "text/tab-separated-values" });
                       const a = document.createElement("a");
                       a.href = URL.createObjectURL(blob);
@@ -1135,6 +1180,7 @@ export default function LogSearchPage() {
                       <Download className="h-4 w-4 mr-2" />
                       Export Results
                     </Button>
+                    </div>
                   </div>
                 </CardHeader>
                 <CardContent>
@@ -1150,6 +1196,7 @@ export default function LogSearchPage() {
                       onSelectLog={openLogDetail}
                       onViewOffense={loadOffenseDetails}
                       onCreateOffense={createOffenseFromLog}
+                      showRaw={showRaw}
                     />
                   )}
                 </CardContent>
@@ -1224,6 +1271,48 @@ export default function LogSearchPage() {
                       <p className="text-sm font-mono">{selectedLog.message}</p>
                     </div>
                   </div>
+
+                  {/* Raw log — the verbatim line the device sent. `message` above
+                      is the parser's summary of this and is frequently much
+                      shorter (a SonicWall scan alert parses to "Possible port
+                      scan detected" while the raw line still carries src/dst,
+                      ports, interface and firewall serial). Analysts need the
+                      original to confirm a finding, so it is shown whenever the
+                      row still carries one. */}
+                  {selectedLog.rawPayload?.raw && (
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-sm font-medium">Raw Log</label>
+                        <div className="flex items-center gap-2">
+                          {selectedLog.rawPayload.parserUsed && (
+                            <Badge variant="outline" className="text-xs">
+                              parser: {String(selectedLog.rawPayload.parserUsed)}
+                            </Badge>
+                          )}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-xs"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(String(selectedLog.rawPayload?.raw ?? ""));
+                              toast({ title: "Raw log copied" });
+                            }}
+                            data-testid="button-copy-raw-log"
+                          >
+                            Copy
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="bg-gray-950 text-gray-100 p-3 rounded-lg max-h-64 overflow-auto">
+                        <pre
+                          className="text-xs font-mono whitespace-pre-wrap break-all"
+                          data-testid="text-raw-log"
+                        >
+                          {selectedLog.rawPayload.raw}
+                        </pre>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Network Info */}
                   {(selectedLog.sourceIp || selectedLog.destinationIp || selectedLog.port) && (
