@@ -3,6 +3,20 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1108.0] - 2026-08-23
+
+### Fixed
+
+- **KnowBe4's gate named none of the fields it sends.** `pst_id` is its Phishing Security Test identifier and `phish_prone_percentage` its own metric — nothing else emits either — while `campaign_id` is the spelling its API uses for what the list looked for as `campaign`. A real "Clicked Link" was declined and reached the generic JSON handler, stored with no campaign, no outcome and no principal; the target is nested under `user.email`, and reading `obj.user` as a string found an object.
+- **KnowBe4's `event_type` is the outcome, and was not read as one.** Only the separate `clicked_link` field was consulted, so the event that says the user took the bait graded `info`. "Data Entered" now outranks a click, because credentials were typed; merely opening the email stays `info`. Every message clause was also appended unconditionally, so a record stating none of them arrived as `campaign="" clicked= risk=0`.
+- **DocuSign's Connect webhook never names the vendor.** The parser's gate keyed on `docusign_audit_event` / `product: "docusign"` / `vendor: "docusign"`, and the dispatch pre-filter keyed on the `doc` 3-gram — so the parser could never have been reached however its own guard was widened; the two had to move together. A wire-authorization envelope completed by an external gmail address arrived as anonymous JSON. The SENDER is the principal in our directory; the signers are external parties, named in the message and in `fields.recipientAddress` rather than promoted to the user column.
+- **BeyondTrust PRA's message was the raw syslog line.** It writes the event under the bare key `event=` — `session_start`, `file_transfer` — and only the two `EventType` spellings were read, so with no event and no verdict the message fell through to the line itself. A contractor opening a shell session on a production database sat at `info` with `jump_item` (the system reached) and `jump_group` (the collection an access review is written against) both unread.
+
+### Gates
+
+- parser-universe block **3cj**, twelve assertions. Each fix fails on revert and none crashes. The block pins the banding it introduces: credentials typed outrank a click, and merely opening the email is still `info`.
+- Ledger: **209 fixed, 2 open**.
+
 ## [2.1107.0] - 2026-08-22
 
 ### Twelve more prose-chain criticals
