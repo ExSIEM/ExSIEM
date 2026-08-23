@@ -76,7 +76,12 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects access to Kubernetes Dashboard exposed without authentication.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kubernetes.*dashboard.*unauthenticated|k8s.*dashboard.*public.*access|kubernetes.*UI.*no.*auth.*access|dashboard.*kubernetes.*anonymous|k8s.*dashboard.*expose.*internet)" },
+      // Rewritten on real evidence. The dashboard does not report its own exposure. The
+      // observables are the flags that remove its login (--enable-skip-login,
+      // --disable-settings-authorizer), a Service that publishes it outside the
+      // cluster, and system:anonymous being bound to anything -- which is how the
+      // 2018 Tesla cryptomining compromise started.
+      { field: "message", operator: "regex", value: "(?i)(--enable-skip-login|--disable-settings-authorizer|kubernetes-dashboard[^\\n]{0,140}(\\\"?type\\\"?[\\s:=\\\"]{1,4}(LoadBalancer|NodePort)|nodePort|externalIPs)|(kubernetes|k8s)[\\s_-]?dashboard[^\\n]{0,60}(anonymous|unauthenticated|skip[\\s_-]?login|no[\\s_-]?auth|publicly)|system:anonymous[^\\n]{0,90}(cluster-admin|kubernetes-dashboard|system:masters))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

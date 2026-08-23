@@ -385,22 +385,21 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     mitreTechniqueIds: ["T1190"],
   },
   {
-    name: "Web Shell Detection",
+    name: "Web Shell Code Constructs in a Served File",
     description: "Potential web shell access or upload detected",
     ruleType: "pattern_match",
     conditions: [
-      // The shell FAMILY names are bare substrings no longer: `r57` matched the
-      // username "user57" and `c99` matches any id containing c99, so this
-      // CRITICAL rule paged on ordinary logons, VPN connects and Kerberos TGTs
-      // (measured: tools/bench-false-positives.ts). Word-bounded, and the
-      // generic PHP primitives now require the `(` that makes them a call rather
-      // than the word appearing in prose.
-      // `eval\s*\(` on its own is a JavaScript idiom, and it fired CRITICAL on a
-      // rundll32 command line that happened to contain one — a living-off-the-land
-      // execution reported as a web shell. The PHP/ASP callables now need a web
-      // context beside them: request superglobals, base64_decode, php://input, or
-      // a server-side script extension.
-      { field: "message", operator: "regex", value: "(?i)(\\bwebshell|web\\s+shell|\\bc99\\b|\\br57\\b|\\bb374k\\b|china\\s?chopper|[?&](cmd|exec|shell)=|(\\bpassthru|shell_exec|proc_open|\\bpopen)\\s*\\(|eval\\s*\\([^\\n]{0,80}(\\$_(GET|POST|REQUEST|COOKIE)|base64_decode|\\bgzinflate|php://input)|(\\$_(GET|POST|REQUEST))[^\\n]{0,60}(\\beval|\\bsystem|\\bassert|\\bexec)\\s*\\(|\\.(\\bphp|\\basp|\\baspx|\\bjsp)[^\\n]{0,80}(\\beval|\\bsystem|\\bcmd)\\s*\\()" },
+      // Renamed and narrowed. Two web-shell rules were firing on the same line because
+      // they shared their request-side tokens -- c99, b374k, China Chopper, the
+      // ?cmd= parameter. Those describe a REQUEST, and "Web Shell Upload or Access
+      // Detected" already owns requests.
+      //
+      // What is left here is the one thing that rule cannot see: the SOURCE of the
+      // shell itself -- eval on request input, shell_exec, passthru, proc_open --
+      // which shows up when a file-integrity monitor or a code scanner reads a file
+      // that was served, not when a request goes past. Different evidence, different
+      // sensor, and now a name that says which.
+      { field: "message", operator: "regex", value: "(?i)((\\bpassthru|shell_exec|proc_open|\\bpopen|\\bassert)\\s*\\(|eval\\s*\\([^\\n]{0,80}(\\$_(GET|POST|REQUEST|COOKIE)|base64_decode|\\bgzinflate|php://input)|(\\$_(GET|POST|REQUEST|COOKIE))[^\\n]{0,60}(\\beval|\\bsystem|\\bassert|\\bexec|\\bpassthru)\\s*\\(|\\.(php|asp|aspx|jsp)[^\\n]{0,80}(\\beval|\\bsystem|\\bcmd)\\s*\\(|Runtime\\.getRuntime\\(\\)\\.exec[^\\n]{0,60}request\\.getParameter)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,

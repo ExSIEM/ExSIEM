@@ -1010,7 +1010,13 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects unauthorized SWIFT payment messages or modifications to SWIFT Alliance system.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SWIFT.*unauthori[sz]ed.*message|SWIFT.*MT103.*suspicious|SWIFT.*Alliance.*modify.*unauth|SWIFT.*payment.*unusual.*amount|SWIFT.*network.*attack)" },
+      // Rewritten on real evidence. SWIFT messages are typed, and the interface logs the
+      // type: MT103 is a customer transfer, MT202 a bank-to-bank cover payment, and
+      // the Bangladesh Bank theft turned on suppressing the MT900/910 confirmations
+      // so nobody saw the money leave. LAU is the message authentication between the
+      // messaging interface and the network -- a failure there is the tampering that
+      // matters, and it is logged by name.
+      { field: "message", operator: "regex", value: "(?i)(MT\\s?(103|202|202COV|900|910|950)\\b[^\\n]{0,80}(unauthori[sz]ed|reject|suspicious|anomal|out[\\s_-]?of[\\s_-]?hours|duplicate|forged)|(Alliance[\\s_-]?(Access|Lite2?|Gateway)|SWIFTNet|\\bRMA\\b)[^\\n]{0,70}(unauthori[sz]ed|tamper|bypass|disabl\\w{0,4}[^\\n]{0,24}(log|confirm|print))|\\bLAU\\b[^\\n]{0,40}(fail|mismatch|invalid|key[\\s_-]?chang)|(swift|payment)[^\\n]{0,40}(message|transaction)[^\\n]{0,40}(injected|forged|unauthori[sz]ed))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1147,7 +1153,17 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects Cl0p ransomware characteristic data staging and exfiltration before encryption.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Cl0p.*data.*stage.*exfil|clop.*ransomware.*detect|Cl0p.*large.*archive.*exfil|clop.*double.*extortion.*stage|TA505.*Cl0p.*activity)" },
+      // Rewritten on real evidence. Cl0p's mass-exfiltration campaigns are known by the
+      // file-transfer products they exploited and the web shell they planted --
+      // human2.aspx on MOVEit, a filename an IIS log records the moment it is
+      // requested. The group name is qualified because a threat-feed catalogue lists
+      // it too, which is the confusion that made a feed update raise two criticals.
+      //
+      // The MOVEit CVE numbers are deliberately NOT here: "MOVEit Transfer SQL
+      // Injection (CVE-2023-34362)" owns them, and carrying them in both put five
+      // alerts on one exploitation event. Vulnerability and actor are different
+      // findings, so each rule keeps the half it can actually speak to.
+      { field: "message", operator: "regex", value: "(?i)(human2?\\.aspx|\\bLEMURLOOT\\b|CVE-2023-0669|CVE-2021-27101|(MOVEit|GoAnywhere|Accellion[\\s_-]?FTA)[^\\n]{0,70}(web[\\s_-]?shell|human2|compromis|mass[\\s_-]?exfil)|\\bcl0p\\b|\\bclop\\b[^\\n]{0,50}(ransom|extort|encrypt|\\bnote\\b|leak[\\s_-]?site))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

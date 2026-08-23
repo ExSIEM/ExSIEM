@@ -1114,7 +1114,13 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects disabling or deletion of cloud audit logging, which violates CIS benchmarks and impairs security monitoring.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloudtrail.*stopped|cloudtrail.*deleted|GCP.*logging.*sink.*deleted|azure.*diagnostic.*setting.*deleted|cloudwatch.*log.*group.*deleted|audit.*logging.*disabled.*cloud|cloud.*audit.*trail.*stopped)" },
+      // Rewritten on real evidence. "cloudtrail.*stopped" needed AWS to narrate itself;
+      // CloudTrail records the API NAME, and there are only a handful that blind it --
+      // StopLogging, DeleteTrail, and PutEventSelectors, which quietly narrows what a
+      // trail records while leaving it enabled. The Azure and GCP equivalents are
+      // their resource-provider operation strings, which is likewise what those
+      // audit logs carry.
+      { field: "message", operator: "regex", value: "(?i)(\\b(StopLogging|DeleteTrail|PutEventSelectors|DeleteLogGroup|DeleteLogStream|DeleteFlowLogs|StopConfigurationRecorder|DeleteConfigurationRecorder|DeleteDeliveryChannel)\\b|Microsoft\\.Insights\\/diagnosticSettings\\/delete|google\\.logging\\.v2\\.ConfigServiceV2\\.(DeleteSink|UpdateSink)|logging\\.(sinks|buckets)\\.(delete|update)|(cloudtrail|audit[\\s_-]?log\\w{0,4}|diagnostic[\\s_-]?setting|log[\\s_-]?sink)[^\\n]{0,40}(disabl|delet|stopp|turned[\\s_-]?off))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1722,7 +1728,14 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects indicators of malicious package publishing to NPM or PyPI registries for supply chain attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(malicious.*npm.*package.*publish|typosquat.*npm.*package|pypi.*malicious.*package.*detect|npm.*supply.*chain.*attack|dependency.*confusion.*npm|malicious.*registry.*package|npm.*postinstall.*malware)" },
+      // Rewritten on real evidence. A registry does not label its own packages
+      // malicious. What a CI log shows is the install hook doing something an install
+      // hook has no business doing -- a postinstall or setup.py that reaches the
+      // network or spawns a shell -- and that is the whole supply-chain technique in
+      // one line. `dependency confusion` is not among the tokens: "Dependency
+      // Confusion Attack" is a rule of its own and carrying the phrase here put both
+      // on the same event.
+      { field: "message", operator: "regex", value: "(?i)((npm|yarn|pnpm|pip3?|poetry)[^\\n]{0,60}(postinstall|preinstall|setup\\.py)[^\\n]{0,90}(curl|wget|\\bbash\\b|sh\\s-c|powershell|base64|\\bnc\\b|https?:\\/\\/)|\\\"?(post|pre)install\\\"?[\\s:=\\\"]{1,4}[^\\n\\\"]{0,80}(curl|wget|base64|https?:\\/\\/|\\bnc\\b|\\bbash\\b)|typosquat|starjacking|(npm|pypi|rubygems|crates\\.io)[^\\n]{0,50}package[^\\n]{0,44}(malicious|malware|yanked|removed for))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1803,11 +1816,15 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects indicators of Business Email Compromise (BEC) setup including domain spoofing and lookalike domains.",
     ruleType: "pattern_match",
     conditions: [
-      // Most branches waited for a product to state a conclusion, so the rule's
-      // real coverage was a fraction of its name. Rewritten on what the system
-      // records; the verdict branches stay, because a product that genuinely
-      // does say it is real evidence.
-      { field: "message", operator: "regex", value: "(?i)(New-InboxRule|Set-InboxRule|UpdateInboxRules)[^\\n]{0,120}(ForwardTo|ForwardAsAttachmentTo|RedirectTo|DeleteMessage|MoveToFolder[^\\n]{0,20}(RSS|Archive|Deleted))|Set-Mailbox[^\\n]{0,80}(ForwardingSmtpAddress|DeliverToMailboxAndForward)|(Add-MailboxPermission|Add-RecipientPermission)[^\\n]{0,60}(SendAs|FullAccess)|(lookalike|homoglyph|typosquat)[^\\n]{0,30}domain|\\bBEC\\b[^\\n]{0,24}(setup|domain|invoice|payroll[\\s_-]?divert)" },
+      // Absorbs "Email Account Takeover - Rule Creation Post-Login", which was rewritten
+      // on real evidence in the same release and then turned out to fire with this
+      // rule on 8 of 8 shared events. This one was already bounded and already
+      // correct; the rewrite was redundant before it was written, and only the
+      // multiplicity bench said so. Three branches come across: New-TransportRule,
+      // MarkAsRead, and the folders a hidden rule files mail into. A fourth, matching
+      // subject keywords, was dropped to stay inside the 500-char shape cap -- it was
+      // the only one that could fire on a rule which neither forwards nor hides.
+      { field: "message", operator: "regex", value: "(?i)(New-InboxRule|Set-InboxRule|UpdateInboxRules|New-TransportRule)[^\\n]{0,120}(ForwardTo|ForwardAsAttachmentTo|RedirectTo|DeleteMessage|MarkAsRead[^\\n]{0,16}true|MoveToFolder[^\\n]{0,24}(RSS|Archive|Deleted|Junk|Notes|Conversation))|Set-Mailbox[^\\n]{0,80}(ForwardingSmtpAddress|DeliverToMailboxAndForward)|(Add-MailboxPermission|Add-RecipientPermission)[^\\n]{0,60}(SendAs|FullAccess)|(lookalike|homoglyph|typosquat)[^\\n]{0,30}domain|\\bBEC\\b[^\\n]{0,24}(setup|domain|invoice|payroll[\\s_-]?divert)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1860,18 +1877,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects use-after-free memory exploitation attempts against browsers, document readers, or system software.",
     ruleType: "pattern_match",
     conditions: [
-      // Every branch of this rule needed the log to state a CONCLUSION —
-      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
-      // this protocol describes its own traffic that way, so the rule could
-      // not fire on a real estate however the attack went. The reachability
-      // audit passed it because a record built from the rule's own conditions
-      // contains the verdict word — that is the gap a per-BRANCH sweep closes
-      // and a whole-rule one does not.
-      //
-      // The verdict branches STAY: a product that genuinely does say this is
-      // real evidence. What is added is what the protocol actually puts on the
-      // wire, so the rule no longer depends on somebody else's conclusion.
-      { field: "message", operator: "regex", value: "(?i)(heap[\\s_-]use[\\s_-]after[\\s_-]free|use[\\s_-]?after[\\s_-]?free|\\bUAF\\b[^\\n]{0,24}(exploit|vulnerab|crash)|0xc0000374\\b|STATUS_HEAP_CORRUPTION|dangling[\\s_-]?pointer|freed[\\s_-]?memory[^\\n]{0,20}(access|read|writ)|(AddressSanitizer|ASAN)[^\\n]{0,30}free|__asan_report)" },
+      // Absorbs "Use-After-Free Memory Corruption Detected". This rule already read the
+      // sanitizer label, the NT status code and the bare technique name, so the
+      // rewrite next to it added nothing but a second alert on the same crash. Only
+      // double-free comes across -- the same allocator bug class, reported under its
+      // own name by glibc and by ASAN.
+      { field: "message", operator: "regex", value: "(?i)(heap[\\s_-]use[\\s_-]after[\\s_-]free|use[\\s_-]?after[\\s_-]?free|\\bUAF\\b[^\\n]{0,24}(exploit|vulnerab|crash)|0xc0000374\\b|STATUS_HEAP_CORRUPTION|dangling[\\s_-]?pointer|freed[\\s_-]?memory[^\\n]{0,20}(access|read|writ)|(AddressSanitizer|ASAN)[^\\n]{0,30}free|__asan_report|double[\\s_-]?free[^\\n]{0,24}(detect|abort|crash|or corruption))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

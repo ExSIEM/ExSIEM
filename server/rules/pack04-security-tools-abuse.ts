@@ -814,21 +814,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
 
   // ── Operational Technology (OT) Extended ──────────────────────────────────
   {
-    name: "Safety System Tampering Detected",
-    description: "Detects unauthorized access or modification of Safety Instrumented Systems (SIS) which prevent equipment damage and worker injuries.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(safety.*instrumented.*system.*tamper|SIS.*unauthori[sz]ed.*access|triconex.*anomaly|safety.*plc.*modify|IEC61511.*violation|SIS.*bypass|TRITON.*malware)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Safety Instrumented System Tampering Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T0881"],
-  },
-  {
     name: "OT Device Firmware Update Outside Maintenance",
     description: "Detects firmware updates applied to OT devices outside of scheduled maintenance windows, which could introduce malicious code.",
     ruleType: "pattern_match",

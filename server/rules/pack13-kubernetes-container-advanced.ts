@@ -12,21 +12,6 @@ import type { SeedRule } from "./types";
 export const RULES_PACK13: SeedRule[] = [
   // ── Kubernetes/Container Advanced ─────────────────────────────────────────────
   {
-    name: "Kubernetes ClusterRoleBinding Privilege Escalation",
-    description: "Detects creation of ClusterRoleBindings granting cluster-admin or other high privileges.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ClusterRoleBinding.*cluster-admin.*create|k8s.*cluster.*admin.*bind.*unauthori[sz]ed|kubectl.*create.*clusterrolebinding.*admin|kubernetes.*RBAC.*cluster-admin.*bind.*anomaly|ClusterRoleBinding.*privesc)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Kubernetes cluster-admin ClusterRoleBinding Created",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078.004"],
-  },
-  {
     name: "Kubernetes Secrets Enumeration",
     description: "Detects bulk enumeration of Kubernetes secrets which may contain credentials and API keys.",
     ruleType: "threshold",
@@ -885,7 +870,11 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects Heaven's Gate technique used to bypass 32-bit security monitoring from 64-bit code.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(heaven.*gate.*detect|WoW64.*transition.*suspicious|far.*jmp.*0x33.*detect|32.*bit.*64.*bit.*transition.*inject|wow64.*bypass.*detect|heaven.*gate.*technique)" },
+      // Rewritten on real evidence. The technique is a far jump into code segment 0x33,
+      // which switches a 32-bit process into 64-bit mode so its syscalls miss the
+      // 32-bit hooks an EDR installed. That selector value is the signature, and it
+      // appears in EDR telemetry; "heaven.*gate.*detect" appears in write-ups.
+      { field: "message", operator: "regex", value: "(?i)(heaven'?s[\\s_-]?gate|(far[\\s_-]?(jmp|call|ret)|\\bretf\\b)[^\\n]{0,40}0x33\\b|\\bcs[\\s:=]{1,3}0x33\\b|Wow64Transition|wow64cpu\\.dll[^\\n]{0,60}(patch|hook|bypass|unhook)|32-?bit[^\\n]{0,30}process[^\\n]{0,40}64-?bit[^\\n]{0,30}(syscall|transition|shellcode))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

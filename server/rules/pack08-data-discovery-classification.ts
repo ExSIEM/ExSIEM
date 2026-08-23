@@ -402,7 +402,12 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects SS7 signaling protocol abuse for SMS interception or location tracking.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SS7.*attack.*detect|SS7.*SRI.*MSISDN.*abuse|SS7.*SMS.*intercept|Diameter.*Sh.*interface.*attack|SS7.*location.*track.*attack)" },
+      // Rewritten on real evidence. The SS7/MAP operations an attacker abuses have
+      // names, and a signalling firewall logs them: SendRoutingInfoForSM to locate a
+      // subscriber, AnyTimeInterrogation for their position, UpdateLocation to
+      // redirect their SMS to an attacker-controlled node. Each is qualified,
+      // because all of them are also how the network legitimately works.
+      { field: "message", operator: "regex", value: "(?i)((SendRoutingInfo(ForSM)?|SRI[-_]?SM|AnyTimeInterrogation|ProvideSubscriberInfo|UpdateLocation|InsertSubscriberData|SendIdentification|RestoreData)[^\\n]{0,70}(unauthori[sz]ed|foreign|unexpected|anomal|reject|block|spoof|external[\\s_-]?GT)|(SS7|Diameter|SIGTRAN)[^\\n]{0,50}(firewall|filter)[^\\n]{0,40}(block|reject|drop)|global[\\s_-]?title[^\\n]{0,40}(spoof|unexpected|not[\\s_-]?in)|(SS7|Diameter)[^\\n]{0,40}(location[\\s_-]?track|SMS[\\s_-]?intercept|subscriber[\\s_-]?enumerat))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

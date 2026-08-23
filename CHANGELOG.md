@@ -3,6 +3,83 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1107.0] - 2026-08-22
+
+### Twelve more prose-chain criticals
+
+- **Cloud logging disabled** — CloudTrail records the API name, and only a handful
+  blind it: `StopLogging`, `DeleteTrail`, and `PutEventSelectors`, which quietly
+  narrows what a trail records while leaving it enabled.
+- **Heaven's Gate** — a far jump into code segment `0x33`, which switches a 32-bit
+  process into 64-bit mode so its syscalls miss the 32-bit hooks an EDR installed.
+- **TRITON / TRISIS / HatMan** — matched bare, because nothing else in a log is
+  called that. Everything else in the safety rule is qualified: `SIS` and `SIL`
+  appear in ordinary process engineering all day.
+- **SS7** — `SendRoutingInfoForSM`, `AnyTimeInterrogation`, `UpdateLocation`, each
+  qualified, because all of them are also how the network legitimately works.
+- **SWIFT** — MT103/MT202 by type, and `LAU` failures. The Bangladesh Bank theft
+  turned on suppressing the MT900/910 confirmations so nobody saw the money leave.
+- Plus **Kubernetes dashboard exposure**, **PLC logic downloads**, **Cl0p**,
+  **malicious install hooks**, and **use-after-free crashes**.
+
+### A quarter of the batch should never have been written
+
+The multiplicity bench named three of the twelve as firing with an existing rule
+on **100% of the events they shared**:
+
+| rewritten | already owned by | verdict |
+| --- | --- | --- |
+| Email Account Takeover - Rule Creation Post-Login | Business Email Compromise Setup | 8/8 events. The existing rule was already bounded and correct |
+| Kubernetes ClusterRoleBinding Privilege Escalation | Kubernetes RBAC Cluster Admin Binding Created | 4/4 events |
+| Use-After-Free Memory Corruption Detected | Use-After-Free Memory Exploitation | 4/4 events. It already read the sanitizer label, the NT status code and the bare technique name |
+
+All three retired into the survivors, carrying across only what they genuinely
+added. The lesson is a process one and it is recorded in `RETIRED_RULE_NAMES`
+where the next person will hit it: **check the technique's neighbourhood before
+rewriting, not after.** Two further overlaps were trimmed the same way — the
+MOVEit CVE numbers left the Cl0p rule (a dedicated MOVEit rule owns them, and
+carrying both put five alerts on one exploitation event) and `dependency
+confusion` left the npm rule.
+
+### "Terminated" is not only something that happens to employees
+
+`acme-worker.exe terminated with 0xC0000005 access violation` raised a **critical**
+alert about a former member of staff, on 100 of 100 samples. The rule paired the
+word "terminated" with a token list containing a bare `\baccess` — and processes,
+sessions, connections and recordings all terminate.
+
+The unambiguous stems (`offboarded`, `deprovisioned`, `leaver`) stay bare because
+nothing else in a log is called that. The two ambiguous ones now require an
+identity noun beside them — and `worker` is deliberately **not** in that list,
+because half the service processes in an estate are called something-worker.
+
+### A rule that claimed an authorisation check it never performed
+
+"PLC Configuration Change Detected" shipped at **critical**, titled *"Unauthorized
+PLC Configuration Change"*, and consulted no change record of any kind. A logic
+download and a run/program mode switch are ordinary maintenance; a plant does
+them on schedule. It is now **medium**, titled "PLC Logic or Mode Change
+Observed", and the finding is that the plant's logic changed — whether that was
+authorised is a question for a change record, not a claim this rule can make.
+
+### Two web-shell rules that shared their evidence
+
+Both carried `c99`, `b374k`, China Chopper and `?cmd=` — request-side tokens that
+"Web Shell Upload or Access Detected" already owns. The other is now narrowed to
+the shell's SOURCE (`eval` on request input, `shell_exec`, `passthru`), seen by a
+file-integrity monitor rather than by watching traffic, and renamed **"Web Shell
+Code Constructs in a Served File"** so the name says which of the two it is.
+
+### Gates
+
+**efficacy 726/726** (floor 636, was 702) · **false positives 0.00%** ·
+**multiplicity 1.46, worst case 4** with detected coverage 630 → 679 · every
+shipped rule reachable · no rule fires on the state it protects · security
+regression **3,104** · repo-integrity 14 · README claims 21 · tsc clean.
+
+PROVEN 512 → 522, UNTESTED 1,020 → 1,006, **critical UNTESTED 241 → 228**.
+Prose-chain ratchet 993 → 980.
+
 ## [2.1106.0] - 2026-08-23
 
 ### Fixed

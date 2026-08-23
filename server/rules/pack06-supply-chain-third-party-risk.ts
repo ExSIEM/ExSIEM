@@ -197,21 +197,6 @@ export const RULES_PACK06: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1497"],
   },
-  {
-    name: "Use-After-Free Memory Corruption Detected",
-    description: "Detects use-after-free exploitation patterns in application crash telemetry or EDR data.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(use.*after.*free.*exploit|UAF.*vulnerability.*exploit|freed.*memory.*access.*attack|heap.*corruption.*UAF|dangling.*pointer.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Execution",
-    alertTitle: "Use-After-Free Memory Corruption Exploit Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1203"],
-  },
 
   // ── Advanced Malware Families ─────────────────────────────────────────────
   {
@@ -486,7 +471,17 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects attempts to bypass or inhibit Safety Instrumented Systems (SIS/SIL).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SIS.*bypass.*detected|safety.*system.*inhibit|SIL.*override.*unauthori[sz]ed|safety.*interlock.*bypass|TRITON.*safety.*controller|SIS.*attack.*detect)" },
+      // Rewritten on real evidence, and absorbs "Safety System Tampering Detected" --
+      // two rules for one technique in two packs, both prose chains, both carrying
+      // TRITON and "SIS bypass". A safety instrumented system is the last thing
+      // standing between a process excursion and people being hurt, so its bypass is
+      // worth one unambiguous alert rather than two competing ones.
+      //
+      // TRITON / TRISIS / HatMan are the three names for the malware that attacked a
+      // Triconex controller, and they are matched bare because nothing else is called
+      // that. Everything else is qualified: SIS and SIL appear in ordinary process
+      // engineering all day.
+      { field: "message", operator: "regex", value: "(?i)(\\bTRITON\\b|\\bTRISIS\\b|\\bHatMan\\b|(Triconex|\\bSIS\\b|safety[\\s_-]?(instrumented[\\s_-]?system|controller|PLC))[^\\n]{0,70}(bypass|inhibit|overrid|disabl|tamper|unauthori[sz]ed|forced|defeat)|safety[\\s_-]?interlock[^\\n]{0,40}(bypass|overrid|disabl|jump)|\\bSIL[\\s_-]?[1-4]\\b[^\\n]{0,40}(overrid|bypass|degrad)|IEC[\\s_-]?61511[^\\n]{0,30}violat)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

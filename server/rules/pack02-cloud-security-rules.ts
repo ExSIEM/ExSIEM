@@ -227,7 +227,12 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects creation of ClusterRoleBindings that assign the cluster-admin role, granting full cluster control.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ClusterRoleBinding[^\\n]{0,80}cluster-admin|clusterrolebindings[^\\n]{0,60}(create|apply)[^\\n]{0,60}cluster-admin|roleRef[^\\n]{0,60}cluster-admin|cluster-admin[^\\n]{0,60}clusterrolebinding|kubectl[^\\n]{0,40}create[^\\n]{0,40}clusterrolebinding[^\\n]{0,40}(admin|cluster-admin))" },
+      // Absorbs "Kubernetes ClusterRoleBinding Privilege Escalation" -- two rules for one
+      // audit record, firing together on every event they shared. This one was
+      // already bounded; what it lacked was system:masters, which is the group that
+      // bypasses RBAC entirely rather than being granted through it, and the
+      // structured `verb=create` form a raw audit line carries.
+      { field: "message", operator: "regex", value: "(?i)(ClusterRoleBinding[^\\n]{0,80}(cluster-admin|system:masters)|clusterrolebindings[^\\n]{0,60}(create|apply)[^\\n]{0,60}(cluster-admin|system:masters)|roleRef[^\\n]{0,60}(cluster-admin|system:masters)|(cluster-admin|system:masters)[^\\n]{0,80}(clusterrolebinding|roleRef)|kubectl[^\\n]{0,40}create[^\\n]{0,40}clusterrolebinding|\\\"?verb\\\"?[\\s:=\\\"]{1,4}(create|update|patch)[^\\n]{0,160}clusterrolebindings)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -379,16 +384,18 @@ export const RULES_PACK02: SeedRule[] = [
     description: "Detects any authentication or resource access from accounts belonging to recently terminated employees.",
     ruleType: "pattern_match",
     conditions: [
-      // A leaver whose account still authenticates is one of the few findings a
-      // thirty-person company will actually act on the same day, and this rule
-      // could not produce it: every branch pinned one word order ("terminated"
-      // BEFORE "login"), so an HR-enriched 4624 with the status appended at the
-      // end matched nothing. Both orders now, plus the IAM-review phrasings.
+      // "Terminated" is not only something that happens to employees. Processes,
+      // sessions, connections and recordings all terminate, and this rule paired that
+      // word with a token list containing a bare `\\baccess` -- so a WER crash report
+      // reading `acme-worker.exe terminated with 0xC0000005 access violation` raised
+      // a CRITICAL alert about a former member of staff. Measured, not imagined: it
+      // fired on 100 of 100 samples of an ordinary application crash.
       //
-      // Until this pass the case was not merely uncovered — it was MIS-covered:
-      // the only rule that fired on it was "AMSI / ETW Bypass Attempt", because
-      // `etw` matched inside "N-etw-ork Address". See that rule.
-      { field: "message", operator: "regex", value: "(?i)((\\bterminated|\\boffboarded|deprovisioned|former\\s+employee|ex.employee|\\bleaver|\\bseparated)[^\\n]{0,120}(\\blogon|log[\\s-]?in|logged\\s?on|authenticat|\\baccess|4624|sign.?in)|(\\blogon|log[\\s-]?in|logged\\s?on|authenticat|4624|sign.?in)[^\\n]{0,200}(\\bterminated|\\boffboarded|deprovisioned|former\\s+employee|\\bleaver)|disabled\\s+account[^\\n]{0,40}(\\bactive|authenticat|\\blogon))" },
+      // The unambiguous stems -- offboarded, deprovisioned, leaver -- are left bare
+      // because nothing else in a log is called that. The two ambiguous ones now
+      // require an identity noun next to them. `worker` is deliberately NOT in that
+      // list: half the service processes in an estate are called something-worker.
+      { field: "message", operator: "regex", value: "(?i)((offboarded|deprovisioned|former\\s+employee|ex.employee|\\bleaver\\b|(terminated|separated)[^\\n]{0,20}(employee|user|account|staff|contractor|personnel))[^\\n]{0,120}(\\blogon\\b|log[\\s-]?in|logged\\s?on|authenticat|\\b4624\\b|sign.?in|\\baccess)|(\\blogon\\b|log[\\s-]?in|logged\\s?on|authenticat|\\b4624\\b|sign.?in)[^\\n]{0,200}(offboarded|deprovisioned|former\\s+employee|\\bleaver\\b|(terminated|separated)[^\\n]{0,20}(employee|user|account|staff))|disabled\\s+account[^\\n]{0,40}(\\bactive|authenticat|\\blogon))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -868,13 +875,20 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects unauthori[sz]ed modifications to Programmable Logic Controller configurations, which could cause equipment damage or safety hazards.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(plc.*config.*modified|ladder.*logic.*changed|function.*block.*modified|PLC.*program.*download|step7.*download|tia.*portal.*download)" },
+      // Rewritten on real evidence. An ICS monitor decodes the protocol and names the
+      // operation: S7comm's request-download and PLC-control functions, or the
+      // engineering suite pushing a project. A logic download and a run/program mode
+      // switch are both legitimate maintenance actions, which is why this rule is
+      // MEDIUM rather than critical -- the finding is that the plant's logic changed,
+      // and whether that was authorised is a question for a change record, not a
+      // claim this rule can make.
+      { field: "message", operator: "regex", value: "(?i)(s7comm[^\\n]{0,60}(request[\\s_-]?download|download[\\s_-]?block|plc[\\s_-]?(control|stop|start))|(TIA[\\s_-]?Portal|STEP\\s?7|Studio\\s?5000|RSLogix|Unity[\\s_-]?Pro|CODESYS|GX[\\s_-]?Works)[^\\n]{0,60}(download|program[\\s_-]?(chang|updat)|online[\\s_-]?edit)|(ladder[\\s_-]?logic|function[\\s_-]?block|\\bOB1\\b)[^\\n]{0,50}(download|modif|overwrit|chang)|PLC[^\\n]{0,30}(key[\\s_-]?switch|mode)[^\\n]{0,30}(RUN|PROG|STOP|REMOTE)[^\\n]{0,30}(chang|switch|forced))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
-    outputSeverity: "critical",
+    outputSeverity: "medium",
     outputCategory: "Impact",
-    alertTitle: "Unauthorized PLC Configuration Change",
+    alertTitle: "PLC Logic or Mode Change Observed",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T0836"],
   },

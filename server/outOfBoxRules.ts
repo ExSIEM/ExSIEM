@@ -129,6 +129,27 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1107.0 ─────────────────────────────────────────────────────────────
+  // Two prose chains for one technique in two packs, both carrying TRITON and
+  // "SIS bypass". A safety instrumented system is the last thing between a
+  // process excursion and people being hurt; its bypass deserves one unambiguous
+  // alert, not two competing ones.
+  "Safety System Tampering Detected": "Safety Instrumented System Bypass",
+  // Three rules rewritten on real evidence in this same release, then retired
+  // into rules that already covered the ground correctly — each pair fired
+  // together on every event they shared. The rewrites were redundant BEFORE they
+  // were written, and only the multiplicity bench said so. The lesson is a
+  // process one: check the technique's neighbourhood before rewriting, not after.
+  "Email Account Takeover - Rule Creation Post-Login": "Business Email Compromise Setup",
+  "Kubernetes ClusterRoleBinding Privilege Escalation": "Kubernetes RBAC Cluster Admin Binding Created",
+  "Use-After-Free Memory Corruption Detected": "Use-After-Free Memory Exploitation",
+  // Renamed, not merged. Two web-shell rules shared their request-side tokens
+  // (c99, b374k, China Chopper, ?cmd=) and fired together; those describe a
+  // REQUEST, which "Web Shell Upload or Access Detected" owns. What is left in
+  // this one is the shell's SOURCE — eval on request input, shell_exec, passthru
+  // — seen by a file-integrity monitor rather than by watching traffic. The old
+  // name said nothing about which of the two it was.
+  "Web Shell Detection": "Web Shell Code Constructs in a Served File",
   // ── 2.1104.0 ─────────────────────────────────────────────────────────────
   // Two rules for one artefact, in two packs, firing together on every event
   // they shared — named by the multiplicity bench, not by reading them.

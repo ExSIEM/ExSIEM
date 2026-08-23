@@ -687,21 +687,6 @@ export const RULES_PACK11: SeedRule[] = [
 
   // ── Email Security Advanced ───────────────────────────────────────────────────
   {
-    name: "Email Account Takeover - Rule Creation Post-Login",
-    description: "Detects email account takeover indicators where inbox rules are immediately created after unusual login.",
-    ruleType: "sequence",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(email.*login.*unusual.*location.*rule.*create|mailbox.*rule.*post.*unauthori[sz]ed.*login|email.*account.*compromise.*inbox.*rule|outlook.*rule.*create.*anomalous.*login|ATO.*email.*inbox.*rule)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 30,
-    outputSeverity: "critical",
-    outputCategory: "Account Takeover",
-    alertTitle: "Email Account Takeover - Inbox Rule Created Post-Login",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1564.008"],
-  },
-  {
     name: "Email Auto-Forward to External Domain",
     description: "Detects email auto-forwarding rules configured to external domains, often used in BEC and espionage.",
     ruleType: "pattern_match",
