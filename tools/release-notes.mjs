@@ -129,8 +129,17 @@ out.set("package.json", pkg.replace(pkgFrom, `"version": "${next}"`));
 const readme = readFileSync("README.md", "utf8");
 const rmFrom = `**Version ${cur}**`;
 if (readme.split(rmFrom).length - 1 !== 1) { console.error(`README.md: expected exactly one ${rmFrom}`); process.exit(1); }
-const bannerAt = readme.search(/^> \*\*Latest \(/m);
-if (bannerAt < 0) { console.error("README.md: no '> **Latest (' banner to insert above"); process.exit(1); }
+// A banner to anchor on — EITHER a "Latest" one or an already-demoted
+// versioned one. This used to demand the "Latest" form specifically, which was
+// a stale precondition: the insertion point computed below already accepts
+// both, and a release cut by hand (or by a process that writes the banner
+// without the label) leaves a README with versioned banners and no "Latest" at
+// all. The tool then refused to run on a tree it could handle perfectly well,
+// on the one gate — "exactly one Latest banner" — that a missing label makes
+// red. Same shape as the `v`-prefix bug this file already carries a note for:
+// the tool assumed a README shape the README had drifted from.
+const bannerAt = readme.search(/^> \*\*(?:Latest \(|v?\d+\.\d+\.\d+\*\*)/m);
+if (bannerAt < 0) { console.error("README.md: no release banner to insert above"); process.exit(1); }
 // Demote whatever is currently labelled "Latest" before inserting the new
 // banner. This used to be left to the author, and it was forgotten often
 // enough — especially when two sessions cut releases close together — that a

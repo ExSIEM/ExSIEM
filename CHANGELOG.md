@@ -3,6 +3,27 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1106.0] - 2026-08-23
+
+### Fixed
+
+- **A Cato Networks block reported as ESET.** `threat_name` + `threat_type` is what every AV and SASE product calls the same pair, so the ESET gate read as "any JSON naming a threat and its type". A Cato anti-malware BLOCK was claimed by it and rendered `"Security Trojan.GenericKD on "` with an empty host, no user, no addresses and no verdict. Cato's own gate meanwhile keyed on `obj.cato` and `vendor: "cato"` — markers no deployment sends — so the record it should have taken was declined. Both halves are fixed, and Cato's parser now reads its own `action` and `user_name`, which it never did: even once claimed, a blocked Trojan graded `info` with no principal.
+- **ForeScout put an address in the hostname column.** CounterACT writes the endpoint's address under `Host=`, so an IP sat in `hostname` while `sourceIp` stayed empty and the message rendered a bare `ip=` beside it. `Action="Assign to VLAN"` was truncated at the space inside its own quotes — a verdict no vocabulary recognises — and reassigning a non-compliant endpoint to a remediation VLAN was not counted as enforcement. The RULE that matched was dropped entirely, so every match under one policy read identically.
+- **Terraform Cloud's audit trail reached no parser.** The gate expected a JSON:API `attributes` wrapper; the trail returns the documented element shape. A workspace flipped from remote to LOCAL execution — which moves every subsequent plan and apply, and the credentials they use, off the platform — arrived with no actor, no action and no resource.
+- **Illumio's gate required a SIEM-export-only field.** `pce_fqdn` does not appear on the auditable-events shape a webhook or poller receives, so a segmentation-POLICY change reached no Illumio parser: the rule set edited, who edited it and from where, all dropped. On that shape `action` is an OBJECT (the HTTP call) rather than a verdict, so it is not handed to a string field.
+- **Armis rendered question marks.** Every message clause was appended whether or not the record carried it, so an alert arrived saying `type=? category=?` — strings an analyst can search for, standing where a value would. It also read neither end of the connection it alerted on, so "communicating with an external IP" did not say with which.
+
+### Found by the gates, not by me
+
+- Tightening ESET moved a count across the vendor-attribution gate's threshold and exposed **two more** gates satisfiable entirely by keys twenty or more other parsers read: `parseAvastAVGJson` and `parseSplunkUbaJson`. My first attempt at the Avast gate was **wrong** — it widened rather than narrowed — and `parser-corpus` caught it immediately by routing a FireEye HX alert to Avast. Corrected to require Avast's own camelCase `threatName`.
+- The slot-gap ratchet then flagged four parsers leaving a canonical field empty. **Two were genuine** and are fixed: Okta's `actor` is a bare string on several webhook shapes, and Jamf's `computer` is a bare device name on its report exports. **Two were not**: SentinelOne's `accountName` is a tenant, and Juniper's `username` is already correctly refused when it reads `"N/A"` — filling either would fabricate a principal, which is the defect, not the fix. Net effect: the ratchet came down **13 → 11**.
+- **The release tool would have refused to run.** Its anchor precondition demanded a `> **Latest (` banner, and `main` currently has none — the last two releases were cut by a process that writes the banner without the label, which is also why `parser-count-consistency` was failing there. The insertion point it computes already accepts a demoted versioned banner; the separate precondition was stale. Verified against a clean `origin/main` checkout: the same assertion fails there with none of this release's changes applied.
+
+### Gates
+
+- parser-universe block **3ci**, fifteen assertions. Each fix fails on revert and none crashes. The block pins that a record carrying ESET's own markers is still ESET, and that an action object never reaches the outcome column.
+- Ledger: **205 fixed, 2 open**.
+
 ## [2.1105.0] - 2026-08-23
 
 ### Security — API-key read scope is now a decision, not a default
