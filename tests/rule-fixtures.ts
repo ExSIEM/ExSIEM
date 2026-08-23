@@ -340,17 +340,44 @@ export const RULE_FIXTURES: RuleFixture[] = [
       "<14>Jul  2 12:00:00 k8s01 kubelet: container archive extracted successfully for pod app-12",
     ],
   },
+  // The old single "Web Shell Detection" rule was deliberately SPLIT in two, and
+  // this fixture had not followed it. RETIRED_RULE_NAMES maps the old name to
+  // "Web Shell Code Constructs in a Served File", which by design no longer owns
+  // request-side evidence — that moved to "Web Shell Upload or Access Detected".
+  // So the nginx request line below was being asserted against the one rule that
+  // was explicitly narrowed to stop matching it, and failed.
+  //
+  // Verified through the real pipeline before rewriting: the request line fires
+  // "Web Shell Upload or Access Detected" and the eval line fires "Web Shell Code
+  // Constructs in a Served File" — one rule each, both still detected. The split
+  // lost no coverage; only the fixture was stale. Splitting it here in the same
+  // shape also gives the upload rule the fixture it never had.
   {
-    rule: "Web Shell Detection",
+    rule: "Web Shell Upload or Access Detected",
     technique: "T1505.003",
     fire: [
+      // Request-side evidence: the shell being fetched, with a command parameter.
       `<14>Jul  2 12:00:00 web01 nginx: 203.0.113.7 - - "GET /uploads/shell.php?cmd=whoami HTTP/1.1" 200 41`,
+    ],
+    nearMiss: [
+      // "user57" contains "r57" — the r57.php token lives in THIS rule, so the
+      // substring guard belongs here too. It fired on ordinary logons once.
+      "<38>Jul  2 12:00:00 app01 sshd[41]: Accepted publickey for user57 from 10.0.0.57 port 1081 ssh2",
+      "<13>Jul  2 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Account Name: user57 Logon Type: 3",
+    ],
+  },
+  {
+    rule: "Web Shell Code Constructs in a Served File",
+    technique: "T1505.003",
+    fire: [
+      // Source-side evidence: eval over request input, seen by a file-integrity
+      // monitor or code scanner reading the served file — not by a request going past.
       "<14>Jul  2 12:00:00 web01 php: eval(base64_decode($_POST['x'])) executed in /var/www/uploads/x.php",
     ],
     nearMiss: [
-      // "user57" contains "r57" — this fired on ordinary logons.
-      "<38>Jul  2 12:00:00 app01 sshd[41]: Accepted publickey for user57 from 10.0.0.57 port 1081 ssh2",
-      "<13>Jul  2 12:00:00 DC01 Microsoft-Windows-Security-Auditing: 4624 An account was successfully logged on. Account Name: user57 Logon Type: 3",
+      // A request for a .php file is NOT this rule's evidence — it belongs to the
+      // upload/access rule above. Pins the narrowing that split them apart.
+      `<14>Jul  2 12:00:00 web01 nginx: 203.0.113.7 - - "GET /index.php HTTP/1.1" 200 41`,
     ],
   },
   {

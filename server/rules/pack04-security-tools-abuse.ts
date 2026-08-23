@@ -610,13 +610,27 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects attempts to transfer or modify ownership of Azure subscriptions which would give full control over all resources.",
     ruleType: "pattern_match",
     conditions: [
+      // Source gate, restored. The rewrite below dropped it, leaving this the only
+      // Azure rule in the pair without one -- its sibling ("Azure Storage Blob
+      // Container Made Public") keeps the same gate. Both source generations must
+      // match: the bounded "azure" the parser emits today, and the legacy
+      // resourceId shape still on rows from older builds.
+      { field: "source", operator: "regex", value: "(?i)(\\bazure|/subscriptions/)" },
       // Rewritten on real evidence. Moving a subscription to another tenant takes it out
       // of the victim's directory entirely -- their policies, their logging, their
       // RBAC all stop applying -- and Azure records the operation by its resource
       // provider name. elevateAccess is the other half: it grants the caller User
       // Access Administrator at the root scope, which is how the move becomes
       // possible.
-      { field: "message", operator: "regex", value: "(?i)(Microsoft\\.Subscription\\/(transfer|changeTenant|acceptOwnership)|subscription[^\\n]{0,60}(transfer|moved|billing[\\s_-]?ownership)[^\\n]{0,60}(tenant|directory|another)|changeDirectory[^\\n]{0,60}subscription|Microsoft\\.Authorization\\/elevateAccess|elevateAccess[^\\n]{0,80}(root|User Access Administrator))" },
+      //
+      // `Microsoft.Billing/…/billingSubscriptions/…` is the branch that rewrite lost,
+      // and it is the one that matters most: transferring a subscription is a BILLING
+      // operation, so a real hijack is logged as
+      // `Microsoft.Billing/billingAccounts/<id>/billingSubscriptions/transfer/action`,
+      // not under the Microsoft.Subscription provider. Verified against the parsed
+      // Azure activity log -- the narrowed pattern matched none of it, so the
+      // canonical way this attack is carried out raised nothing at all.
+      { field: "message", operator: "regex", value: "(?i)(Microsoft\\.Subscription\\/(transfer|changeTenant|acceptOwnership)|Microsoft\\.Billing\\/[^\\n]{0,80}billingSubscriptions\\/[^\\n]{0,40}(transfer|acceptOwnership|changeBillingOwner)|subscription[^\\n]{0,60}(transfer|moved|billing[\\s_-]?ownership)[^\\n]{0,60}(tenant|directory|another)|changeDirectory[^\\n]{0,60}subscription|Microsoft\\.Authorization\\/elevateAccess|elevateAccess[^\\n]{0,80}(root|User Access Administrator))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

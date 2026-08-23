@@ -141,16 +141,43 @@ console.log("\n=== impossible travel: internal/same-egress no longer FP; distinc
   const base = 1_700_000_000_000;
   const login = (ip: string, min: number, id: string) =>
     ({ id, user: "alice", sourceIp: ip, message: "user login succeeded", timestamp: new Date(base + min * 60_000) });
+
+  // These addresses are deliberately NOT the RFC 5737 documentation ranges
+  // (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24). This block used to use them
+  // as stand-ins for "a public IP", and then EX63-006 hardened
+  // isPrivateOrReservedIp to classify TEST-NET as reserved — correctly, since a
+  // documentation address is never a real client location. The detector filters
+  // on exactly that predicate, so every one of these logins was being dropped
+  // before any travel logic ran.
+  //
+  // That broke the positive case loudly, but it did something worse to the two
+  // negative cases below: they kept passing for the WRONG REASON. "same /24
+  // egress pool does NOT fire" would have passed with sameEgressBlock() deleted
+  // entirely, because both addresses were discarded as reserved long before the
+  // /24 comparison. A test that cannot fail is not protection. Real routable
+  // addresses put the assertions back on the logic they name.
+  const A1 = "93.184.216.34";    // public
+  const A2 = "93.184.216.60";    // public, SAME /24 as A1 — exercises sameEgressBlock
+  const B1 = "104.16.132.229";   // public, different network from A1
+
   // Two DISTINCT public networks 3 min apart → fires, but at high (not critical).
-  const pub = it("t1", [login("203.0.113.5", 0, "1"), login("198.51.100.7", 3, "2")]);
+  const pub = it("t1", [login(A1, 0, "1"), login(B1, 3, "2")]);
   ok(pub.length > 0, "distinct public IPs minutes apart still fires");
   ok(pub[0]?.severity === "high", "≤5-min gap is downgraded critical→high (geo-inferred)");
   ok(pub[0]?.evidence?.geoVerified === false, "the anomaly is flagged geoVerified:false");
+  // A >5-min gap keeps firing but drops a step — pins the severity boundary, which
+  // nothing covered while the whole block was being filtered out.
+  const slower = it("t1", [login(A1, 0, "1"), login(B1, 20, "2")]);
+  ok(slower[0]?.severity === "medium", ">5-min gap is medium, not high (severity boundary)");
   // Internal IP change (VPN/NAT/DHCP) → not travel.
   ok(it("t1", [login("10.0.0.4", 0, "1"), login("10.0.0.9", 2, "2")]).length === 0, "private↔private IP change does NOT fire");
-  ok(it("t1", [login("10.0.0.4", 0, "1"), login("203.0.113.5", 2, "2")]).length === 0, "a private endpoint in the pair does NOT fire (requires both public)");
-  // Same public /24 (egress pool) → not travel.
-  ok(it("t1", [login("203.0.113.5", 0, "1"), login("203.0.113.60", 2, "2")]).length === 0, "same /24 egress pool does NOT fire");
+  ok(it("t1", [login("10.0.0.4", 0, "1"), login(A1, 2, "2")]).length === 0, "a private endpoint in the pair does NOT fire (requires both public)");
+  // Same public /24 (egress pool) → not travel. Both addresses are genuinely
+  // public, so this now actually reaches sameEgressBlock().
+  ok(it("t1", [login(A1, 0, "1"), login(A2, 2, "2")]).length === 0, "same /24 egress pool does NOT fire");
+  // A reserved/documentation address is not a location either — pins EX63-006.
+  ok(it("t1", [login("203.0.113.5", 0, "1"), login("198.51.100.7", 2, "2")]).length === 0,
+     "RFC 5737 documentation addresses are not treated as locations (EX63-006)");
 }
 
 console.log("\n=== source invariants: stddev floor, remote-access baseline, beacon window ===");
