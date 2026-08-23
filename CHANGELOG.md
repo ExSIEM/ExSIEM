@@ -3,6 +3,19 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1114.0] - 2026-08-23
+
+### Fixed
+- **1Password Events API now parses.** Gated on `target_user` + `category`, its own pairing. A failed second factor renders at `error` with the account, the source address, the country and the session id as columns; a successful sign-in stays at `info`.
+- **LastPass Enterprise reporting API now parses.** `IP_Address` and `Username` in PascalCase-with-underscore are the gate. A shared-folder change renders at `warn` with the admin, the address and which secret moved. The free-text `Action` goes to `operation`, not to the verdict column.
+- **ExtraHop `mitre_tactics` no longer stringifies to `[object Object]`.** The Detections API returns objects (`{tactic_id, name, url}`); the tactic id is now read from them.
+- **ExtraHop participant addresses and event time.** `ipaddr` / `object_value` are read alongside the older webhook's `ip_addr`, and `start_time` is treated as milliseconds by magnitude instead of always multiplied by a thousand.
+- **ExtraHop no longer asserts a verdict.** It is an out-of-band NDR: it detects, and permits and denies nothing.
+
+### Changed
+- README, `docs/SUPPORTED_LOG_SOURCES.md` and `docs/DESIGN-PARTNERS.md` parser count 3,879 → 3,881.
+- **`tools/release-notes.mjs` now labels the banner it inserts.** It demoted the previous `Latest (…)` and wrote the new banner verbatim, so a banner spelled `> **X.Y.Z** — …` — the spelling the demotion itself produces — shipped a README with zero `Latest` labels and a red `parser-count-consistency`. 2.1113.0 shipped that way; the README banner is repaired.
+
 ## [2.1113.0] - 2026-08-23
 
 ### Security — the deployment edge (both Build 63 release blockers)
