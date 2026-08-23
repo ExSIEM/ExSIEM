@@ -229,21 +229,6 @@ export const RULES_PACK09: SeedRule[] = [
     mitreTechniqueIds: ["T1115"],
   },
   {
-    name: "Persistence via Windows Accessibility Features",
-    description: "Detects backdooring of Windows accessibility features (sethc.exe, osk.exe) for persistence.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(sethc\\.exe.*replaced|osk\\.exe.*backdoor|utilman\\.exe.*replace.*cmd|magnify\\.exe.*replace.*backdoor|accessibility.*feature.*replace.*shell)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Windows Accessibility Feature Backdoor Installation",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1546.008"],
-  },
-  {
     name: "Active Directory Replication to Non-DC",
     description: "Detects domain replication being initiated from non-domain-controller hosts.",
     ruleType: "pattern_match",

@@ -1695,7 +1695,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects Havoc C2 framework demon agent activity.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Havoc.*C2.*demon|havoc.*framework.*agent|demon.*payload.*havoc|havoc.*teamserver.*connect|HavocC2.*beacon.*detect)" },
+      // Rewritten on real evidence. Havoc's implant is called Demon and its loader
+      // KaynLdr; both names appear in EDR telemetry and in the artefacts left on
+      // disk. \bhavoc\b is qualified because the word is ordinary English and turns
+      // up in incident prose -- the same trap that had \bHive\b matching Apache Hive
+      // query logs.
+      { field: "message", operator: "regex", value: "(?i)(\\bhavoc\\b[^\\n]{0,40}(demon|teamserver|\\bc2\\b|framework|listener|profile)|\\bdemon\\.(x64|x86)\\.(exe|dll|bin)\\b|\\bKaynLdr\\b|(demon|havoc)[^\\n]{0,30}(agent|implant)[^\\n]{0,40}(check-?in|beacon|task))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

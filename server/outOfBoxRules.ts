@@ -129,6 +129,25 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1109.0 ─────────────────────────────────────────────────────────────
+  // Eight duplicates, and the first batch found BEFORE any of them was rewritten
+  // rather than after. tools/rule-evidence-overlap-audit.mjs exists because the
+  // previous release rewrote three rules that a rule already covered, and only a
+  // full corpus run said so. Four of the eight below were named by that tool.
+  //
+  // Both members of these three pairs were dead prose chains, so each pair is one
+  // rule now and the survivor is rewritten on evidence:
+  "Backup Server Admin Credentials Accessed": "Backup System Credential Access",
+  "Royal Ransomware Network Discovery": "Royal Ransomware Indicators",
+  "Mobile Device SIM Swap Attack": "SIM Swapping Attack Indicator",
+  "Smart Contract Reentrancy Attack": "Web3/Blockchain Smart Contract Exploit",
+  // And these four duplicated a rule that was already correct — three of them
+  // rules rewritten in the last two releases, which is how a prose chain hides:
+  // it never fires, so nothing reveals that something else covers it.
+  "SWIFT Financial Fraud": "SWIFT Network Unauthorized Transaction",
+  "Ivanti Connect Secure Command Injection (CVE-2023-46805)": "Ivanti Connect Secure Zero-Day",
+  "OT/ICS Modbus Protocol Anomaly": "OT Protocol Anomaly Detected",
+  "Persistence via Windows Accessibility Features": "Accessibility Feature Hijacking (Sticky Keys)",
   // ── 2.1107.0 ─────────────────────────────────────────────────────────────
   // Two prose chains for one technique in two packs, both carrying TRITON and
   // "SIS bypass". A safety instrumented system is the last thing between a

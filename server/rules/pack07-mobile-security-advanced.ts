@@ -26,21 +26,6 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1553"],
   },
-  {
-    name: "Mobile Device SIM Swap Attack",
-    description: "Detects SIM swap attacks targeting corporate user phone numbers for MFA bypass.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SIM.*swap.*attack|SIM.*swap.*MFA.*bypass|carrier.*SIM.*transfer.*fraud|phone.*number.*port.*fraud|SIM.*hijack.*corp.*user)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "SIM Swap Attack - MFA Bypass Risk",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1556.006"],
-  },
 
   // ── Machine Learning & AI Security ────────────────────────────────────────
   {
@@ -678,21 +663,6 @@ export const RULES_PACK07: SeedRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1190"],
   },
-  {
-    name: "Ivanti Connect Secure Command Injection (CVE-2023-46805)",
-    description: "Detects exploitation of Ivanti Connect Secure authentication bypass and command injection.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2023-46805.*Ivanti|Ivanti.*ConnectSecure.*auth.*bypass|Ivanti.*VPN.*command.*inject|CVE-2024-21887.*Ivanti|Ivanti.*zero.*day.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Ivanti Connect Secure Zero-Day Exploitation",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
 
   // ── Advanced Network Attacks ──────────────────────────────────────────────
   {
@@ -835,21 +805,6 @@ export const RULES_PACK07: SeedRule[] = [
     alertTitle: "Volt Typhoon (Chinese APT) TTP Activity Detected",
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1218"],
-  },
-  {
-    name: "Royal Ransomware Network Discovery",
-    description: "Detects Royal ransomware group reconnaissance and network discovery activities.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Royal.*ransomware.*detect|Royal.*Qakbot.*delivery|Royal.*Cobalt.*Strike.*discover|royal.*net.*view.*enum|Royal.*RDP.*lateral.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Reconnaissance",
-    alertTitle: "Royal Ransomware Network Discovery Activity",
-    mitreTactics: ["TA0007"],
-    mitreTechniqueIds: ["T1046"],
   },
 
   // ── DevSecOps Pipeline Security ───────────────────────────────────────────

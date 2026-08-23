@@ -746,7 +746,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects ransomware attacks targeting MongoDB databases with drop and ransom note creation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mongodb.*drop.*ransom|mongo.*db.*wipe.*ransom|mongo.*collection.*drop.*bitcoin|mongodb.*delete.*ransom.*note|mongo.*database.*encrypt.*ransom|mongodb.*hacked.*pay.*bitcoin)" },
+      // Rewritten on real evidence. The campaign against exposed databases does not
+      // encrypt -- it DROPS the data and leaves a collection behind demanding
+      // payment for a copy the attacker may never have taken. So the observables are
+      // dropDatabase, the ransom collection's own name, and the misconfiguration
+      // that made it reachable: authorization off and bindIp on every interface.
+      { field: "message", operator: "regex", value: "(?i)((dropDatabase|dropAllUsersFromDatabase)[^\\n]{0,80}(admin|config|local|prod)|READ__?ME[_\\s]?(TO[_\\s]?RECOVER|DB)?\\b[^\\n]{0,60}(recover|restore|bitcoin|\\.onion)|(mongo\\w{0,4}|elasticsearch)[^\\n]{0,60}(ransom|restore[\\s_-]?your[\\s_-]?data|bitcoin|\\.onion)|collection[^\\n]{0,30}(READ_ME|RECOVER|pay_)|(mongodb|mongod)[^\\n]{0,60}(no[\\s_-]?auth|authorization[\\s:=]{1,3}disabled|bindIp[\\s:=]{1,3}0\\.0\\.0\\.0))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -812,7 +817,13 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects injection of malicious routes into interior routing protocols.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OSPF.*route.*inject|EIGRP.*spoof.*route|routing.*protocol.*poison|OSPF.*neighbor.*unauth|EIGRP.*key.*chain.*bypass|interior.*routing.*inject.*detect|RIP.*poisoning.*detect)" },
+      // Rewritten on real evidence. A router does not log "route injection"; it logs an
+      // adjacency forming with a neighbour nobody configured, or an authentication
+      // mismatch as the attacker's packets fail the key check. The raw facility
+      // strings (%OSPF-4-..., %DUAL-5-...) are deliberately NOT matched bare: they
+      // cover every ordinary adjacency change on the network, and a routed estate
+      // produces those all day.
+      { field: "message", operator: "regex", value: "(?i)((OSPF|EIGRP|\\bBGP\\b|\\bRIP\\b|\\bHSRP\\b|\\bVRRP\\b)[^\\n]{0,60}(auth\\w{0,12}[\\s_-]?(fail|mismatch|error|invalid)|neighbou?r[^\\n]{0,30}(unexpected|unauthori[sz]ed|unknown|rogue|unconfigured))|(OSPF|EIGRP)[^\\n]{0,40}(adjacency|neighbou?r)[^\\n]{0,30}(up|form)[^\\n]{0,60}(unexpected|not[\\s_-]?configured|rogue)|route[^\\n]{0,20}(inject|hijack|poison)[^\\n]{0,40}(OSPF|EIGRP|BGP|routing|table)|(\\bLSA\\b|\\bLSU\\b)[^\\n]{0,30}(spoof|forged|inject))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

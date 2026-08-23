@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1108.0** | Free & Open Source | Enterprise-Grade Security | **3,879 Log Parsers · 1,551 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1109.0** | Free & Open Source | Enterprise-Grade Security | **3,879 Log Parsers · 1,543 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -28,8 +28,8 @@ pricing, no license key.
 | 95-day investigation across all three tiers (download + decrypt + merge) | **719–745 ms p50** |
 | Recent-window search | **4 ms p50** |
 
-**In the box:** 3,879 log parsers · 1,551 detection rules mapped to MITRE ATT&CK
-(1,471 out-of-box · 49 cloud · 31 AI/MCP), of which **1,530 are enabled on a fresh
+**In the box:** 3,879 log parsers · 1,543 detection rules mapped to MITRE ATT&CK
+(1,463 out-of-box · 49 cloud · 31 AI/MCP), of which **1,522 are enabled on a fresh
 install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · statistical UEBA (self-baseline **and**
@@ -122,7 +122,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1108.0)** — **three products whose own payload never names them.** **KnowBe4**'s marker list named none of the fields the product sends — `pst_id` is its Phishing Security Test identifier and `phish_prone_percentage` its own metric — so a real "Clicked Link" was declined and reached the generic JSON handler: **a user who took the bait on a payroll-themed simulation, stored with no campaign, no outcome and no principal.** `event_type` *is* the outcome on that payload and only a separate `clicked_link` field was consulted, so the event saying the user took the bait graded `info`. **DocuSign**'s Connect webhook never names the vendor anywhere in the payload, and both the parser's gate and the dispatch pre-filter keyed on the word "docusign" — so the parser could never have been reached however its guard was widened. **A wire-authorization envelope completed by an external gmail address arrived as anonymous JSON.** And **BeyondTrust PRA** writes its event under the bare key `event=` while only the two `EventType` spellings were read, so a contractor opening a **shell session on a production database** rendered as the raw syslog line, at `info`, with the system reached and the jump group both unread.
+> **Latest (v2.1109.0) — a second audit that finds duplicate rules before they are rewritten, not after.** The previous release rewrote twelve prose-chain rules and the multiplicity bench then reported that **three of them duplicated a rule that already existed** — redundant before they were written, and nothing said so until a database, a full corpus run and a bench had all been paid for. The name audit could not have found them: *"Email Account Takeover - Rule Creation Post-Login"* and *"Business Email Compromise Setup"* share not one significant word. What they share is `New-InboxRule`, `ForwardTo`, `DeleteMessage` — the tokens a log line actually contains. So `npm run rules:evidence` now compares **evidence rather than names**, scoring both set similarity and containment, because the shape that keeps turning up is a small dead rule swallowed whole by a bigger correct one. It earned its place in the same release: of **eight duplicates retired**, four were found this way before a line was changed, including a Smart Contract rule caught while it was still on the shortlist to rewrite. Eleven more criticals rewritten on real evidence — `Get-VBRCredentials` for backup credential theft, the `.royal` extension and its `-ep` partial-encryption flag, `dropDatabase` beside a `READ_ME_TO_RECOVER` collection, `demon.x64.exe` and `KaynLdr` for Havoc, `AKIA`/`ghp_`/`xoxb-` prefixes for leaked keys. Where a word is ordinary English it is qualified throughout: `\bhavoc\b` is checked against an incident note about a storm, and `royal` against a payment from the Royal Bank of Scotland. Efficacy 726 → **748/748**, false positives 0.00% across twelve new decoys, worst-case alerts on one event held at 4. Critical UNTESTED **228 → 208**; prose-chain ratchet 980 → 961.
+
+> **2.1108.0** — **three products whose own payload never names them.** **KnowBe4**'s marker list named none of the fields the product sends — `pst_id` is its Phishing Security Test identifier and `phish_prone_percentage` its own metric — so a real "Clicked Link" was declined and reached the generic JSON handler: **a user who took the bait on a payroll-themed simulation, stored with no campaign, no outcome and no principal.** `event_type` *is* the outcome on that payload and only a separate `clicked_link` field was consulted, so the event saying the user took the bait graded `info`. **DocuSign**'s Connect webhook never names the vendor anywhere in the payload, and both the parser's gate and the dispatch pre-filter keyed on the word "docusign" — so the parser could never have been reached however its guard was widened. **A wire-authorization envelope completed by an external gmail address arrived as anonymous JSON.** And **BeyondTrust PRA** writes its event under the bare key `event=` while only the two `EventType` spellings were read, so a contractor opening a **shell session on a production database** rendered as the raw syslog line, at `info`, with the system reached and the jump group both unread.
 
 > **2.1107.0** — **twelve more prose-chain criticals, and the uncomfortable finding that a quarter of them should never have been written.** CloudTrail records `StopLogging` and `PutEventSelectors`, not "cloudtrail stopped". Heaven's Gate is a far jump into code segment `0x33`. TRITON is a name nothing else in a log is called. SS7 abuse is `SendRoutingInfoForSM` and `AnyTimeInterrogation`, each qualified because both are also how the network legitimately works. Then the multiplicity bench named **three rewrites that fired with an existing rule on every single event they shared** — an inbox-rule rule beside "Business Email Compromise Setup", a ClusterRoleBinding rule beside "Kubernetes RBAC Cluster Admin Binding Created", a use-after-free rule beside "Use-After-Free Memory Exploitation". In each case the rule that already existed was bounded, correct, and better; the rewrite was redundant *before it was written*, and nothing but the bench said so. All three retired, with the process lesson recorded where the next person will hit it: **check the technique's neighbourhood first, not after.** Also found: **"Terminated Employee Account Activity" fired on an application crash** — `acme-worker.exe terminated with 0xC0000005 access violation` matched, because the rule paired the word "terminated" with a bare `\baccess`, and processes terminate too. And "PLC Configuration Change Detected" shipped as a **critical titled "Unauthorized"** while consulting no change record whatsoever; a logic download is ordinary maintenance, so it is now medium and titled for what it observes. Efficacy 680 → **726/726**, false positives 0.00%, worst-case alerts on one event held at 4 while detected coverage rose 630 → 679. Critical UNTESTED **241 → 228**; prose-chain ratchet 993 → 980.
 
@@ -6445,7 +6447,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,471 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,463 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -6573,7 +6575,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,471 out-of-box correlation rules, 3,879 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,463 out-of-box correlation rules, 3,879 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -6748,7 +6750,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,471 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,463 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **49 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

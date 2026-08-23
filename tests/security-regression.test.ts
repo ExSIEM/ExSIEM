@@ -17437,13 +17437,47 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 980;
+  const CEILING = 961;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops
   // ratcheting anything, which is exactly how the README's counts drifted.
   ok(chains >= CEILING - 40,
     `852: the ceiling still tracks the real count — lower it to ${chains}  [ceiling ${CEILING}]`);
+}
+
+// ── 853. Duplicate rules are looked for BEFORE a rewrite, not after ─────────
+{
+  // Release 2.1107.0 rewrote twelve prose-chain rules on real vendor evidence,
+  // and the multiplicity bench then reported that THREE of them fired with a rule
+  // that already existed on 100% of the events they shared. In every case the
+  // existing rule was bounded, correct, and better. The rewrites were redundant
+  // before they were written, and nothing said so until a database, a full corpus
+  // run and a bench had all been paid for.
+  //
+  // The NAME audit could not have found them either. "Email Account Takeover -
+  // Rule Creation Post-Login" and "Business Email Compromise Setup" share not one
+  // significant word; what they share is New-InboxRule, ForwardTo, DeleteMessage
+  // — the tokens a log line actually contains. So there is now a second audit
+  // that compares EVIDENCE rather than names, and the discipline is to run it
+  // first. It earned its place immediately: of the eight duplicates retired in
+  // the release that added it, four were found this way, before a line was
+  // changed.
+  const pkg = read("package.json");
+  ok(/"rules:evidence"\s*:/.test(pkg),
+    "853: package.json exposes `rules:evidence`, so the neighbourhood question can be asked in a second rather than an afternoon");
+  const tool = read("tools/rule-evidence-overlap-audit.mjs");
+  ok(/containment/.test(tool) && /jaccard/i.test(tool),
+    "853: the audit scores both set similarity AND containment — a small prose-chain rule swallowed whole by a bigger one is the shape that keeps turning up, and similarity alone scores it low");
+  ok(/not[\s_a-z]{0,4}a (build )?gate/i.test(tool) || /LEADS, NOT VERDICTS/.test(tool),
+    "853: …and says plainly that it is leads, not a gate — high overlap can be correct, and SSRF beside IMDS abuse is the standing example");
+  ok(/multiplicity bench/i.test(tool) && /ground truth/i.test(tool),
+    "853: …and records that the multiplicity bench remains ground truth, because it measures rules firing on real lines rather than tokens resembling each other");
+  // The tool must skip not_regex conditions. An exclusion is not evidence: two
+  // rules that both suppress threat-feed updates share that vocabulary and are
+  // otherwise unrelated, and counting it would pair them.
+  ok(/not_regex[^\n]{0,80}(exclusions are not evidence|continue)/.test(tool),
+    "853: …and ignores not_regex conditions, because an exclusion is not evidence of what a rule detects");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

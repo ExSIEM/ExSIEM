@@ -3,6 +3,83 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1109.0] - 2026-08-22
+
+### Finding duplicates before the work, not after
+
+Release 2.1107.0 rewrote twelve prose-chain rules on real vendor evidence. The
+multiplicity bench then reported that **three of the twelve** fired with an
+existing rule on 100% of the events they shared, and in every case the existing
+rule was bounded, correct, and better. The rewrites were redundant before they
+were written. Nothing caught it until a database, a full corpus run and a bench
+had all been paid for.
+
+The name-collision audit could not have found them either:
+
+| pair | shared name words | shared evidence |
+| --- | --- | --- |
+| Email Account Takeover - Rule Creation Post-Login ↔ Business Email Compromise Setup | none | `New-InboxRule`, `ForwardTo`, `DeleteMessage` |
+| Use-After-Free Memory Corruption Detected ↔ Use-After-Free Memory Exploitation | most | the same sanitizer label and NT status code |
+
+So there is now a second audit — `npm run rules:evidence` — that extracts the
+literal tokens each rule matches on and compares **those**. It scores set
+similarity *and* containment, because the shape that keeps turning up is a small
+prose-chain rule whose every token already appears in a bigger, better one, and
+similarity alone scores that pair low.
+
+Like the name audit, it reports **leads, not verdicts**, and is not a build gate:
+high overlap is often correct — "Server-Side Request Forgery" and "Cloud Instance
+Metadata Service (IMDS) Abuse" share `169.254.169.254` and always will, since one
+is the vector and the other the target. The multiplicity bench remains ground
+truth, because it measures rules *firing on real lines* rather than tokens
+resembling each other. What the audit buys is **order**.
+
+Invariant **853** pins it, and was shown to go red by unwiring the script.
+
+### Eight duplicates retired — four found by the new audit first
+
+Both members of these were dead prose chains, so each pair is now one rule and
+the survivor is rewritten on evidence: **backup credential access**, **Royal
+ransomware**, **SIM swapping**, and **smart-contract exploitation** — the last
+caught while it was still on the shortlist to rewrite separately.
+
+Four more duplicated a rule that was already correct: **SWIFT Financial Fraud**,
+**Ivanti Connect Secure Command Injection**, **OT/ICS Modbus Protocol Anomaly**,
+and **Persistence via Windows Accessibility Features**. Three of those duplicated
+rules rewritten in the last two releases — which is exactly how a prose chain
+hides: it never fires, so nothing ever reveals that something else covers it.
+
+### Eleven criticals rewritten on real evidence
+
+`Get-VBRCredentials` and the Veeam credentials table for backup credential theft.
+The `.royal` extension and the `-ep` flag that drives Royal's partial encryption.
+An ICCID change and a completed port-out for SIM swapping. `dropDatabase` beside
+a `READ_ME_TO_RECOVER` collection, plus `authorization=disabled` and
+`bindIp=0.0.0.0` — the misconfiguration that made the database reachable at all.
+`demon.x64.exe` and `KaynLdr` for Havoc. The credential prefixes `AKIA`, `ghp_`
+and `xoxb-`, which are fixed by the issuing provider and appear both in a
+scanner's finding and in a raw build log.
+
+**Ordinary English words are qualified throughout**, and the decoys test exactly
+that: `\bhavoc\b` against an incident note reading *"storm caused havoc with the
+branch links"*, `royal` against a payment from the Royal Bank of Scotland, and a
+sixteen-digit order reference against the card-number rule, which uses the issuer
+prefixes a PAN actually starts with.
+
+Two rules were also given the qualifier their name implied but their pattern
+lacked: the OSPF/EIGRP rule deliberately does **not** match the bare facility
+strings (`%OSPF-5-ADJCHG`), because a routed estate emits those all day.
+
+### Gates
+
+**efficacy 748/748** (floor 636, was 726) · **false positives 0.00%** across
+twelve new decoys · **multiplicity 1.47, worst case 4** with detected coverage
+679 → 701 · every shipped rule reachable · no rule fires on the state it protects
+· security regression **3,109** · repo-integrity 14 · README claims 21 · tsc clean.
+
+PROVEN 522 → 534, UNTESTED 1,006 → 986, **critical UNTESTED 228 → 208**.
+Prose-chain ratchet 980 → 961.
+
 ## [2.1108.0] - 2026-08-23
 
 ### Fixed

@@ -27,21 +27,6 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTechniqueIds: ["T1657"],
   },
   {
-    name: "Smart Contract Reentrancy Attack",
-    description: "Detects reentrancy attack patterns against smart contracts that can drain contract funds.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reentrancy.*attack.*smart.*contract|smart.*contract.*drain.*reentrancy|DeFi.*reentrancy.*exploit|ETH.*smart.*contract.*reentrancy|solidity.*reentrancy.*vulnerability.*exploit|flash.*loan.*reentrancy)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Financial Crime",
-    alertTitle: "Smart Contract Reentrancy Attack",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1657"],
-  },
-  {
     name: "DeFi Flash Loan Attack",
     description: "Detects flash loan attacks against DeFi protocols used to manipulate prices and drain liquidity pools.",
     ruleType: "pattern_match",
@@ -644,7 +629,15 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects Royal ransomware indicators including callback phishing delivery and partial encryption technique.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(royal.*ransomware.*detect|\\.royal.*file.*extension|royal.*callback.*phish|royal.*ransomware.*indicator|royal.*partial.*encrypt|royal.*cobalt.*strike.*dropper)" },
+      // Rewritten on real evidence, and absorbs "Royal Ransomware Network Discovery" --
+      // two prose chains for one family. The observable is the extension appended to
+      // every encrypted file and the flags the binary is run with; Royal's partial
+      // encryption is driven by -ep, which is why the same run leaves large files
+      // only fractionally encrypted. BlackSuit is the same code rebranded.
+      //
+      // The family name is qualified throughout: a threat-feed catalogue lists it,
+      // and so does every bank whose name begins with the word.
+      { field: "message", operator: "regex", value: "(?i)(\\.royal(_w)?\\b[^\\n]{0,60}(extension|encrypt|renam|append)|(royal|blacksuit)[^\\n]{0,40}ransom|royal[^\\n]{0,30}\\.exe[^\\n]{0,40}(-id\\b|-ep\\b|-path\\b)|callback[\\s_-]?phish[^\\n]{0,50}royal|royal[^\\n]{0,40}(partial[\\s_-]?encrypt|leak[\\s_-]?site|README\\.TXT))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1302,7 +1295,12 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects exposure of cloud API keys or access tokens in public code repositories.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AWS.*access.*key.*public.*repo|cloud.*API.*key.*github.*expose|azure.*client.*secret.*public.*repo|GCP.*service.*account.*key.*github|cloud.*credential.*leak.*public.*git|API.*key.*exposed.*stackoverflow)" },
+      // Rewritten on real evidence. Secret scanners emit a finding with the credential
+      // PREFIX in it, and those prefixes are fixed by the issuing provider -- AKIA
+      // for an AWS long-term key, ghp_ for a GitHub personal token, xoxb- for a
+      // Slack bot token. Matching the prefix shape is what makes this fire on the
+      // scanner's output AND on the raw key appearing in a build log.
+      { field: "message", operator: "regex", value: "(?i)(\\bAKIA[0-9A-Z]{16}\\b|\\bASIA[0-9A-Z]{16}\\b|AIza[0-9A-Za-z_-]{35}|(ghp|gho|ghs|ghu|github_pat)_[0-9A-Za-z_]{22,}|xox[baprs]-[0-9A-Za-z-]{10,}|(secret[\\s_-]?scanning|gitleaks|trufflehog|detect-secrets)[^\\n]{0,80}(\\bAKIA|aws|azure|\\bgcp\\b|api[\\s_-]?key|token)|(public|external)[\\s_-]?(repo\\w{0,7}|gist)[^\\n]{0,60}(credential|api[\\s_-]?key|secret|access[\\s_-]?key)[^\\n]{0,40}(expos|leak|commit))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

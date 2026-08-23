@@ -880,7 +880,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects RedLine Stealer infostealer activity, commonly used to exfiltrate browser credentials, crypto wallets, and VPN credentials.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(redline.*stealer|redline.*credential.*exfil|redline.*C2.*tcp|redline.*browser.*theft|redline.*crypto.*wallet|redline.*telegram.*token|redline.*discord.*token)" },
+      // Rewritten on real evidence. An infostealer's whole job is to take browser
+      // credentials, wallets and tokens, archive them, and post the archive to a
+      // panel -- so the detectable shape is the archive going OUT to a channel that
+      // is not a business system, and the family names beside it.
+      { field: "message", operator: "regex", value: "(?i)(\\bRedLine\\b[^\\n]{0,50}(stealer|exfil|\\bc2\\b|\\blog\\b|panel|build)|(stealer|infostealer)[^\\n]{0,40}(RedLine|Raccoon|Vidar|Lumma|Rhadamanthys|StealC)|\\bRedLine\\b[^\\n]{0,40}(credential|browser|wallet|token)|(browser[\\s_-]?(credential|cookie)|wallet)[^\\n]{0,60}(archiv|\\.zip)[^\\n]{0,50}(upload|POST|exfil)[^\\n]{0,40}(telegram|discord|gofile|anonfiles))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

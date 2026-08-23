@@ -971,7 +971,14 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects smart contract exploitation patterns (reentrancy, flash loan attacks).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(smart.*contract.*reentrancy|flash.*loan.*attack.*detect|DeFi.*exploit.*reentrancy|blockchain.*contract.*drain|web3.*contract.*exploit.*detect)" },
+      // Rewritten on real evidence, and absorbs "Smart Contract Reentrancy Attack" --
+      // the evidence-overlap audit found the pair before either was touched, which
+      // is the whole reason that tool exists. Both were prose chains.
+      //
+      // On-chain monitoring names the mechanism: reentrancy, an oracle price
+      // manipulated, a delegatecall into attacker-controlled code, or an unlimited
+      // ERC-20 approval, which is what a drainer asks a victim to sign.
+      { field: "message", operator: "regex", value: "(?i)(\\breentran\\w{2,4}\\b|flash[\\s_-]?loan[^\\n]{0,40}(attack|exploit|drain|manipulat)|(price[\\s_-]?)?oracle[^\\n]{0,30}manipulat|(smart[\\s_-]?contract|DeFi|protocol)[^\\n]{0,50}(drain|exploit|rug[\\s_-]?pull|unauthori[sz]ed[\\s_-]?withdraw)|\\bselfdestruct\\b[^\\n]{0,40}(call|invok)|\\bdelegatecall\\b[^\\n]{0,40}(untrusted|attacker|arbitrary)|(unlimited|infinite)[\\s_-]?(token[\\s_-]?)?approval)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1124,21 +1131,6 @@ export const RULES_PACK08: SeedRule[] = [
   },
 
   // ── Backup & Recovery Security ────────────────────────────────────────────
-  {
-    name: "Backup Server Admin Credentials Accessed",
-    description: "Detects unusual access to backup server admin credentials, a ransomware target.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(backup.*server.*admin.*cred.*access|Veeam.*admin.*cred.*steal|backup.*credential.*vault.*access|backup.*service.*account.*checkout.*unusual|Commvault.*admin.*unusual.*access)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "Backup Server Admin Credentials Accessed - Ransomware Prep",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1078"],
-  },
   {
     name: "Backup Schedule Modification",
     description: "Detects changes to backup schedules that could affect disaster recovery capabilities.",

@@ -1241,21 +1241,6 @@ export const RULES_PACK05: SeedRule[] = [
     mitreTechniqueIds: ["T1078.001"],
   },
   {
-    name: "OT/ICS Modbus Protocol Anomaly",
-    description: "Detects anomalous Modbus function codes or coil manipulation on OT/ICS networks.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Modbus.*function.*code.*0x08|Modbus.*write.*coil.*mass|Modbus.*force.*listen.*mode|ICS.*Modbus.*anomaly|SCADA.*Modbus.*unauthori[sz]ed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "OT/ICS Modbus Protocol Anomaly Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T0836"],
-  },
-  {
     name: "MQTT Broker Unauthorized Topic Subscription",
     description: "Detects unauthorized broad-scope MQTT topic subscriptions used for IoT espionage.",
     ruleType: "pattern_match",

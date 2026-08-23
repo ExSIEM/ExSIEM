@@ -298,21 +298,6 @@ export const RULES_PACK14: SeedRule[] = [
 
   // ── Batch 96: Financial Sector Threats ────────────────────────────────────────
   {
-    name: "SWIFT Financial Fraud",
-    description: "Detects unauthorized SWIFT transactions or message tampering",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SWIFT.*fraud|SWIFT.*unauthori[sz]ed.*transfer|evtdiag.*swift|swift.*message.*tamper|MT103.*fraudulent|SWIFT.*Bangladesh.*hack|swift.*intermediary.*fraud|swift.*message.*inject|alliance.*access.*breach)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "SWIFT Financial Fraud Activity Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1657"],
-  },
-  {
     name: "Fraudulent Wire Transfer",
     description: "Detects BEC-related fraudulent wire transfer instructions",
     ruleType: "pattern_match",

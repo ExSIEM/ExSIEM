@@ -1,11 +1,11 @@
 {
   "name": "exsiem",
-  "version": "2.1108.0",
+  "version": "2.1109.0",
   "engines": {
     "node": ">=20.0.0",
     "pnpm": ">=10.33.0"
   },
-  "description": "ExSIEM — a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
+  "description": "ExSIEM \u2014 a free and open source multi-tenant SIEM/XDR platform for MSSPs and security operations centers.",
   "author": "Stump Industries, LLC",
   "homepage": "https://github.com/Arkus626/ExSIEM-fixed#readme",
   "repository": {
@@ -68,7 +68,8 @@
     "db:migrate": "node --env-file-if-exists=.env tools/db-push.cjs",
     "db:push:force": "node --env-file-if-exists=.env tools/db-push.cjs --force",
     "agent:collect": "node agent/exsiem-agent-collect.js",
-    "rules:names": "tsx --env-file-if-exists=.env tools/rule-name-collision-audit.mjs"
+    "rules:names": "tsx --env-file-if-exists=.env tools/rule-name-collision-audit.mjs",
+    "rules:evidence": "tsx tools/rule-evidence-overlap-audit.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.97.1",

@@ -1517,7 +1517,13 @@ operator: "regex", value: "(?i)(winword.*regsvr32|excel.*wscript|mshta.*temp.*dl
     description: "Detects unauthori[sz]ed access or enumeration of backup system credentials and configurations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(backup.*credential.*access|veeam.*config.*stolen|commvault.*unauthori[sz]ed|backup.*exec.*credential|veritas.*unauthori[sz]ed.*access)" },
+      // Rewritten on real evidence, and absorbs "Backup Server Admin Credentials
+      // Accessed" -- two prose chains for one technique, neither able to fire. A
+      // backup product holds credentials for every system it protects, which makes
+      // its credential store one of the highest-value targets in the estate. The
+      // observable is the cmdlet or the table being read by name, not the sentence
+      // "backup server admin cred access".
+      { field: "message", operator: "regex", value: "(?i)((Get-VBR\\w{0,14}|Veeam[^\\n]{0,40}[Cc]redential|dbo\\.Credentials|Commvault[^\\n]{0,40}(credential|vault)|(BackupExec|Veritas|NetBackup|Rubrik|Cohesity)[^\\n]{0,40}credential)[^\\n]{0,60}(read|dump|export|decrypt|steal|extract|copy|access)|(credential|password)[^\\n]{0,30}(vault|store)[^\\n]{0,40}(veeam|commvault|netbackup|rubrik|cohesity)|backup[\\s_-]?(service[\\s_-]?)?account[^\\n]{0,40}(checkout|retriev)[^\\n]{0,40}(unusual|off-?hours|first[\\s_-]?time))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

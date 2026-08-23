@@ -731,7 +731,12 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects OTP interception bot attacks that real-time relay stolen OTPs to bypass MFA.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OTP.*bot.*intercept|MFA.*OTP.*relay.*attack|one.*time.*password.*bot.*steal|OTP.*phish.*real.*time|MFA.*bypass.*OTP.*bot|SMS.*OTP.*intercept.*bot)" },
+      // Rewritten on real evidence. The bot is an interactive relay: it phones the
+      // victim, reads out a script, and types the code the victim reads back into a
+      // real login. What the identity provider records is the SHAPE around that --
+      // a burst of denied push prompts followed by an approval, a code redeemed from
+      // an address that never asked for it, or the reverse-proxy toolkits by name.
+      { field: "message", operator: "regex", value: "(?i)((MFA|2FA|OTP|multi-?factor)[^\\n]{0,50}(fatigue|bombing|spam|push[\\s_-]?(spam|flood))|(MFA|2FA|push)[^\\n]{0,40}(denied|rejected)[^\\n]{0,60}(then|followed[\\s_-]?by)[^\\n]{0,40}(approv|accept)|OTP[^\\n]{0,40}(\\bbot\\b|relay|phish|intercept)|(one[\\s_-]?time[\\s_-]?(code|password)|\\bOTP\\b)[^\\n]{0,50}(entered|used|redeem)[^\\n]{0,50}(different|new|unexpected)[^\\n]{0,20}(IP|device|location)|adversary-in-the-middle|\\bAiTM\\b|evilginx|modlishka|muraena)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -776,7 +781,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects indicators of SIM swapping attacks targeting corporate executives or privileged users.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SIM.*swap.*detect|SIM.*hijack.*mobile|phone.*number.*port.*unauthori[sz]ed|SIM.*swap.*fraud|carrier.*SIM.*transfer.*fraud|mobile.*number.*reassign.*unauthori[sz]ed)" },
+      // Rewritten on real evidence, and absorbs "Mobile Device SIM Swap Attack" -- two
+      // prose chains for one fraud. What a carrier or an MDM actually emits is an
+      // IMSI or ICCID change, a port-out request, or an MFA enrolment landing on a
+      // device that was not there yesterday. None of them say "SIM swap detect".
+      { field: "message", operator: "regex", value: "(?i)((SIM|IMSI|ICCID)[^\\n]{0,40}(swap|chang|replac|reassign|port(ed|ing)?[\\s_-]?out)|(port[\\s_-]?out|number[\\s_-]?port(ing)?)[^\\n]{0,50}(request|complet|unauthori[sz]ed|fraud)|(MSISDN|mobile[\\s_-]?number)[^\\n]{0,40}(reassign|transfer)[^\\n]{0,40}(unauthori[sz]ed|fraud|unexpected)|(SMS|OTP)[\\s_-]?(MFA|2FA)[^\\n]{0,40}(new[\\s_-]?device|different[\\s_-]?SIM|re-?enrol))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -990,7 +999,13 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects credit card numbers or PCI data sent via unencrypted email, violating PCI DSS requirements.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(credit.*card.*number.*email.*unencrypt|PAN.*data.*email.*plain.*text|card.*holder.*data.*email.*send|PCI.*data.*SMTP.*plain|credit.*card.*email.*DLP.*detect|card.*number.*email.*outbound.*detect)" },
+      // Rewritten on real evidence, as two conditions. A DLP engine names the policy it
+      // matched and, separately, the transport it matched on -- it does not write
+      // "credit card number email unencrypt" in that order. The card-number shapes
+      // are included because a mail gateway without DLP still logs the body it
+      // rejected, and an IIN prefix plus length is what a PAN looks like.
+      { field: "message", operator: "regex", value: "(?i)((\\bDLP\\b|data[\\s_-]?loss|content[\\s_-]?filter)[^\\n]{0,60}(\\bPAN\\b|\\bPCI\\b|credit[\\s_-]?card|cardholder)|(\\bPAN\\b|\\bPCI\\b|credit[\\s_-]?card|cardholder)[^\\n]{0,60}(\\bDLP\\b|polic|violation|match)|\\b(4[0-9]{3}|5[1-5][0-9]{2})[\\s-]?[0-9]{4}[\\s-]?[0-9]{4}[\\s-]?[0-9]{4}\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(\\bsmtp\\b|\\bemail\\b|\\bmail\\b|message[\\s_-]?id|recipient|attachment|outbound[\\s_-]?mail)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
