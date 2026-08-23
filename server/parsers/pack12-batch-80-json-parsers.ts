@@ -625,18 +625,39 @@ export function parseOpenCanaryJson(obj: any): NormalizedLog | null {
   const serviceMap: Record<string, string> = { "5000": "SMB", "5001": "FTP", "5002": "HTTP", "5003": "SSH", "5004": "Telnet", "6001": "PortScan" };
   const service = serviceMap[logtype] || `logtype${logtype}`;
   const srcIp = obj.src_host || obj.src_ip;
-  const user = obj.logdata?.USERNAME || obj.logdata?.username;
+  const ld = obj.logdata ?? {};
+  const user = ld.USERNAME || ld.username;
+  const domain = ld.DOMAIN || ld.domain;
+  // The password an attacker supplies to a decoy is very often a REAL
+  // credential harvested elsewhere and sprayed. Recording that one was
+  // supplied is the finding; copying the value into the event store makes the
+  // SIEM a second place that live credentials sit in cleartext.
+  const hadPassword = typeof (ld.PASSWORD ?? ld.password) === "string"
+    && String(ld.PASSWORD ?? ld.password).length > 0;
   return {
     timestamp: obj.utc_time ? new Date(obj.utc_time) : new Date(),
     source: "opencanary",
     level: "error",
     category: "honeypot",
-    message: `[OpenCanary] ${service} access src=${srcIp || ""} port=${obj.dst_port || ""} node=${obj.node_id || ""}`,
+    message: `[OpenCanary] ${service} access src=${srcIp || ""} port=${obj.dst_port || ""} node=${obj.node_id || ""}`
+      + (user ? ` user=${user}` : "") + (domain ? ` domain=${domain}` : "")
+      + (hadPassword ? " credential=supplied" : ""),
     sourceIp: safeIp(srcIp),
     port: safePort(typeof obj.dst_port === "number" ? obj.dst_port : parseInt(obj.dst_port || "0") || undefined),
     hostname: obj.node_id,
     user: safeUser(user),
-    action: "deny",
+    // A canary is a DECOY. It accepts the connection and records what the
+    // attacker does with it — that is the entire product. Reporting `deny`
+    // told the analyst the perimeter stopped this, when what actually
+    // happened is that an attacker reached a fake asset and interacted with
+    // it. An out-of-band decoy is not an enforcement point and renders no
+    // verdict, the same way an out-of-band NDR does not.
+    fields: {
+      service,
+      ...(obj.node_id ? { sensor: String(obj.node_id).slice(0, 64) } : {}),
+      ...(domain ? { targetDomain: String(domain).slice(0, 64) } : {}),
+      ...(hadPassword ? { credentialSupplied: "true" } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "opencanary-json",
   };
@@ -655,12 +676,24 @@ export function parseTPotJson(obj: any): NormalizedLog | null {
     source: "tpot",
     level: attacks > 5 ? "error" : "warn",
     category: "honeypot",
-    message: `[T-Pot] ${obj.type || obj.honeypot_type} src=${obj.src_ip || ""} country=${obj.country_code || ""} port=${obj.dst_port || ""}`,
+    // `attacks` is what decides the level, and the JSON sibling left it out of
+    // the message entirely — so the one number explaining why a record is
+    // `error` rather than `warn` appeared nowhere a reader could see it.
+    message: `[T-Pot] ${obj.type || obj.honeypot_type} src=${obj.src_ip || ""} country=${obj.country_code || ""} port=${obj.dst_port || ""} attacks=${attacks}`,
     sourceIp: safeIp(obj.src_ip),
     port: safePort(typeof obj.dst_port === "number" ? obj.dst_port : parseInt(obj.dst_port || "0") || undefined),
     protocol: safeProto(obj.proto?.toLowerCase()),
     hostname: obj.sensor || obj.tpot_sensor,
-    action: "deny",
+    // A honeypot platform accepts and records; it enforces nothing. See
+    // parseOpenCanaryJson above.
+    fields: {
+      attackCount: attacks,
+      ...(obj.type || obj.honeypot_type
+        ? { honeypotType: String(obj.type || obj.honeypot_type).slice(0, 64) } : {}),
+      ...(obj.country_code ? { sourceCountry: String(obj.country_code).slice(0, 8) } : {}),
+      ...(obj.sensor || obj.tpot_sensor
+        ? { sensor: String(obj.sensor || obj.tpot_sensor).slice(0, 64) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "tpot-json",
   };
@@ -698,11 +731,23 @@ export function parseGlastopfJson(obj: any): NormalizedLog | null {
     source: "glastopf",
     level: "error",
     category: "honeypot",
-    message: `[Glastopf] ${obj.attack_type || obj.glastopf_type || "web-attack"} src=${srcIp || ""} req=${(obj.request || "").substring(0, 60)}`,
+    message: `[Glastopf] ${obj.attack_type || obj.glastopf_type || "web-attack"} src=${srcIp || ""} req=${(obj.request || "").substring(0, 60)}`
+      + (obj.response ? ` status=${obj.response}` : ""),
     sourceIp: safeIp(srcIp),
     hostname: obj.sensor || obj.glastopf_sensor,
     protocol: "http",
-    action: "deny",
+    // A web honeypot SERVES the attack — Glastopf's `response` is the status
+    // it returned. Reporting `deny` claimed the request was refused when the
+    // record says the decoy answered it. It enforces nothing; see
+    // parseOpenCanaryJson above.
+    fields: {
+      ...(obj.attack_type || obj.glastopf_type
+        ? { attackType: String(obj.attack_type || obj.glastopf_type).slice(0, 64) } : {}),
+      ...(obj.response !== undefined && obj.response !== null
+        ? { httpStatus: String(obj.response).slice(0, 8) } : {}),
+      ...(obj.sensor || obj.glastopf_sensor
+        ? { sensor: String(obj.sensor || obj.glastopf_sensor).slice(0, 64) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "glastopf-json",
   };

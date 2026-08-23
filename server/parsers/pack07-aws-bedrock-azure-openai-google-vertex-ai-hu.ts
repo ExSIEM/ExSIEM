@@ -3341,16 +3341,50 @@ export function parseOpenCanarySyslog(line: string): NormalizedLog | null {
   // logtype mapping: 5000=SMB, 5001=FTP, 5002=HTTP, 5003=SSH, 5004=Telnet, 6001=PortScan
   const serviceMap: Record<string, string> = { "5000": "SMB", "5001": "FTP", "5002": "HTTP", "5003": "SSH", "5004": "Telnet", "6001": "PortScan" };
   const service = serviceMap[logtype || ""] || `logtype${logtype}`;
+  // `logdata={"USERNAME":"administrator",...}` is in the documented sample line
+  // and was never read, so the syslog form dropped the one field that makes a
+  // canary record actionable — WHICH account an attacker tried against the
+  // decoy — while the JSON sibling had it all along. A credential attempt
+  // against a fake asset with no name attached cannot be matched to the real
+  // account, or to the same attacker's attempts elsewhere.
+  const logdataRaw = line.match(/\blogdata=(\{.*?\})(?:\s|$)/i)?.[1];
+  let user: string | undefined, domain: string | undefined, hadPassword = false;
+  if (logdataRaw) {
+    try {
+      const ld = JSON.parse(logdataRaw);
+      user = ld?.USERNAME ?? ld?.username;
+      domain = ld?.DOMAIN ?? ld?.domain;
+      hadPassword = typeof (ld?.PASSWORD ?? ld?.password) === "string"
+        && String(ld.PASSWORD ?? ld.password).length > 0;
+    } catch { /* a truncated or escaped logdata blob — the rest of the line still parses */ }
+  }
+  // Fall back to the flat spellings some forwarders emit instead of a blob.
+  user ??= line.match(/\b(?:logdata\.)?USERNAME=([^\s,}"]+)/i)?.[1];
   return {
     timestamp: new Date(),
     source: "opencanary",
     level: "error",
     category: "honeypot",
-    message: `[OpenCanary] ${service} access src=${srcIp || ""} port=${dstPort || ""} node=${nodeId || ""}`,
+    message: `[OpenCanary] ${service} access src=${srcIp || ""} port=${dstPort || ""} node=${nodeId || ""}`
+      + (user ? ` user=${user}` : "") + (domain ? ` domain=${domain}` : "")
+      + (hadPassword ? " credential=supplied" : ""),
     sourceIp: safeIp(srcIp),
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
     hostname: nodeId,
-    action: "deny",
+    user: safeUser(user),
+    // A canary is a DECOY: it accepts the connection and records what the
+    // attacker does with it. `deny` said the perimeter stopped this, when the
+    // record means an attacker reached a fake asset and interacted with it.
+    // A decoy is not an enforcement point and renders no verdict.
+    // The supplied password is deliberately NOT stored — it is very often a
+    // real credential sprayed from elsewhere, and the finding is that one was
+    // offered, not what it was.
+    fields: {
+      service,
+      ...(nodeId ? { sensor: nodeId.slice(0, 64) } : {}),
+      ...(domain ? { targetDomain: domain.slice(0, 64) } : {}),
+      ...(hadPassword ? { credentialSupplied: "true" } : {}),
+    },
     rawLine: line,
     parserUsed: "opencanary-syslog",
   };
@@ -3368,17 +3402,26 @@ export function parseGlastopfSyslog(line: string): NormalizedLog | null {
   const srcPort = src?.[2];
   const request = line.match(/\brequest="([^"]+)"/i)?.[1];
   const sensor = line.match(/\bsensor=([^\s,]+)/i)?.[1];
+  // The status the decoy returned — the syslog form never read it at all.
+  const response = line.match(/\bresponse=(\d{3})\b/i)?.[1];
   return {
     timestamp: new Date(),
     source: "glastopf",
     level: "error",
     category: "honeypot",
-    message: `[Glastopf] ${attackType || "web-attack"} src=${srcIp || ""} req=${request?.substring(0, 60) || ""}`,
+    message: `[Glastopf] ${attackType || "web-attack"} src=${srcIp || ""} req=${request?.substring(0, 60) || ""}`
+      + (response ? ` status=${response}` : ""),
     sourceIp: safeIp(srcIp),
     port: safePort(srcPort ? parseInt(srcPort) : undefined),
     hostname: sensor,
     protocol: "http",
-    action: "deny",
+    // A web honeypot SERVES the attack and records the status it returned.
+    // `deny` claimed the request was refused. It enforces nothing.
+    fields: {
+      ...(attackType ? { attackType: attackType.slice(0, 64) } : {}),
+      ...(response ? { httpStatus: response.slice(0, 8) } : {}),
+      ...(sensor ? { sensor: sensor.slice(0, 64) } : {}),
+    },
     rawLine: line,
     parserUsed: "glastopf-syslog",
   };
@@ -3407,7 +3450,13 @@ export function parseTPotSyslog(line: string): NormalizedLog | null {
     port: safePort(dstPort ? parseInt(dstPort) : undefined),
     protocol: safeProto(proto?.toLowerCase()),
     hostname: sensor,
-    action: "deny",
+    // A honeypot platform accepts and records; it enforces nothing.
+    fields: {
+      attackCount: parseInt(attacks || "1"),
+      ...(hType ? { honeypotType: hType.slice(0, 64) } : {}),
+      ...(country ? { sourceCountry: country.slice(0, 8) } : {}),
+      ...(sensor ? { sensor: sensor.slice(0, 64) } : {}),
+    },
     rawLine: line,
     parserUsed: "tpot-syslog",
   };

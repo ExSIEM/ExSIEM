@@ -1456,6 +1456,36 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "six-honeypot-parsers-hardcoded-deny-inverting-the-decoy-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "opencanary-syslog-dropped-logdata-username-its-json-sibling-read",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "tpot-json-omitted-the-attack-count-that-set-its-own-level",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "glastopf-syslog-never-read-the-status-the-decoy-returned",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "honeypot-parsers-emitted-no-typed-fields-at-all",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

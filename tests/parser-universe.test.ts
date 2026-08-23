@@ -1828,13 +1828,22 @@ const covered = new Set<string>();
   // documents AND parses JSON internally is dead code for its only input shape.
   // The 1,936-parser codemod that added the guard excluded JSON parsers by
   // inspecting each body; this asserts it stayed excluded, in both directions.
+  //
+  // The hazard is decoding THE LINE after declining it — not decoding JSON at
+  // all. Vendors embed JSON blobs inside key=value syslog records all the time
+  // (OpenCanary's `logdata={"USERNAME":…}` is one, and it carries the account
+  // an attacker tried against the decoy), and a parser reading a captured blob
+  // is perfectly reachable. Flagging any `JSON.parse` in a guarded text parser
+  // made the honest fix for that dropped field indistinguishable from dead
+  // code, so this looks at WHAT is being decoded: the raw line, or a capture
+  // taken from it.
+  const decodesTheLine = /(?:JSON\.parse|_parseJsonMemo)\(\s*(?:line|trimmed|raw)\s*[,)]/;
   const selfDisabled: string[] = [];
   for (const [name, body] of bodies) {
-    if (body.includes("_isJsonDoc(line)") && (body.includes("_parseJsonMemo") || body.includes("JSON.parse")))
-      selfDisabled.push(name);
+    if (body.includes("_isJsonDoc(line)") && decodesTheLine.test(body)) selfDisabled.push(name);
   }
   ok(selfDisabled.length === 0,
-    `no parser both declines a JSON document and parses JSON internally${selfDisabled.length ? " — dead: " + selfDisabled.slice(0, 6).join(", ") : ""}`);
+    `no parser both declines a JSON document and then decodes that same line${selfDisabled.length ? " — dead: " + selfDisabled.slice(0, 6).join(", ") : ""}`);
 
   ok(bad.length === 0,
     `all ${textParsers} raw-line text parsers decline a JSON document${bad.length ? ` — ${bad.length} unguarded: ` + bad.slice(0, 6).join(", ") : ""}`);
@@ -4639,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 219;    // may only grow
+  const FIXED_FLOOR = 224;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -7110,6 +7119,103 @@ const covered = new Set<string>();
   // ExtraHop sits out of band. It detects; it permits and denies nothing.
   ok(!eh?.action,
     `3cl: an out-of-band NDR renders no verdict (got ${eh?.action})`);
+}
+
+// ── 3cm. Six honeypots that reported the opposite of what happened ──────────
+// A honeypot is a DECOY. It accepts the connection, answers it, and records
+// what the attacker does — that is the entire product. All six honeypot
+// parsers hardcoded `action: "deny"`, which normalizes to `block`: an analyst
+// filtering for what the perimeter stopped saw decoy hits and read them as
+// defences holding, and an analyst hunting for successful intrusions filtered
+// them out. Of every field a parser can get wrong, the verdict inverted is the
+// one that argues against the reader.
+{
+  const decoys: [string, string, string][] = [
+    ["opencanary-json", "opencanary-json", JSON.stringify({ dst_host: "10.0.0.9",
+      dst_port: 445, logtype: 5000, node_id: "oc01", src_host: "203.0.113.44",
+      utc_time: "2026-08-22T03:14:02Z",
+      logdata: { USERNAME: "administrator", PASSWORD: "Summer2026!", DOMAIN: "CORP" } })],
+    ["opencanary-syslog", "opencanary-syslog",
+      `2026-08-22T03:14:02Z host opencanary: src_ip=203.0.113.44 dst_port=445 logtype=5000 node_id=oc01 logdata={"USERNAME":"administrator","PASSWORD":"Summer2026!","DOMAIN":"CORP"}`],
+    ["tpot-json", "tpot-json", JSON.stringify({ type: "dionaea", src_ip: "198.51.100.77",
+      dst_port: 445, proto: "tcp", country_code: "CN", sensor: "tpot01",
+      "@timestamp": "2026-08-22T04:00:00Z", attacks: 9 })],
+    ["tpot-syslog", "tpot-syslog",
+      "2026-08-22T04:00:00Z host tpot: type=dionaea src_ip=198.51.100.77 dst_port=445 proto=tcp country_code=CN sensor=tpot01 attacks=9"],
+    ["glastopf-json", "glastopf-json", JSON.stringify({ attack_type: "rfi",
+      src: "192.0.2.30:54321", request: "GET /shell.php?cmd=id HTTP/1.1",
+      sensor: "glast01", response: "200", timestamp: "2026-08-22T05:00:00Z" })],
+    ["glastopf-syslog", "glastopf-syslog",
+      `2026-08-22T05:00:00Z host glastopf: attack_type=rfi src=192.0.2.30:54321 request="GET /shell.php?cmd=id HTTP/1.1" sensor=glast01 response=200`],
+  ];
+  for (const [label, expectParser, line] of decoys) {
+    const r: any = parseLogLine(line);
+    ok(r?.parserUsed === expectParser,
+      `3cm: ${label} still routes to its own parser (got ${r?.parserUsed})`);
+    ok(!r?.action,
+      `3cm: ${label} is a decoy — it accepted the connection and blocked nothing (got ${r?.action})`);
+    ok(r?.sourceIp && r.sourceIp !== "-",
+      `3cm: ${label} names who touched the decoy (got ${r?.sourceIp})`);
+  }
+
+  // OpenCanary: the syslog form never read `logdata`, so the account an
+  // attacker tried against the decoy — the one field that makes a canary
+  // record actionable, and the one its JSON sibling had all along — was
+  // dropped. A credential attempt with no name cannot be matched to the real
+  // account, or to the same attacker's attempts elsewhere.
+  for (const [label, line] of [
+    ["json", JSON.stringify({ dst_port: 445, logtype: 5000, node_id: "oc01",
+      src_host: "203.0.113.44", utc_time: "2026-08-22T03:14:02Z",
+      logdata: { USERNAME: "administrator", PASSWORD: "Summer2026!", DOMAIN: "CORP" } })],
+    ["syslog", `2026-08-22T03:14:02Z host opencanary: src_ip=203.0.113.44 dst_port=445 logtype=5000 node_id=oc01 logdata={"USERNAME":"administrator","PASSWORD":"Summer2026!","DOMAIN":"CORP"}`],
+  ] as [string, string][]) {
+    const c: any = parseLogLine(line);
+    ok(c?.user === "administrator",
+      `3cm: OpenCanary ${label} names the account tried against the decoy (got ${c?.user})`);
+    ok(c?.fields?.service === "SMB",
+      `3cm: OpenCanary ${label} names the decoy service (got ${c?.fields?.service})`);
+    ok(c?.fields?.credentialSupplied === "true",
+      `3cm: OpenCanary ${label} records that a password was offered (got ${c?.fields?.credentialSupplied})`);
+    // The password an attacker supplies to a decoy is very often a REAL
+    // credential sprayed from elsewhere. That one was offered is the finding;
+    // storing the value makes the SIEM a second place live credentials sit in
+    // cleartext. It must not reach the message or a field.
+    ok(!/Summer2026/.test(String(c?.message)) &&
+       !/Summer2026/.test(JSON.stringify(c?.fields ?? {})),
+      `3cm: OpenCanary ${label} does not store the supplied password (msg=${c?.message})`);
+  }
+
+  // T-Pot: `attacks` decides the level, and the JSON form left it out of the
+  // message — the one number explaining why a record is `error` appeared
+  // nowhere a reader could see it, and nowhere a rule could read it.
+  const tp: any = parseLogLine(JSON.stringify({ type: "dionaea", src_ip: "198.51.100.77",
+    dst_port: 445, proto: "tcp", country_code: "CN", sensor: "tpot01",
+    "@timestamp": "2026-08-22T04:00:00Z", attacks: 9 }));
+  ok(tp?.fields?.attackCount === 9 && /attacks=9/.test(String(tp?.message)),
+    `3cm: T-Pot carries the count that set its level (got ${tp?.fields?.attackCount}/${tp?.message})`);
+  ok(tp?.fields?.sourceCountry === "CN" && tp?.fields?.honeypotType === "dionaea",
+    `3cm: T-Pot's country and decoy type are columns (got ${JSON.stringify(tp?.fields)})`);
+  // A quiet single touch is not the same as nine, and the level must still say so.
+  const tpQuiet: any = parseLogLine(JSON.stringify({ type: "dionaea", src_ip: "198.51.100.78",
+    dst_port: 445, sensor: "tpot01", "@timestamp": "2026-08-22T04:01:00Z", attacks: 1 }));
+  ok(tpQuiet?.level === "warn",
+    `3cm: a single decoy touch stays below error (got ${tpQuiet?.level})`);
+
+  // Glastopf: `response` is the status the decoy RETURNED — the proof it
+  // served the attack rather than refusing it, which is exactly what the
+  // hardcoded `deny` denied. The syslog form never read it at all.
+  for (const [label, line] of [
+    ["json", JSON.stringify({ attack_type: "rfi", src: "192.0.2.30:54321",
+      request: "GET /shell.php?cmd=id HTTP/1.1", sensor: "glast01", response: "200",
+      timestamp: "2026-08-22T05:00:00Z" })],
+    ["syslog", `2026-08-22T05:00:00Z host glastopf: attack_type=rfi src=192.0.2.30:54321 request="GET /shell.php?cmd=id HTTP/1.1" sensor=glast01 response=200`],
+  ] as [string, string][]) {
+    const g: any = parseLogLine(line);
+    ok(g?.fields?.httpStatus === "200",
+      `3cm: Glastopf ${label} records the status the decoy returned (got ${g?.fields?.httpStatus})`);
+    ok(g?.fields?.attackType === "rfi",
+      `3cm: Glastopf ${label} keys the attack class (got ${g?.fields?.attackType})`);
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
