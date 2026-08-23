@@ -3750,6 +3750,12 @@ export function parseBlueCoatProxySG(line: string): NormalizedLog | null {
               elff?.[4] && elff[4] !== "-" ? `user=${elff[4]}` : "",
               `client=${clientIp || ""}`].filter(Boolean).join(" "),
     sourceIp: safeIp(clientIp),
+    // The authenticated proxy user was printed into the MESSAGE and never put
+    // in the user column, so a denied download of an executable from a
+    // Malicious Sources category could not be grouped or counted by the person
+    // who requested it — the field every threshold and UEBA rule keys on. ELFF
+    // writes "-" when the request was unauthenticated, which safeUser refuses.
+    user: safeUser(elff?.[4] && elff[4] !== "-" ? elff[4] : undefined),
     // ELFF main-format column order is 'cs-uri-scheme cs-host cs-uri-port'
     // — pick the port straight after the scheme+host pair.
     port: safePort(line.match(/\s(?:https?|ssl|ftp|tcp)\s+\S+\s+(\d{1,5})\s/)?.[1]),

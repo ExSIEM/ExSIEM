@@ -4639,7 +4639,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 209;    // may only grow
+  const FIXED_FLOOR = 214;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6947,6 +6947,78 @@ const covered = new Set<string>();
   ok(bt?.user === "contractor.smith" && bt?.action === "session_start"
      && bt?.fields?.operation === "shell_jump",
     `3cj: who, what kind of session, and on what (got ${bt?.user}/${bt?.action})`);
+}
+
+// ── 3ck. A severity that never varies, and three fields beside it ──────────
+{
+  // Forcepoint stamps CEF severity 0 on EVERY web transaction, permitted and
+  // blocked alike, so a blocked download from a Malicious Web Sites category
+  // graded `debug` — below info, below everything — while `act=blocked` sat one
+  // field over. Its CEF Name is the generic label "Transaction permitted", and
+  // the verdict never reached the message either, so the record stated the
+  // OPPOSITE of what happened.
+  const fp: any = parseLogLine("CEF:0|Forcepoint|Security|8.5.0|8000|Transaction permitted|0|act=blocked app=https dvc=10.4.2.5 dst=203.0.113.66 dhost=kj3x9nals.duckdns.org src=10.4.9.22 suser=jrivera cs1Label=Policy cs1=Default cs2Label=Category cs2=Malicious Web Sites requestMethod=GET request=https://kj3x9nals.duckdns.org/payload.exe");
+  ok(fp?.level === "warn",
+    `3ck: a blocked request is not debug because the vendor's severity is 0 (got ${fp?.level})`);
+  ok(/action=blocked/.test(String(fp?.message ?? "")),
+    `3ck: the message does not say only "permitted" (got ${fp?.message})`);
+  // A vendor that DOES grade its severity is never lowered by this.
+  const cefHigh: any = parseLogLine("CEF:0|Vendor|Product|1.0|100|Malware detected|9|act=blocked src=10.1.1.5 suser=bob");
+  ok(cefHigh?.level === "error",
+    `3ck: a severity of 9 still outranks the action floor (got ${cefHigh?.level})`);
+  // …and a permitted transaction at severity 0 stays where the vendor put it.
+  const cefQuiet: any = parseLogLine("CEF:0|Forcepoint|Security|8.5.0|8000|Transaction permitted|0|act=permitted app=https src=10.4.9.22 suser=jrivera");
+  ok(cefQuiet?.level !== "warn",
+    `3ck: a permitted transaction is not raised (got ${cefQuiet?.level})`);
+
+  // Vectra's Detect v2 detection object has no top-level src_ip — the source is
+  // nested under `src_host`, and `dst_ips` is an array beside it. Both Vectra
+  // parsers required the flat spellings, so the documented shape was declined.
+  const vec: any = parseLogLine(JSON.stringify({ id: 4412,
+    detection_type: "External Remote Access", detection_category: "COMMAND & CONTROL",
+    threat: 88, certainty: 92,
+    src_host: { id: 1, ip: "10.4.9.22", name: "WKS-22" },
+    dst_ips: ["203.0.113.66"], state: "active", triaged: false,
+    summary: { dst_ips: ["203.0.113.66"], num_sessions: 12 } }));
+  ok(/vectra/i.test(String(vec?.source ?? "")) && vec?.level === "error",
+    `3ck: threat 88 / certainty 92 is not informational (got ${vec?.parserUsed}/${vec?.level})`);
+  ok(vec?.sourceIp === "10.4.9.22" && vec?.destinationIp === "203.0.113.66"
+     && vec?.hostname === "WKS-22",
+    `3ck: both endpoints and the host (got ${vec?.sourceIp} → ${vec?.destinationIp})`);
+  ok(vec?.fields?.threatScore === 88 && vec?.fields?.certaintyScore === 92,
+    `3ck: Vectra's own two scores are columns (got ${JSON.stringify(vec?.fields)})`);
+
+  // ProxySG printed the authenticated proxy user into the MESSAGE and never put
+  // it in the user column — the field every threshold and UEBA rule keys on.
+  const bc: any = parseLogLine('2026-08-21 09:02:00 41 10.4.9.22 jrivera CORP\\Finance - DENIED "Malicious Sources" - 403 TCP_DENIED GET text/html https kj3x9nals.duckdns.org 443 /payload.exe - "curl/7.68.0" 203.0.113.66 512 0 -');
+  ok(bc?.user === "jrivera" && bc?.action === "block",
+    `3ck: the person who requested the blocked download (got ${bc?.user}/${bc?.action})`);
+  // ELFF writes "-" for an unauthenticated request; that is not a username.
+  const bcAnon: any = parseLogLine('2026-08-21 09:03:00 12 10.4.9.23 - - - OBSERVED "Business" - 200 TCP_HIT GET text/html http example.com 80 /index.html - "Mozilla/5.0" 93.184.216.34 512 0 -');
+  ok(!bcAnon?.user,
+    `3ck: ELFF's "-" is not a username (got ${bcAnon?.user})`);
+
+  // OneLogin populates `event_type_name` on every record and it was not in the
+  // action chain at all, so a record carrying it still fell through to the
+  // opaque `event_24` — a numbered action matches no rule and reads as nothing.
+  const ol: any = parseLogLine(JSON.stringify({ id: 4412, event_type_id: 24, account_id: 1,
+    created_at: "2026-08-21T09:12:00Z", user_id: 991, user_name: "J Rivera",
+    actor_user_id: 1, actor_user_name: "admin@acme.com", ipaddr: "203.0.113.51",
+    notes: "Deactivated OTP Device", otp_device_name: "Google Authenticator",
+    event_type_name: "user_deactivated_otp_device" }));
+  ok(ol?.action === "user_deactivated_otp_device",
+    `3ck: the event names itself (got ${ol?.action})`);
+  ok(ol?.level === "warn",
+    `3ck: removing an MFA device is the step before the account is used (got ${ol?.level})`);
+  ok(ol?.user === "admin@acme.com" && ol?.fields?.targetUser === "J Rivera",
+    `3ck: the admin who did it and the account it was done to are different principals (got ${ol?.user}/${ol?.fields?.targetUser})`);
+  // An ordinary successful login is untouched by the new level rule.
+  const olOk: any = parseLogLine(JSON.stringify({ id: 4413, event_type_id: 5,
+    created_at: "2026-08-21T09:13:00Z", user_name: "J Rivera",
+    actor_user_name: "jrivera@acme.com", ipaddr: "10.4.2.9",
+    event_type_name: "user_logged_in" }));
+  ok(olOk?.level === "info",
+    `3ck: a successful login stays at info (got ${olOk?.level})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

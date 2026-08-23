@@ -2840,7 +2840,14 @@ export function parseBitdefender(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseVectra(obj: any): NormalizedLog | null {
   if (!obj?.threat || obj?.certainty === undefined) return null;
-  if (!obj?.src_ip && !obj?.host_ip && !obj?.dst_ip) return null;
+  // The Detect v2 detection object has no top-level `src_ip` at all — the
+  // source is nested under `src_host: { id, ip, name }`, and `dst_ips` is an
+  // array beside it. Requiring the flat spellings meant the documented shape
+  // was declined here and by the sibling parser both, so a COMMAND & CONTROL
+  // detection at threat 88 / certainty 92 reached the generic JSON handler and
+  // sat at `info` with neither endpoint.
+  if (!obj?.src_ip && !obj?.host_ip && !obj?.dst_ip
+      && !obj?.src_host?.ip && !obj?.src_host?.name) return null;
   if (!obj?.detection_type && !obj?.type) return null;
   const threat = parseInt(obj.threat) || 0;
   const certainty = parseInt(obj.certainty) || 0;
@@ -2856,7 +2863,15 @@ export function parseVectra(obj: any): NormalizedLog | null {
     ?? gd.map((g: any) => Array.isArray(g?.dst_ips) ? g.dst_ips[0] : g?.dst_ip).find(Boolean);
   const dstPort = obj.dst_port
     ?? gd.map((g: any) => Array.isArray(g?.dst_ports) ? g.dst_ports[0] : g?.dst_port).find((p: any) => p != null);
-  const allDst = Array.from(new Set(gd.flatMap((g: any) => Array.isArray(g?.dst_ips) ? g.dst_ips : []))).slice(0, 8);
+  // `dst_ips` also sits at the top level and under `summary` on the v2 object,
+  // not only inside grouped_details.
+  const topDst: string[] = Array.isArray(obj.dst_ips) ? obj.dst_ips
+    : Array.isArray(obj.summary?.dst_ips) ? obj.summary.dst_ips : [];
+  const allDst = Array.from(new Set([
+    ...gd.flatMap((g: any) => Array.isArray(g?.dst_ips) ? g.dst_ips : []),
+    ...topDst,
+  ])).slice(0, 8);
+  const srcIpV2 = obj.src_ip || obj.host_ip || obj.src_host?.ip;
   const sent = gd.reduce((a: number, g: any) => a + (Number(g?.bytes_sent) || 0), 0);
   const recv = gd.reduce((a: number, g: any) => a + (Number(g?.bytes_received) || 0), 0);
   return {
@@ -2866,16 +2881,25 @@ export function parseVectra(obj: any): NormalizedLog | null {
     category: "network_detection",
     message: [`[T:${threat}/C:${certainty}]`,
               String(obj.detection_type || obj.type),
-              `src=${obj.src_ip || obj.host_ip || ""}`,
+              srcIpV2 ? `src=${srcIpV2}` : "",
               `dst=${allDst.length ? allDst.join(",") : (dstIp ?? "")}`,
               dstPort != null ? `dport=${dstPort}` : "",
               obj.src_host?.name ? `host=${obj.src_host.name}` : "",
               sent ? `bytes_sent=${sent}` : "",
               recv ? `bytes_received=${recv}` : ""].filter(Boolean).join(" ").substring(0, 500),
-    sourceIp: safeIp(obj.src_ip || obj.host_ip),
-    destinationIp: safeIp(dstIp),
+    sourceIp: safeIp(srcIpV2),
+    destinationIp: safeIp(dstIp ?? topDst[0]),
     port: safePort(dstPort),
     hostname: obj.src_host?.name,
+    // The account, when Vectra attributes the detection to one rather than to a
+    // host, is the principal — and it was never read.
+    user: safeUser(obj.src_account?.name ?? obj.account_name),
+    fields: {
+      threatScore: threat,
+      certaintyScore: certainty,
+      ...(obj.detection_category ? { category: String(obj.detection_category).slice(0, 64) } : {}),
+      ...(obj.state ? { disposition: String(obj.state).slice(0, 32) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "vectra",
   };

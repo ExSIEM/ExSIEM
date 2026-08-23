@@ -3355,22 +3355,44 @@ export function parseOneLogin(obj: any): NormalizedLog | null {
   // rendered as literally " by unknown" — no event, no principal, and `notes`
   // ("Failed authentication", "MFA denied", …) discarded. Resolve the code first
   // and fall back through the fields the API actually populates.
-  const oneLoginAction: string | undefined = obj.event_type
+  // …and `event_type_name` — which the Events API populates on every record and
+  // which names the event outright ("user_deactivated_otp_device") — was not in
+  // the chain at all, so a record carrying it still fell through to the opaque
+  // `event_24`. A numbered action matches no rule and reads as nothing.
+  const oneLoginAction: string | undefined = obj.event_type || obj.event_type_name
     || ({ "5": "login_success", "6": "login_failed", "8": "logout" } as Record<string, string>)[String(obj.event_type_id)]
     || (obj.event_type_id != null ? `event_${obj.event_type_id}` : undefined);
   const oneLoginUser = obj.actor_user_name || obj.user_name;
   return {
     timestamp: obj.created_at || obj.event_timestamp ? new Date(obj.created_at || obj.event_timestamp) : new Date(),
     source: "onelogin",
+    // Removing a user's MFA device, deactivating a factor or resetting a
+    // password on someone else's account is the step an account takeover takes
+    // before it uses the account — and every one of them graded `info`, because
+    // the level looked only for failure words.
     level: (Number(obj.event_type_id) === 6
             || /fail|denied|locked|mfa_denied/i.test(String(obj.event_type ?? ""))
-            || /fail|denied|locked|invalid|suspicious/i.test(String(obj.notes ?? ""))) ? "warn" : "info",
+            || /fail|denied|locked|invalid|suspicious/i.test(String(obj.notes ?? ""))
+            || /deactivated_otp|removed_otp|deleted_otp|mfa_.*(?:remov|deactiv|reset)|otp_device|password_reset|privilege|assumed/i
+                 .test(String(oneLoginAction ?? ""))) ? "warn" : "info",
     category: "authentication",
+    // The account the action was performed ON is a different principal from the
+    // one who performed it, and only the actor was named. An admin removing
+    // someone else's MFA device read identically to that person removing their
+    // own.
     message: [oneLoginAction ?? "onelogin event", obj.notes || "",
               oneLoginUser ? `by ${oneLoginUser}` : "",
+              obj.user_name && obj.user_name !== oneLoginUser ? `target=${obj.user_name}` : "",
+              obj.otp_device_name ? `device="${obj.otp_device_name}"` : "",
               obj.app_name ? `app=${obj.app_name}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(obj.ipaddr || obj.ip_address), user: safeUser(oneLoginUser),
     action: oneLoginAction,
+    fields: {
+      ...(obj.user_name && obj.user_name !== oneLoginUser
+        ? { targetUser: String(obj.user_name).slice(0, 128) } : {}),
+      ...(obj.event_type_id != null ? { eventId: Number(obj.event_type_id) } : {}),
+      ...(obj.app_name ? { application: String(obj.app_name).slice(0, 128) } : {}),
+    },
     rawLine: JSON.stringify(obj), parserUsed: "onelogin",
   };
 }

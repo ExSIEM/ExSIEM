@@ -6,6 +6,7 @@ import {
   NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _isJsonDoc, _parseRfc3164Utc, _suricataObserved, extractHashIocs, extractIPs,
   extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
   USER_PROSE_STOPWORDS,
+  worstLevel,
 } from "./common";
 import { parseAzureADSignIn } from "./pack02-sonicwall";
 import { parseAzureBlobJson, parseAzureNSGFlowJson } from "./pack12-batch-80-json-parsers";
@@ -106,7 +107,19 @@ export function parseCEF(line: string): NormalizedLog | null {
     timestamp: extensions.rt ? new Date(parseInt(extensions.rt) || extensions.rt) :
                extensions.end ? new Date(extensions.end) : new Date(),
     source: `${m[2]}/${m[3]}`,
-    level: normalizeLevel(m[7]),
+    // CEF field 7 is the vendor's severity, and some vendors do not vary it.
+    // Forcepoint stamps 0 on EVERY web transaction, permitted and blocked
+    // alike, so a blocked download from a Malicious Web Sites category graded
+    // `debug` — below `info`, below everything. The record says `act=blocked`
+    // right beside it. This is the mirror of the Check Point note above: there
+    // the action keyword alone under-alerted and the severity field was the
+    // fix; here the severity field alone under-alerts and the action is. Take
+    // the worst of the two, exactly as that path does, and never lower a
+    // record the vendor graded highly.
+    level: /^(?:block|deny|denied|drop|reject|quarantin|terminat|prevent)/i
+      .test(String(extensions.act ?? labelledVerdict ?? ""))
+      ? worstLevel(normalizeLevel(m[7]), "warn")
+      : normalizeLevel(m[7]),
     // CEF field 5 is the Device Event Class ID — the SIGNATURE identifier, which
     // the spec explicitly allows to be "a string or an integer". It was written
     // straight into `category`, so the taxonomy filled with per-event values:
@@ -131,7 +144,13 @@ export function parseCEF(line: string): NormalizedLog | null {
     message: ((extensions.msg
       ? `${m[6] || "cef"}: ${extensions.msg}`
       : (m[6] || line))
-      + (labelledVerdict ? ` action=${labelledVerdict}` : "")
+      // …and the VERDICT belongs in the text too. `labelledVerdict` reads only
+      // the labelled cs<N>Label/cs<N> pairs, so CEF's own standard `act=` key
+      // never reached the message: a Forcepoint record whose Name field reads
+      // "Transaction permitted" — its generic event label — was stored saying
+      // exactly that, while `act=blocked` sat unshown one field over. A message
+      // that states the opposite of what happened is worse than a thin one.
+      + (labelledVerdict ?? extensions.act ? ` action=${labelledVerdict ?? extensions.act}` : "")
       + (labelledExtra ? ` ${labelledExtra}` : "")
       + (extensions.deviceProcessName ? ` process=${extensions.deviceProcessName}` : "")
       + (extensions.fname ? ` file=${extensions.fname}` : "")).substring(0, 2000),
