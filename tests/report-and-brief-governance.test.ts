@@ -183,6 +183,56 @@ console.log("\n=== ingested log categories reach the model as data, not instruct
     "the period is constrained to the windows the route implements, not taken raw from req.query");
 }
 
+// ── 5. Neither artifact may borrow the platform credential ────────────────
+console.log("\n=== an unattended artifact cannot fall back to the process-level key ===");
+{
+  // Routing through aiModelProvider fixes the ACLs, but it does NOT by itself
+  // stop getFallbackClient from reaching process.env.ANTHROPIC_API_KEY when the
+  // tenant has no enabled model — and that is the audit's own acceptance
+  // criterion: "a tenant with no enabled/assigned approved model receives a
+  // deterministic template narrative rather than an environment-provider
+  // invocation". A scheduled report has no human principal and no owner
+  // recorded on the schedule, so this refusal is the only thing confining it.
+  const provider = strip(readFileSync(join(ROOT, "server", "aiModelProvider.ts"), "utf8"));
+  ok(/allowEnvironmentFallback\s*=\s*true/.test(provider),
+    "getFallbackClient takes allowEnvironmentFallback, defaulting to true so interactive features are unchanged");
+  const fb = provider.slice(provider.indexOf("async getFallbackClient("));
+  const guardIdx = fb.indexOf("if (!allowEnvironmentFallback)");
+  const envIdx = fb.indexOf("process.env.ANTHROPIC_API_KEY");
+  ok(guardIdx >= 0 && envIdx > guardIdx,
+    "…and the guard precedes the first process.env.ANTHROPIC_API_KEY read, on the success path");
+  ok((fb.match(/if \(!allowEnvironmentFallback\)/g) || []).length >= 2,
+    "…and on the CATCH path too — an error is not an authorization decision (the same placement bug the model ACL had)");
+  ok(/allowEnvironmentFallback: options\.allowEnvironmentFallback/.test(provider) ||
+     /allowEnvironmentFallback: options\?\.allowEnvironmentFallback/.test(provider),
+    "chat() threads the flag through to client selection rather than dropping it");
+
+  ok(/allowEnvironmentFallback: false/.test(generator),
+    "the report narrative declines the environment provider");
+  const brief5 = routes.slice(routes.indexOf('app.get("/api/security-brief"'), routes.indexOf('app.get("/api/enrich/ip/:ip"'));
+  ok(/allowEnvironmentFallback: false/.test(brief5),
+    "…and so does the security brief");
+}
+
+// ── 6. A withheld run must not read as a successful one ───────────────────
+console.log("\n=== a withheld scheduled run is visible, not just absent ===");
+{
+  // The run is CLAIMED by stamping last_run_at BEFORE generation — that claim is
+  // what stops two replicas firing the same schedule. So withholding the
+  // artifact leaves the row reading "last run: a moment ago" with nothing
+  // delivered: a schedule producing nothing for a month looks identical to one
+  // working perfectly, and the only trace is a server log line.
+  ok(/ADD COLUMN IF NOT EXISTS last_status/.test(scheduler) &&
+     /ADD COLUMN IF NOT EXISTS last_error\b/.test(scheduler),
+    "the schedule carries a run outcome alongside last_run_at (added idempotently, so an existing install gains it on boot)");
+  ok(/recordRunOutcome\(id, "ok"\)/.test(scheduler), "a delivered run is recorded as ok");
+  ok((scheduler.match(/recordRunOutcome\(id, "failed"/g) || []).length >= 2,
+    "…and both the WITHHELD and the unexpected-error paths record a failure");
+  const withheld = scheduler.slice(scheduler.indexOf("WITHHELD") - 400, scheduler.indexOf("WITHHELD"));
+  ok(/recordRunOutcome\(id, "failed"/.test(withheld),
+    "…the withheld path records BEFORE it returns, so the early return cannot skip it");
+}
+
 console.log(`\n${failed === 0 ? "✅" : "❌"} ${passed} passed, ${failed} failed`);
 if (failed) { console.log("\nFailures:"); failures.forEach((f) => console.log(`  • ${f}`)); }
 process.exit(failed === 0 ? 0 : 1);

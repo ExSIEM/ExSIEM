@@ -2021,8 +2021,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "apiKeyService.ts: export:data must be a real, grantable scope (a rule referencing an unmintable scope would deny everyone but admin)");
   {
     // A key that manages configuration must not thereby be able to dump the DB.
-    const exportRules = ak.match(/scopes: \["export:data"\]/g) || [];
-    ok(exportRules.length === 2 && !/["']\/api\/backups["'][^\]]*\]\s*,\s*scopes: \[[^\]]*manage:config/.test(ak),
+    // This asserted a COUNT of `scopes: ["export:data"]` occurrences — a proxy for
+    // the property, not the property. Any unrelated export rule broke it, and a
+    // rule that DID fold manage:config into the backup namespace would have
+    // passed as long as the total stayed at two. Assert the actual invariant:
+    // no rule reaching /api/backups or /api/exports may accept a config scope.
+    const foldsConfigIntoExport = (ak.match(/\{\s*prefixes:\s*\[[\s\S]*?\]\s*,\s*\n?\s*scopes:\s*\[[^\]]*\]\s*\}/g) || [])
+      .map((r) => r.replace(/\s+/g, " "))
+      .filter((rule) => /\/api\/(backups|exports)\b/.test(rule))
+      .some((rule) => /manage:config|read:config/.test(rule));
+    ok(!foldsConfigIntoExport,
       "apiKeyService.ts: bulk export must NOT be folded into manage:config");
   }
 }
@@ -2482,8 +2490,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // (IOC bulk-import) is also mounted at /api/soc and /api/v1. If the WRITE_PATH_RULES
   // prefixes miss those spellings, a key lacking write:alerts / write:ioc slips through
   // the coarse "holds any write scope" floor at the unmapped mount.
-  ok(/\/api\/siem\/alerts/.test(ak) && /\/api\/soc\/iocs/.test(ak) && /\/api\/v1\/iocs/.test(ak),
-    "apiKeyService.ts: WRITE_PATH_RULES must map /api/siem/alerts and /api/soc|/api/v1 IOC mounts so write:alerts/write:ioc are enforceable there");
+  // This used to require the literal strings "/api/soc/iocs" and "/api/v1/iocs" in
+  // the file — which pinned the WORKAROUND, not the property. Hand-listing every
+  // alias is exactly what left /api/v1/alerts and /api/soc/cases uncovered while
+  // these two were checked, and the write floor's default is the coarse
+  // any-write-scope pass, so an ingest-only key reached the spellings nobody
+  // remembered. The aliases are now collapsed before matching; assert THAT, plus
+  // the canonical mappings the collapse resolves to.
+  ok(/export function canonicalScopePath/.test(ak) && /\["\/api\/v1", "\/api\/soc"\]/.test(ak),
+    "apiKeyService.ts: the /api/v1 and /api/soc alias mounts must be collapsed to /api before scope matching");
+  ok(/const p = canonicalScopePath\(path\);[\s\S]{0,900}WRITE_PATH_RULES/.test(ak),
+    "apiKeyService.ts: keyAllowsWriteToPath must canonicalize before consulting WRITE_PATH_RULES");
+  ok(/const p = canonicalScopePath\(path\);[\s\S]{0,900}READ_SENSITIVE_PATH_RULES/.test(ak),
+    "apiKeyService.ts: keyAllowsReadToPath must canonicalize too");
+  ok(/\/api\/siem\/alerts/.test(ak) && /prefixes: \["\/api\/iocs", "\/api\/ioc"\], scopes: \["write:ioc"/.test(ak),
+    "apiKeyService.ts: WRITE_PATH_RULES must map /api/siem/alerts and the canonical IOC mount so write:alerts/write:ioc are enforceable there");
 }
 
 // ── 167. Offense severity is a 4-value enum; writes must reject other values ──────
@@ -2609,9 +2630,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // bulk-update and log ingest-batch routes carry no inline requireScope, so the
   // WRITE_PATH_RULES prefixes must list the /api/soc and /api/v1 spellings or a key
   // lacking write:offenses / write:logs escapes confinement via the alternate mount.
-  ok(/\/api\/soc\/offenses/.test(ak) && /\/api\/v1\/offenses/.test(ak) &&
-     /\/api\/soc\/logs/.test(ak) && /\/api\/v1\/logs/.test(ak),
-    "apiKeyService.ts: WRITE_PATH_RULES must map /api/soc|/api/v1 offense and log mounts so write:offenses/write:logs are enforceable there");
+  // Covered structurally by the alias collapse asserted in 166 — assert here that
+  // the CANONICAL offense and log write rules exist for it to resolve to.
+  ok(/prefixes: \["\/api\/offenses", "\/api\/siem\/offenses"[^\]]*\], scopes: \["write:offenses"\]/.test(ak),
+    "apiKeyService.ts: WRITE_PATH_RULES must map the canonical /api/offenses mount to write:offenses");
+  ok(/prefixes: \["\/api\/logs",[^\]]*\], scopes: \["write:logs"\]/.test(ak),
+    "apiKeyService.ts: WRITE_PATH_RULES must map the canonical /api/logs mount to write:logs");
 }
 
 // ── 176. Custom webhook must apply the operator's authHeader credential ────────────

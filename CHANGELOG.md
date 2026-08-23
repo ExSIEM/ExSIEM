@@ -3,6 +3,44 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1105.0] - 2026-08-23
+
+### Security — API-key read scope is now a decision, not a default
+
+- **Every `GET /api/…` route is classified or explicitly baselined.** `keyAllowsReadToPath` allows any path absent from `READ_SENSITIVE_PATH_RULES`; 246 of 533 GET routes were absent. Classified every remaining family whose response discloses operator configuration, detection logic, security posture, threat intelligence, evidence, or an alias of already-gated data. What stays open is 24 routes — liveness probes, the pre-login surface, and endpoints returning only the caller's own session state — each with a written reason. This is the systemic correction the Build 62 report asked for after its three named families.
+- **`tests/read-scope-inventory.test.ts`** walks the registered GET routes and fails on a new unclassified route, on a baseline entry that has since been classified or deleted, on a baseline entry with no reason, and on any advertised `read:` scope that governs nothing. It shares `scripts/routeSourceScan.ts` with the OpenAPI generator, so the gate and the published API reference cannot disagree about what exists.
+- **B62-CODE-008 — `/api/data-export` was still default-allowed.** Webhook destination URLs, the Splunk HEC endpoint/index/sourcetype, and OTLP collector endpoints, readable by any scoped key. Response-level secret redaction was already correct and is unchanged; the destinations now require `read:config` / `manage:config`.
+- **`read:rules` and `read:search` were advertised and enforced nowhere.** `read:rules` mapped no path; a key scoped exactly `read:search` was denied `/api/search`. Both now govern their surfaces. `read:search` is deliberately not accepted on `/api/logs` — running a query is not browsing the raw store.
+- **`/api/soc/…` and `/api/v1/…` collapse to `/api/…` before matching, on both floors.** They are alias mounts of the same `socOperations` router, so a rule written once was escaped by two other spellings. Six aliases were hand-listed across the two floors and the rest were not: `/api/soc/offenses/:id/export` answered any key, and an ingest-only `write:logs` key reached `POST /api/v1/alerts/:id/acknowledge` through the write floor's coarse default. `canonicalScopePath` serves both and cannot be forgotten for a rule added later.
+- `/api/sso-configs` matched neither `/api/sso` nor `/api/sso-config` under the prefix boundary, so the SSO configuration router sat outside the rule written to cover SSO.
+
+### Security — the two board-facing artifacts no longer borrow the platform key
+
+- **New `allowEnvironmentFallback` provider option (default true, so interactive features are unchanged).** 2.1103.0 routed report narration and the security brief through `aiModelProvider`, which fixed the model and task ACLs — but `getFallbackClient` still reached `process.env.ANTHROPIC_API_KEY` when the tenant had no enabled model. That is the audit's own acceptance criterion: *"a tenant with no enabled/assigned approved model receives a deterministic template narrative rather than an environment-provider invocation."* Both artifacts now pass `false` and render the template. A scheduled report has no human principal and `scheduled_reports` records no owner, so this refusal is the only thing confining it. The guard sits on the success path **and** the catch path — an error is not an authorization decision, the same placement bug the model ACL had.
+
+### Truthfulness — a withheld scheduled report is visible
+
+- **`scheduled_reports` gains `last_status`, `last_error`, `last_error_at`** (`ADD COLUMN IF NOT EXISTS`, so an existing deployment picks them up on boot). 2.1103.0 correctly withheld the artifact and the email when a report input failed — but the run is CLAIMED by stamping `last_run_at` before generation (that claim is what stops two replicas firing the same schedule), so the row still read "last run: a moment ago" with nothing delivered. A schedule producing nothing for a month was indistinguishable from one working perfectly, with one log line as the only trace.
+
+### Security — a credential verifier was shipping in unencrypted backups
+
+- **`tenants.forwarderSecretHash` added to `BACKUP_REDACTED_FIELDS`.** Missed when the column was introduced in 2.1102.0; `tests/backup-redaction-gate.test.ts` is wired into CI and had been failing on `main` since. It is a sha256 of the issued forwarder secret, exactly like `api_keys.keyHash`, and is withheld for the same reason. The gate's secret-name heuristic now excludes timestamp columns, so `forwarderSecretSetAt` — a date — is not flagged for containing the word.
+
+### Tests — four gates that pinned an implementation, not a property
+
+Each was rewritten and then shown to still fail on the defect it exists for.
+
+- **`ai-budget-gating`** asserted `isOverBudget` appears before `messages.create` in a source window — i.e. it checked the hand-rolled budget check bolted onto each bypass. It could not notice those same callsites were skipping model enablement, the task assignment and both ACLs (which is how Build 62 found them separately), and would have gone green for a third callsite copying the pattern. It now asserts the property that makes the budget unbypassable: the check lives once in `chat()`, and no module outside the provider layer constructs a model client. The platform-key rule is applied narrowly to the two former bypasses — `aiService`, `logGate`, `realtimePipeline` and `incidentNarrativeEngine` mention a key for different, legitimate reasons, and flagging them would be a false alarm that gets the rule deleted.
+- **Security invariants 166 and 175** required the literal alias strings `/api/soc/iocs`, `/api/v1/offenses`, … to appear in the source — pinning the workaround that left `/api/v1/alerts` uncovered while those two were checked. They now assert the aliases are collapsed before matching, and that the canonical rules exist for the collapse to resolve to.
+- **"Bulk export must NOT be folded into `manage:config`"** asserted a *count* of `scopes: ["export:data"]` occurrences: any unrelated export rule broke it, and a rule that did fold `manage:config` into the backup namespace would have passed as long as the total stayed at two. It now inspects the rules that reach `/api/backups` and `/api/exports`.
+- **`report-export-scope-enforcement`** sliced the download handler with `start + 8000` and asserted the scope check precedes the offenses SELECT. Adding a few comment lines moved `FROM offenses` from ~7,900 to 8,062 and the assertion failed over prose while the order it checks was untouched. It now slices to the end of the handler.
+
+### Refactor
+
+- `scripts/routeSourceScan.ts` extracts the source route scanner and its mount-prefix table from `scripts/generate-openapi.ts`, which now imports it. Verified byte-identical output for both generated artifacts. Two copies of a hand-maintained mount map is how a new sub-router escapes the published docs and the scope gate at once.
+- `classifyReadPath()` answers "which scopes cover this path, or none" — so the inventory can ask whether a route is classified instead of probing with a chosen scope and reading an allow as an absence, which is how an inventory of this list undercounts itself.
+- `/api/files` is the uploaded-evidence index (no content-download route exists), so it sits with the other evidence metadata under `read:offenses`/`read:cases` rather than under `export:data`, which means a full-tenant dump and deliberately implies nothing else.
+
 ## [2.1104.0] - 2026-08-22
 
 ### Thirteen more prose-chain criticals

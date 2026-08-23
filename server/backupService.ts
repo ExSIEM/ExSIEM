@@ -19,6 +19,12 @@ const BACKUP_REDACTED_FIELDS: Record<string, string[]> = {
   users: ["passwordHash", "mfaSecret", "backupCodes"],
   api_keys: ["keyHash"],
   integration_connectors: ["config", "credentialSecretId"],
+  // tenants.forwarderSecretHash authenticates legacy forwarder ingest for the
+  // tenant. It is a sha256 of the issued secret, exactly like api_keys.keyHash
+  // above, and is withheld for the same reason: an unencrypted export is not a
+  // place to put a credential verifier. (Missed when the column was added —
+  // tests/backup-redaction-gate.test.ts had been failing on main since.)
+  tenants: ["forwarderSecretHash"],
 };
 function redactBackupRecords(tableName: string, records: any[]): any[] {
   const redactList = BACKUP_REDACTED_FIELDS[tableName];

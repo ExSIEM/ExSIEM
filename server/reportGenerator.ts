@@ -311,7 +311,18 @@ async function generateNarrative(
   try {
     const answer = await aiModelProvider.chat(
       [{ role: 'user', content: prompt }],
-      { tenantId, taskType: 'report_generation', userId: userId ?? null, maxTokens: 800 },
+      {
+        tenantId,
+        taskType: 'report_generation',
+        userId: userId ?? null,
+        maxTokens: 800,
+        // A board report narrated by the platform ANTHROPIC_API_KEY means report
+        // content went to a provider this tenant never chose — and a SCHEDULED
+        // report has no human principal and no owner recorded on the schedule,
+        // so nothing else confines it. If the tenant has no enabled model, the
+        // template narrative below is the honest artifact.
+        allowEnvironmentFallback: false,
+      },
     );
     if (answer?.content) return answer.content;
     reportLog.info('No AI narrative available (task not granted, over budget, or no enabled model) — using template narrative');

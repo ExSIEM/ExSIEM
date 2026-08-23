@@ -31,6 +31,14 @@ function ok(cond: boolean, msg: string) {
 }
 
 const SECRET_RE = /secret|password|token|hash|credential|key/i;
+/**
+ * …but a timestamp is not a secret. `tenants.forwarderSecretSetAt` records WHEN
+ * a forwarder secret was issued, and matched the heuristic purely on the word
+ * "secret" in its name. Excluding columns whose names end in a timestamp suffix
+ * keeps the rule general rather than growing a list of specific exemptions —
+ * and the value itself is a date, so redacting it would protect nothing.
+ */
+const TIMESTAMP_SUFFIX_RE = /(^|[a-z])(At|_at)$/;
 
 const src = readFileSync(join(__dirname, "..", "server", "backupService.ts"), "utf8");
 
@@ -84,7 +92,7 @@ for (const [tableName, schemaVar] of Object.entries(exposed)) {
   ok(!!table, `exposed table '${tableName}' resolves to schema.${schemaVar}`);
   if (!table) continue;
   const cols = Object.keys(getTableColumns(table));
-  const secretCols = cols.filter(c => SECRET_RE.test(c));
+  const secretCols = cols.filter(c => SECRET_RE.test(c) && !TIMESTAMP_SUFFIX_RE.test(c));
   const redacted = redactionMap[tableName] || [];
   for (const col of secretCols) {
     ok(

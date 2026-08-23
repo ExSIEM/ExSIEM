@@ -132,6 +132,8 @@ jobs:
         run: npx tsx tests/route-manifest.test.ts
       - name: Legacy forwarder ingest needs a hashed header secret, not a URL-path UUID
         run: npx tsx tests/forwarder-credential.test.ts
+      - name: Read-scope inventory (every GET route is classified under a scope or baselined with a reason)
+        run: npx tsx tests/read-scope-inventory.test.ts
       - name: Offense triage context (risk seed, detection category, IOC count, MITRE techniques on correlation alerts)
         run: npx tsx tests/offense-triage-context.test.ts
       - name: Search fallback is a result mode (no "0 matches" beside rendered rows)

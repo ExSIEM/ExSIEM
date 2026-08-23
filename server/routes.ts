@@ -21906,7 +21906,15 @@ ${briefCtx}
       try {
         const answer = await aiModelProvider.chat(
           [{ role: "user", content: briefPrompt }],
-          { tenantId, taskType: "report_generation", userId: briefUserId, maxTokens: 400 },
+          {
+            tenantId,
+            taskType: "report_generation",
+            userId: briefUserId,
+            maxTokens: 400,
+            // An unattended-looking summary must not be narrated by the platform
+            // key when the tenant has configured no model of its own.
+            allowEnvironmentFallback: false,
+          },
         );
         narrative = answer?.content ?? "";
       } catch { /* no model configured — deterministic template below */ }

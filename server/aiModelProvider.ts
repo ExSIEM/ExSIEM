@@ -384,7 +384,7 @@ export class AIModelProvider {
   async getClientForTask(
     tenantId: string,
     taskType: AiTaskType,
-    options?: { threatScore?: number; userId?: string | null }
+    options?: { threatScore?: number; userId?: string | null; allowEnvironmentFallback?: boolean }
   ): Promise<AIClientConfig | null> {
     try {
       // Derive the severity subtype from threatScore ONLY for a generic
@@ -448,14 +448,26 @@ export class AIModelProvider {
         }
       }
 
-      return this.getFallbackClient(tenantId, options?.userId);
+      return this.getFallbackClient(tenantId, options?.userId, options?.allowEnvironmentFallback);
     } catch (error) {
       aiLog.error(`Error getting AI client for task: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
-      return this.getFallbackClient(tenantId, options?.userId);
+      return this.getFallbackClient(tenantId, options?.userId, options?.allowEnvironmentFallback);
     }
   }
 
-  async getFallbackClient(tenantId?: string, userId?: string | null): Promise<AIClientConfig | null> {
+  /**
+   * `allowEnvironmentFallback` (default true) decides whether a caller may end
+   * up on the PROCESS-LEVEL key — ANTHROPIC_API_KEY / OPENAI_API_KEY — when the
+   * tenant has no enabled model of its own.
+   *
+   * That fallback is right for interactive analyst features on a fresh install.
+   * It is wrong for an artifact that leaves the building on a schedule: a board
+   * PDF or an executive brief narrated by the platform key means content the
+   * tenant never approved a destination for went to a provider the tenant never
+   * chose, in a run no human watched. Those callers pass false and take the
+   * deterministic template instead.
+   */
+  async getFallbackClient(tenantId?: string, userId?: string | null, allowEnvironmentFallback = true): Promise<AIClientConfig | null> {
     // Authorization is resolved BEFORE the try and held in scope for the catch.
     //
     // That placement is the fix. The `if (allowed) return null` guard further
@@ -512,6 +524,13 @@ export class AIModelProvider {
       // unrestricted reaches the env fallback.
       if (!aclIsKnownUnrestricted(acl)) return null;
 
+      // No tenant model is enabled. A caller that refuses the process-level key
+      // stops here and renders without a model.
+      if (!allowEnvironmentFallback) {
+        aiLog.info(`No enabled tenant model for ${tenantId ?? "(no tenant)"}; caller declined the environment provider`);
+        return null;
+      }
+
       const anthropicKey = process.env.ANTHROPIC_API_KEY;
       if (anthropicKey) {
         return {
@@ -549,6 +568,7 @@ export class AIModelProvider {
         aiLog.error(`AI denied on error path: user ${userId} is model-restricted; not falling back to environment provider`);
         return null;
       }
+      if (!allowEnvironmentFallback) return null;
 
       const anthropicKey = process.env.ANTHROPIC_API_KEY;
       if (anthropicKey) {
@@ -777,6 +797,9 @@ export class AIModelProvider {
       // and recorded as an ai_inference_events row.
       selfHeal?: boolean;
       maxAttempts?: number;
+      // Refuse the process-level ANTHROPIC_API_KEY / OPENAI_API_KEY when the
+      // tenant has no enabled model of its own. See getFallbackClient.
+      allowEnvironmentFallback?: boolean;
     }
   ): Promise<{ content: string; modelUsed: string } | null> {
     // Per-user task access control: a restricted user may not invoke AI for a
@@ -790,9 +813,10 @@ export class AIModelProvider {
       primary = await this.getClientForTask(options.tenantId, options.taskType, {
         threatScore: options.threatScore,
         userId: options.userId,
+        allowEnvironmentFallback: options.allowEnvironmentFallback,
       });
     } else {
-      primary = await this.getFallbackClient(options?.tenantId, options?.userId);
+      primary = await this.getFallbackClient(options?.tenantId, options?.userId, options?.allowEnvironmentFallback);
     }
 
     if (!primary) {

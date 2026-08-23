@@ -143,6 +143,29 @@ console.log("\n=== an unavailable answer is never cached ===");
     "the empty catch block that swallowed every role-table error is gone");
 }
 
+console.log("\n=== a real driver rejection is the same answer as a synchronous throw ===");
+{
+  // `boom` above throws synchronously from db.select(). A real outage does not:
+  // the query builder is constructed fine and the AWAIT rejects, which is a
+  // different path through resolvePermissions' try. Verified against a genuine
+  // failed query too — renaming the roles table out from under a live server
+  // produces this shape — but the cheap version belongs in the gate.
+  const rejecting = () => ({
+    from: () => ({ where: () => Promise.reject(new Error("terminating connection due to administrator command")) }),
+  });
+  invalidatePermissionCache();
+  (db as any).select = rejecting;
+  try {
+    const decision = await userPermissionDecision(ADMIN, "integrations:delete");
+    ok(decision === "unavailable", `an awaited query rejection also reports unavailable  [${decision}]`);
+    ok((await userHasPermission(ADMIN, "backups:delete")) === false,
+      "…and still grants nothing from the built-in set");
+  } finally {
+    (db as any).select = realSelect;
+    invalidatePermissionCache();
+  }
+}
+
 console.log("\n=== the built-ins are not quietly reconciled to the seeders ===");
 {
   // The honest fix is to stop reaching the built-in set on error — NOT to widen
