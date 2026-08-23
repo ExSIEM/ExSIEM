@@ -122,6 +122,80 @@ check("1a no interpreter caches or build-host artifacts in the tree",
     surprises.length === 0, surprises.join(", "));
 }
 
+// ── 4. The release tool must LABEL the banner it inserts ────────────────────
+//
+// `parser-count-consistency` requires exactly one README banner labelled
+// `Latest (…)`. The tool already demotes the previous one — but it used to
+// insert the author's banner verbatim, so a banner written `> **X.Y.Z** — …`
+// (the spelling the demotion itself produces, and the obvious one to copy from
+// the release above) shipped a README with ZERO Latest labels. main went red
+// on "found 0" more than once, and the missing label also strands the NEXT
+// release, because the label is the anchor the demotion pass looks for.
+//
+// This runs the real tool in a throwaway copy of the release surfaces rather
+// than re-stating its regexes: a gate that pins a copy of the pattern passes
+// happily while the shipped tool does something else, which is exactly how the
+// `v`-prefixed banner reached main.
+{
+  const { execFileSync } = await import("child_process");
+  const os = await import("os");
+  const sand = fs.mkdtempSync(path.join(os.tmpdir(), "relnotes-"));
+  try {
+    fs.mkdirSync(path.join(sand, "docs"));
+    fs.writeFileSync(path.join(sand, "VERSION"), "9.0.0\n");
+    fs.writeFileSync(path.join(sand, "package.json"),
+      JSON.stringify({ name: "x", version: "9.0.0" }, null, 2) + "\n");
+    fs.writeFileSync(path.join(sand, "package-lock.json"),
+      JSON.stringify({ name: "x", version: "9.0.0", lockfileVersion: 3,
+        packages: { "": { name: "x", version: "9.0.0" } } }, null, 2) + "\n");
+    // A README in the exact shape that broke: a versioned banner, no `Latest`.
+    fs.writeFileSync(path.join(sand, "README.md"),
+      "# x\n\n**Version 9.0.0** | 1 Log Parsers\n\n" +
+      "> **9.0.0** — **prior release.** body\n\n" +
+      "> **8.9.0** — **older.** body\n");
+    fs.writeFileSync(path.join(sand, "CHANGELOG.md"),
+      "# Changelog\n\n## [9.0.0] - 2026-01-01\n\n- prior\n");
+    fs.writeFileSync(path.join(sand, "docs", "openapi-spec.yaml"),
+      "info:\n  title: x\n  version: 9.0.0\n");
+    fs.writeFileSync(path.join(sand, "docs", "API_DOCUMENTATION.md"),
+      "> Version 9.0.0 · generated\n");
+    // The banner an author naturally writes — versioned, unlabelled.
+    fs.writeFileSync(path.join(sand, "banner.md"),
+      "> **9.1.0** — **the headline.** body text\n");
+    fs.writeFileSync(path.join(sand, "notes.md"), "### Fixed\n- a thing\n");
+
+    let ran = true, err = "";
+    try {
+      execFileSync(process.execPath,
+        [path.join(ROOT, "tools", "release-notes.mjs"),
+         "--banner", "banner.md", "--changelog", "notes.md"],
+        { cwd: sand, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    } catch (e: any) { ran = false; err = String(e?.stderr ?? e?.message ?? e); }
+    check("4a the tool cuts a release from an unlabelled banner", ran, err.slice(0, 300));
+
+    if (ran) {
+      const readme = fs.readFileSync(path.join(sand, "README.md"), "utf8");
+      const labels = readme.match(/^> \*\*Latest \(/gm) || [];
+      check("4b exactly one banner is labelled Latest after the cut",
+        labels.length === 1, `found ${labels.length}`);
+      check("4c the label names the version just cut, not the previous one",
+        /^> \*\*Latest \(9\.1\.0\)\*\* — \*\*the headline\.\*\*/m.test(readme),
+        readme.split("\n").find((l) => l.startsWith("> **Latest")) ?? "(no Latest banner)");
+      check("4d the previous release is demoted, not left labelled",
+        /^> \*\*9\.0\.0\*\* — /m.test(readme),
+        readme.split("\n").filter((l) => l.startsWith("> **")).join(" | ").slice(0, 200));
+      // The headline text must survive promotion intact — a label rewrite that
+      // eats or doubles the bold span corrupts every banner it touches.
+      check("4e the banner body is unchanged by the labelling",
+        readme.includes("**the headline.** body text")
+          && !readme.includes("****the headline"),
+        readme.split("\n").find((l) => l.startsWith("> **Latest")) ?? "");
+    }
+  } finally {
+    fs.rmSync(sand, { recursive: true, force: true });
+  }
+}
+
 console.log(`\n${"─".repeat(60)}`);
 if (failures.length === 0) {
   console.log(`✓ release hygiene: ${passed} assertions passed`);

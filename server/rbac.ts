@@ -89,12 +89,27 @@ export const requireAuthenticatedAny = requireRole("viewer", "analyst", "content
 import { db } from "./db";
 import { roles as rolesTable } from "@shared/schema";
 import { and, eq, isNull, or } from "drizzle-orm";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("rbac");
 
 /**
- * Built-in permission sets, used as the fallback when a role name has no DB row.
- * admin/analyst/viewer mirror seedDefaultRoles.defaultRolesFor; content_developer
- * and superadmin (never seeded as rows) are defined here so the hierarchy roles
- * all resolve. superadmin is "*" — it is also short-circuited before any lookup.
+ * Built-in permission sets, used as the fallback when a role name has NO DB ROW.
+ *
+ * These do NOT mirror seedDefaultRoles.defaultRolesFor, despite what this
+ * comment claimed for as long as the file has existed. `backups:*` and `agents:*`
+ * appear here and in NEITHER seeder (seedDefaultRoles.ts, fullIntegrationSeeder.ts).
+ * That divergence is what made the fail-open below reachable on a stock install
+ * with no role customization at all: an admin whose persisted row grants thirteen
+ * families gained fifteen the moment the role table could not be read.
+ *
+ * They are deliberately NOT reconciled by widening the seeders — that would
+ * ratify the expansion. The fallback is now reachable only for an affirmatively
+ * established absence of a row (see resolvePermissions).
+ *
+ * content_developer and superadmin are never seeded as rows and are defined here
+ * so the hierarchy roles all resolve. superadmin is "*" — short-circuited before
+ * any lookup.
  */
 const BUILTIN_PERMISSIONS: Record<string, string[]> = {
   superadmin: ["*"],
@@ -118,35 +133,74 @@ const BUILTIN_PERMISSIONS: Record<string, string[]> = {
 // Short-TTL cache of (tenantId|roleName) → permission set, so a hot route doesn't
 // hit the DB per request. 30s is well under how often role permissions change.
 const PERM_CACHE_TTL_MS = 30_000;
-const permCache = new Map<string, { perms: string[]; expires: number }>();
+const permCache = new Map<string, { res: PermissionResolution; expires: number }>();
 
-async function resolvePermissions(roleName: string, tenantId: string | null | undefined): Promise<string[]> {
+/**
+ * The outcome of resolving a role to a permission set. Three states, because
+ * there are three conditions and they need three answers:
+ *
+ *   resolved     a row exists and its `permissions` array governs
+ *   builtin      the query SUCCEEDED and found no row — the documented
+ *                backward-compatibility contract, so the built-in set applies
+ *   unavailable  the query THREW — we do not know what this role may do
+ *
+ * The previous contract was a bare `string[]`, and all three conditions
+ * collapsed onto one `perms === undefined` check. The catch was empty and the
+ * comment defended it as "fail-safe, not fail-open: the built-in set is the same
+ * privilege the hierarchy would have granted". Two things were wrong with that.
+ * The built-in set is NOT the same privilege as the persisted row — it carries
+ * `backups:*` and `agents:*` that neither seeder grants — so a role-table error
+ * WIDENED an admin on a stock install. And the boundary that failed is not the
+ * hierarchy, it is the persisted role definition layered on top of it.
+ *
+ * This is the same defect, and the same fix, as server/aiAclState.ts: an
+ * unanswered authorization question denies. It is a state rather than a thrown
+ * error for the same reason given there — a caller cannot accidentally route a
+ * state into an error path that resumes.
+ */
+type PermissionResolution =
+  | { status: "resolved"; perms: string[] }
+  | { status: "builtin"; perms: string[] }
+  | { status: "unavailable"; reason: string };
+
+async function resolvePermissions(roleName: string, tenantId: string | null | undefined): Promise<PermissionResolution> {
   const key = `${tenantId ?? "-"}|${roleName}`;
   const hit = permCache.get(key);
   const now = Date.now();
-  if (hit && hit.expires > now) return hit.perms;
+  if (hit && hit.expires > now) return hit.res;
 
-  let perms: string[] | undefined;
+  let res: PermissionResolution;
   try {
     // Prefer the tenant's own role row; fall back to a global (tenantId NULL) row.
+    // The tenant predicate is applied in BOTH branches: without one, a null
+    // tenantId selected `rows[0]` from every tenant's row of that name, so a
+    // global lookup could be governed by an unrelated tenant's customisation.
     const rows = await db.select().from(rolesTable).where(
       tenantId
         ? and(eq(rolesTable.name, roleName), or(eq(rolesTable.tenantId, tenantId), isNull(rolesTable.tenantId)))
-        : eq(rolesTable.name, roleName),
+        : and(eq(rolesTable.name, roleName), isNull(rolesTable.tenantId)),
     );
     // Tenant-specific row wins over the global one.
     const chosen = rows.find((r: any) => r.tenantId === tenantId) ?? rows[0];
-    if (chosen && Array.isArray((chosen as any).permissions)) {
-      perms = (chosen as any).permissions as string[];
-    }
-  } catch {
-    // DB unreachable — fall through to the built-in set (fail-safe, not fail-open:
-    // the built-in set is the same privilege the hierarchy would have granted).
+    res = chosen && Array.isArray((chosen as any).permissions)
+      ? { status: "resolved", perms: (chosen as any).permissions as string[] }
+      // Query succeeded, no usable row: the backward-compatibility path.
+      : { status: "builtin", perms: BUILTIN_PERMISSIONS[roleName] ?? BUILTIN_PERMISSIONS.viewer };
+  } catch (e: any) {
+    // error, not silence: this DENIES the request, so it must be visible as a
+    // condition rather than swallowed by an empty catch block.
+    const reason = e?.message ?? String(e);
+    log.error(`role lookup failed for "${roleName}" (tenant ${tenantId ?? "-"}) — denying (fail closed): ${reason}`);
+    return { status: "unavailable", reason };
   }
-  if (!perms) perms = BUILTIN_PERMISSIONS[roleName] ?? BUILTIN_PERMISSIONS.viewer;
 
-  permCache.set(key, { perms, expires: now + PERM_CACHE_TTL_MS });
-  return perms;
+  // Only a determined answer is cached. Caching "unavailable" would convert a
+  // momentary blip into a fixed window of denials; caching the old fabricated
+  // built-in set converted it into a 30-second window of ELEVATED privilege
+  // across subsequent healthy requests, which is how one transient error became
+  // a lasting one.
+  permCache.set(key, { res, expires: now + PERM_CACHE_TTL_MS });
+  return res;
 }
 
 /** Clear the permission cache (call after a role's permissions are edited). */
@@ -164,17 +218,38 @@ export function permissionSetGrants(perms: string[], required: string): boolean 
   return perms.some((p) => p === "*" || p === "*:*" || p === required || p === `${resource}:*`);
 }
 
-/** True if the authenticated user's role grants `required`. superadmin always. */
+/**
+ * The permission decision for a user: granted, denied, or undeterminable.
+ *
+ * `userHasPermission` returns a plain boolean and therefore cannot say "we could
+ * not find out" — which is exactly the distinction that was missing. It is kept
+ * (many callers only need a boolean) and now denies on `unavailable`; callers
+ * that must tell an outage from a misconfiguration use this instead.
+ */
+export type PermissionDecision = "granted" | "denied" | "unavailable";
+
+export async function userPermissionDecision(
+  user: { role?: string; tenantId?: string | null } | undefined,
+  required: string,
+): Promise<PermissionDecision> {
+  // Use the role name AS-IS — including a tenant's CUSTOM role name — so its DB
+  // permission set governs. Only truly-missing roles default to viewer.
+  const role = user?.role || "viewer";
+  if (role === "superadmin") return "granted";
+  const res = await resolvePermissions(role, user?.tenantId ?? null);
+  if (res.status === "unavailable") return "unavailable";
+  return permissionSetGrants(res.perms, required) ? "granted" : "denied";
+}
+
+/**
+ * True if the authenticated user's role grants `required`. superadmin always.
+ * An unreadable role table is NOT a grant — it returns false here.
+ */
 export async function userHasPermission(
   user: { role?: string; tenantId?: string | null } | undefined,
   required: string,
 ): Promise<boolean> {
-  // Use the role name AS-IS — including a tenant's CUSTOM role name — so its DB
-  // permission set governs. Only truly-missing roles default to viewer.
-  const role = user?.role || "viewer";
-  if (role === "superadmin") return true;
-  const perms = await resolvePermissions(role, user?.tenantId ?? null);
-  return permissionSetGrants(perms, required);
+  return (await userPermissionDecision(user, required)) === "granted";
 }
 
 /**
@@ -189,7 +264,18 @@ export function requirePermission(...required: string[]) {
     const user = (req as any).user as { role?: string; tenantId?: string | null } | undefined;
     try {
       for (const perm of required) {
-        if (!(await userHasPermission(user, perm))) {
+        const decision = await userPermissionDecision(user, perm);
+        // 503, not 403: the caller may well hold this permission — we could not
+        // read the role table to find out. Answering 403 would tell an operator
+        // their role is misconfigured during what is actually an outage, and
+        // send them to fix the wrong thing.
+        if (decision === "unavailable") {
+          return res.status(503).json({
+            error: "permission_state_unavailable",
+            message: "Authorization state is temporarily unavailable. This request was denied because permission could not be established, not because it was refused.",
+          });
+        }
+        if (decision === "denied") {
           const role = user?.role ?? "viewer";
           return res.status(403).json({
             message: `Access denied. Required permission: ${required.join(" + ")}. Your role (${role}) is missing '${perm}'.`,
@@ -198,7 +284,10 @@ export function requirePermission(...required: string[]) {
       }
       return next();
     } catch (err: any) {
-      // On an unexpected error, fail CLOSED — deny rather than admit.
+      // On an unexpected error, fail CLOSED — deny rather than admit. This used
+      // to be unreachable for the case it was written for: resolvePermissions
+      // swallowed every DB error itself, so a role-table outage never propagated
+      // here and the "fail CLOSED" guarantee was written down but not delivered.
       return res.status(403).json({ message: "Access denied (permission check failed)." });
     }
   };

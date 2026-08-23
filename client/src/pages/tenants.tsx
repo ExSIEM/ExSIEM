@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -31,15 +31,17 @@ const formatDays = (days: number) => {
   return `${days}d`;
 };
 
-function TenantRetentionSection({ tenant }: { tenant: Tenant }) {
+// The effective policy arrives as a PROP, resolved for every tenant in one
+// request by the page. This card used to fetch its own with
+// useQuery(['/api/retention-policies/tenant', tenant.id]) — one HTTP round trip
+// and up to two database queries per card, so painting a 79-tenant page took 79
+// of its 87 requests and blocked the main thread for 572ms (a 318ms freeze)
+// against a backend answering each call in under 50ms.
+function TenantRetentionSection({ tenant, tenantPolicy }: { tenant: Tenant; tenantPolicy: RetentionPolicy | null }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [expanded, setExpanded] = useState(false);
   const [showAssign, setShowAssign] = useState(false);
-
-  const { data: tenantPolicy } = useQuery<RetentionPolicy | null>({
-    queryKey: ['/api/retention-policies/tenant', tenant.id],
-  });
 
   const { data: allPolicies = [] } = useQuery<RetentionPolicy[]>({
     queryKey: ['/api/retention-policies'],
@@ -58,7 +60,10 @@ function TenantRetentionSection({ tenant }: { tenant: Tenant }) {
       return apiJson<RetentionPolicy>('/api/retention-policies', 'POST', policyData);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['/api/retention-policies/tenant', tenant.id] });
+      // Invalidate the batch the page reads from — invalidating the retired
+      // per-tenant key would leave the card showing the old policy after a
+      // successful assign.
+      queryClient.invalidateQueries({ queryKey: ['/api/retention-policies/effective'] });
       queryClient.invalidateQueries({ queryKey: ['/api/retention-policies'] });
       toast({ title: "Success", description: `Retention policy assigned to ${tenant.name}` });
       setShowAssign(false);
@@ -220,8 +225,41 @@ export default function TenantsPage() {
     refetchInterval: 60000,
   });
 
+  // One request for every visible tenant's effective policy, keyed by tenant id.
+  // The server resolves precedence with the same helpers the single-tenant
+  // reader and the retention engines use, so the card cannot disagree with what
+  // actually gets enforced.
+  const { data: effectivePolicies = {} } = useQuery<Record<string, RetentionPolicy | null>>({
+    queryKey: ["/api/retention-policies/effective"],
+  });
+
   const getHealthData = (tenantId: string) =>
     tenantHealth.find((h: any) => h.tenantId === tenantId);
+
+  // Cap what reaches the DOM. Every tenant card is a full control panel — a
+  // threshold slider, switches, badges, the retention section, ~10 inline SVG
+  // icons — about 89 DOM nodes each. /api/tenants returns up to 500, and
+  // mapping them all built 7,031 of the page's 7,917 nodes and 810 SVGs in one
+  // commit: measured 572ms of main-thread blocking with a single 318ms freeze
+  // on 79 tenants, before a single card could be interacted with.
+  //
+  // A page size that is a multiple of the 3-column grid keeps the last row full.
+  const TENANTS_PAGE = 24;
+  const [tenantsShown, setTenantsShown] = useState(TENANTS_PAGE);
+  const [tenantSearch, setTenantSearch] = useState("");
+
+  // Search runs over EVERY tenant, not just the rendered window — otherwise
+  // capping the list would hide tenants the operator can no longer reach.
+  const filteredTenants = useMemo(() => {
+    const q = tenantSearch.trim().toLowerCase();
+    const all = tenants ?? [];
+    if (!q) return all;
+    return all.filter((t) =>
+      (t.name ?? "").toLowerCase().includes(q) ||
+      (t.contactEmail ?? "").toLowerCase().includes(q) ||
+      (t.id ?? "").toLowerCase().includes(q));
+  }, [tenants, tenantSearch]);
+  const visibleTenants = filteredTenants.slice(0, tenantsShown);
 
   const form = useForm<InsertTenant>({
     resolver: zodResolver(insertTenantSchema),
@@ -240,6 +278,17 @@ export default function TenantsPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/tenants"] });
+      // The MSSP banner above the cards is derived from /api/tenants/health, a
+      // DIFFERENT query, and only /api/tenants was invalidated here. So the new
+      // tenant's card appeared while "Total Tenants" kept the previous count —
+      // three cards over a banner reading 2 — until something else happened to
+      // refetch health. The Build 57 extended audit reproduced that on every
+      // create (EXT-003, EXT-007) and confirmed the server was right all along:
+      // GET /api/tenants and the health aggregate both already included the new
+      // tenant (EXT-004, EXT-009). A page that renders a summary has to
+      // invalidate the query the summary is computed from, not only the one its
+      // list is.
+      queryClient.invalidateQueries({ queryKey: ["/api/tenants/health"] });
       toast({
         title: "Success",
         description: "Tenant created successfully",
@@ -262,6 +311,9 @@ export default function TenantsPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/tenants"] });
+      // Same banner, same reason: an edit that changes a tenant's plan, quota or
+      // active state moves the health aggregate too.
+      queryClient.invalidateQueries({ queryKey: ["/api/tenants/health"] });
       toast({
         title: "Success",
         description: "Tenant updated successfully",
@@ -567,8 +619,22 @@ export default function TenantsPage() {
             </Card>
           </div>
         )}
+        {(tenants?.length ?? 0) > TENANTS_PAGE && (
+          <div className="flex items-center gap-3">
+            <Input
+              value={tenantSearch}
+              onChange={(e) => { setTenantSearch(e.target.value); setTenantsShown(TENANTS_PAGE); }}
+              placeholder="Search tenants by name, contact or id…"
+              className="max-w-sm"
+              data-testid="input-tenant-search"
+            />
+            <span className="text-sm text-muted-foreground">
+              {filteredTenants.length} of {tenants?.length ?? 0} tenants
+            </span>
+          </div>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {tenants?.map((tenant) => {
+          {visibleTenants.map((tenant) => {
             const health = getHealthData(tenant.id);
             return (
           <Card key={tenant.id} className={`hover:shadow-lg transition-shadow ${health?.status === 'critical' ? 'ring-2 ring-red-500 ring-offset-1' : health?.status === 'warning' ? 'ring-1 ring-orange-400 ring-offset-1' : ''}`}>
@@ -703,7 +769,7 @@ export default function TenantsPage() {
                 </div>
               </div>
               
-              <TenantRetentionSection tenant={tenant} />
+              <TenantRetentionSection tenant={tenant} tenantPolicy={effectivePolicies[tenant.id] ?? null} />
 
               <div className="pt-3 border-t">
                 <div className="flex items-center justify-between text-sm">
@@ -724,6 +790,26 @@ export default function TenantsPage() {
             );
           })}
         </div>
+
+        {filteredTenants.length > visibleTenants.length && (
+          <div className="flex justify-center">
+            <Button
+              variant="outline"
+              onClick={() => setTenantsShown((n) => n + TENANTS_PAGE)}
+              data-testid="button-show-more-tenants"
+            >
+              Show more ({filteredTenants.length - visibleTenants.length} remaining)
+            </Button>
+          </div>
+        )}
+
+        {tenants?.length !== 0 && filteredTenants.length === 0 && (
+          <Card className="text-center py-8">
+            <CardContent className="pt-6">
+              <p className="text-gray-600 dark:text-gray-400">No tenant matches “{tenantSearch}”.</p>
+            </CardContent>
+          </Card>
+        )}
 
         {tenants?.length === 0 && (
           <Card className="text-center py-12">

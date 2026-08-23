@@ -76,6 +76,19 @@ export interface CompiledRule {
   // alertCategory must read THIS, not the synthetic alert category — otherwise
   // category-triggered auto-containment never fires on a correlation detection.
   outputCategory?: string | null;
+  // The rule's MITRE ATT&CK techniques (correlation_rules.mitre_technique_ids).
+  //
+  // The column is populated across the shipped rule library and the alerts table
+  // has a matching mitre_technique_ids column, but the compiled rule never
+  // carried the value and the alert INSERT never wrote it — so every
+  // correlation-engine detection produced an alert with NO techniques. That is
+  // the single cause behind three separate Build 60 SOC-handoff findings: the
+  // offense detail page showed no MITRE techniques (there were none on the
+  // alerts), no inferred kill-chain stage (tacticsForAlert derives tactics from
+  // exactly this field), and a depressed risk score (SmartScore's
+  // mitreProgression, distinctTacticCount and every technique bonus read it, so
+  // all of them were structurally zero for correlation offenses).
+  mitreTechniqueIds?: string[] | null;
   enabled: boolean;
   // Compiled closure (built at refresh time). One tight function per rule
   // that returns true if every condition matches the log. Pre-lowered
@@ -426,8 +439,25 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         break;
       }
       case "not_regex": {
+        // Read the SAME surface the positive operator reads. On `message` a
+        // positive regex is matched against message+raw (SEARCHABLE_KEY), while
+        // this negation used to see the parsed `message` alone — so a rule could
+        // match a token that exists only in the raw line, and the not_regex
+        // written to suppress exactly that match could not see it. Every
+        // suppression in the library was unreliable in the same way, silently:
+        // the feed-exclusion idiom, the awareness-training decoys, the
+        // approved-engagement exclusions. Measured on a ServiceNow change record
+        // approving a pen test, whose not_regex matched the text by hand and
+        // still let two rules through.
+        //
+        // The asymmetry also made suppressions UNTESTABLE by reading them: the
+        // pattern is right there beside the positive and looks like it applies.
         const rx = c.regex;
-        checks.push((log) => { const s = String((log as any)[field] ?? ""); return !regexTest(rx, s.length > 4096 ? s.slice(0, 4096) : s); });
+        checks.push((log, lc) => {
+          const s = isMsg ? (lc[SEARCHABLE_KEY] ?? String((log as any)[field] ?? ""))
+                          : String((log as any)[field] ?? "");
+          return !regexTest(rx, s.length > 4096 ? s.slice(0, 4096) : s);
+        });
         break;
       }
       case "gt": {
@@ -755,6 +785,17 @@ export function matchHashIocs(tenantId: string, log: any): { hitValue: string; i
   }
   return null;
 }
+/**
+ * How many distinct evidence log ids one deduplicated IOC alert keeps.
+ *
+ * The alert row is deduplicated by fingerprint, so a single indicator matching
+ * a busy address is ONE row that every later hit updates. Without a bound the
+ * evidence array grows for the life of the indicator, in one row, and the
+ * stitcher maps every element into offense evidence on each cycle.
+ * duplicate_count carries the real volume; this is what an analyst reads.
+ */
+const IOC_ALERT_EVIDENCE_CAP = 100;
+
 
 // Raise a deduped IOC-match alert. Shared by IP, Domain and Hash matching. The
 // fingerprint dedup buckets on the LOG's timestamp (not processing time) so the
@@ -778,10 +819,29 @@ export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind:
   const iocFingerprint = createHash("sha256")
     .update(`${tenantId}:ioc:${iocDedupValue}:${iocBucket}`)
     .digest("hex").slice(0, 32);
+  // The ON CONFLICT merge below folds the new evidence log id into the existing
+  // deduplicated alert. Two things it must get right, neither obvious:
+  //
+  // NULL-SAFETY. A log that reaches here without an id inserts an EMPTY array,
+  // not NULL. So "EXCLUDED.source_log_ids IS NULL" is false while
+  // EXCLUDED.source_log_ids[1] is NULL, and NULL = ANY(...) evaluates to NULL —
+  // which is not a matched CASE arm. The straightforward merge therefore falls
+  // through to array_append(..., NULL) and grows a NULL element on every such
+  // duplicate. Verified on PostgreSQL 16: {log-a} becomes {log-a,NULL}. The
+  // stitcher feeds this array straight into recordOffenseLogMappings, so those
+  // NULLs would become offense evidence rows pointing at no log.
+  //
+  // BOUNDEDNESS. One indicator can match indefinitely — that is what an IOC on a
+  // busy address does — and a fingerprint-deduplicated alert is ONE row, so an
+  // unbounded array_append grows a single row without limit and hands the
+  // stitcher a mapping batch that grows with it. duplicate_count already carries
+  // the true volume; this column is evidence an analyst reads, and the first
+  // hits are the ones worth keeping.
   db.execute(sql`
     INSERT INTO alerts (
       tenant_id, title, description,
       severity, status, category, threat_score,
+      source_log_ids, iocs,
       fingerprint, duplicate_count
     ) VALUES (
       ${tenantId},
@@ -791,11 +851,25 @@ export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind:
       ${"new"},
       ${"intrusion"},
       ${8.0},
+      ${(log as any).id ? sql`ARRAY[${String((log as any).id)}]::text[]` : sql`ARRAY[]::text[]`},
+      ${JSON.stringify([{ type: kind, value: hitValue, threatLevel: matchedIoc.severity || "high" }])}::jsonb,
       ${iocFingerprint},
       1
     )
     ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL
-    DO UPDATE SET duplicate_count = alerts.duplicate_count + 1, updated_at = NOW()
+    DO UPDATE SET
+      duplicate_count = alerts.duplicate_count + 1,
+      -- NULL-safe and bounded; see the note above this statement.
+      source_log_ids = CASE
+        WHEN EXCLUDED.source_log_ids IS NULL
+          OR array_length(EXCLUDED.source_log_ids, 1) IS NULL
+          OR EXCLUDED.source_log_ids[1] = ANY(COALESCE(alerts.source_log_ids, ARRAY[]::text[]))
+          THEN alerts.source_log_ids
+        WHEN alerts.source_log_ids IS NULL THEN EXCLUDED.source_log_ids
+        WHEN array_length(alerts.source_log_ids, 1) >= ${IOC_ALERT_EVIDENCE_CAP} THEN alerts.source_log_ids
+        ELSE array_append(alerts.source_log_ids, EXCLUDED.source_log_ids[1])
+      END,
+      updated_at = NOW()
   `)
     .then(() => { pipelineStats.alertsCreated++; })
     .catch((err: any) => plog.debug(`IOC alert creation failed: ${err?.message ?? String(err)}`));
@@ -973,7 +1047,7 @@ async function reportUnmatchableIocs(): Promise<void> {
   } catch { /* visibility only — never break the refresh */ }
 }
 
-async function refreshIocCache(): Promise<void> {
+export async function refreshIocCache(): Promise<void> {
   try {
     const rows = await db.select({
       value: iocEntries.value,
@@ -1101,6 +1175,7 @@ async function refreshCorrelationRules(): Promise<void> {
         groupByField: normalizeGroupByField(ruleLogic.groupBy),
         uniqueField: normalizeGroupByField(ruleLogic.uniqueField),
         outputCategory: rule.outputCategory ?? null,
+        mitreTechniqueIds: Array.isArray(rule.mitreTechniqueIds) ? rule.mitreTechniqueIds : null,
         enabled: true,
       };
       // Build the tight match closure once per rule. See compileRule.
@@ -2722,7 +2797,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
         tenant_id, title, description,
         severity, category, status,
         correlation_rule_id, source_log_ids, threat_score,
-        fingerprint, duplicate_count, tags
+        fingerprint, duplicate_count, tags, mitre_technique_ids
       ) VALUES (
         ${tenantId},
         ${"Correlation: " + rule.name},
@@ -2731,7 +2806,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
            (triggerLog.sourceIp || "N/A") + "): " +
            (triggerLog.message || "").substring(0, 500)},
         ${rule.severity || "medium"},
-        ${"other"},
+        ${canonicalAlertCategory(rule.outputCategory)},
         ${"new"},
         ${rule.id},
         ${evidenceLogIds.length
@@ -2740,7 +2815,10 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
         ${rule.severity === "critical" ? 9.0 : rule.severity === "high" ? 7.0 : 5.0},
         ${fingerprint},
         1,
-        ${isSimulated ? sql`'["simulated"]'::jsonb` : sql`'[]'::jsonb`}
+        ${isSimulated ? sql`'["simulated"]'::jsonb` : sql`'[]'::jsonb`},
+        ${(rule.mitreTechniqueIds ?? []).length
+            ? sql`ARRAY[${sql.join((rule.mitreTechniqueIds as string[]).map((t) => sql`${t}`), sql`, `)}]::text[]`
+            : sql`NULL::text[]`}
       )
       ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL
       DO UPDATE SET
@@ -2834,7 +2912,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
     // counts, SLA timers, or compliance metrics. The tagged alert is the record;
     // the purple-team scorer attributes by alert.source_log_ids, never offenses.
     if (!isSimulated && (rule.severity === "critical" || rule.severity === "high")) {
-      await createOffenseFromAlert(alert, tenantId, triggerLog);
+      await createOffenseFromAlert(alert, tenantId, triggerLog, rule);
     }
   } catch (err: any) {
     plog.error(` createAlertFromRule error: ${err?.message ?? String(err)}${(err?.cause?.message) ? ` | cause: ${err.cause.message}` : ""}`, { stack: err?.stack });
@@ -2923,7 +3001,80 @@ function _releaseOffenseSlot(): void {
   else _offenseActive = Math.max(0, _offenseActive - 1);
 }
 
-export async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLogEntry): Promise<void> {
+/**
+ * A correlation rule's DETECTION category, mapped onto the alerts.category enum.
+ *
+ * createAlertFromRule writes the literal "other" into alerts.category — the enum
+ * is ["malware","intrusion","phishing","dos","data_exfil","policy_violation",
+ * "reconnaissance","other"] and a rule's outputCategory is a tactic name
+ * ("Credential Access", "Command and Control"), which is not one of them, so
+ * the column was simply given up on. The consequence reached the analyst: every
+ * offense the correlation engine opened read `alert.category || "other"` and so
+ * was categorised OTHER — a first SOC handoff on Build 60 showed twenty
+ * automatically-correlated offenses, criticals among them, all filed as "other".
+ * The SOAR trigger path had already been patched to read rule.outputCategory
+ * instead of this column; the offense path was missed.
+ *
+ * Unmapped names fall through to "other" honestly rather than being guessed at.
+ */
+const DETECTION_CATEGORY_CANONICAL: Record<string, string> = {
+  // Straight matches
+  malware: "malware", ransomware: "malware", apt: "malware", trojan: "malware",
+  phishing: "phishing", "social engineering": "phishing",
+  "denial of service": "dos", dos: "dos", ddos: "dos",
+  reconnaissance: "reconnaissance", discovery: "reconnaissance", scanning: "reconnaissance",
+  exfiltration: "data_exfil", "data exfiltration": "data_exfil", collection: "data_exfil",
+  "data loss prevention": "data_exfil", "data manipulation": "data_exfil",
+  "policy violation": "policy_violation", compliance: "policy_violation",
+  misconfiguration: "policy_violation", "log integrity": "policy_violation",
+  "insider threat": "policy_violation", "shadow it": "policy_violation",
+  // Intrusion covers the attack-progression tactics: something is on the box or
+  // getting there, which is what an analyst triages as an intrusion.
+  intrusion: "intrusion", "initial access": "intrusion", execution: "intrusion",
+  persistence: "intrusion", "privilege escalation": "intrusion",
+  "defense evasion": "intrusion", "credential access": "intrusion",
+  "lateral movement": "intrusion", "command and control": "intrusion",
+  impact: "intrusion", exploitation: "intrusion", "brute force": "intrusion",
+  "web attack": "intrusion", "network attack": "intrusion",
+  "unauthorized access": "intrusion", "account takeover": "intrusion",
+  "supply chain": "intrusion", authentication: "intrusion",
+};
+export function canonicalAlertCategory(detectionCategory?: string | null): string {
+  const k = (detectionCategory ?? "").trim().toLowerCase();
+  if (!k) return "other";
+  return DETECTION_CATEGORY_CANONICAL[k] ?? "other";
+}
+
+/**
+ * The score an offense is BORN with, from what is known at creation.
+ *
+ * offenses.risk_score defaults to 0 and this function's caller never set it,
+ * leaving every correlation-engine offense at 0/100 until the stitching engine's
+ * SmartScore pass happened to pick it up — a sweep that only considers offenses
+ * touched in the last five minutes. Miss that window once (a busy tick, a leader
+ * change, an offense opened just after a pass) and the offense stays 0/100 for
+ * good. Build 60's SOC handoff saw exactly that: critical offenses with eight
+ * linked alerts, presented to an analyst at a risk score of zero, which reads as
+ * "nothing to do here" on the one incident that most needs doing.
+ *
+ * This is deliberately the SAME base-severity term SmartScore uses
+ * (severityWeight × 30), so the seed is a floor SmartScore refines upward with
+ * evidence rather than a competing number that jumps when the sweep lands.
+ */
+/** Indicators in a piece of alert text — the same extractor the stitcher uses. */
+export function countIocs(text?: string | null): number {
+  try {
+    const found = extractIOCs(String(text ?? ""));
+    return Object.values(found).reduce((n: number, arr: any) => n + (Array.isArray(arr) ? arr.length : 0), 0);
+  } catch { return 0; }
+}
+
+export function seedRiskScore(severity: string): number {
+  const weight: Record<string, number> = { critical: 1.0, high: 0.75, medium: 0.5, low: 0.25 };
+  return Math.round((weight[String(severity).toLowerCase()] ?? 0.5) * 30);
+}
+
+export async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLogEntry, rule?: { outputCategory?: string | null }): Promise<void> {
   await _acquireOffenseSlot();
   try {
     // The whole dedup-check-then-create must be one atomic, serialized unit.
@@ -3060,7 +3211,20 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
         severity: alert.severity,
         status: "open",
         source: "correlation_engine",
-        category: alert.category || "other",
+        // The rule's real detection category first. alert.category is the
+        // synthetic "other" createAlertFromRule writes, so reading it alone filed
+        // every correlation offense under "other" regardless of what was detected.
+        category: rule?.outputCategory || alert.category || "other",
+        // Never born at 0/100. See seedRiskScore: SmartScore's sweep is best-effort
+        // and time-windowed, so an unseeded offense that misses it presents to the
+        // analyst as zero risk permanently.
+        riskScore: seedRiskScore(alert.severity),
+        // Indicators present in the triggering evidence, from the same extractor
+        // the stitching engine uses. Only STITCHED offenses ever had their
+        // ioc_count bumped, so an offense opened from a single alert — the common
+        // case — displayed "0 IOCs" beside a description containing the very
+        // addresses and hashes that caused it.
+        iocCount: countIocs(alert.description),
         // Starts at 0; recordOffenseLogMappings below bumps it by the unique logs it
         // actually maps (or the flush reconciler does, if the trigger log is not yet
         // persisted). Avoids the old flat logCount:1 that could not be substantiated

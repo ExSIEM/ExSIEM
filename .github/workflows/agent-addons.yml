@@ -50,6 +50,22 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: agent-addons/ebpf-linux/go.sum
+      # Formatting is a gate here for the same reason it is in ci.yml's
+      # go-processor job — except that job's `gofmt -l .` runs with
+      # working-directory: go-processor, so it has never seen this module tree.
+      # agent-addons/ebpf-linux/abi_test.go was left unformatted long enough for
+      # an external readiness audit to report it (B57-QUAL-001). `gofmt -l`
+      # exits 0 whether or not it prints, so the output is what must be checked.
+      - name: gofmt (formatting gate — non-zero on drift, across BOTH add-on modules)
+        run: |
+          set -eu
+          unformatted="$(gofmt -l agent-addons)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::These Go files are not gofmt-formatted. Run: gofmt -w <file>"
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "gofmt: clean"
       - name: Install clang + libbpf headers
         run: sudo apt-get update && sudo apt-get install -y clang llvm libbpf-dev
       - name: Compile eBPF object

@@ -16,6 +16,7 @@ import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlp
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "../server/otlpProtobuf";
 import { resolveRuleLibrary, OUT_OF_BOX_RULES } from "../server/outOfBoxRules";
 import { parseLogLine } from "../server/logParsers";
+import { isSafeRegexShape } from "../server/customParserEngine";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -1738,9 +1739,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const mm = stripComments(read("server/maintenanceMonitor.ts"));
   // Not-configured ClickHouse must be a distinct non-alerting "disabled" state,
   // and reconcile must treat "disabled" as non-alerting (like ok).
-  ok(/!clickhouse\.isEnabled\) return \{ status: "disabled"/.test(mm) &&
-     /r\.status === "ok" \|\| r\.status === "disabled"/.test(mm),
+  // The non-alerting branch may be written as a literal disjunction or as a
+  // named set (it grew a third member, "not_verified", when the health page
+  // learned to tell "never demonstrated" from "verified working"). Accept
+  // either SHAPE; require the same thing of both — "disabled" opens no alert,
+  // and reconcile actually branches on it.
+  const literalDisjunction = /r\.status === "ok" \|\| r\.status === "disabled"/.test(mm);
+  const namedSet = /NON_ALERTING[^=]*=\s*new Set<Status>\(\[[^\]]*"ok"[^\]]*"disabled"[^\]]*\]\)/.test(mm)
+    && /if \(NON_ALERTING\.has\(r\.status\)\)/.test(mm);
+  ok(/!clickhouse\.isEnabled\) return \{ status: "disabled"/.test(mm) && (literalDisjunction || namedSet),
     "maintenanceMonitor.ts: unconfigured ClickHouse must report status 'disabled' (non-alerting), not a green 'ok'");
+  // …and "disabled" must never be rendered as a verified-healthy tile, which is
+  // the half of this that lived in the UI and went unchecked: the page derived
+  // each tile from "is there an open alert", so a non-alerting status was green.
+  const shp = stripComments(read("client/src/pages/system-health.tsx"));
+  ok(/status === "disabled"\) return <Badge/.test(shp) && !/return open \? open\.status : "ok";/.test(shp),
+    "system-health.tsx: a non-alerting status must render as its own state, not as a green OK");
   // Maintenance/escalation alerts carry platform-internal detail and must not go to
   // a DEACTIVATED operator (getAllUsers applies no isActive filter, and deactivation
   // is meant to cut off all access). The operator target set must exclude isActive===false.
@@ -1817,11 +1831,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 725. Per-user AI model ACL must not be bypassed by the env-key fallback ──────
 {
   const mp = stripComments(read("server/aiModelProvider.ts"));
-  // A restricted user (non-null allowlist) with no usable allowed model must be
-  // denied BEFORE the process-level ANTHROPIC/OPENAI env fallbacks.
-  ok(/if \(allowed\) return null;/.test(mp) &&
-     mp.indexOf("if (allowed) return null;") < mp.indexOf("process.env.ANTHROPIC_API_KEY"),
+  // A user who is not KNOWN to be unrestricted must be denied BEFORE the
+  // process-level ANTHROPIC/OPENAI env fallbacks.
+  //
+  // This invariant existed to prevent exactly the bypass a Build 61 audit then
+  // found, and missed it, because it only inspected the SUCCESS path. The guard
+  // it pinned was real and correctly placed; the enclosing catch returned the
+  // env client unconditionally, and storage.getAiModels() throws from inside that
+  // try one line above where the ACL was read. Checking the happy path of a
+  // function whose error path is the vulnerability proves nothing about it.
+  //
+  // Both paths are now required, and the check is on the PROPERTY (not the
+  // former `if (allowed)` spelling) so a rename cannot silently retire it.
+  const fbStart = mp.indexOf("async getFallbackClient");
+  const fb = mp.slice(fbStart, mp.indexOf("async testModel", fbStart));
+  const catchStart = fb.indexOf("} catch (error)");
+  const fbTry = fb.slice(0, catchStart), fbCatch = fb.slice(catchStart);
+  const deniesBeforeKey = (block: string) => {
+    const deny = block.search(/aclIsKnownUnrestricted\(acl\)|if \(allowed\) return null;/);
+    const key = block.indexOf("process.env.ANTHROPIC_API_KEY");
+    return deny >= 0 && key >= 0 && deny < key;
+  };
+  ok(fbStart >= 0 && catchStart > 0 && deniesBeforeKey(fbTry) && deniesBeforeKey(fbCatch),
     "aiModelProvider.ts: restricted user is denied before the env-key fallback (ACL bypass)");
+  // …and the ACL must be resolved OUTSIDE the try, or the catch has nothing to
+  // check: that ordering is the fix, not an incidental detail.
+  ok(/const acl = await getModelAclState\(userId\);[\s\S]{0,260}try \{/.test(fb),
+    "aiModelProvider.ts: the ACL state is resolved before the try, so the error path can honour it");
 }
 
 // ── 726. OIDC token-refresh must re-stamp role/tenant from the DB (fail-closed) ──
@@ -1985,8 +2021,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "apiKeyService.ts: export:data must be a real, grantable scope (a rule referencing an unmintable scope would deny everyone but admin)");
   {
     // A key that manages configuration must not thereby be able to dump the DB.
-    const exportRules = ak.match(/scopes: \["export:data"\]/g) || [];
-    ok(exportRules.length === 2 && !/["']\/api\/backups["'][^\]]*\]\s*,\s*scopes: \[[^\]]*manage:config/.test(ak),
+    // This asserted a COUNT of `scopes: ["export:data"]` occurrences — a proxy for
+    // the property, not the property. Any unrelated export rule broke it, and a
+    // rule that DID fold manage:config into the backup namespace would have
+    // passed as long as the total stayed at two. Assert the actual invariant:
+    // no rule reaching /api/backups or /api/exports may accept a config scope.
+    const foldsConfigIntoExport = (ak.match(/\{\s*prefixes:\s*\[[\s\S]*?\]\s*,\s*\n?\s*scopes:\s*\[[^\]]*\]\s*\}/g) || [])
+      .map((r) => r.replace(/\s+/g, " "))
+      .filter((rule) => /\/api\/(backups|exports)\b/.test(rule))
+      .some((rule) => /manage:config|read:config/.test(rule));
+    ok(!foldsConfigIntoExport,
       "apiKeyService.ts: bulk export must NOT be folded into manage:config");
   }
 }
@@ -2446,8 +2490,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // (IOC bulk-import) is also mounted at /api/soc and /api/v1. If the WRITE_PATH_RULES
   // prefixes miss those spellings, a key lacking write:alerts / write:ioc slips through
   // the coarse "holds any write scope" floor at the unmapped mount.
-  ok(/\/api\/siem\/alerts/.test(ak) && /\/api\/soc\/iocs/.test(ak) && /\/api\/v1\/iocs/.test(ak),
-    "apiKeyService.ts: WRITE_PATH_RULES must map /api/siem/alerts and /api/soc|/api/v1 IOC mounts so write:alerts/write:ioc are enforceable there");
+  // This used to require the literal strings "/api/soc/iocs" and "/api/v1/iocs" in
+  // the file — which pinned the WORKAROUND, not the property. Hand-listing every
+  // alias is exactly what left /api/v1/alerts and /api/soc/cases uncovered while
+  // these two were checked, and the write floor's default is the coarse
+  // any-write-scope pass, so an ingest-only key reached the spellings nobody
+  // remembered. The aliases are now collapsed before matching; assert THAT, plus
+  // the canonical mappings the collapse resolves to.
+  ok(/export function canonicalScopePath/.test(ak) && /\["\/api\/v1", "\/api\/soc"\]/.test(ak),
+    "apiKeyService.ts: the /api/v1 and /api/soc alias mounts must be collapsed to /api before scope matching");
+  ok(/const p = canonicalScopePath\(path\);[\s\S]{0,900}WRITE_PATH_RULES/.test(ak),
+    "apiKeyService.ts: keyAllowsWriteToPath must canonicalize before consulting WRITE_PATH_RULES");
+  ok(/const p = canonicalScopePath\(path\);[\s\S]{0,900}READ_SENSITIVE_PATH_RULES/.test(ak),
+    "apiKeyService.ts: keyAllowsReadToPath must canonicalize too");
+  ok(/\/api\/siem\/alerts/.test(ak) && /prefixes: \["\/api\/iocs", "\/api\/ioc"\], scopes: \["write:ioc"/.test(ak),
+    "apiKeyService.ts: WRITE_PATH_RULES must map /api/siem/alerts and the canonical IOC mount so write:alerts/write:ioc are enforceable there");
 }
 
 // ── 167. Offense severity is a 4-value enum; writes must reject other values ──────
@@ -2573,9 +2630,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // bulk-update and log ingest-batch routes carry no inline requireScope, so the
   // WRITE_PATH_RULES prefixes must list the /api/soc and /api/v1 spellings or a key
   // lacking write:offenses / write:logs escapes confinement via the alternate mount.
-  ok(/\/api\/soc\/offenses/.test(ak) && /\/api\/v1\/offenses/.test(ak) &&
-     /\/api\/soc\/logs/.test(ak) && /\/api\/v1\/logs/.test(ak),
-    "apiKeyService.ts: WRITE_PATH_RULES must map /api/soc|/api/v1 offense and log mounts so write:offenses/write:logs are enforceable there");
+  // Covered structurally by the alias collapse asserted in 166 — assert here that
+  // the CANONICAL offense and log write rules exist for it to resolve to.
+  ok(/prefixes: \["\/api\/offenses", "\/api\/siem\/offenses"[^\]]*\], scopes: \["write:offenses"\]/.test(ak),
+    "apiKeyService.ts: WRITE_PATH_RULES must map the canonical /api/offenses mount to write:offenses");
+  ok(/prefixes: \["\/api\/logs",[^\]]*\], scopes: \["write:logs"\]/.test(ak),
+    "apiKeyService.ts: WRITE_PATH_RULES must map the canonical /api/logs mount to write:logs");
 }
 
 // ── 176. Custom webhook must apply the operator's authHeader credential ────────────
@@ -7316,7 +7376,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/normalizedPayload = normalizeParsedLine\(p as any, undefined, syslog\.raw\)/.test(sw),
     "syslogWorker: the parse-ok branch must build the ECS tree worker-side");
   const rt = read("server/routes.ts");
-  ok((rt.match(/normalizedPayload: gate\.normalizedPayload/g) || []).length >= 2,
+  // Two shapes attach it, and both must keep the GATE's tree: the direct
+  // assignment, and the merge processIngestedLogs uses so a structured
+  // transport's own ECS fields (agent destination, process) survive alongside
+  // the parser's — the parser's spread last, so it wins on conflict (B57
+  // AGENT-001). The requirement is unchanged: both ingest paths attach it. Only
+  // the accepted spelling is widened, and the gate tree is still required inside
+  // each — a path that drops it matches neither shape.
+  ok((rt.match(/normalizedPayload: (gate\.normalizedPayload|\{[\s\S]{0,240}?gate\.normalizedPayload)/g) || []).length >= 2,
     "routes: processIngestedLogs AND /api/logs/ingest must attach gate.normalizedPayload to the entry");
   const ss = read("server/syslogServer.ts");
   ok((ss.match(/normalizedPayload: e\.normalizedPayload/g) || []).length >= 2,
@@ -11689,9 +11756,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers openvpn: the AUTH-PAM / TLS-Auth-Error credential-failure shapes reach the VPN parser");
   ok(/AUTH-PAM is the shape that carries the REJECTED username/.test(raw),
     "…and the quoted rejected account is extracted, so the attempt can be attributed");
-  // "Login failed" is Pulse/Ivanti wording too; MSSQL's own phrasing names the user.
-  ok(/Login failed for user\/i\.test\(line\)/.test(lp),
-    "logParsers mssql: the gate requires SQL Server's own phrasing, not the bare words 'Login failed'");
+  // "Login failed" is Pulse/Ivanti wording too; MSSQL's own phrasing names the
+  // user AND QUOTES it. This was pinned by matching the gate's regex TEXT,
+  // which broke the moment the gate was made stricter — a source-text
+  // invariant fails hardest on the change that strengthens the rule it guards.
+  // Run the two lines instead: the claim is about which parser gets them.
+  {
+    const sqlLine = "2026-08-20 12:32:00.11 Logon       Login failed for user 'sa'. Reason: Password did not match that for the login provided. [CLIENT: 203.0.113.90]";
+    const adcLine = '<134>Aug 20 12:32:00 ns1 08/20/2026:12:32:00 GMT ns1 0-PPE-0 : default AAA Message 4412 0 :  "Login failed for user jrivera. Reason: Invalid credentials. Client IP 203.0.113.90"';
+    const sqlOut: any = parseLogLine(sqlLine);
+    const adcOut: any = parseLogLine(adcLine);
+    ok(String(sqlOut?.parserUsed ?? "") === "mssql",
+      `logParsers mssql: SQL Server's own quoted phrasing still reaches the MSSQL parser (got ${sqlOut?.parserUsed})`);
+    ok(String(adcOut?.parserUsed ?? "") !== "mssql" && String(adcOut?.source ?? "") !== "mssql",
+      `logParsers mssql: an appliance that writes the same words unquoted is not a SQL Server event (got ${adcOut?.parserUsed})`);
+    ok(String(adcOut?.user ?? "") === "jrivera",
+      `logParsers: the rejected account is attributable, without the sentence's full stop (got ${adcOut?.user})`);
+  }
   ok(/The native Pulse\/Ivanti syslog format is POSITIONAL/.test(raw),
     "logParsers pulse-secure: the positional username is read, not only the kv field");
   // Four Cisco shapes each name the actor and nothing else does.
@@ -12641,9 +12722,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // told that Russian APT29 AND Scattered Spider were in their network because
   // someone tapped "Deny" on their phone.
   const ob = stripComments(readRuleSource());
-  ok(!/500121/.test(ob.slice(ob.indexOf('name: "Midnight Blizzard Russia-Nexus Credential Attack"'),
-       ob.indexOf("\n  },", ob.indexOf('name: "Midnight Blizzard Russia-Nexus Credential Attack"')))),
-    "outOfBoxRules: the Midnight Blizzard rule no longer attributes a generic MFA-denial code");
+  // The Midnight Blizzard rule this originally guarded was retired in 2.1062.0
+  // (B52-DET-001) — it had become a second threshold-one critical for the actor
+  // "APT29 Cozy Bear TTPs Detected" already covered. Asserting against a rule
+  // that no longer exists passes vacuously (indexOf → -1), so the guard follows
+  // the coverage to the survivor it was folded into: whatever carries the APT29
+  // indicators must still not attribute a generic MFA-denial code.
+  ok(!ob.includes('name: "Midnight Blizzard Russia-Nexus Credential Attack"'),
+    "outOfBoxRules: the duplicate Midnight Blizzard actor rule is gone from source");
+  ok(!/500121/.test(ob.slice(ob.indexOf('name: "APT29 Cozy Bear TTPs Detected"'),
+       ob.indexOf("\n  },", ob.indexOf('name: "APT29 Cozy Bear TTPs Detected"')))),
+    "…and its APT29 survivor does not attribute a generic MFA-denial code either");
   ok(!/500121/.test(ob.slice(ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"'),
        ob.indexOf("\n  },", ob.indexOf('name: "Scattered Spider / UNC3944 Tactics"')))),
     "…nor does the Scattered Spider rule");
@@ -12961,8 +13050,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
   ok(ob.includes("NtCreateThreadEx") && ob.includes("QueueUserAPC"),
     "…the surviving injection rule covers APIs none of its family matched");
-  ok(ob.includes("%24%7bjndi") && ob.includes("CVE-2021-45046"),
-    "…and the surviving Log4Shell rule covers the encoded form and the follow-up CVE");
+  // Pinned by BEHAVIOUR, not spelling. The literal-substring form failed in
+  // 2.1059.0 when the survivor folded the three CVE ids into one alternation —
+  // `CVE-2021-(44228|45046|45105)` matches the follow-up CVE perfectly well and
+  // contains the literal `CVE-2021-45046` nowhere.
+  {
+    const lg = (() => {
+      const src = readRuleSource();
+      const i = src.indexOf('name: "Log4Shell / Log4j Exploit Attempt"');
+      return i < 0 ? "" : src.slice(i, src.indexOf("alertTitle", i));
+    })();
+    const vals = [...lg.matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)]
+      .map((m) => m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, ""))
+      .filter((v) => { try { new RegExp(v, "i"); return true; } catch { return false; } });
+    const fires = (line: string) => vals.some((v) => new RegExp(v, "i").test(line));
+    ok(vals.length > 0 && fires("waf: blocked %24%7bjndi%3aldap in query string from 203.0.113.9")
+       && fires("ids: CVE-2021-45046 follow-up exploitation attempt from 203.0.113.5"),
+      "…and the surviving Log4Shell rule covers the encoded form and the follow-up CVE");
+  }
 }
 
 // ── 714. The empty-message class is closed at a choke point, not per parser ──
@@ -13050,8 +13155,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers duo: a record merely CARRYING an event_type is no longer claimed as Duo");
   ok(/Rapid7 InsightIDR, Jamf and KnowBe4 records were all claimed/.test(raw),
     "…which is what it did, emitting them as \"Duo blocked:  via \" with every Duo field empty");
-  ok(/!\(alertName && \(obj\.session_id \|\| obj\.nwe_callback_id \|\| obj\.netwitness/.test(lp),
-    "logParsers netwitness: rule_name plus an address no longer claims the record");
+  // Behavioural — the seventh source-text invariant to break on a WIDENING that
+  // strengthened the very rule it protects. `device_class` was added to the
+  // paired requirement (it is the standard asset field for every medical-device
+  // platform, so on its own it claimed an Asimily infusion-pump alert).
+  {
+    const bare: any = parseLogLine(JSON.stringify({
+      rule_name: "Some Detection", src_ip: "10.0.0.1", dst_ip: "10.0.0.2", severity: "high",
+    }));
+    ok(!/netwitness/i.test(String(bare?.parserUsed ?? "")),
+      `logParsers netwitness: rule_name plus an address no longer claims the record (got ${bare?.parserUsed})`);
+    const medical: any = parseLogLine(JSON.stringify({
+      asimily: true, device_class: "Infusion Pump", device_name: "BD-Alaris-8015",
+      alert_type: "Anomalous Behaviour", severity: "high", mds_score: 78,
+      src_ip: "10.30.4.11", dst_ip: "198.51.100.7",
+    }));
+    ok(!/netwitness/i.test(String(medical?.parserUsed ?? "")),
+      `logParsers netwitness: …nor does a bare device_class, which every medical-device platform emits (got ${medical?.parserUsed})`);
+    // A genuine NetWitness record must still route to NetWitness.
+    const real: any = parseLogLine(JSON.stringify({
+      netwitness: true, alert_name: "Suspicious DNS", session_id: "9f2b",
+      device_class: "Firewall", source_ip: "10.0.0.1", destination_ip: "10.0.0.2",
+      score: 80, decoder_source: "decoder-01",
+    }));
+    ok(/netwitness/i.test(String(real?.parserUsed ?? "") + String(real?.source ?? "")),
+      `logParsers netwitness: a genuine NetWitness record is unaffected (got ${real?.parserUsed})`);
+  }
   ok(/claimed Palo Alto Panorama, Check Point Infinity, ntopng and Varonis records/.test(raw),
     "…which is what it did to four other vendors' records");
   ok(/duo \/ netwitness correct in both directions/.test(uni),
@@ -16132,9 +16261,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
       "…and excludes the trusted-installer paths that legitimately rewrite those binaries during servicing");
   }
 
-  const avV = condVals(ruleBody("Antivirus Process Tampering")).join("\n");
-  ok(/csfalcon/i.test(avV) && /msmpeng/i.test(avV),
-    "the EDR-tamper rule names the agent BINARIES (CSFalconService, MsMpEng) — a kill command names the binary, never the vendor");
+  // Repointed by BEHAVIOUR after "Antivirus Process Tampering" was retired into
+  // this rule — it was the third rule firing on one `sc stop CSFalconService`,
+  // found by the multiplicity bench rather than by reading names. The invariant
+  // is about whichever rule owns the kill-the-sensor evidence, not about a title.
+  // Asserted by BEHAVIOUR, not by spelling. The literal form of this check —
+  // /csfalcon/ && /msmpeng/ on the source text — failed the moment the vendor list
+  // was compressed to `ms(mpeng|sense)` to fit the 500-char shape cap, even though
+  // the rule still matches MsMpEng perfectly. Invariant 850's comment makes the
+  // same point about the other direction: characters are not free, and a check
+  // that pins one spelling blocks the compression that keeps a rule alive. So
+  // compile the pattern and feed it the command lines an attacker actually runs.
+  const avVals = condVals(ruleBody("Security Tool Disabled"));
+  ok(avVals.length > 0, "the EDR-tamper rule's conditions were located");
+  for (const line of [
+    String.raw`Sysmon: Process Create: CommandLine: sc.exe stop CSFalconService`,
+    String.raw`Sysmon: Process Create: CommandLine: taskkill /F /IM MsMpEng.exe`,
+  ]) {
+    ok(avVals.some((v) => { try { return new RegExp(v, "i").test(line); } catch { return false; } }),
+      `the EDR-tamper rule matches the agent BINARY on the command line — a kill command names the binary, never the vendor  [${line.slice(line.indexOf("CommandLine:") + 13)}]`);
+  }
 
   const whV = condVals(ruleBody("Admission Webhook Modification")).join("\n");
   ok(/webhookconfiguration/i.test(whV) && /delete\|update\|patch/i.test(whV.replace(/\\b/g, "")),
@@ -16150,7 +16296,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Every regex here must pass the runtime shape gate. A rejected regex compiles
   // to NOTHING, so an over-long pattern ships the rule enabled and inert — which
   // is what a 734-char first draft of the EDR rule would have done.
-  for (const label of ["Accessibility Feature Hijacking (Sticky Keys)", "Antivirus Process Tampering",
+  for (const label of ["Accessibility Feature Hijacking (Sticky Keys)", "Security Tool Disabled",
                        "Admission Webhook Modification", "Database Privilege Escalation"] as const) {
     const vals = condVals(ruleBody(label));
     ok(vals.length > 0, `${label}: the regex extractor found conditions — a zero parse would make the shape check vacuous`);
@@ -16353,7 +16499,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // passwd rules listed /etc/sudoers in their own gate. A mislabelled true positive
   // is its own defect: a responder following the title inspects /etc/passwd, finds
   // nothing changed, and the actual privilege escalation goes unexamined.
-  for (const name of ["Linux /etc/passwd Modification", "/etc/passwd or /etc/shadow Modified"]) {
+  // "Linux /etc/passwd Modification" was retired into the survivor in 2.1059.0 —
+  // same file, same syscalls, same audit keys, two criticals per event. The
+  // assertions below moved with it rather than being deleted.
+  ok(!oob.includes('name: "Linux /etc/passwd Modification",'),
+    "the duplicate /etc/passwd rule stays withdrawn");
+  for (const name of ["/etc/passwd or /etc/shadow Modified"]) {
     const vals = condVals(ruleBody(name)).join("\n");
     ok(vals.length > 0, `${name}: its conditions were located`);
     ok(!/\/etc\/sudoers/.test(vals),
@@ -16706,15 +16857,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const files = ["server/outOfBoxRules.ts",
     ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
       .map((f) => "server/rules/" + f)];
+  // Widened in 2.1059.0. The original list was the escapes that produce a
+  // CONTROL character or a bare letter — which is what the 2.1028.0 bulk edit
+  // happened to hit. It missed the quieter half: writing twelve patterns out of
+  // a JSON file turned `\\$` into `\$`, and in a TS literal that is a plain `$`
+  // — an end-of-line ANCHOR where a literal dollar was meant. Nothing was a
+  // control character, tsc passed, the shape gate passed, the rules seeded, and
+  // the regex matched a different language. Inside a `value:` string the ONLY
+  // legitimate backslash is a doubled one (or `\"`), so anything else is a bug
+  // regardless of which character follows it.
   const offenders: string[] = [];
   for (const f of files) {
     read(f).split("\n").forEach((line, n) => {
       for (const m of line.matchAll(/value: "((?:[^"\\]|\\.)*)"/g))
-        if (/(?<!\\)\\[bdswSWDnBAZz]/.test(m[1])) offenders.push(`${f}:${n + 1}`);
+        if (/(?<!\\)\\[^\\"]/.test(m[1])) offenders.push(`${f}:${n + 1}`);
     });
   }
   ok(offenders.length === 0,
-    `835: no rule regex carries a single-backslash escape (a TS literal turns those into control characters, not regex classes)${offenders.length ? " — " + offenders.slice(0, 5).join(", ") : ""}`);
+    `835: no rule regex carries a single-backslash escape (a TS literal turns those into control characters, bare letters or anchors — never regex classes)${offenders.length ? " — " + offenders.slice(0, 5).join(", ") : ""}`);
 }
 
 // ── 836. A pattern rule may not be folded into a threshold rule ──────────────
@@ -16824,11 +16984,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "839: …and the literal-presence control, so a rule matching a SHAPE rather than the token is not reported either");
   ok(/positive control/.test(src) && /proves nothing/.test(src),
     "839: …and refuses to report a clean result when its own control cannot flag a deliberately unanchored token");
-  // The tokens that were actually found unanchored stay anchored.
+  // The tokens that were actually found unanchored stay anchored — pinned by
+  // BEHAVIOUR, not by spelling. The literal-substring form failed in 2.1070.0
+  // when three ADCS rules were folded into one and `\bESC8\b` became
+  // `\bESC[1-8]\b`: the same token, both boundaries intact, spelled as a range.
+  // Grading the spelling failed a rule that is correct. What matters is that no
+  // shipped regex fires on the token buried inside a longer word.
   const rules = readRuleSource();
-  for (const t of ["ESC8", "APT28", "BYOVD", "zmap", "xmrig", "SSLv3", "b374k"])
-    ok(new RegExp("\\\\\\\\b" + t + "\\\\\\\\b", "i").test(rules),
-      `839: \`${t}\` is anchored on both sides, not just the left`);
+  const shipped = [...rules.matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)]
+    .map((m) => m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, ""))
+    .filter((v) => { try { new RegExp(v, "i"); return true; } catch { return false; } })
+    .map((v) => new RegExp(v, "i"));
+  for (const t of ["ESC8", "APT28", "BYOVD", "zmap", "xmrig", "SSLv3", "b374k"]) {
+    const buried = `svc-x${t.toLowerCase()}1042-node7 completed a routine task`;
+    ok(!shipped.some((re) => re.test(buried)),
+      `839: \`${t}\` is anchored on both sides, so nothing fires on it inside a longer word`);
+  }
 }
 
 // ── 840. A parser may not claim a line it cannot read ────────────────────────
@@ -16913,7 +17084,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "841: …while the broad rule still covers the rest of the privileged set");
   ok(/19\|2\[0-3\]/.test(bodyOf("Admin Account Created Outside Business Hours")),
     "841: the out-of-hours rule actually reads a clock");
-  ok(/uniqueField: "user"/.test(bodyOf("Phishing Link Clicked - Multiple Users")),
+  // Repointed in 2.1070.0: "Phishing Link Clicked - Multiple Users" was retired
+  // into the rule below. It matched `url.*clicked` and `proxy.*allow` — every
+  // allowed web request with a click in it — while the survivor requires the
+  // message to say the URL was a phish. The distinct-user property moved with it.
+  ok(/uniqueField: "user"/.test(bodyOf("Phishing Link Clicked by Multiple Users")),
     "841: the multiple-users rule counts DISTINCT users, not repeated clicks by one");
 }
 
@@ -16935,6 +17110,381 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "featureRoutes DELETE /custom-parsers/:id: global rows are deleted with isNull, not eq(NULL)");
   ok(/only a superadmin may (modify|delete)/.test(fr),
     "featureRoutes PATCH/DELETE: global rows refuse non-superadmins explicitly (403), not silently");
+}
+
+// ── 842. Every rule must have a branch that fires on a DESCRIPTION ───────────
+{
+  // A verdict-vocabulary sweep already existed and asked whether EVERY branch of
+  // a rule needs the log to state a conclusion. It reported 2 rules library-wide
+  // and that reading was too coarse: the common shape is one real branch
+  // (`\bPPLdump`, `mimidrv.sys`, `CVE-2023-34362`) beside five that each wait for
+  // a product to say "detect", "unauthorized" or "anomaly" about itself.
+  //
+  // Counted per BRANCH instead, "2 rules" became 2,411 dead branches across 963
+  // rules — 40% of the alternations in them — and 21 rules where every branch was
+  // dead, fourteen of them CRITICAL. Those cannot fire on any log that merely
+  // describes what happened.
+  //
+  // Reachability does not catch this: it builds a record from the rule's own
+  // conditions, so for a verdict-dependent rule it builds one CONTAINING the
+  // verdict word. The rule is reachable — just not by anything a device emits.
+  const pkg = read("package.json");
+  ok(/"rules:deadbranch"\s*:/.test(pkg),
+    "842: package.json exposes `rules:deadbranch`, so the per-branch question is asked every release");
+  const tool = read("tools/rule-dead-branch-audit.mjs");
+  ok(/process\.exit\(1\)/.test(tool) && /EVERY branch/.test(tool),
+    "842: the audit fails the build on a rule with no live branch");
+  ok(/NOT gated/.test(tool) && /would lose detections/.test(tool),
+    "842: …and does NOT gate the partial count — a verdict branch beside working ones is real evidence when a product does emit it, and deleting those would lose detections to improve a number");
+  ok(/reachability/i.test(tool) && /verdict word/i.test(tool),
+    "842: …and records why reachability passes these rules, so the two audits are not mistaken for one");
+
+  // The protocol evidence that replaced the verdicts, spot-checked where a
+  // wrong constant would be silent: these are the write/command service codes.
+  const src = readRuleSource();
+  const bodyOf = (name: string) => {
+    const i = src.indexOf(`name: "${name}"`);
+    return i < 0 ? "" : src.slice(i, src.indexOf("\n  },", i));
+  };
+  // The OT rule still reads the protocol codes, which is what this check was
+  // written to protect — but it no longer fires on them ALONE, and that change
+  // is deliberate. A Modbus write IS what the protocol is for: a plant performs
+  // thousands a day, and on an ordinary in-baseline write from the benign corpus
+  // this rule alerted at CRITICAL. Firing on every write in the plant is a worse
+  // failure than depending on a qualifier, so the codes are now condition one and
+  // the ICS monitor's own judgement is condition two.
+  //
+  // That qualifier is not the verdict adjective this invariant warns about. It is
+  // predominantly a fact about the SOURCE — not in the baseline, unexpected
+  // master, rogue client — which the monitor is uniquely placed to know and the
+  // SIEM is not. The distinction that matters is between a product restating a
+  // conclusion ("suspicious activity detected") and a product reporting an
+  // observation the log alone cannot supply.
+  const otBody = bodyOf("OT Protocol Anomaly Detected");
+  ok(/05\|06\|0F\|10\|15\|16/.test(otBody) || /05\|06\|15\|16/.test(otBody),
+    "842: the OT rule still reads the Modbus WRITE function codes (5/6/15/16)");
+  ok(/not\[\\s_-\]in|baseline|allow\[\\s_-\]\?list|rogue/.test(otBody),
+    "842: …and qualifies them with a fact about the source, so an ordinary in-baseline plant write does not raise a critical");
+  ok(/4d\|53/.test(bodyOf("EtherNet\/IP Unauthorized Tag Write")),
+    "842: the EtherNet/IP rule reads CIP write services 0x4D / 0x53");
+  ok(/8003\|8004/.test(bodyOf("AppLocker\/WDAC Policy Bypass")) && /3076\|3077/.test(bodyOf("AppLocker\/WDAC Policy Bypass")),
+    "842: the AppLocker rule reads the AppLocker (8003/8004) and Code Integrity (3076/3077) event ids");
+  ok(/134/.test(bodyOf("IPv6 Rogue Router Advertisement")),
+    "842: the rogue-RA rule reads ICMPv6 type 134, the router advertisement itself");
+}
+
+// ── 843. A rule may not fire on the state it exists to protect ───────────────
+{
+  // This class surfaced five times in one release cycle, every time by accident,
+  // and every time a CRITICAL or HIGH rule was alerting on the line a WORKING
+  // system emits: `securityContext.privileged=false` (a hardened pod),
+  // `"riskState":"none"` (a clean sign-in), `no jailbreak indicators` (a
+  // compliant device), `chassis intrusion sensor armed` (the sensor doing its
+  // job), `no privileged containers` / `no collector offline`.
+  //
+  // The shape is always the same: the rule matches a KEY, a control name or a
+  // noun and ignores the value or the polarity around it, so the hardened case
+  // becomes the alert. That is the inversion of the rule's purpose, and the kind
+  // of alert that teaches an analyst to close the queue without reading it.
+  const pkg = read("package.json");
+  ok(/"rules:healthy"\s*:/.test(pkg),
+    "843: package.json exposes `rules:healthy`, so the class stops being found by accident");
+  const tool = read("tools/rule-healthy-state-audit.mjs");
+  ok(/process\.exit\(1\)/.test(tool),
+    "843: the audit fails the build when a rule fires on a healthy system's own output");
+  ok(/WRITTEN, not captured/.test(tool) && /Add a line here/.test(tool),
+    "843: …and says plainly that its corpus is written, so passing means it does not fire on THESE shapes — the ones the class has actually taken");
+  // The corpus must keep covering every instance found so far; dropping one
+  // would let that exact defect return.
+  // Escaping the JSON shape through two layers of quoting was more trouble than
+  // it was worth and produced a false failure; `riskState` alone identifies that
+  // line uniquely in this corpus.
+  for (const shape of ["privileged=false", "riskState", "no jailbreak indicators",
+                       "chassis intrusion sensor armed", "no privileged containers", "no collector offline"])
+    ok(tool.includes(shape),
+      `843: the healthy corpus still carries the \`${shape}\` shape`);
+}
+
+// ── 844. One attack may not be attributed to the wrong C2 framework ──────────
+{
+  // A Sliver implant raised "Metasploit Framework Activity", because that rule
+  // carried `sliver.*implant`, `cobalt.*strike` and `beacon.*staging` branches.
+  // This is worse than a duplicate alert: it sends the responder to the wrong
+  // playbook, looking for msfconsole sessions that do not exist. Each framework
+  // rule reads only its own framework.
+  const src = readRuleSource();
+  const bodyOf = (name: string) => {
+    const i = src.indexOf(`name: "${name}"`);
+    return i < 0 ? "" : stripComments(src.slice(i, src.indexOf("alertTitle", i)));
+  };
+  // Repointed by BEHAVIOUR, not spelling. "Metasploit Framework Activity" and
+  // "Metasploit Meterpreter Session Detected" were merged into the rule below —
+  // three rules for one framework across three packs, all firing together. The
+  // invariant is about the surviving rule, whatever it is called.
+  const FOREIGN: Record<string, RegExp> = {
+    "Metasploit Framework Activity Detected": /sliver|cobalt|\bbrute\s*ratel|\bhavoc\b/i,
+    "Sliver C2 Framework Activity": /metasploit|meterpreter|cobalt/i,
+    // Added after a Havoc Demon check-in raised "Cobalt Strike Beacon Indicator".
+    // The token was `\bteamserver\b`, unqualified — and teamserver is what EVERY
+    // modern framework calls its controller: Havoc ships one, so does Sliver, so
+    // does Mythic. A generic word for a component is not an attribution, and this
+    // is the same defect as the sliver branch above, one layer less obvious.
+    "Cobalt Strike Beacon Indicator": /\bhavoc\b|\bsliver\b|\bmythic\b|metasploit|\bbrute\s*ratel/i,
+    "Havoc C2 Framework Demon Agent": /cobalt|metasploit|meterpreter|\bsliver\b/i,
+  };
+  for (const [name, foreign] of Object.entries(FOREIGN)) {
+    const vals = [...bodyOf(name).matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
+    ok(vals.length > 0, `844: ${name}: its conditions were located`);
+    ok(!vals.some((v) => foreign.test(v)),
+      `844: ${name} does not name another framework — a mis-attributed alert points the responder at the wrong playbook`);
+  }
+}
+
+// ── 845. A rule named for one platform may not read the other's binaries ─────
+{
+  // "Windows Event 4720 - User Account Created" carried a bare `\buseradd\b`,
+  // so every Linux account creation raised it alongside the /etc/passwd rule
+  // that actually owns the event — under a title naming a Windows event id.
+  const src = readRuleSource();
+  const i = src.indexOf('name: "Windows Event 4720 - User Account Created"');
+  const body = i < 0 ? "" : stripComments(src.slice(i, src.indexOf("alertTitle", i)));
+  const vals = [...body.matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
+  ok(vals.length > 0, "845: the 4720 rule's conditions were located");
+  ok(!vals.some((v) => /useradd|adduser|\/etc\/passwd/.test(v)),
+    "845: the Windows 4720 rule reads no Linux account binary");
+}
+
+// ── 846. Windows Hello enrolment is not a shadow-credentials attack ──────────
+{
+  // msDS-KeyCredentialLink has exactly one legitimate writer — Windows Hello for
+  // Business — and it writes it on EVERY passwordless enrolment. Reading the
+  // attribute unqualified cost 200 alerts in the false-positive bench. Any rule
+  // that reads it must also require a privileged or computer target, which is
+  // what separates Whisker from an employee registering a PIN.
+  const HELLO = 'DC01 Microsoft-Windows-Security-Auditing: 5136 A directory service object was modified. '
+    + 'Object DN: CN=user12,CN=Users,DC=corp,DC=local Attribute LDAP Display Name: msDS-KeyCredentialLink '
+    + 'Subject Account Name: user12 Operation Type: Value Added';
+  const src = readRuleSource();
+  const offenders: string[] = [];
+  for (const m of src.matchAll(/name: "([^"]+)",[\s\S]{0,4000}?alertTitle/g)) {
+    if (!/msDS-KeyCredentialLink/i.test(m[0])) continue;
+    for (const c of m[0].matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const v = c[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, "");
+      try { if (new RegExp(v, "i").test(HELLO)) offenders.push(m[1]); } catch { /* covered by 835 */ }
+    }
+  }
+  ok(offenders.length === 0,
+    `846: no rule fires on a Windows Hello enrolment writing msDS-KeyCredentialLink${offenders.length ? " — " + [...new Set(offenders)].slice(0, 5).join(", ") : ""}`);
+}
+
+// ── 847. A rule named for a severity must actually read one ──────────────────
+{
+  // "Carbon Black Critical Alert" matched any line carrying CB_ANALYTICS, so a
+  // severity-3 informational telemetry event raised a CRITICAL alert. A rule
+  // whose name promises a severity threshold has to test for it, or the name is
+  // the only thing doing the filtering — and names do not filter.
+  const src = readRuleSource();
+  const i = src.indexOf('name: "Carbon Black Critical Alert"');
+  const body = i < 0 ? "" : src.slice(i, src.indexOf("alertTitle", i));
+  const vals = [...body.matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)]
+    .map((m) => m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, ""))
+    .filter((v) => { try { new RegExp(v, "i"); return true; } catch { return false; } });
+  const fires = (line: string) => vals.some((v) => new RegExp(v, "i").test(line));
+  ok(vals.length > 0, "847: the Carbon Black rule's conditions were located");
+  ok(fires('{"type":"CB_ANALYTICS","severity":9,"device_name":"ws-1"}'),
+    "847: a severity-9 Carbon Black alert still fires it");
+  ok(!fires('{"type":"CB_ANALYTICS","severity":3,"device_name":"ws-1"}'),
+    "847: a severity-3 Carbon Black alert does not raise a CRITICAL");
+}
+
+// ── 848. Removed. The check it proposed was wrong. ──────────────────────────
+{
+  // Written after "CI/CD Pipeline Secret Exposure" was found unable to fire on a
+  // build runner's syslog line, because it required the parsed `source` field to
+  // spell out "GitHub Actions" or "Jenkins". The conclusion drawn — that a
+  // product name in a source gate is always a defect — did not survive contact
+  // with the parser registry: 13 parsers emit exactly those strings as their
+  // source ("Jenkins", "GitHub Actions", "GitLab CI Runner", "CircleCI"), so for
+  // the records THEY claim the gate is precise and correct. Two rules would have
+  // been failed for being right.
+  //
+  // What was actually wrong with that rule was its MESSAGE half — `password=`,
+  // `token=`, `secret=`, substrings in the ordinary output of almost any build.
+  // The source gate was the only thing holding it back, and once the message
+  // condition read a genuinely exposed secret the gate cost more coverage than
+  // it bought. That is a judgement about one rule, not a class, so it is fixed
+  // in the rule and not gated here.
+  //
+  // The number is kept rather than reused so the reasoning stays on the record.
+  ok(true, "848: retired — a product name in a source gate is legitimate for the parsers that emit it");
+}
+
+// ── 849. A rule regex must be constructible by the reachability generator ────
+{
+  // "Carbon Black Critical Alert" used `[^a-z\n]` as its separator class. The
+  // reachability generator cannot sample a satisfying string out of a negated
+  // class, so the rule graded UNKNOWN — reachable in fact, unprovable by the
+  // instrument, which for a gate is the same thing as unproven. Spelling the
+  // separator out costs nothing and keeps the audit meaningful.
+  const src = readRuleSource();
+  const offenders: string[] = [];
+  for (const m of src.matchAll(/name: "([^"]+)",[\s\S]{0,4000}?alertTitle/g)) {
+    for (const c of m[0].matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const v = c[1].replace(/\\\\/g, "\\");
+      // `[^\n]` is the library's standard bounded-gap idiom and is generator-safe
+      // (it samples an ordinary character). Any OTHER negated class is not.
+      // Narrowed after the first draft failed five rules that are correct.
+      // `[^)]`, `[^&\s\n]` and `[^"\n]` bound a match to a delimiter and still
+      // admit ordinary letters, which is what the generator fills a gap with —
+      // it satisfies them without trouble, and the audit graded all five
+      // reachable. The class it CANNOT satisfy is one that excludes letters
+      // outright, because then no filler it knows how to produce will fit.
+      const negated = [...v.matchAll(/\[\^([^\]]*)\]/g)].map((x) => x[1]);
+      const excludesLetters = (cls: string) => /a-z|A-Z|\\w/.test(cls);
+      const bad = negated.find(excludesLetters);
+      if (bad) offenders.push(`${m[1]} [^${bad}]`);
+    }
+  }
+  ok(offenders.length === 0,
+    `849: no rule regex uses a negated class the reachability generator cannot satisfy${offenders.length ? " — " + [...new Set(offenders)].slice(0, 5).join(", ") : ""}`);
+}
+
+// ── 850. A rule the shape gate would refuse must fail the build ─────────────
+{
+  // The seeder resolves the library through isSafeRegexShape. A condition that
+  // does not pass is DROPPED — quietly. The rule still ships, still appears in
+  // the UI, still says enabled, and matches nothing.
+  //
+  // This is not hypothetical. Folding one extra branch into the Run-key rule
+  // took its regex to 617 characters, past the 500-char ReDoS cap. It compiled
+  // cleanly, tsc passed, the seeder ran without complaint, and the rule was dead
+  // — found only by the verification ledger, which needs a database and a full
+  // corpus run. The same fact is checkable from source in milliseconds.
+  const files = ["server/outOfBoxRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const offenders: string[] = [];
+  for (const f of files) {
+    read(f).split("\n").forEach((line, n) => {
+      for (const m of line.matchAll(/operator: "(?:not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+        // Strip the inline flag FIRST — resolveRuleLibrary and safeRegex both do,
+        // so the 500-char cap applies to the body, not to `(?i)` plus the body.
+        // Counting the four flag characters made this check fail three rules
+        // that are 497-499 long and perfectly fine.
+        const rx = m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/^\(\?[imsx]+\)/i, "");
+        if (!isSafeRegexShape(rx)) offenders.push(`${f}:${n + 1} (${rx.length} chars)`);
+      }
+    });
+  }
+  ok(offenders.length === 0,
+    `850: every rule regex passes the shape gate the seeder applies — a refused condition is dropped silently and the rule ships dead${offenders.length ? " — " + offenders.slice(0, 5).join(", ") : ""}`);
+}
+
+// ── 851. RETIRED — superseded by tests/readme-claims-match-source.test.ts ────
+//
+// This checked that the "1,802+ detection rules" figure in README.md and
+// docs/DESIGN-PARTNERS.md matched what ships, after the number sat still through
+// eleven releases of duplicate retirement and drifted 16% high. The intent was
+// right and the check is still enforced — just not from here, and not against
+// the number this one used.
+//
+// It pinned the docs to the verification LEDGER's baseline, and a ledger is a
+// record of what has been PROVEN, not a manifest of what is SHIPPED. Two ways
+// that reads wrong: it lagged the library by 12 newly added rules, and it knew
+// nothing of the 42 endpoint-agent rules, which seed to a different table
+// entirely. It reported 1,547 against a true 1,568.
+//
+// readme-claims-match-source.test.ts recomputes all four figures from the
+// modules the seeders actually read — including aiSecurityRules.ts, which both
+// this check and that file's first draft missed — and keeps the anti-double-count
+// rule for cloud rules. Retired in place: the number is not reused, so a future
+// reader who finds "851" in an old release note lands on this explanation
+// instead of an unrelated check.
+
+// ── 852. The prose-chain backlog may shrink but never grow ──────────────────
+{
+  // The single best predictor of a rule that has never fired is its SHAPE. A
+  // "prose chain" is three or more words joined by unbounded `.*` bridges —
+  //     lambda.*function.*code.*inject
+  //     known.*malware.*hash.*executed
+  // — which is the author describing the attack, or restating the rule's own
+  // title, rather than quoting the log. It demands those tokens in that ORDER on
+  // one line, and real vendor output almost never obliges: CloudTrail writes
+  // "eventName":"UpdateFunctionCode", an EDR writes a hash and a verdict.
+  //
+  // Measured against the verification ledger, by shape:
+  //
+  //     bounded (`[^\n]{0,40}` and friends)   482 rules   78.4% PROVEN
+  //     one or two `.*` bridges                60 rules   41.7% PROVEN
+  //     prose chain (3+ tokens)             1,026 rules    7.3% PROVEN
+  //
+  // 941 of the 1,059 rules the ledger calls UNTESTED are prose chains. That is
+  // not a coincidence to note and move past: it is the shape of nearly the whole
+  // untested backlog, and rewriting one on real evidence has turned it PROVEN
+  // every time it has been tried.
+  //
+  // A RATCHET, NOT A BAN. Failing every prose chain today would fail the build
+  // on a thousand rules and help nobody. What must not happen is the backlog
+  // GROWING while it is worked down, because a new rule in this shape ships
+  // enabled, counts toward the advertised total, and protects no one.
+  //
+  // Counted from source like invariant 850 above — no database, no imports — so
+  // it answers in milliseconds and cannot go stale against a seeded tenant.
+  const chainFiles = ["server/outOfBoxRules.ts", "server/cloudDetectionRules.ts", "server/aiSecurityRules.ts",
+    ...readdirSync(join(ROOT, "server", "rules")).filter((f) => /^pack\d+.*\.ts$/.test(f)).sort()
+      .map((f) => "server/rules/" + f)];
+  const CHAIN = /[A-Za-z]{3,}(?:\.\*|\.\+)[A-Za-z]{3,}(?:\.\*|\.\+)[A-Za-z]{3,}/;
+  let chains = 0, conditions = 0;
+  for (const f of chainFiles) {
+    if (!existsSync(join(ROOT, f))) continue;
+    for (const m of read(f).matchAll(/operator: "(?:not_)?regex", value: "((?:[^"\\]|\\.)*)"/g)) {
+      const rx = m[1].replace(/\\\\/g, "\\").replace(/\\"/g, '"');
+      conditions++;
+      if (CHAIN.test(rx)) chains++;
+    }
+  }
+  // Ratchet: lower this whenever a batch is rewritten. Never raise it.
+  const CEILING = 929;
+  ok(chains <= CEILING,
+    `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
+  // And keep the ceiling honest — one left far above the real number stops
+  // ratcheting anything, which is exactly how the README's counts drifted.
+  ok(chains >= CEILING - 40,
+    `852: the ceiling still tracks the real count — lower it to ${chains}  [ceiling ${CEILING}]`);
+}
+
+// ── 853. Duplicate rules are looked for BEFORE a rewrite, not after ─────────
+{
+  // Release 2.1107.0 rewrote twelve prose-chain rules on real vendor evidence,
+  // and the multiplicity bench then reported that THREE of them fired with a rule
+  // that already existed on 100% of the events they shared. In every case the
+  // existing rule was bounded, correct, and better. The rewrites were redundant
+  // before they were written, and nothing said so until a database, a full corpus
+  // run and a bench had all been paid for.
+  //
+  // The NAME audit could not have found them either. "Email Account Takeover -
+  // Rule Creation Post-Login" and "Business Email Compromise Setup" share not one
+  // significant word; what they share is New-InboxRule, ForwardTo, DeleteMessage
+  // — the tokens a log line actually contains. So there is now a second audit
+  // that compares EVIDENCE rather than names, and the discipline is to run it
+  // first. It earned its place immediately: of the eight duplicates retired in
+  // the release that added it, four were found this way, before a line was
+  // changed.
+  const pkg = read("package.json");
+  ok(/"rules:evidence"\s*:/.test(pkg),
+    "853: package.json exposes `rules:evidence`, so the neighbourhood question can be asked in a second rather than an afternoon");
+  const tool = read("tools/rule-evidence-overlap-audit.mjs");
+  ok(/containment/.test(tool) && /jaccard/i.test(tool),
+    "853: the audit scores both set similarity AND containment — a small prose-chain rule swallowed whole by a bigger one is the shape that keeps turning up, and similarity alone scores it low");
+  ok(/not[\s_a-z]{0,4}a (build )?gate/i.test(tool) || /LEADS, NOT VERDICTS/.test(tool),
+    "853: …and says plainly that it is leads, not a gate — high overlap can be correct, and SSRF beside IMDS abuse is the standing example");
+  ok(/multiplicity bench/i.test(tool) && /ground truth/i.test(tool),
+    "853: …and records that the multiplicity bench remains ground truth, because it measures rules firing on real lines rather than tokens resembling each other");
+  // The tool must skip not_regex conditions. An exclusion is not evidence: two
+  // rules that both suppress threat-feed updates share that vocabulary and are
+  // otherwise unrelated, and counting it would pair them.
+  ok(/not_regex[^\n]{0,80}(exclusions are not evidence|continue)/.test(tool),
+    "853: …and ignores not_regex conditions, because an exclusion is not evidence of what a rule detects");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

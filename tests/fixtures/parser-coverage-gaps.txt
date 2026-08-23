@@ -1,14 +1,16 @@
 # Parser identities with NO corpus line exercising them.
-# 1285 of 3876 as of the last run of tests/parser-universe.test.ts.
+# 1290 of 3881 as of the last run of tests/parser-universe.test.ts.
 # Each entry is a parserUsed value from server/logParsers.ts. Adding a
 # realistic line to tests/fixtures/parser-corpus/ that the parser claims
 # removes it from this list and raises the ratchet.
+1password
 arcsight-cef
 azure-ad-json
 beyondtrust-pm
 cisco-fmc
 cisco-ios-xe
 cisco-nxos
+cloudflare-gateway-http
 cortex-xdr-json
 cortex-xsoar-syslog
 csv-header
@@ -31,6 +33,7 @@ ibm-guardium
 in-toto-syslog
 ivanti-vpn
 json
+lastpass
 logstash-syslog
 mcafee-dam-syslog
 messagetrace-csv
@@ -41,6 +44,7 @@ nats-server-syslog
 observeit-syslog
 onelogin-json
 oracle-avdf-syslog
+oracle-ebs-syslog
 orca-security-json
 parseA10NetworksB205Json
 parseA10NetworksB205Syslog
@@ -81,6 +85,7 @@ parseAcunetixSyslog
 parseAdpWorkforceNowJson
 parseAdversaAIJson
 parseAgariExtJson
+parseAkamaiJson
 parseAkamaiKonaB218Json
 parseAkamaiKonaB218Syslog
 parseAlienVaultOTXExtJson
@@ -565,7 +570,6 @@ parseHarborJson
 parseHashiCorpVaultB302Json
 parseHashiCorpVaultJson
 parseHashiCorpVaultTransitJson
-parseHashicorpBoundaryJson
 parseHederaHashgraphJson
 parseHiddenLayerB246Json
 parseHitachiVantaraAuditJson
@@ -643,6 +647,7 @@ parseKennaSecurityB238Json
 parseKerberosJson
 parseKeysightIxiaVisionJson
 parseKicsJson
+parseKnowBe4Json
 parseKnowBe4PhishERJson
 parseKongB221Json
 parseKubeArmorSyslog
@@ -795,7 +800,6 @@ parseOauthTokenJson
 parseObserviumSyslog
 parseObsidianSecurityExtJson
 parseOidcTokenJson
-parseOktaB201Json
 parseOktaWorkflowsJson
 parseOktaWorkforceB331Json
 parseOktaWorkforceJson
@@ -1223,6 +1227,7 @@ parseZscalerB237Json
 parseZscalerCloudConnectorJson
 parseZscalerInternetAccessJson
 ping-identity-json
+pingfederate-audit
 postgresql-csvlog
 power-platform-audit
 prometheus-alert

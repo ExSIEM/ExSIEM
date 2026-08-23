@@ -4,7 +4,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { AiPlaybookGenerateDialog } from "@/components/AiPlaybookGenerateDialog";
 import { AiInvestigationPanel } from "@/components/AiInvestigationPanel";
 import { SoarActionsPanel } from "@/components/SoarActionsPanel";
-import { useParams, useLocation } from "wouter";
+import { useParams, useLocation, Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Card,
@@ -141,6 +141,16 @@ interface AIReport {
   severity?: string;
   confidence?: number;
   report?: string;
+  // Provenance. Every narrative field the investigator returns is
+  // `aiOutput?.x || <rule-based fallback>`, so without these a report written
+  // by a model and one written by the fallback path render identically.
+  analysisSource?: "model" | "rule-based";
+  analysisModel?: string | null;
+  // What the structured counts were computed over. The IOC/phase counts come
+  // from the related-log window, not from this offense's own artifact panel —
+  // stating the window stops "7 IOC matches" next to 0 artifacts reading as a
+  // contradiction.
+  evidenceScope?: { logWindow: number; indicatorsChecked: number };
   [key: string]: unknown;
 }
 
@@ -750,24 +760,47 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
+  // The POST only QUEUES generation; the result arrives on a later GET. A
+  // single refetch 3s later almost never caught it, and when the configured
+  // model was unreachable nothing ever would — the card fell straight back to
+  // "No narrative yet", indistinguishable from never having asked. An analyst
+  // could press Generate repeatedly and be told nothing at all.
+  const [narrativeStatus, setNarrativeStatus] = useState<"idle" | "queued" | "timed_out">("idle");
+
   const { data: narrativeNote, isLoading: narrativeLoading } = useQuery<NarrativeNote | null>({
     queryKey: [`/api/offenses/${offenseId}/narrative`],
     queryFn: () => apiJson<NarrativeNote>(`/api/offenses/${offenseId}/narrative`).catch(() => null),
-    staleTime: 30_000,
+    // Keep asking while generation is expected to be running, and stop as soon
+    // as it is not — a background job is worth polling for, an idle card is not.
+    refetchInterval: narrativeStatus === "queued" ? 5_000 : false,
+    staleTime: narrativeStatus === "queued" ? 0 : 30_000,
   });
 
   const generateNarrative = useMutation({
     mutationFn: () => apiJson(`/api/offenses/${offenseId}/narrative`, "POST"),
     onSuccess: () => {
-      // Poll after 3s — narrative generation is async
-      setTimeout(() => {
-        queryClient.invalidateQueries({ queryKey: [`/api/offenses/${offenseId}/narrative`] });
-      }, 3000);
+      setNarrativeStatus("queued");
+      queryClient.invalidateQueries({ queryKey: [`/api/offenses/${offenseId}/narrative`] });
     },
     onError: (error: any) => {
+      setNarrativeStatus("idle");
       toast({ title: "Generation Failed", description: error?.message || "Failed to generate narrative", variant: "destructive" });
     },
   });
+
+  // The narrative arrived — stop polling.
+  useEffect(() => {
+    if (narrativeNote && narrativeStatus !== "idle") setNarrativeStatus("idle");
+  }, [narrativeNote, narrativeStatus]);
+
+  // It did not arrive. Say so, with the reason it usually has not: on a fresh
+  // install there is no reachable model configured, and the generator fails
+  // silently in the background where the analyst cannot see it.
+  useEffect(() => {
+    if (narrativeStatus !== "queued") return;
+    const timer = window.setTimeout(() => setNarrativeStatus("timed_out"), 60_000);
+    return () => window.clearTimeout(timer);
+  }, [narrativeStatus]);
 
   const [expanded, setExpanded] = useState(true);
 
@@ -799,28 +832,51 @@ function AIIncidentNarrativeCard({ offenseId }: { offenseId: string }) {
           </CardTitle>
         </CardHeader>
         <CardContent className="py-4">
-          {generateNarrative.isPending ? (
-            <div className="text-center py-4">
+          {generateNarrative.isPending || narrativeStatus === "queued" ? (
+            <div className="text-center py-4" data-testid="narrative-queued">
               <div className="relative mx-auto w-10 h-10 mb-3">
                 <Loader2 className="h-10 w-10 animate-spin text-purple-500" />
                 <Brain className="h-4 w-4 absolute inset-0 m-auto text-purple-300" />
               </div>
               <p className="text-sm text-purple-300 animate-pulse">Queued — narrative generating in background…</p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">This page will update in ~30 seconds</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                Checking for the result every 5 seconds, for up to a minute.
+              </p>
             </div>
           ) : (
             <div className="text-center py-4">
               <Brain className="h-10 w-10 mx-auto mb-3 text-purple-500 opacity-50" />
-              <p className="text-sm text-gray-400 mb-3">
-                No narrative yet. Generate a structured AI analysis of this offense.
-              </p>
+              {narrativeStatus === "timed_out" ? (
+                <div className="mb-3" data-testid="narrative-timed-out">
+                  <p className="text-sm text-amber-300">
+                    No narrative came back within a minute.
+                  </p>
+                  <p className="text-xs text-gray-400 mt-1 max-w-md mx-auto">
+                    Generation runs in the background against the AI model assigned to this tenant. The usual cause is
+                    that no model is enabled, or its endpoint or API key cannot be reached — check{" "}
+                    <Link href="/ai-models">
+                      <a className="text-purple-300 underline">AI Model Management</a>
+                    </Link>{" "}
+                    and run its connection test, then retry.
+                  </p>
+                </div>
+              ) : (
+                <p className="text-sm text-gray-400 mb-3">
+                  No narrative yet. Generate a structured AI analysis of this offense.
+                </p>
+              )}
               <Button
-                onClick={() => generateNarrative.mutate()}
+                onClick={() => {
+                  setNarrativeStatus("idle");
+                  generateNarrative.mutate();
+                }}
+                disabled={generateNarrative.isPending}
                 className="bg-purple-700 hover:bg-purple-600 text-white"
                 size="sm"
+                data-testid="generate-narrative"
               >
                 <Brain className="h-4 w-4 mr-2" />
-                Generate AI Narrative
+                {narrativeStatus === "timed_out" ? "Retry AI Narrative" : "Generate AI Narrative"}
               </Button>
               {generateNarrative.isError && (
                 <p className="text-xs text-red-400 mt-2">
@@ -983,7 +1039,7 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
       <CardHeader className="pb-3">
         <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
           <Brain className="h-4 w-4 text-purple-400" />
-          AI Investigation
+          Threat Investigation
           {report && (
             <Badge className="ml-auto bg-green-900/50 text-green-300 border-green-700 text-xs">
               Complete
@@ -995,7 +1051,11 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
         {!report && !investigate.isPending && (
           <div className="text-center py-6">
             <Brain className="h-10 w-10 mx-auto mb-3 text-purple-500 opacity-60" />
-            <p className="text-sm text-gray-400 mb-4">Run AI-powered threat investigation to analyze this offense</p>
+            <p className="text-sm text-gray-400 mb-1">Correlate this offense against related logs, indicators and MITRE technique mappings</p>
+            <p className="text-xs text-gray-500 mb-4">
+              A configured AI model writes the narrative when one answers; otherwise the rule-based
+              engine does. The finished report states which one ran.
+            </p>
             <Button
               onClick={() => investigate.mutate()}
               className="bg-purple-700 hover:bg-purple-600 text-white"
@@ -1028,6 +1088,37 @@ function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
 
         {report && (
           <div className="space-y-3">
+            {/* Provenance first: which engine wrote the narrative below, and what
+                the counts were computed over. Both are recorded by the server on
+                the report rather than inferred here. */}
+            {report.analysisSource === "model" ? (
+              <div className="flex items-start gap-2 rounded-lg border border-purple-800 bg-purple-900/20 p-2.5">
+                <Brain className="h-3.5 w-3.5 text-purple-300 flex-shrink-0 mt-0.5" />
+                <p className="text-xs text-purple-200" data-testid="text-analysis-source">
+                  Model-backed analysis
+                  {report.analysisModel ? <span className="text-purple-300/80"> — {report.analysisModel}</span> : null}
+                </p>
+              </div>
+            ) : report.analysisSource === "rule-based" ? (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-800 bg-amber-900/20 p-2.5">
+                <Activity className="h-3.5 w-3.5 text-amber-300 flex-shrink-0 mt-0.5" />
+                <p className="text-xs text-amber-200" data-testid="text-analysis-source">
+                  Rule-based analysis — no AI model answered. The narrative below was written by the
+                  correlation engine, not a model.
+                </p>
+              </div>
+            ) : null}
+
+            {report.evidenceScope && (
+              <p className="text-xs text-gray-500" data-testid="text-evidence-scope">
+                Computed over {report.evidenceScope.logWindow} related log
+                {report.evidenceScope.logWindow === 1 ? "" : "s"} and{" "}
+                {report.evidenceScope.indicatorsChecked} extracted indicator
+                {report.evidenceScope.indicatorsChecked === 1 ? "" : "s"} — a wider set than this
+                offense's own artifacts.
+              </p>
+            )}
+
             {summaryText && (
               <div>
                 <p className="text-xs font-medium text-gray-400 mb-1">Summary</p>

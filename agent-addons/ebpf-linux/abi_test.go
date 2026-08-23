@@ -15,10 +15,11 @@ import (
 // never cross the wire.
 //
 // bpf/exsiem_ktel.bpf.c:
-//   __u32 kind, pid, uid, rport, family;  // 5 * 4 = 20 bytes, offsets 0,4,8,12,16
-//   __u8  comm[16];                        // offset 20
-//   __u8  arg[256];                        // offset 36
-//                                          // total 292 bytes
+//
+//	__u32 kind, pid, uid, rport, family;  // 5 * 4 = 20 bytes, offsets 0,4,8,12,16
+//	__u8  comm[16];                       // offset 20
+//	__u8  arg[256];                       // offset 36
+//	                                      // total 292 bytes
 const cStructSize = 5*4 + 16 + 256
 
 // TestABISizeMatchesC pins the total wire size. A field added/removed/retyped on

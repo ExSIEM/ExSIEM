@@ -1,9 +1,15 @@
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import cors from "cors";
-import type { Express, Request, Response, NextFunction } from "express";
+import type { Express, Request, Response, NextFunction, RequestHandler } from "express";
 import { tenantQuotaMiddleware } from "./tenantQuotas";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
+import { createChildLogger as _ipGateChildLogger } from "./logger";
+
+// Declared up here because the IP access gate below runs on every tenant-scoped
+// route; the file's other logger imports sit ~700 lines further down, beside the
+// audit and field-encryption sections they belong to.
+const ipGateLog = _ipGateChildLogger("ip-access-gate");
 
 // Rate limiting configuration with proper IPv6 support
 export const createRateLimiter = (windowMs: number, max: number, message: string) => {
@@ -85,7 +91,7 @@ export const authLimiter = rateLimit({
 // Auth-check (GET /api/auth/user) is also exempt: it is a passive read, not a login
 // attempt, and excluding it ensures QA test suites that trigger many auth probes cannot
 // starve legitimate browser sessions into an infinite Loading state.
-export const apiLimiter = rateLimit({
+const apiLimiterCore = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 500,
   message: JSON.stringify({ error: "Too many API requests, please try again later" }),
@@ -120,6 +126,33 @@ export const apiLimiter = rateLimit({
   validate: { keyGeneratorIpFallback: false }
 });
 
+/**
+ * The generic API limiter — counted ONCE per request, however many times it is
+ * mounted.
+ *
+ * It is mounted globally (`app.use('/api', apiLimiter)` in setupSecurity) AND
+ * named explicitly on 486 of 518 direct route registrations. Both mounts are the
+ * same limiter instance, so they share a store; session and passport are
+ * installed in server/index.ts before registerRoutes, so both derive the same
+ * `${ip}:${userId}` key. One request therefore consumed TWO units of a
+ * 500-per-15-minutes budget, and the advertised limit behaved like 250 — on the
+ * routes that carry the second mount, which is most but not all of them, so the
+ * effective policy also varied by how a route happened to be registered.
+ *
+ * Fixing it by deleting the parameter from 486 call sites is a large mechanical
+ * diff whose failure mode is silently unlimiting a route. Fixing it here is one
+ * place and cannot: a per-request flag makes the second invocation a no-op, so
+ * both mounting styles keep working and neither double-counts. Specialized
+ * limiters (login, AI, upload, ExQL) are separate instances with their own
+ * policies and are unaffected.
+ */
+const API_LIMITER_APPLIED = Symbol.for("exsiem.apiLimiter.applied");
+export const apiLimiter: RequestHandler = (req, res, next) => {
+  if ((req as any)[API_LIMITER_APPLIED]) return next();
+  (req as any)[API_LIMITER_APPLIED] = true;
+  return (apiLimiterCore as any)(req, res, next);
+};
+
 export const aiSearchLimiter = createRateLimiter(
   5 * 60 * 1000, // 5 minutes
   10, // 10 AI searches per window per IP/user
@@ -149,13 +182,28 @@ export const uploadLimiter = createRateLimiter(
 
 // Input validation and sanitization
 export const validateInput = (req: Request, res: Response, next: NextFunction) => {
-  // Remove potentially dangerous characters from query parameters
+  // Query strings are TRIMMED and LENGTH-CAPPED. They are no longer rewritten.
+  //
+  // This used to `.replace(/[<>"'&]/g, '')` on every query parameter of every
+  // route, then truncate to 1,000 characters. On a SIEM that silently changed
+  // what the analyst asked for: searching `<script>alert(1)</script>` executed a
+  // search for `scriptalert(1)/script`, an apostrophe in a Windows account name
+  // or a quoted ExQL literal vanished, and `&` — which appears in half of all
+  // URLs an attacker ever requested — was deleted from the evidence being
+  // matched. The result was a false NEGATIVE with no indication that the query
+  // had been altered, which is the worst failure a search surface can have.
+  //
+  // The stripping was XSS defence applied at the wrong layer. XSS is prevented
+  // where output is rendered, and this client is React, which escapes text nodes
+  // by default; nothing downstream trusts these bytes as markup. The length cap
+  // is a genuine DoS guard and is kept — raised to 8 KB, because 1,000 characters
+  // truncated real ExQL queries and long IOC lists mid-token, which is the same
+  // silent-corruption failure by another route.
+  const MAX_QUERY_LEN = 8 * 1024;
   for (const key in req.query) {
-    if (typeof req.query[key] === 'string') {
-      req.query[key] = (req.query[key] as string)
-        .replace(/[<>"'&]/g, '') // Remove HTML/script injection chars
-        .trim()
-        .substring(0, 1000); // Limit length
+    const v = req.query[key];
+    if (typeof v === 'string' && v.length > MAX_QUERY_LEN) {
+      req.query[key] = v.substring(0, MAX_QUERY_LEN);
     }
   }
 
@@ -228,24 +276,84 @@ export function configTenantId(req: any): string | null {
 const ipRulesCache = new Map<string, { rules: any[]; exp: number }>();
 const IP_RULES_TTL_MS = 30_000;
 
-async function getCachedActiveIpRules(tenantId: string): Promise<any[]> {
+// The last rule set successfully READ for a tenant, kept past the TTL. (EX63-007)
+//
+// The gate below fails open on any exception, which is right for the case it was
+// written for — an IP-rules bug must never lock a tenant out of their own SIEM.
+// But "allow everything" is the wrong answer to "I could not read the policy"
+// when the tenant HAS a policy: a partial policy-store failure silently widened
+// access at exactly the moment the control was supposed to hold. Keeping the
+// last known rules turns that into "keep enforcing what we last knew", which
+// preserves the availability guarantee (a tenant with no rules still gets no
+// gate, and /api/ip-access-rules is still never gated, so self-recovery works)
+// without the widening.
+const ipRulesLastKnown = new Map<string, any[]>();
+const ipRulesDegraded = new Map<string, { since: number; reason: string }>();
+
+/** Tenants whose IP policy is being enforced from a stale read. */
+export function degradedIpPolicyTenants(): Array<{ tenantId: string; since: number; reason: string }> {
+  return [...ipRulesDegraded.entries()].map(([tenantId, d]) => ({ tenantId, ...d }));
+}
+
+/** Test hook: forget cached, last-known and degraded IP-rule state. */
+export function _resetIpRulesState(): void {
+  ipRulesCache.clear();
+  ipRulesLastKnown.clear();
+  ipRulesDegraded.clear();
+}
+
+/**
+ * Test hook: expire the 30s TTL cache WITHOUT dropping the last-known rules.
+ *
+ * That distinction is the whole invariant. Clearing everything would test a
+ * cold process; what must be proven is that a tenant whose rules we HAVE read
+ * keeps having them enforced once the short cache lapses and the refresh fails.
+ */
+export function _expireIpRulesCache(): void {
+  ipRulesCache.clear();
+}
+
+/** Distinguishes "the store answered" from "the store could not be read". */
+type IpRulesRead =
+  | { status: "fresh"; rules: any[] }
+  | { status: "stale"; rules: any[]; reason: string }
+  | { status: "unavailable"; reason: string };
+
+async function readActiveIpRules(tenantId: string): Promise<IpRulesRead> {
   const c = ipRulesCache.get(tenantId);
-  if (c && c.exp > Date.now()) return c.rules;
-  const { storage } = await import("./storage"); // lazy — storage imports this module
-  const rules = await storage.getActiveIpAccessRules(tenantId);
-  ipRulesCache.set(tenantId, { rules, exp: Date.now() + IP_RULES_TTL_MS });
-  return rules;
+  if (c && c.exp > Date.now()) return { status: "fresh", rules: c.rules };
+  try {
+    const { storage } = await import("./storage"); // lazy — storage imports this module
+    const rules = await storage.getActiveIpAccessRules(tenantId);
+    ipRulesCache.set(tenantId, { rules, exp: Date.now() + IP_RULES_TTL_MS });
+    ipRulesLastKnown.set(tenantId, rules);
+    if (ipRulesDegraded.delete(tenantId)) {
+      ipGateLog.info(`IP access rules for ${tenantId} refreshed; enforcement is current again`);
+    }
+    return { status: "fresh", rules };
+  } catch (err: any) {
+    const reason = err?.message ?? String(err);
+    const stale = ipRulesLastKnown.get(tenantId);
+    if (stale) return { status: "stale", rules: stale, reason };
+    return { status: "unavailable", reason };
+  }
 }
 
 function isLoopbackOrPrivateIp(ip: string): boolean {
-  const a = ip.replace(/^::ffff:/i, "");
-  if (a === "127.0.0.1" || a === "::1" || a === "0.0.0.0" || a === "localhost") return true;
-  if (/^10\./.test(a) || /^192\.168\./.test(a) || /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(a) || /^169\.254\./.test(a)) return true;
-  if (/^f[cd][0-9a-f]{2}:/i.test(a) || /^fe[89ab][0-9a-f]:/i.test(a)) return true;
-  return false;
+  // One definition, in ipScope.ts (EX63-006). Same predicate, seventh
+  // spelling: this one missed CGNAT and the reserved ranges, so an operator
+  // opting into IP_ACCESS_EXEMPT_PRIVATE=1 got a different notion of
+  // "private" here than the enrichment paths use.
+  return isPrivateOrReservedIp(ip.replace(/^::ffff:/i, ""));
 }
 
-async function passesIpAccessGate(req: Request, tenantId: string | null | undefined): Promise<boolean> {
+/**
+ * Exported for tests/policy-store-outage-keeps-enforcing.test.ts. The decision
+ * this makes — whether a configured IP policy still holds when its store cannot
+ * be read — is exactly the kind that must be asserted behaviourally rather than
+ * by reading the source for the shape of a catch block.
+ */
+export async function passesIpAccessGate(req: Request, tenantId: string | null | undefined): Promise<boolean> {
   try {
     if (process.env.IP_ACCESS_RULES_ENFORCE === "0") return true; // kill switch
     if (!tenantId) return true;
@@ -264,12 +372,41 @@ async function passesIpAccessGate(req: Request, tenantId: string | null | undefi
     // blanket private exemption is required. Operators who truly want the legacy
     // lenient behavior can opt back in explicitly.
     if (process.env.IP_ACCESS_EXEMPT_PRIVATE === "1" && isLoopbackOrPrivateIp(ip)) return true;
-    const rules = await getCachedActiveIpRules(tenantId);
+
+    const read = await readActiveIpRules(tenantId);
+    if (read.status === "unavailable") {
+      // The store could not be read and this process has never read a policy for
+      // this tenant, so there is nothing to keep enforcing. Allow — a tenant
+      // whose rules we have never seen is indistinguishable from one that has
+      // none — but say so, once per outage, at error level.
+      if (!ipRulesDegraded.has(tenantId)) {
+        ipGateLog.error(
+          `IP access rules for ${tenantId} could not be read and none are cached in this process; ` +
+          `allowing (no policy is known). If this tenant has configured IP rules, they are NOT being ` +
+          `enforced right now: ${read.reason}`,
+        );
+        ipRulesDegraded.set(tenantId, { since: Date.now(), reason: read.reason });
+      }
+      return true;
+    }
+    if (read.status === "stale" && !ipRulesDegraded.has(tenantId)) {
+      ipGateLog.error(
+        `IP access rules for ${tenantId} could not be refreshed — ENFORCING THE LAST KNOWN ` +
+        `${read.rules.length} rule(s). Enforcement is degraded until the store recovers: ${read.reason}`,
+      );
+      ipRulesDegraded.set(tenantId, { since: Date.now(), reason: read.reason });
+    }
+
+    const rules = read.rules;
     if (rules.length === 0) return true; // no policy → allow (common case)
     const { evaluateIpAccessRules } = await import("./storage");
     return evaluateIpAccessRules(rules, ip).allowed;
-  } catch {
-    return true; // fail OPEN — never let an IP-rules error lock out a tenant
+  } catch (err: any) {
+    // The evaluation itself threw (not the read — that is handled above with
+    // last-known rules). Still fail OPEN: a bug in rule evaluation must not lock
+    // a tenant out. It is an error, not a shrug.
+    ipGateLog.error(`IP access gate errored for ${tenantId}; allowing: ${err?.message ?? String(err)}`);
+    return true;
   }
 }
 
@@ -620,6 +757,9 @@ const DURABLE_AUDIT_EVENTS: ReadonlySet<string> = new Set([
   'security_alert', 'suspicious_activity', 'tenant_isolation_violation', 'unauthorized_access',
   'audit_log_accessed', 'file_upload',
   'retention_policy_created', 'retention_policy_updated', 'retention_policy_deleted',
+  // Agent credential lifecycle changes must be queryable: a revoked agent should
+  // leave an attributable record even when the caller does not pass req to auditLog.
+  'agent_revoked',
   // Support access must be DURABLE: "who could see this deployment, and when"
   // is a compliance question, and a rotating winston file is not an answer.
   'support_access_granted', 'support_access_revoked', 'support_access_rejected',
@@ -677,6 +817,13 @@ export const auditLog = (eventOrObject: string | any, detailsOrReq?: any, req?: 
     const ip = request ? String((request as any).ip || ((request as any).socket?.remoteAddress) || "").replace(/^::ffff:/i, "") : "";
     const ua = request ? String((request.headers?.["user-agent"] as string) ?? "") : "";
     const outcome = (details && (details.success === false || details.outcome === "failure")) ? "failure" : "success";
+    // Older mutation handlers pass an explicitly server-derived userId/tenantId
+    // inside details but omit the Request argument. Persist those values in the
+    // indexed audit columns as a compatibility fallback so audit filtering and
+    // compliance reporting do not silently see blank actor/tenant dimensions.
+    const durableUserId = userInfo?.id ?? (typeof details?.userId === "string" ? details.userId : null);
+    const durableTenantId = userInfo?.tenantId ?? (typeof details?.tenantId === "string" ? details.tenantId : null);
+    const durableResourceId = details?.resourceId ?? details?.offenseId ?? details?.sourceId ?? details?.agentId ?? details?.ruleId ?? details?.iocId ?? details?.userId ?? details?.id ?? null;
     void (async () => {
       try {
         const { storage } = await import("./storage");
@@ -686,12 +833,12 @@ export const auditLog = (eventOrObject: string | any, detailsOrReq?: any, req?: 
           source: "api",
           description: typeof details?.description === "string" ? details.description.slice(0, 500) : null,
           details: (details ?? null) as any,
-          userId: userInfo?.id ?? null,
-          tenantId: userInfo?.tenantId ?? null,
+          userId: durableUserId,
+          tenantId: durableTenantId,
           ipAddress: ip || null,
           userAgent: ua ? ua.slice(0, 500) : null,
           resourceType: (details?.resourceType ?? null) as any,
-          resourceId: (details?.resourceId ?? details?.offenseId ?? details?.userId ?? details?.id ?? null) as any,
+          resourceId: durableResourceId as any,
           outcome,
         } as any);
       } catch (err: any) {
@@ -755,6 +902,10 @@ function getEventSeverity(event: string, details: any): 'low' | 'medium' | 'high
 
 // Security event types
 export const SecurityEvents = {
+  // Agent credential lifecycle. Named rather than passed as a bare string at the
+  // call site: the durable-audit allowlist is keyed on this exact value, so a
+  // typo would be a silently non-durable security event.
+  AGENT_REVOKED: 'agent_revoked',
   LOGIN_SUCCESS: 'login_success',
   LOGIN_FAILURE: 'login_failure',
   LOGOUT: 'logout',
@@ -817,6 +968,7 @@ export const SecurityEvents = {
 
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
 import { createChildLogger as _secLog } from './logger';
+import { isPrivateOrReservedIp } from "./ipScope";
 const _fieldLog = _secLog('field-encryption');
 
 // Resolve the field-encryption key lazily. We must NOT throw at module load:

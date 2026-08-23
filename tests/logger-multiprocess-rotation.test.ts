@@ -216,17 +216,32 @@ function tmpdir() {
   if (missing.length) failures.push(`   offending: ${missing.map((l) => l.trim()).join(" | ")}`);
 
   // N workers racing to create the same symlink is the same class of bug.
+  //
+  // This used to also require `OWNS_SYMLINK = !IS_WORKER` literally. That rule
+  // made EVERY process without a WORKER_INDEX an owner, which is how two
+  // independent standalone processes ended up relinking — and rotating — the
+  // same files (B52-OPS-001). Ownership is now decided by claiming a writer
+  // slot, so the assertion holds the property (one owner, decided by a claim)
+  // rather than the expression that could only express half of it.
   check("3d symlink creation is restricted to one owner",
-    /createSymlink:\s*OWNS_SYMLINK/.test(src) && /const OWNS_SYMLINK\s*=\s*!IS_WORKER/.test(src),
+    /createSymlink:\s*OWNS_SYMLINK/.test(src) && /const OWNS_SYMLINK\s*=/.test(src),
     "createSymlink is not gated on OWNS_SYMLINK");
+  check("3d' symlink ownership is claimed, not assumed from WORKER_INDEX alone",
+    /ownsSymlink/.test(src) && /claimWriterSlot/.test(src),
+    "OWNS_SYMLINK is not derived from a writer-slot claim, so two standalone processes can both own it");
   const symlinkAlways = src.split("\n").filter((l) => /createSymlink:\s*true/.test(l));
   eq("3e no transport creates a symlink unconditionally", symlinkAlways.length, 0);
 
   // A process with no WORKER_INDEX — standalone, or the primary — must keep the
   // original filenames, so single-process deployments are unchanged.
-  check("3f a process without WORKER_INDEX keeps the original filenames",
-    /IS_WORKER\s*\?\s*`-w\$\{WORKER_INDEX\}`\s*:\s*''/.test(src) || /:\s*''/.test(src),
+  // …provided it is the FIRST such process. A second one takes a node-suffixed
+  // name rather than sharing the file (B52-OPS-001).
+  check("3f the first process without WORKER_INDEX keeps the original filenames",
+    /slot === 0\)\s*return \{ suffix: NODE_ID \? `-n\$\{NODE_ID\}` : ''/.test(src) || /:\s*''/.test(src),
     "WORKER_SUFFIX does not fall back to an empty string");
+  check("3f' a second concurrent standalone process does NOT keep them",
+    /-n\$\{slot\}/.test(src) || /-n\$\{NODE_ID\}-\$\{slot\}/.test(src),
+    "a second standalone process has no distinct filename to fall back to");
 
   // WORKER_INDEX, not cluster.worker.id: the latter auto-increments on every
   // respawn, so a crash-looping worker would leak a new log file each time.

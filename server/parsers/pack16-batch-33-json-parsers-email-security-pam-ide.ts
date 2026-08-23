@@ -354,7 +354,13 @@ export function parseIBMResilientJson(obj: any): NormalizedLog | null {
 //     "highlight_text": "...", "severity": "high", "created_at": "..." }
 export function parseFlashpointJson(obj: any): NormalizedLog | null {
   if (!obj?.alert_type && !obj?.indicator_type) return null;
-  if (!obj?.sources && !obj?.community && !obj?.site) return null;
+  // `site` is a generic field — every asset, OT and medical-device platform
+  // names one — so with a bare `alert_type` this claimed an Asimily
+  // medical-device alert once the parsers ahead of it stopped taking it. A
+  // threat-intelligence record identifies itself by its sources.
+  if (!obj?.sources && !obj?.community
+      && !(obj?.site && (obj?.flashpoint || obj?.indicator_type || obj?.highlight_text
+           || /^flashpoint$/i.test(String(obj?.vendor ?? ""))))) return null;
   if (!obj?.severity && !obj?.confidence && !obj?.created_at) return null;
   const alertType = obj.alert_type ?? obj.type;
   const severity = obj.severity ?? obj.criticality ?? "medium";
@@ -522,6 +528,14 @@ export function parseArmisJson(obj: any): NormalizedLog | null {
   // and it was dropped entirely.
   if (obj.policyTitle) extras.armisPolicy = String(obj.policyTitle);
   if (obj.alertId !== undefined) extras.armisAlertId = String(obj.alertId);
+  const firstStr = (v: unknown): string | undefined =>
+    Array.isArray(v) ? (typeof v[0] === "string" ? v[0] : undefined)
+    : typeof v === "string" ? v : undefined;
+  const srcEndpoint = firstStr(obj.sourceEndpoints);
+  const dstEndpoint = firstStr(obj.destinationEndpoints);
+  if (Array.isArray(obj.mitreAttackLabels) && obj.mitreAttackLabels.length) {
+    extras.mitreTactic = String(obj.mitreAttackLabels[0]).slice(0, 64);
+  }
   if (Array.isArray(obj.connectionIds) && obj.connectionIds.length) {
     extras.armisConnectionIds = obj.connectionIds.slice(0, 20).join(",");
   }
@@ -530,10 +544,23 @@ export function parseArmisJson(obj: any): NormalizedLog | null {
     source: "armis",
     level,
     category: "asset_management",
-    message: `Armis: ${title} [${severity}] device=${deviceName ?? "?"} type=${deviceType ?? "?"} category=${category ?? "?"} status=${status ?? "?"}`
-      + `${obj.policyTitle ? ` policy="${obj.policyTitle}"` : ""}`
-      + `${obj.description ? ` — ${String(obj.description).slice(0, 160)}` : ""}`,
-    sourceIp: safeIp(ipAddr),
+    // A `?` is not a value. Each clause was appended whether or not the record
+    // carried it, so an alert that names no device type arrived saying
+    // `type=? category=?` — strings an analyst can search for and a rule can
+    // match, standing where a real value would.
+    message: [`Armis: ${title}`,
+              severity ? `[${severity}]` : "",
+              deviceName ? `device=${deviceName}` : "",
+              deviceType ? `type=${deviceType}` : "",
+              category ? `category=${category}` : "",
+              status ? `status=${status}` : "",
+              obj.policyTitle ? `policy="${obj.policyTitle}"` : "",
+              srcEndpoint && dstEndpoint ? `${srcEndpoint} → ${dstEndpoint}` : "",
+              obj.description ? `— ${String(obj.description).slice(0, 160)}` : ""].filter(Boolean).join(" "),
+    // Armis names the two ends of the connection it alerted on, and neither was
+    // read — so "communicating with an external IP" did not say with which.
+    sourceIp: safeIp(ipAddr ?? srcEndpoint),
+    destinationIp: safeIp(dstEndpoint),
     hostname: obj.device?.name ?? obj.device?.hostname,
     action: status,
     fields: Object.keys(extras).length ? extras : undefined,
@@ -566,7 +593,10 @@ export function parseAsimilyJson(obj: any): NormalizedLog | null {
     level,
     category: "asset_management",
     message: `Asimily Medical IoT: ${alertType ?? "alert"} device="${device}" [${severity}]${department ? ` dept=${department}` : ""}${cveId ? ` ${cveId}` : ""}`,
-    sourceIp: safeIp(ipAddr),
+    // The device's own address; without it a medical-device alert cannot be
+    // correlated to the asset it is about, and `src_ip` is the spelling the
+    // product uses.
+    sourceIp: safeIp(ipAddr ?? obj.src_ip ?? obj.source_ip ?? obj.ip),
     hostname: device,
     rawLine: JSON.stringify(obj),
     parserUsed: "asimily-json",
@@ -3099,7 +3129,10 @@ export function parseNagiosJson(obj: any): NormalizedLog | null {
     category: "monitoring",
     message: `[Nagios] ${obj.state} ${obj.type}=${obj.name || ""} host=${obj.host}: ${obj.message.substring(0, 200)}`,
     hostname: obj.host,
-    action: /CRITICAL|DOWN/i.test(obj.state) ? "deny" : "allow",
+    // NO verdict. Nagios MONITORS; a host being DOWN is not a denial and a
+    // host being UP is not a permission. The state is the whole content of the
+    // record and belongs in a field.
+    fields: { outcome: String(obj.state ?? "").toLowerCase() },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "nagios-json",
   };

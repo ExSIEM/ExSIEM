@@ -60,6 +60,7 @@ import { startRollupRefresher } from "./rollupRefresher";
 import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
 import { cleanupOrphanedExecutions, expireStalePendingApprovals } from "./soarEngine";
+import { startSoarScheduler, stopSoarScheduler } from "./soarScheduler";
 import { startAlertStitching } from "./alertStitchingEngine";
 import { startStorageTiering } from "./storageTieringEngine";
 import { startArtifactLifecycle } from "./artifactLifecycle";
@@ -259,6 +260,7 @@ async function stopSingletonEngines(): Promise<void> {
     ["assetDiscovery",       () => assetDisc.stopAssetDiscovery?.()],
     ["agentHealthSweep",     () => stopAgentHealthSweep()],
     ["approvalExpirySweep",  () => stopApprovalExpirySweep()],
+    ["soarScheduler",        () => stopSoarScheduler()],
     ["maintenanceMonitor",   () => maintenance.stopMaintenanceMonitor?.()],
     ["artifactLifecycle",    () => artifact.stopArtifactLifecycle?.()],
     ["storageTiering",       () => tiering.stopStorageTiering?.()],
@@ -343,6 +345,14 @@ async function startServer(): Promise<void> {
   // but the column was never declared — so every tag_entity step (shipped in
   // out-of-box playbooks) threw "column tags does not exist". Backfill existing
   // DBs; fresh installs get it from shared/schema.ts.
+  // Forwarder secret (audit F-003): the legacy BindPlane/Fluent Bit ingest routes
+  // authenticated on a UUID in the URL path, which was the whole credential.
+  // Fresh installs get these from shared/schema.ts; this backfills existing DBs so
+  // an upgrade can start accepting a header secret without a manual migration.
+  db.execute(sql.raw("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS forwarder_secret_hash TEXT"))
+    .catch((e: any) => startLog.warn(`tenants forwarder_secret_hash migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
+  db.execute(sql.raw("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS forwarder_secret_set_at TIMESTAMP"))
+    .catch((e: any) => startLog.warn(`tenants forwarder_secret_set_at migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   db.execute(sql.raw("ALTER TABLE alerts ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
     .catch((e: any) => startLog.warn(`alerts tags column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack })),
   db.execute(sql.raw("ALTER TABLE offenses ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
@@ -471,6 +481,35 @@ async function startServer(): Promise<void> {
         }
       })
       .catch((e: any) => startLog.warn(`[BackupPreflight] check skipped: ${e?.message ?? String(e)}`));
+
+    // The cold-tier destination gets the same treatment, and for the same
+    // reason: its default (/var/lib/exsiem/cold) is not created for the service
+    // user by a from-source install, so an unusable directory otherwise surfaces
+    // as EACCES inside a scheduled lifecycle run days later — on the job whose
+    // whole purpose is to move data off the hot tier.
+    import("./storageTieringEngine")
+      .then((t) => t.coldStorageStartupPreflight())
+      .then((problems) => {
+        for (const p of problems) startLog.warn(`[ColdTierPreflight] ${p}`);
+        if (problems.length) {
+          startLog.warn(
+            `[ColdTierPreflight] Cold tiering will fail until the above is fixed. ` +
+            `Set COLD_STORAGE_PATH in .env or prepare the directory for the service user.`,
+          );
+        }
+      })
+      .catch((e: any) => startLog.warn(`[ColdTierPreflight] check skipped: ${e?.message ?? String(e)}`));
+
+    // Boot is the moment right after the crash or restart that strands a
+    // backup: the row says 'running', no process is running it, and nothing
+    // ever revisited it (B56-OPS-001). Reconcile expired leases to a terminal
+    // state before an operator opens the dashboard and sees a spinner for work
+    // nobody is doing. Worker 1 only — the UPDATE is atomic, but there is no
+    // reason for every worker to race it.
+    import("./backupService")
+      .then((b) => b.reconcileStaleBackups())
+      .then((n) => { if (n > 0) startLog.warn(`[BackupPreflight] marked ${n} interrupted backup run(s) as failed`); })
+      .catch((e: any) => startLog.warn(`[BackupPreflight] backup reconciliation skipped: ${e?.message ?? String(e)}`));
   }
 
   const app = express();
@@ -535,13 +574,37 @@ async function startServer(): Promise<void> {
   // was a cheap memory-exhaustion DoS vector (v2.868 security audit). A prefix-
   // scoped parser runs first and marks the body handled, so the tight default
   // parser below skips those requests and applies everywhere else.
-  const LARGE_BODY_PREFIXES = [
-    "/api/logs", "/api/siem/logs", "/api/agents", "/api/otlp",
-    "/api/ingest", "/services/collector", "/api/hec",
-    "/api/soar", "/api/ioc/enrich",
+  //
+  // A route-level parser cannot RAISE a limit the global parser has already
+  // applied — the stream is consumed (or already rejected) by then. Three ingest
+  // surfaces declared limits here that they never received:
+  //
+  //   /api/fluentbit/logs/:agentId   declares express.raw 10mb → got 1mb
+  //   /v1/logs, /api/v1/logs         declare 16mb (OTLP standard aliases, the
+  //                                  paths the docs tell exporters to use) → 1mb
+  //   /api/otlp/v1/logs              declares 16mb → got 10mb
+  //
+  // So an OTel exporter pointed at the documented endpoint got a 413 above ~1 MB
+  // and retried, backed up its queue, or dropped telemetry — a data-loss path
+  // that reads as an ExSIEM outage. The prefix list is now keyed by the limit
+  // each protocol actually declares, so the global parser and the route agree by
+  // construction instead of by coincidence.
+  const BODY_LIMIT_PREFIXES: Array<[string[], string]> = [
+    // OTLP: the standard aliases and the namespaced one, at the 16mb their
+    // routes declare.
+    [["/v1/logs", "/api/v1/logs", "/api/otlp"], "16mb"],
+    // Everything else that legitimately batches.
+    [["/api/logs", "/api/siem/logs", "/api/agents", "/api/fluentbit",
+      "/api/ingest", "/services/collector", "/api/hec",
+      "/api/soar", "/api/ioc/enrich"], "10mb"],
   ];
-  app.use(LARGE_BODY_PREFIXES, express.json({ limit: "10mb" }));
-  app.use(LARGE_BODY_PREFIXES, express.urlencoded({ extended: false, limit: "10mb" }));
+  for (const [prefixes, limit] of BODY_LIMIT_PREFIXES) {
+    app.use(prefixes, express.json({ limit }));
+    app.use(prefixes, express.urlencoded({ extended: false, limit }));
+  }
+  // Every OTHER endpoint (offense/case/webhook/user creates, etc.) has no reason
+  // to accept megabytes: a single request can no longer buffer 10mb of JSON on a
+  // trivial create, which was a cheap memory-exhaustion DoS vector.
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: false, limit: "1mb" }));
   // Strip NUL (0x00) bytes from structured request bodies. PostgreSQL cannot
@@ -1009,6 +1072,10 @@ async function startServer(): Promise<void> {
 
       // Clean up any SOAR executions orphaned by a previous crash (leader worker only)
       _stagger(() => cleanupOrphanedExecutions().catch(() => {}));
+
+      // Register enabled cron-based SOAR playbooks only on the elected leader.
+      // Reconciliation also applies playbook enable/disable and schedule edits.
+      _stagger(() => startSoarScheduler());
 
       // Expire waiting_approval SOAR executions past their playbook's
       // approvalTimeoutMinutes window (the knob was configurable + shown in the UI

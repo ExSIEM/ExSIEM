@@ -56,7 +56,14 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // are NOT caught by the attribute branch. They are caught when Whisker or
       // pywhisker is named. Closing that gap needs subject≠target correlation,
       // which a single-event pattern rule cannot express.
-      { field: "message", operator: "regex", value: "(?i)(\\bWhisker\\.exe|\\bpywhisker|shadow[ _-]?credential|msDS-KeyCredentialLink[^\\n]{0,200}(OU=Domain Controllers|CN=Computers)|(OU=Domain Controllers|CN=Computers)[^\\n]{0,200}msDS-KeyCredentialLink)" },
+      // This rule owns shadow credentials outright now. It used to read only
+      // computer-object targets, so a key credential written to CN=Administrator
+      // fell to the generic attribute-tampering rule instead — two rules, one
+      // technique, and the purpose-named one silent on the worst case. The
+      // privileged-user targets moved here; the generic rule no longer reads the
+      // attribute at all. Windows Hello writes it on every enrolment, which is
+      // why a bare match is never enough.
+      { field: "message", operator: "regex", value: "(?i)(\\bWhisker\\.exe|\\bpywhisker|shadow[ _-]?credential|msDS-KeyCredentialLink[^\\n]{0,120}(OU=Domain Controllers|CN=Computers|administrator|krbtgt|domain[\\s_-]?admin|[A-Za-z0-9]\\$)|(OU=Domain Controllers|CN=Computers|administrator|krbtgt|domain[\\s_-]?admin|[A-Za-z0-9]\\$)[^\\n]{0,120}msDS-KeyCredentialLink)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -113,13 +120,18 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
   // THRESHOLD rules: one denied packet or one odd domain is noise, the burst is
   // the signal, so a single benign line cannot raise an alert.
   {
-    name: "Port Scan - Firewall Mass Deny From One Source",
+    name: "Firewall Deny Burst From One Source",
     description: "Many denied/blocked connections from a single source IP in a short window — the classic port/host scan that precedes exploitation.",
     ruleType: "threshold",
     conditions: [
-      // Must be an explicit DENY verdict. An earlier draft also accepted a bare
-      // destination-port field (dpt=/dport=), which every firewall log carries —
-      // it matched ~37% of a benign corpus. Verdict tokens only.
+      // Renamed only; the pattern and the threshold are unchanged. Its conditions are
+      // IDENTICAL to "Port Scan - Single Source Hitting Many Destination Ports" and
+      // only the aggregation differs -- that rule counts DISTINCT PORTS, which is
+      // what defines a scan, while this one counts denies and will reach fifteen from
+      // a single port being hammered. Calling both a port scan meant a brute force
+      // being blocked raised one, under a title asserting a breadth nobody had
+      // checked. The evidence-overlap audit scored the pair 1.00; the threshold rules
+      // are excluded from the multiplicity bench, so nothing else would have.
       { field: "message", operator: "regex", value: "(?i)(iptables-deny|ufw block|action\\s*=\\s*(\\bdeny|\\bblock|\\bdrop)|disposition\\s*=\\s*block|\\b(denied|blocked|rejected)\\b)" },
       { field: "message", operator: "regex", value: "(?i)(dpt=|dport=|dst_?port|destination\\s*port|proto=tcp|proto=udp|\\btcp\\b|\\budp\\b)" },
     ],
@@ -210,19 +222,22 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "A process opened a handle to lsass.exe with memory-read rights — the core credential-dumping primitive behind Mimikatz, procdump, comsvcs.dll and most infostealers, regardless of the tool name on disk.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)\\blsass" },
-      // Absorbs "LSASS Memory Dump", "LSASS Memory Dump via ProcDump" and
-      // "Mimikatz LSASS Memory Dump". SIX rules shipped for T1003.001, all
-      // critical, all firing on the same line — procdump against lsass raised
-      // five alerts and a mimikatz dump raised four. They collapse to two with a
-      // real distinction: THIS rule is behavioural (something touched the
-      // process), and "Credential Dumping Tool Detected" is a named-tool
-      // signature. Both firing on one event is legitimate — a tool verdict and a
-      // behaviour are different evidence. Five copies of one sentence are not.
+      // The second condition used to accept the bare tokens `process access` and
+      // `granted access`, so EVERY Sysmon event 10 naming lsass fired it -- and
+      // Windows opens a handle to lsass constantly: wininit, svchost, the AV engine,
+      // Task Manager drawing its process list. Measured on a benign wininit handle
+      // at GrantedAccess 0x1000, it alerted at critical.
       //
-      // The first condition above pins this to lsass, which is what makes a bare
-      // \bdump\b safe here: it can only match alongside the process name.
-      { field: "message", operator: "regex", value: "(?i)(process\\s*access|processaccess|granted\\s*access|grantedaccess|\\b0x1010|\\b0x1410|createremotethread|open\\s*process|mini\\s?dump|\\bcomsvcs|\\bprocdump|\\bnanodump|\\bdumpert|\\bdump\\b|\\bhandle\\b|\\bsekurlsa|\\bwce\\b|task\\s*manager)" },
+      // 0x1000 is PROCESS_QUERY_LIMITED_INFORMATION -- it cannot read a byte of
+      // memory. Dumping credentials requires PROCESS_VM_READ (0x0010), which is what
+      // makes 0x1010 / 0x1410 / 0x1438 the masks worth waking someone for. The
+      // access mask IS the discriminator, and the rule now reads it, along with the
+      // dump tooling and techniques that do not need one.
+      //
+      // `\bhandle\b` and `open process` also went: both appear in ordinary text
+      // beside the word lsass, and neither says anything about what was accessed.
+      { field: "message", operator: "regex", value: "(?i)\\blsass" },
+      { field: "message", operator: "regex", value: "(?i)(\\b0x1010\\b|\\b0x1410\\b|\\b0x1418\\b|\\b0x1438\\b|\\b0x143a\\b|\\b0x1f[13]fff\\b|\\b0x1fffff\\b|granted\\s?access[^\\n]{0,6}0x[0-9a-f]{0,3}1[04]1[08]\\b|createremotethread|mini\\s?dump|MiniDumpWriteDump|\\bcomsvcs|\\bprocdump|\\bnanodump|\\bdumpert|\\bhandlekatz|\\bsekurlsa|\\bmimikatz|\\bwce\\b|\\bdump\\b|lsass\\.dmp|PROCESS_VM_READ|task\\s?manager)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -238,7 +253,12 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     ruleType: "pattern_match",
     conditions: [
       { field: "message", operator: "regex", value: "(?i)(\\bcrontab|cron\\.d|cron\\.daily|cron\\.hourly|/etc/cron|/var/spool/cron)" },
-      { field: "message", operator: "regex", value: "(?i)(\\breplace|\\binstalled|\\bwritten|\\bcreated|\\bmodified|curl |wget |/bin/sh|/bin/bash|\\bbase64|python -c|perl -e|nc )" },
+      // `nc ` had no left boundary, so it matched the TAIL of any word ending
+      // in "nc" before a space — maintenance, instance, sync, since, balance,
+      // performance — all of which appear routinely in cron output. Paired with
+      // a first condition that any line mentioning crontab satisfies, that made
+      // a HIGH-severity persistence alert fire on ordinary scheduled jobs.
+      { field: "message", operator: "regex", value: "(?i)(\\breplace|\\binstalled|\\bwritten|\\bcreated|\\bmodified|curl |wget |/bin/sh|/bin/bash|\\bbase64|python -c|perl -e|\\bnc )" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -299,21 +319,6 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     alertTitle: "Password Spray Attack Detected",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1110.003"],
-  },
-  {
-    name: "Account Lockout",
-    description: "User account has been locked due to excessive failed attempts",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)account\\s+(\\block|\\blocked|\\blockout|\\bdisabled)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 1,
-    outputSeverity: "high",
-    outputCategory: "Credential Attack",
-    alertTitle: "Account Lockout",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1110"],
   },
 
   // ── Privilege Escalation ───────────────────────────────────────────────
@@ -385,22 +390,21 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     mitreTechniqueIds: ["T1190"],
   },
   {
-    name: "Web Shell Detection",
+    name: "Web Shell Code Constructs in a Served File",
     description: "Potential web shell access or upload detected",
     ruleType: "pattern_match",
     conditions: [
-      // The shell FAMILY names are bare substrings no longer: `r57` matched the
-      // username "user57" and `c99` matches any id containing c99, so this
-      // CRITICAL rule paged on ordinary logons, VPN connects and Kerberos TGTs
-      // (measured: tools/bench-false-positives.ts). Word-bounded, and the
-      // generic PHP primitives now require the `(` that makes them a call rather
-      // than the word appearing in prose.
-      // `eval\s*\(` on its own is a JavaScript idiom, and it fired CRITICAL on a
-      // rundll32 command line that happened to contain one — a living-off-the-land
-      // execution reported as a web shell. The PHP/ASP callables now need a web
-      // context beside them: request superglobals, base64_decode, php://input, or
-      // a server-side script extension.
-      { field: "message", operator: "regex", value: "(?i)(\\bwebshell|web\\s+shell|\\bc99\\b|\\br57\\b|\\bb374k\\b|china\\s?chopper|[?&](cmd|exec|shell)=|(\\bpassthru|shell_exec|proc_open|\\bpopen)\\s*\\(|eval\\s*\\([^\\n]{0,80}(\\$_(GET|POST|REQUEST|COOKIE)|base64_decode|\\bgzinflate|php://input)|(\\$_(GET|POST|REQUEST))[^\\n]{0,60}(\\beval|\\bsystem|\\bassert|\\bexec)\\s*\\(|\\.(\\bphp|\\basp|\\baspx|\\bjsp)[^\\n]{0,80}(\\beval|\\bsystem|\\bcmd)\\s*\\()" },
+      // Renamed and narrowed. Two web-shell rules were firing on the same line because
+      // they shared their request-side tokens -- c99, b374k, China Chopper, the
+      // ?cmd= parameter. Those describe a REQUEST, and "Web Shell Upload or Access
+      // Detected" already owns requests.
+      //
+      // What is left here is the one thing that rule cannot see: the SOURCE of the
+      // shell itself -- eval on request input, shell_exec, passthru, proc_open --
+      // which shows up when a file-integrity monitor or a code scanner reads a file
+      // that was served, not when a request goes past. Different evidence, different
+      // sensor, and now a name that says which.
+      { field: "message", operator: "regex", value: "(?i)((\\bpassthru|shell_exec|proc_open|\\bpopen|\\bassert)\\s*\\(|eval\\s*\\([^\\n]{0,80}(\\$_(GET|POST|REQUEST|COOKIE)|base64_decode|\\bgzinflate|php://input)|(\\$_(GET|POST|REQUEST|COOKIE))[^\\n]{0,60}(\\beval|\\bsystem|\\bassert|\\bexec|\\bpassthru)\\s*\\(|\\.(php|asp|aspx|jsp)[^\\n]{0,80}(\\beval|\\bsystem|\\bcmd)\\s*\\(|Runtime\\.getRuntime\\(\\)\\.exec[^\\n]{0,60}request\\.getParameter)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -446,21 +450,6 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     mitreTactics: ["TA0002"],
     mitreTechniqueIds: ["T1059.001"],
   },
-  {
-    name: "Reverse Shell Detection",
-    description: "Reverse shell pattern detected in process execution logs",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reverse\\s+shell|/dev/tcp/|\\bmkfifo|nc\\s+-[elp]|bash\\s+-i\\s+>&)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 1,
-    outputSeverity: "critical",
-    outputCategory: "Malicious Execution",
-    alertTitle: "Reverse Shell Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1059.004"],
-  },
 
   // ── Defense Evasion ────────────────────────────────────────────────────
   {
@@ -492,17 +481,30 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Antivirus, EDR, or firewall was disabled or stopped",
     ruleType: "pattern_match",
     conditions: [
-      // A product word ANYWHERE and a stop word ANYWHERE. "firewall" appears in
-      // ordinary network records and "remove" in ordinary package records, so
-      // `apt: Removing linux-firmware-image` and `admin removed firewall rule`
-      // both satisfied it. The thing being stopped now has to BE the agent: a
-      // service or driver name, a Defender preference, or a filter unload.
-      // Narrowing it the first time dropped two real detections the efficacy
-      // suite caught immediately -- `net stop "Sophos Endpoint Defense Service"`
-      // and `sc config VeeamBackupSvc start= disabled`, both ransomware
-      // preparation. A service-stop verb naming a security or BACKUP product is
-      // its own branch now; `net stop spooler` still stays quiet.
-      { field: "message", operator: "regex", value: "(?i)((stop|disabl|kill|uninstall|unload|remov|terminat)\\w{0,4}[^\\n]{0,40}\\b(windefend|msmpeng|csfalcon|cbdefense|sentinelagent|xagt|cylancesvc|amsi|wdfilter|sysmon)|(net(\\.exe)?\\s{1,3}stop|sc(\\.exe)?\\s{1,3}(stop|config)|Stop-Service|Set-Service)[^\\n]{0,70}(defender|sophos|symantec|mcafee|kaspersky|\\beset\\b|bitdefender|carbonblack|crowdstrike|falcon|sentinelone|cylance|veeam|acronis|backup|commvault)|Disable(Realtime|AntiSpy|Behavior)\\w{0,12}|TamperProtection[^\\n]{0,20}\\b0\\b|fltmc[^\\n]{0,20}unload)" },
+      // Absorbs "Antivirus Process Tampering" -- it was the third rule firing on one
+      // `sc stop CSFalconService`, alongside this and "EDR Agent Tampered or
+      // Uninstalled". The split kept is by ACTION, because the remediation differs:
+      // this rule covers protection STOPPED or disabled, the EDR rule covers the
+      // agent REMOVED. taskkill / pskill / Stop-Process and seven sensor service
+      // names come across from the retired rule.
+      //
+      // The PROXIMITY BOUND between the verb and the product name is load-bearing,
+      // which is not obvious and cost a measurement to learn. Merging the two rules
+      // took the pattern to 630 characters, past the seeder's 500-char shape gate,
+      // and the obvious fix was to split verb and target into two AND-ed conditions.
+      // That made `net stop spooler` -- what every helpdesk does -- raise a critical,
+      // because the line came from SYSMON and `sysmon` is in the product list. With
+      // the verb and the product in separate conditions, the reporting product reads
+      // exactly like the targeted one.
+      //
+      // Fitting inside the cap therefore meant dropping vendors, and the candidates
+      // were veeam / acronis / commvault. Stopping a backup service is ransomware
+      // preparation and worth keeping -- except six other rules already own it
+      // ("Backup Job Disabled or Deleted", "Backup System Destruction", "Backup
+      // Schedule Modification", "Hive Ransomware Veeam Backup Targeting", "Shadow
+      // Copy Deletion", "Ransomware Deployment Kill Switch"), which the efficacy
+      // corpus now proves rather than assumes. Nothing was lost.
+      { field: "message", operator: "regex", value: "(?i)((net|sc)[^\\n]{0,6}(stop|delete|config)|Stop-(Service|Process)|taskkill|pskill|(disabl|uninstall|unload|terminat|stopp)\\w{0,4})[^\\n]{0,50}\\b(windefend|ms(mpeng|sense)|defender|csfalcon|csagent|crowdstrike|falcon|cbdefense|carbonblack|sentinel(agent|one)|cylance|xagt|amsi|wdfilter|sysmon|savservice|sophos|mcshield|mcafee|symantec|kaspersky|ekrn|bitdefender|tmccsf|elastic-agent|osqueryd|wazuh)|Disable(Realtime|AntiSpy|Behavior)\\w{0,12}|TamperProtection[^\\n]{0,20}\\b0\\b|fltmc[^\\n]{0,20}unload" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -527,7 +529,14 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // a narrower name. Also fixes a substring hazard that was already here:
       // bare `wce` matched inside ordinary words like "showcase", so it is now
       // word-bounded.
-      { field: "message", operator: "regex", value: "(?i)(\\bmimikatz|\\bsekurlsa|\\blsadump|\\bhashdump|\\bpwdump|\\bgsecdump|\\bfgdump|\\bwce\\b|privilege::debug|secretsdump|\\blazagne|\\bsafetykatz|\\bpypykatz|\\bdumpert|\\bnanodump)" },
+      // Survivor of a pair: "Credential Dumping Tool Signatures" was a strict
+      // SUBSET — every tool it named was already here — so it could only ever
+      // produce a second alert for the same event. Added the two LOLBin dump
+      // paths neither rule read: comsvcs.dll MiniDump and procdump against lsass.
+      // procdump against anything else is a developer taking a crash dump.
+      // crackmapexec is deliberately NOT here: the lateral-movement and
+      // pass-the-hash rules already own it, and a third alert helps nobody.
+      { field: "message", operator: "regex", value: "(?i)(\\bmimikatz|\\bsekurlsa|\\blsadump|\\bhashdump|\\bpwdump|\\bgsecdump|\\bfgdump|\\bwce\\b|privilege::debug|secretsdump|\\blazagne|\\bsafetykatz|\\bpypykatz|\\bdumpert|\\bnanodump|comsvcs\\.dll[^\\n]{0,40}MiniDump|procdump[^\\n]{0,40}lsass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -613,7 +622,22 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // still common words on their own (play, hive, akira, conti) additionally
       // require ransomware context, because a boundary alone would not save
       // "the play button" or "archive hive".
-      { field: "message", operator: "regex", value: "(?i)(\\bransomware|\\bwannacry\\b|\\bpetya\\b|\\bryuk\\b|\\block ?bit\\b|\\bblackcat\\b|\\brevil\\b|ransom\\s*note|files\\s+encrypted|\\b(conti|clop|hive|akira|play)\\b[^\\n]{0,40}(\\bransom|\\bencrypt|\\.onion|\\bextortion|leak\\s*site))" },
+      // The bare `\bransomware` token fired on "ransomware awareness module
+      // completed" — a training record. Same class as the deepfake training line
+      // two releases ago: a security-education log mentions the threat by name and
+      // nothing else. The generic token now needs an event word within 60
+      // characters; the FAMILY names stay unconditional, because nothing writes
+      // "Ryuk" or "LockBit" for any other reason. Absorbed the generic ransom-note
+      // filenames from the retired Hive rule so a note alone still fires.
+      // The family names stayed unconditional here last release, on the reasoning
+      // that "nothing writes Ryuk for any other reason". That was wrong, and a
+      // decoy proved it: a THREAT FEED being loaded lists every family it carries.
+      // The names stay bare — a feed line is not distinguishable by looking at the
+      // family — and the not_regex below carries the exclusion instead.
+      { field: "message", operator: "regex", value: "(?i)(ransomware[^\\n]{0,60}(detect|encrypt|note|deploy|execut|payload|infect|attack|activity|incident|extort)|(detect|encrypt|deploy|block|quarantin)\\w{0,4}[^\\n]{0,40}ransomware|\\bwannacry\\b|\\bpetya\\b|\\bryuk\\b|\\block ?bit\\b|\\bblackcat\\b|\\brevil\\b|ransom\\s*note|files\\s+encrypted|HOW[._-]?TO[._-]?DECRYPT|RECOVER-[A-Za-z0-9]{3,12}-FILES|\\b(conti|clop|hive|akira|play)\\b[^\\n]{0,40}(\\bransom|\\bencrypt|\\.onion|\\bextortion|leak\\s*site))" },
+      // A catalogue, not a sighting. Negations read the parsed message alone,
+      // which is the right scope here: the feed wording is in the message.
+      { field: "message", operator: "not_regex", value: "(?i)((feed|indicator|\\bIOC\\b|signature|ruleset)[^\\n]{0,40}(updat|load|import|sync|refresh)|(updat|load|import|sync)\\w{0,3}[^\\n]{0,30}(indicator|\\bIOC\\b)s?\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -642,7 +666,10 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // came to 562 characters, over the ReDoS shape gate's 500-char cap, and a
       // rejected pattern does not error — it ships the rule enabled and dead.
       // The read-only verbs (`vssadmin list`, `wbadmin get versions`) stay quiet.
-      { field: "message", operator: "regex", value: "(?i)(vssadmin.{0,40}delete.{0,20}shadow|wmic.{0,40}(shadowcopy.{0,20}delete|process.{0,40}bcdedit)|bcdedit.{0,60}(recoveryenabled.{0,10}no|set.{0,20}safeboot)|wbadmin.{0,30}delete.{0,30}(\\bcatalog|\\bbackup)|Windows.{0,20}Backup.{0,20}catalog.{0,20}delet|Remove-VolumeShadowCopy|Win32_ShadowCopy.{0,20}Delete|diskshadow.{0,20}delete|reagentc.{0,10}/disable|diskpart.{0,20}automount.{0,10}disable)" },
+      // The bcdedit branches moved out to "Windows Boot Configuration Modified",
+      // which is named for them. One `bcdedit /set recoveryenabled no` was
+      // raising this rule, the BCD rule and its duplicate all at once.
+      { field: "message", operator: "regex", value: "(?i)(vssadmin[^\\n]{0,40}delete[^\\n]{0,20}shadow|wmic[^\\n]{0,40}shadowcopy[^\\n]{0,20}delete|wbadmin[^\\n]{0,30}delete[^\\n]{0,30}(\\bcatalog|\\bbackup)|Windows[^\\n]{0,20}Backup[^\\n]{0,20}catalog[^\\n]{0,20}delet|Remove-VolumeShadowCopy|Win32_ShadowCopy[^\\n]{0,20}Delete|diskshadow[^\\n]{0,20}delete|reagentc[^\\n]{0,10}/disable|diskpart[^\\n]{0,20}automount[^\\n]{0,10}disable)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 1,
@@ -787,26 +814,14 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     mitreTechniqueIds: ["T1550.003", "T1558"],
   },
   {
-    name: "DCOM Lateral Movement",
-    description: "Suspicious DCOM object invocation used for remote code execution",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DCOM.*(\\blateral|remote.exec|\\bMMC20|ShellWindows|ShellBrowserWindow)|dcomcnfg.*remote|impacket.*dcom)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "DCOM Lateral Movement Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.003"],
-  },
-  {
     name: "SMB Lateral Movement / Admin Share Access",
     description: "Unusual access to administrative SMB shares (C$, ADMIN$, IPC$) indicating lateral movement",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(smb.*(ADMIN\\$|C\\$|IPC\\$)|\\\\\\\\\\\\\\\\.*\\\\(\\bADMIN|C)\\$|net\\s+use.*(\\bADMIN|\\bIPC))" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(smb[^\\n]{0,40}(ADMIN\\$|C\\$|IPC\\$)|\\\\\\\\[^\\n]{0,40}\\\\(ADMIN|C|IPC)\\$|net\\s{1,3}use[^\\n]{0,40}(ADMIN|IPC)|(^|\\D)5145\\D[^\\n]{0,120}(ADMIN\\$|C\\$))" },
     ],
     ruleLogic: { threshold: 3, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
@@ -838,27 +853,6 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
   },
 
   // ── Persistence ────────────────────────────────────────────────────────
-  {
-    name: "Registry Run Key Persistence",
-    description: "Modification of registry run keys used for persistence",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 3 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:((?:registry value set|reg(?:\\.exe)?\\s+add|set-itemproperty|new-itemproperty|regsetvalue)[^\\n]{0,160}CurrentVersion[^\\n]{0,40}(\\bRun|\\bWinlogon)|HK(CU|LM)[^\\n]{0,80}CurrentVersion\\\\(Run\\\\|Winlogon\\\\(\\bShell|\\bUserinit))|\\bregistry\\b[^\\n]{0,20}\\brun\\b[^\\n]{0,10}\\bkey\\b[^\\n]{0,30}(\\bcreat|\\badd|\\bset|\\bwrit)))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Persistence",
-    alertTitle: "Registry Run Key Persistence",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1547.001"],
-  },
 
   // ── Defense Evasion ────────────────────────────────────────────────────
   {
@@ -871,7 +865,15 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // as an AMSI bypass — critical severity, entirely the wrong incident, and
       // the real finding (a leaver whose account was never disabled) went to
       // nobody. `etw` is only ever a token, never a fragment.
-      { field: "message", operator: "regex", value: "(?i)(amsi[^\\n]{0,20}bypass|amsiInitFailed|AmsiScanBuffer[^\\n]{0,20}patch|\\bETW\\b[^\\n]{0,20}(\\bdisabl|\\bpatch|\\bunhook|\\bbypass)|EtwEventWrite[^\\n]{0,20}patch|SetThreadContext[^\\n]{0,20}amsi|amsi\\.dll[^\\n]{0,20}(\\bpatch|\\bunhook)|System\\.Management\\.Automation\\.AmsiUtils)" },
+      // Survivor of FIVE rules that were one detection written five times: "AMSI
+      // Bypass Attempt", "AMSI Bypass Detected", "AMSI Bypass Attempt Detected"
+      // and "AMSI Bypass Technique Detected" all fired on the same 4104 line.
+      // The duplication had never shown up because four of the five were built
+      // out of `AMSI.*bypass.*detect` phrasings and none of them fired — two
+      // rules that never fire never co-fire. Rewriting one of them on real
+      // evidence is what made the other four visible. This is the union: it also
+      // keeps the ETW half, which is the one thing the others did not cover.
+      { field: "message", operator: "regex", value: "(?i)(amsiInitFailed|\\bAmsiUtils\\b|AmsiScanBuffer|amsiContext[^\\n]{0,20}(disabl|corrupt|null)|amsi\\.dll[^\\n]{0,40}(patch|unhook|hook|bypass|VirtualProtect|WriteProcessMemory)|\\bAMSI\\b[^\\n]{0,20}(bypass|tamper|forcibly disabled)|AmsiEnable[^\\n]{0,20}(0x0\\b|=\\s{0,2}0\\b)|amsi[^\\n]{0,20}provider[^\\n]{0,20}unload|\\bETW\\b[^\\n]{0,20}(\\bdisabl|\\bpatch|\\bunhook|\\bbypass)|EtwEventWrite[^\\n]{0,20}patch)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -918,7 +920,7 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // sleep/jitter` — the rule-fixtures corpus and the alias-consolidation
       // gate both encode them): restored as one beacon-anchored branch, so a
       // bare "watermark"/"jitter" in an unrelated record stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(cobalt\\s?strike|\\bbeacon\\.(dll|exe|x64|smb)\\b|\\bbeacon\\b[^\\n]{0,30}(watermark|sleep|jitter)|\\bteamserver\\b|msf[^\\n]{0,20}beacon|malleable[^\\n]{0,20}c2|c2profile|c2\\.profile|\\\\\\\\\\.\\\\pipe\\\\(msagent|postex|status|mojo)_[0-9a-f]{2,}|jquery-3\\.3\\.[12]\\.min\\.js[^\\n]{0,40}(POST|/submit\\.php|/pixel)|(/pixel\\.gif|/submit\\.php|/updates\\.rss|/__utm\\.gif)[^\\n]{0,60}(MSIE|Mozilla/4)|\\bartifact(32|64)?\\.exe\\b|rundll32[^\\n]{0,40}\\.dll,?\\s?(StartW|ReflectiveLoader))" },
+      { field: "message", operator: "regex", value: "(?i)(cobalt\\s?strike|\\bbeacon\\.(dll|exe|x64|smb)\\b|\\bbeacon\\b[^\\n]{0,30}(watermark|sleep|jitter)|cobalt[^\\n]{0,24}teamserver|msf[^\\n]{0,20}beacon|malleable[^\\n]{0,20}c2|c2profile|c2\\.profile|\\\\\\\\\\.\\\\pipe\\\\(msagent|postex|status|mojo)_[0-9a-f]{2,}|jquery-3\\.3\\.[12]\\.min\\.js[^\\n]{0,40}(POST|/submit\\.php|/pixel)|(/pixel\\.gif|/submit\\.php|/updates\\.rss|/__utm\\.gif)[^\\n]{0,60}(MSIE|Mozilla/4)|\\bartifact(32|64)?\\.exe\\b|rundll32[^\\n]{0,40}\\.dll,?\\s?(StartW|ReflectiveLoader))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1024,7 +1026,7 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
     description: "Unusual rate of cloud API calls, possible credential abuse or automated attack",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(AccessDenied.*Describe|Unauthorized.*List|api.*rate.*exceeded|cloud.*api.*unusual)" },
+      { field: "message", operator: "regex", value: "(?i)(AccessDenied.*Describe|Unauthori[sz]ed.*List|api.*rate.*exceeded|cloud.*api.*unusual)" },
     ],
     ruleLogic: { threshold: 20, groupBy: "user" },
     timeWindowMinutes: 5,
@@ -1710,7 +1712,21 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     description: "JNDI lookup string in HTTP headers or request body indicating Log4Shell exploitation attempt",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\$\\{jndi:|%24%7bjndi|CVE-2021-44228|CVE-2021-45046|\\blog4shell|\\$\\{\\s*\\$\\{|jndi[^\\n]{0,10}(ldaps?|\\brmi|\\bdns|\\bcorba|\\biiop|\\bnis)[^\\n]{0,4}:)" },
+      // Survivor of a pair. "Apache Log4j JNDI Callback Detected" claimed in its
+      // description to prove a SUCCESSFUL callback "not just the probe" — and
+      // then matched the probe payload, exactly as this rule does. Two names,
+      // one detection. Union of both, including the ${lower:j} obfuscation and
+      // CVE-2021-45105.
+      // …and one more path: an IPS, WAF or NGFW that has ALREADY identified the
+      // attempt and reports its own signature name rather than the payload. A
+      // PAN-OS THREAT record normalises to "vulnerability: Apache Log4j Remote
+      // Code Execution Vulnerability" — the payload is gone by the time the
+      // record is stored, so every payload branch above missed the one source
+      // that had already done the detecting. This will also match a scanner
+      // finding that names the same RCE; for the most exploited vulnerability
+      // of the decade that is the side to err on, and the record's own category
+      // distinguishes a detection from a scan result.
+      { field: "message", operator: "regex", value: "(?i)(\\$\\{jndi:|%24%7bjndi|\\$\\{\\s{0,2}\\$\\{|\\$\\{lower:j|\\$\\{upper:j|jndi[\\s_-]{0,4}(ldaps?|\\brmi|\\bdns|\\bcorba|\\biiop|\\bnis)[\\s_-]{0,4}:|CVE-2021-(44228|45046|45105)|\\blog4shell\\b|log4j[^\\n]{0,60}remote[\\s_-]{0,3}code[\\s_-]{0,3}execution)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1739,27 +1755,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     outputSeverity: "high",
     outputCategory: "Web Attack",
     alertTitle: "Path Traversal Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
-    name: "XML External Entity (XXE) Injection",
-    description: "XXE payload detected in web request targeting internal resources",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 3 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(<!DOCTYPE|<!ENTITY.*SYSTEM|<!ENTITY.*PUBLIC|SYSTEM.*file://|entity.*&xxe))|(?:(XXE.*inject.*detect|XML.*external.*entity.*attack|<!ENTITY.*SYSTEM.*file|DOCTYPE.*ENTITY.*SYSTEM|xml.*xxe.*vulnerability.*exploit|xml.*entity.*ssrf.*via.*XXE))|(?:(xxe.*inject|DOCTYPE.*SYSTEM.*file|xml.*external.*entity|ENTITY.*file:///|xml.*entity.*inject|xxe.*detect|DOCTYPE.*ENTITY.*attack|xml.*SYSTEM.*etc.*passwd|xxe.*payload))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Web Attack",
-    alertTitle: "XXE Injection Attempt Detected",
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },
@@ -1845,21 +1840,6 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     alertTitle: "DNS DGA Activity Detected",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1568.002"],
-  },
-  {
-    name: "SMB Lateral Movement - Admin Share Access",
-    description: "Connections to administrative shares (ADMIN$, C$, IPC$) from unusual source",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\\\\\\\.*\\\\(\\bADMIN|C|\\bIPC)\\$|smb.*admin.share|5145.*ADMIN\\$|5145.*C\\$)" },
-    ],
-    ruleLogic: { threshold: 3, groupBy: "sourceIp" },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Lateral Movement",
-    alertTitle: "SMB Admin Share Access Detected",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.002"],
   },
   {
     name: "ICMP Tunneling / Covert Channel",
@@ -2040,20 +2020,5 @@ operator: "regex", value: "(?i)^(?!.*(Revoke|Delete|Remove)\\w{0,24}(Ingress|Egr
     alertTitle: "Cloud Storage Exfiltration - Bulk Upload Tooling Executed",
     mitreTactics: ["TA0010"],
     mitreTechniqueIds: ["T1567.002"],
-  },
-  {
-    name: "Ransomware Mass File Rename",
-    description: "A file-integrity or EDR product reported a mass rename to an encryption extension (.locked/.encrypted/.crypt…). This coverage lived in the retired 'Ransomware Activity - Mass Rename or Ransom Note' at threshold 1; folding it into 'Ransomware Ransom Note Created' kept the PATTERN but not the SEMANTICS — that survivor needs three note-events per host, so a single mass-rename verdict (the strongest line a monitoring product emits, already summarizing thousands of renames) no longer alerted. A verdict that itself aggregates the burst is an incident on first sight, which is what justifies threshold 1 here.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(mass\\s+file\\s+rename[^\\n]{0,80}\\.(\\blocked|\\bencrypted|crypt\\w{0,8})|\\bfiles\\s+renamed\\b[^\\n]{0,60}\\.(\\blocked|\\bencrypted|crypt\\w{0,8}))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Ransomware Mass File Rename Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1486"],
   },
 ];

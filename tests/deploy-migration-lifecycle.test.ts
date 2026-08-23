@@ -88,6 +88,7 @@ const filterEntries = new Set([...drizzleConfig.matchAll(/^\s*"([a-z_]+)",?\s*$/
 const declaredPg = new Set([...readFileSync(join(root, "shared/schema.ts"), "utf8").matchAll(/pgTable\(\s*"([a-z_]+)"/g)].map(m => m[1]));
 const NOISE = new Set(["above", "and", "at", "calls", "can", "is", "silently"]);
 const bootCreated = new Set<string>(["schema_migrations"]); // tools/apply-sql-migrations.cjs
+const interpolated: string[] = [];
 function walk(dir: string): string[] {
   return readdirSync(dir).flatMap(f => {
     const p = join(dir, f);
@@ -102,6 +103,24 @@ for (const f of walk(join(root, "server"))) {
     const name = m[1].toLowerCase();
     if (!NOISE.has(name) && !declaredPg.has(name)) bootCreated.add(name);
   }
+  // A name this oracle cannot READ is a table it cannot protect. `CREATE TABLE
+  // IF NOT EXISTS ${sql.raw(SOME_CONST)}` matches nothing above, so the table
+  // stays absent from BOOT_CREATED_TABLES, drizzle-kit push proposes DROPping
+  // it, and — because it has rows — the non-TTY guard turns every unattended
+  // upgrade into a hard failure. That is exactly how tenant_content_seed
+  // shipped unprotected: the derivation is only as good as its ability to see.
+  //
+  // Comments are stripped first — several modules DESCRIBE the pattern in prose
+  // ("created with CREATE TABLE IF NOT EXISTS (no migration required)") and
+  // matching those would report a file with nothing wrong with it.
+  const code = src.replace(/^\s*(\/\/|\*).*$/gm, "");
+  for (const m of code.matchAll(/CREATE TABLE IF NOT EXISTS\s+(?!"?[a-z_]+"?[\s(])(\S+)([^\n]*)/gi)) {
+    // A dynamically named PARTITION OF an already-declared table is fine: the
+    // parent is in shared/schema.ts, partition names are necessarily computed,
+    // and drizzle-kit does not propose dropping a known table's partitions.
+    if (/\bPARTITION\s+OF\b/i.test(m[2])) continue;
+    interpolated.push(`${f.slice(root.length + 1)}: ${m[1].slice(0, 40)}`);
+  }
 }
 const unprotected = [...bootCreated].filter(t => !filterEntries.has(t));
 const stale = [...filterEntries].filter(t => !bootCreated.has(t));
@@ -111,11 +130,21 @@ ok(stale.length === 0,
   `no stale tablesFilter entries — stale: ${stale.join(", ") || "none"} (a filtered table that nothing creates hides a real schema drift)`);
 ok(/tablesFilter:\s*BOOT_CREATED_TABLES\.map/.test(drizzleConfig),
   "tablesFilter is derived from the single BOOT_CREATED_TABLES list (no second copy to drift)");
+ok(interpolated.length === 0,
+  `every boot-created table is named by a literal this check can read — interpolated: ${interpolated.join(" | ") || "none"} (a computed name is invisible here, so the table ships unprotected)`);
 
 console.log("package.json: db scripts route through the full chain");
 const pkg = readFileSync(join(root, "package.json"), "utf8");
-ok(/"db:migrate":\s*"node tools\/db-push\.cjs"/.test(pkg), "db:migrate runs the verified chain");
-ok(/"db:push":\s*"node tools\/db-push\.cjs"/.test(pkg), "db:push runs the verified chain");
+ok(/"db:migrate":\s*"node [^"]*tools\/db-push\.cjs"/.test(pkg), "db:migrate runs the verified chain");
+ok(/"db:push":\s*"node [^"]*tools\/db-push\.cjs"/.test(pkg), "db:push runs the verified chain");
+// B53-INST-001: DEPLOYMENT.md tells the operator to write .env and then run
+// `npm run db:push`. These scripts did not pass --env-file-if-exists, and
+// db-push.cjs does not read .env itself, so the documented command failed with
+// "DATABASE_URL is not set" beside a perfectly valid file.
+for (const s of ["db:push", "db:migrate", "db:push:force"]) {
+  ok(new RegExp(`"${s}":\\s*"node --env-file-if-exists=\\.env `).test(pkg),
+    `${s} loads .env, so the documented workflow works without exporting DATABASE_URL by hand`);
+}
 
 console.log("install.sh: fresh installs fail on migration errors; updates migrate un-silenced");
 const install = readFileSync(join(root, "install.sh"), "utf8");

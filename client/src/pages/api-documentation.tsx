@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { RoleGuard } from "@/components/RoleGuard";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -27,7 +28,8 @@ import {
   Database,
   Clock,
   Fingerprint,
-  ClipboardCheck
+  ClipboardCheck,
+  AlertTriangle
 } from "lucide-react";
 
 interface APISection {
@@ -211,8 +213,22 @@ const quickStartExamples = [
   }
 ];
 
+interface ApiDocsMeta {
+  appVersion: string | null;
+  specVersion: string | null;
+  referenceVersion: string | null;
+  inSync: boolean;
+  spec: { path: string; bytes: number | null; modified: string | null };
+  reference: { path: string; bytes: number | null; modified: string | null };
+}
+
 export default function APIDocumentation() {
   const [selectedSection, setSelectedSection] = useState<string>("overview");
+  // Which build the artifacts below actually describe (B54-DOC-005). Build 54
+  // served a spec stamped 2.1011.0 from an instance running 2.1062.0 and said
+  // nothing about it, so an integrator could generate a client from a contract
+  // fifty releases old without a single signal that it was stale.
+  const { data: docsMeta } = useQuery<ApiDocsMeta>({ queryKey: ["/api/meta/api-docs"] });
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const copyToClipboard = async (text: string, id: string) => {
@@ -267,6 +283,42 @@ export default function APIDocumentation() {
         </SIEMNavigation>
 
         <main className="container mx-auto px-4 py-8">
+          {docsMeta && (
+            <div
+              data-testid="api-docs-version-banner"
+              className={`mb-6 rounded-lg border px-4 py-3 text-sm ${
+                docsMeta.inSync
+                  ? "border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400"
+                  : "border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300"
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                {!docsMeta.inSync && <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />}
+                <div>
+                  {docsMeta.inSync ? (
+                    <span>
+                      The OpenAPI spec and downloadable reference below describe{" "}
+                      <strong>v{docsMeta.specVersion}</strong> — the build running here.
+                    </span>
+                  ) : (
+                    <span>
+                      These published artifacts do <strong>not</strong> match the running build. This instance is{" "}
+                      <strong>v{docsMeta.appVersion ?? "unknown"}</strong>, the OpenAPI spec declares{" "}
+                      <strong>v{docsMeta.specVersion ?? "unknown"}</strong> and the Markdown reference declares{" "}
+                      <strong>v{docsMeta.referenceVersion ?? "unknown"}</strong>. Generate clients from them with care —
+                      regenerate the docs against this instance before relying on the contract.
+                    </span>
+                  )}
+                  {docsMeta.spec.modified && (
+                    <span className="block text-xs opacity-80 mt-1">
+                      Spec generated {new Date(docsMeta.spec.modified).toLocaleString()}
+                      {typeof docsMeta.spec.bytes === "number" ? ` · ${(docsMeta.spec.bytes / 1024).toFixed(0)} KB` : ""}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
           <Tabs value={selectedSection} onValueChange={setSelectedSection}>
             <TabsList className="grid grid-cols-4 lg:grid-cols-7 xl:grid-cols-14 mb-8">
               <TabsTrigger value="overview">Overview</TabsTrigger>

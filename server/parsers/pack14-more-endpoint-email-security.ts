@@ -1604,7 +1604,12 @@ export function parseGoogleCloudIDSJson(obj: any): NormalizedLog | null {
   // it in this list let a Kaspersky endpoint detection be reported as a Google
   // Cloud IDS network intrusion, inventing both a vendor and a kill-chain stage.
   // A Cloud IDS record always carries the network 5-tuple or a threat id.
-  if (!finding?.networkInfo && !finding?.clientIp && !finding?.serverIp
+  // …and a bare `clientIp` is not a Cloud IDS signal either — every proxy, DNS
+  // and web product reports one. On its own it claimed an Akamai ETP record (a
+  // blocked Emotet C2 lookup) once the Umbrella gate released it. Cloud IDS
+  // always carries the network pair or its own threat id.
+  if (!finding?.networkInfo
+      && !(finding?.clientIp && finding?.serverIp)
       && finding?.threatId === undefined) return null;
   const category = String(finding.category ?? finding.threatName ?? "");
   const severity = String(finding.severity ?? finding.Severity ?? "").toUpperCase();
@@ -2173,20 +2178,61 @@ export function parseKnowBe4Json(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // KnowBe4 JSON: event_type + recipient_email + phishing_campaign + click_link + risk_score
   const eventType = obj.event_type ?? obj.eventType ?? obj.event ?? "";
-  const user = obj.recipient_email ?? obj.email ?? obj.user ?? "";
+  // KnowBe4's Phishing Security Test payload nests the target under `user`, so
+  // reading `obj.user` as a string produced "[object Object]" or nothing at all
+  // on the shape the product actually sends.
+  const user = obj.recipient_email ?? obj.email
+    ?? (typeof obj.user === "object" && obj.user ? (obj.user.email ?? obj.user.username) : obj.user)
+    ?? "";
   if (!eventType && !user) return null;
-  if (!obj.campaign_name && !obj.phish_link_clicked && !obj.risk_score) return null;
-  const campaign = obj.campaign_name ?? obj.campaign ?? "";
+  // `risk_score` is universal — every UEBA, SIEM and scoring product emits one
+  // — so paired with a bare user this gate claimed anything. An Exabeam UEBA
+  // session (risk 142, seven reasons, prod-db first access) was rendered as a
+  // KnowBe4 phishing-training record: `campaign=""`, `clicked=`, `training=false`.
+  // Require something only a phishing-simulation product emits.
+  // …and the marker list named none of the fields KnowBe4 actually sends.
+  // `pst_id` is its Phishing Security Test identifier and `phish_prone_percentage`
+  // its own metric — nothing else emits either — while `campaign_id` is the
+  // spelling its API uses for the campaign this list looked for as `campaign`.
+  // Without them a real "Clicked Link" event was declined here and reached the
+  // generic JSON handler: a user who took the bait on a payroll-themed
+  // simulation, stored with no campaign, no outcome and no principal.
+  if (!obj.campaign_name && !obj.campaign && !obj.campaign_id
+      && obj.pst_id === undefined && obj.phish_prone_percentage === undefined
+      && !obj.phish_link_clicked
+      && !obj.training_assigned && !obj.knowbe4 && obj.vendor !== "knowbe4") return null;
+  const campaign = obj.campaign_name ?? obj.campaign
+    ?? (typeof obj.template === "object" && obj.template ? obj.template.name : undefined)
+    ?? (obj.campaign_id !== undefined ? `campaign-${obj.campaign_id}` : "");
   const result = obj.clicked_link ?? obj.phish_link_clicked ?? obj.result ?? "";
   const riskScore = obj.risk_score ?? obj.riskScore ?? 0;
   const training = obj.training_assigned ?? obj.remediation ?? false;
-  const lvl: "error" | "warn" | "info" = (result === true || /clicked/i.test(String(result))) ? "warn" : "info";
+  // `event_type` IS the outcome on the PST payload — "Clicked Link", "Data
+  // Entered", "Attachment Open" — and only the separate `clicked_link` field
+  // was consulted, so the event that says the user took the bait graded `info`.
+  // "Data Entered" is worse than a click: credentials were typed.
+  const tookBait = /clicked|data entered|attachment open|macro enabled|replied/i.test(String(eventType));
+  const enteredData = /data entered|credential/i.test(String(eventType));
+  const lvl: "error" | "warn" | "info" =
+    enteredData ? "error"
+    : (result === true || /clicked/i.test(String(result)) || tookBait) ? "warn" : "info";
   return {
     timestamp: obj.sent_at ? new Date(obj.sent_at) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "knowbe4",
     level: lvl,
     category: "security",
-    message: `KnowBe4 ${eventType} user=${user} campaign="${campaign}" clicked=${result} risk=${riskScore} training=${training}`,
+    // Every clause was appended unconditionally, so a record that states no
+    // campaign and no click arrived as `campaign="" clicked= risk=0` — three
+    // values it never made.
+    message: [`KnowBe4 ${eventType}`,
+              user ? `user=${user}` : "",
+              campaign ? `campaign="${campaign}"` : "",
+              result !== "" && result !== undefined ? `clicked=${result}` : "",
+              riskScore ? `risk=${riskScore}` : "",
+              obj.phish_prone_percentage !== undefined ? `phish_prone=${obj.phish_prone_percentage}%` : "",
+              training ? `training=${training}` : "",
+              obj.ip ? `ip=${obj.ip}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.ip ?? obj.ip_address),
     user: safeUser(user),
     action: String(eventType),
     rawLine: JSON.stringify(obj),
@@ -2675,7 +2721,17 @@ export function parseDelineaJson(obj: any): NormalizedLog | null {
     source: "delinea-secret-server",
     level: lvl,
     category: "identity",
-    message: `Delinea ${eventType} user=${user} secret=${secretId}:${secretName} folder=${folder} ip=${ip} result=${result}`,
+    // Every clause was appended unconditionally, so a record that states no
+    // result — which is most of them, since Delinea only writes one on a
+    // failure — ended in `result=`, an empty assignment a reader takes as "the
+    // result was blank" rather than "there was none". Same for a secret with no
+    // folder or an event with no address.
+    message: [`Delinea ${eventType}`,
+              user ? `user=${user}` : "",
+              secretName || secretId ? `secret=${[secretId, secretName].filter(Boolean).join(":")}` : "",
+              folder ? `folder=${folder}` : "",
+              ip ? `ip=${ip}` : "",
+              result ? `result=${result}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
     sourceIp: safeIp(ip),
     action: eventType,

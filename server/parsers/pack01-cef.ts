@@ -5,6 +5,8 @@
 import {
   NormalizedLog, _MONTH_ABBR, _extractIOCsFromMessage, _hashIocs, _isJsonDoc, _parseRfc3164Utc, _suricataObserved, extractHashIocs, extractIPs,
   extractTimestamp, normalizeLevel, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
+  USER_PROSE_STOPWORDS,
+  worstLevel,
 } from "./common";
 import { parseAzureADSignIn } from "./pack02-sonicwall";
 import { parseAzureBlobJson, parseAzureNSGFlowJson } from "./pack12-batch-80-json-parsers";
@@ -105,7 +107,19 @@ export function parseCEF(line: string): NormalizedLog | null {
     timestamp: extensions.rt ? new Date(parseInt(extensions.rt) || extensions.rt) :
                extensions.end ? new Date(extensions.end) : new Date(),
     source: `${m[2]}/${m[3]}`,
-    level: normalizeLevel(m[7]),
+    // CEF field 7 is the vendor's severity, and some vendors do not vary it.
+    // Forcepoint stamps 0 on EVERY web transaction, permitted and blocked
+    // alike, so a blocked download from a Malicious Web Sites category graded
+    // `debug` — below `info`, below everything. The record says `act=blocked`
+    // right beside it. This is the mirror of the Check Point note above: there
+    // the action keyword alone under-alerted and the severity field was the
+    // fix; here the severity field alone under-alerts and the action is. Take
+    // the worst of the two, exactly as that path does, and never lower a
+    // record the vendor graded highly.
+    level: /^(?:block|deny|denied|drop|reject|quarantin|terminat|prevent)/i
+      .test(String(extensions.act ?? labelledVerdict ?? ""))
+      ? worstLevel(normalizeLevel(m[7]), "warn")
+      : normalizeLevel(m[7]),
     // CEF field 5 is the Device Event Class ID — the SIGNATURE identifier, which
     // the spec explicitly allows to be "a string or an integer". It was written
     // straight into `category`, so the taxonomy filled with per-event values:
@@ -130,7 +144,13 @@ export function parseCEF(line: string): NormalizedLog | null {
     message: ((extensions.msg
       ? `${m[6] || "cef"}: ${extensions.msg}`
       : (m[6] || line))
-      + (labelledVerdict ? ` action=${labelledVerdict}` : "")
+      // …and the VERDICT belongs in the text too. `labelledVerdict` reads only
+      // the labelled cs<N>Label/cs<N> pairs, so CEF's own standard `act=` key
+      // never reached the message: a Forcepoint record whose Name field reads
+      // "Transaction permitted" — its generic event label — was stored saying
+      // exactly that, while `act=blocked` sat unshown one field over. A message
+      // that states the opposite of what happened is worse than a thin one.
+      + (labelledVerdict ?? extensions.act ? ` action=${labelledVerdict ?? extensions.act}` : "")
       + (labelledExtra ? ` ${labelledExtra}` : "")
       + (extensions.deviceProcessName ? ` process=${extensions.deviceProcessName}` : "")
       + (extensions.fname ? ` file=${extensions.fname}` : "")).substring(0, 2000),
@@ -261,9 +281,22 @@ export function parseLEEF(line: string): NormalizedLog | null {
     },
     // Surface msg= alongside the EventID label so the scorer sees the
     // threat description (mirrors the CEF Bug #2 fix).
+    // …and when there is no `msg=` the fallback was the VENDOR and the EVENT
+    // ID: "Trend Micro 4000000". Deep Security, and LEEF generally, names the
+    // event in `name=` and describes it in `desc=` — a blocked Apache Struts
+    // OGNL injection carried its signature name, its severity and its action as
+    // parsed attributes and displayed none of them. Compose from what the
+    // record actually named; the vendor/id form remains the last resort.
     message: extensions.msg
       ? `${eventId || "leef"}: ${extensions.msg}`
-      : `${vendor} ${eventId}`,
+      : ([extensions.name || "",
+          extensions.desc && extensions.desc !== extensions.name ? extensions.desc : "",
+          extensions.cat ? `cat=${extensions.cat}` : "",
+          extensions.act ? `act=${extensions.act}` : "",
+          extensions.sev ? `sev=${extensions.sev}` : "",
+          extensions.src && extensions.dst
+            ? `${extensions.src} → ${extensions.dst}${extensions.dstPort || extensions.dstport ? ":" + (extensions.dstPort || extensions.dstport) : ""}` : ""]
+         .filter(Boolean).join(" ") || `${vendor} ${eventId}`),
     // identSrc is the LEEF "identity source" address — per the IBM QRadar /
     // Juniper JSA LEEF spec it is "an extra IPv4 or IPv6 address" that ties an
     // event to a true user/host identity, NOT a user name. It belongs at the
@@ -509,7 +542,16 @@ export function parseAuthLog(line: string): NormalizedLog | null {
   // captures 'admin'.
   const genericUser     = body.match(/\buser\s+(\S+?)(?:\s+from\b|\s+by\b|\s*$|[,;])/i)?.[1]
                         ?? body.match(/\bfor\s+(\S+?)(?:\s+from\b|\s+by\b|\s*$)/i)?.[1]
-                        ?? body.match(/\buser\s+([A-Za-z_][\w.@-]*)/i)?.[1];
+                        // …and this last fallback fires on ANY syslog body containing the
+                        // word "user" followed by a word, which in ordinary English prose is
+                        // constantly true. The stop-list lives in common.ts and is shared
+                        // with parseLogLine's post-parse enrichment, which harvests the same
+                        // shape — two divergent copies meant a word stopped in one still
+                        // slipped through the other.
+                        ?? (() => {
+                          const c = body.match(/\buser\s+([A-Za-z_][\w.@-]*)/i)?.[1];
+                          return c && !USER_PROSE_STOPWORDS.test(c) ? c : undefined;
+                        })();
   // 'su: (to root) alice on pts/0' — the "(to X)" form is su's signature
   // for a successful invocation. The user is the second token after.
   const suUser          = body.match(/^\(to\s+\S+\)\s+(\S+)\s+on\b/i)?.[1];
@@ -1872,6 +1914,13 @@ export function parseWindowsEventLog(line: string): NormalizedLog | null {
   // are the evidence (what it runs). The two action fields arrive already cut
   // on a safe boundary and `taskName` is bounded by its own readers, so
   // putWin's blind slice never fires on any of them.
+  // Hyper-V names the machine it acted on and nothing else does. The generic
+  // Windows path wins dispatch over the Hyper-V-specific parser for text and
+  // XML input, and it dropped VirtualMachineName entirely — so an Export of
+  // `dc01` (a full offline copy of a domain controller's disks, and with it
+  // every credential in the domain) arrived with the VM named only inside the
+  // free-text message, where no rule and no pivot can reach it.
+  putWin("vmName", dataOrKv("VirtualMachineName") ?? dataOrKv("VmName"), 128);
   putWin("taskName", taskName, 260);
   putWin("taskCommand", taskCommandCut, 300);
   putWin("taskArguments", taskArgsCut, 300);
@@ -2124,11 +2173,48 @@ export function parsePaloAlto(line: string): NormalizedLog | null {
   }
   timestamp ??= new Date(extractTimestamp(line));
 
+  // THREAT/TRAFFIC columns past the ones already read positionally below. Each
+  // is VALIDATED before it is used rather than trusted by index alone: if a
+  // firmware revision shifts the layout, the field is omitted instead of being
+  // labelled as something it is not. `severity` must be one of PAN-OS's own
+  // five words; `threatid` must not be a bare number (that would be a port or
+  // a count from a shifted column).
+  const panMisc = fields[31]?.trim() || "";
+  const panThreatRaw = fields[32]?.trim() || "";
+  const panThreat = panThreatRaw && !/^\d+$/.test(panThreatRaw) ? panThreatRaw : "";
+  const panSevRaw = fields[34]?.trim().toLowerCase() || "";
+  const panSev = /^(?:critical|high|medium|low|informational)$/.test(panSevRaw) ? panSevRaw : "";
+
   const base = {
     timestamp,
     source: "paloalto",
-    message: `PAN-OS ${logType}/${subType}: ${fields[fields.length - 1] || ""}`,
-    hostname: fields[2],
+    // The message was `PAN-OS TYPE/SUBTYPE: ` plus the LAST CSV field. Real
+    // PAN-OS records end in a run of empty padding columns, so that field is
+    // the empty string and the message stopped at the colon: a critical Apache
+    // Struts OGNL injection, reset by the firewall, said only "PAN-OS
+    // THREAT/vulnerability:" while the threat name, the severity, the URI and
+    // the verdict all sat unread in the same line.
+    message: [`PAN-OS ${logType}/${subType}:`,
+              panThreat, panSev ? `severity=${panSev}` : "",
+              panMisc ? `uri=${panMisc}` : "",
+              fields[30]?.trim() ? `action=${fields[30].trim()}` : "",
+              fields[7]?.trim() && fields[8]?.trim() ? `${fields[7].trim()} → ${fields[8].trim()}` : "",
+              // Fall back to the old behaviour only when nothing above matched,
+              // so a record in a layout this does not recognise is no worse off.
+              (panThreat || panSev || panMisc) ? "" : (fields[fields.length - 1] || "")]
+             .filter(Boolean).join(" "),
+    // fields[2] is the SERIAL NUMBER, and it was going into `hostname` — so a
+    // search for the firewall by the name it is known by (`pa-fw1`, right there
+    // in the syslog header) returned nothing, and the hostname column held a
+    // twelve-digit number. The header name wins; the serial keeps its own field.
+    hostname: line.match(/^<\d{1,3}>\s*(?:\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T[\d:.]{8,18}\S*)\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})\s/)?.[1]
+      || fields[2],
+    fields: {
+      ...(fields[2]?.trim() ? { deviceSerial: fields[2].trim().slice(0, 64) } : {}),
+      ...(panThreat ? { threatName: panThreat.slice(0, 200) } : {}),
+      ...(panSev ? { statedSeverity: panSev } : {}),
+      ...(panMisc ? { requestUrl: panMisc.slice(0, 500) } : {}),
+    },
     rawLine: line,
     parserUsed: "paloalto",
   };
@@ -2279,6 +2365,12 @@ export function parseCiscoSyslog(line: string): NormalizedLog | null {
   // them first and filed an IPS detection under plain "network", where no
   // intrusion dashboard or category-scoped rule ever looks.
   if (/%FTD-\d-43000[1-6]\b/i.test(line)) return null;
+  // Arista EOS emits the SAME `%FACILITY-severity-MNEMONIC` shape as IOS, and
+  // this parser runs first — so an Arista switch was reported as Cisco, with
+  // `source: cisco-mlag`. MLAG is Arista's terminology (Cisco's equivalent is
+  // vPC), as are VXLAN-CONTROLLER and ZTP mnemonics, so those identify the
+  // vendor even when the line never says "Arista".
+  if (/\bArista\b/i.test(line) || /%(?:MLAG|VXLAN|ZTP|LAUNCHER|SUPERVISOR)-\d-/i.test(line)) return null;
 
   const severityNum = parseInt(m[2]);
   const facility = m[1].toUpperCase();
@@ -2452,8 +2544,26 @@ export function parseFortinet(line: string): NormalizedLog | null {
     // "deny" with no IP / port / policy context, scoring 0 and getting
     // dropped. Compose a descriptive synthetic message from the structured
     // fields so the gate has actual text to score against.
+    // …and that fallback was only reached when `msg=` was ABSENT. FortiGate
+    // almost always sends one, and on a UTM record it is a generic sentence —
+    // "URL belongs to a denied category in policy" — while the specifics sit in
+    // their own keys. So a webfilter block of a command-and-control domain
+    // named neither the domain nor the category it was blocked under: the
+    // message said only that a URL had been denied. Append what the record
+    // identifies whenever `msg=` is present, instead of stopping at it.
     message: fullMsg
-      || `${type || "fortinet"}/${subtype || "log"}: ${fields.action || "log"}${
+      ? [fullMsg,
+         // On a UTM record `hostname=` is the DESTINATION FQDN, not the device.
+         fields.hostname && fields.hostname !== fields.devname ? `host=${fields.hostname}` : "",
+         fields.url ? `url=${fields.url}` : "",
+         fields.catdesc ? `category=${fields.catdesc}` : "",
+         fields.attack || fields.virus || fields.threatname
+           ? `threat=${fields.attack || fields.virus || fields.threatname}` : "",
+         fields.action ? `action=${fields.action}` : "",
+         fields.srcip && fields.dstip
+           ? `${fields.srcip} → ${fields.dstip}${fields.dstport ? ":" + fields.dstport : ""}` : "",
+         fields.policyid ? `policy=${fields.policyid}` : ""].filter(Boolean).join(" ")
+      : `${type || "fortinet"}/${subtype || "log"}: ${fields.action || "log"}${
             fields.srcip || fields.src ? ` src=${fields.srcip || fields.src}` : ""
          }${
             fields.dstip || fields.dst ? ` dst=${fields.dstip || fields.dst}` : ""
@@ -2470,8 +2580,19 @@ export function parseFortinet(line: string): NormalizedLog | null {
     protocol: safeProto(fields.proto || fields.service),
     action: fields.action || fields.status,
     user: safeUser(fields.user || fields.srcuser || fields.sender || fields.recipient || fields.authuser),
-    hostname: fields.devname || fields.hostname,
+    // NOT `|| fields.hostname` any more: on every UTM subtype that key is the
+    // DESTINATION domain, so a record without a devname put the domain the user
+    // was blocked from into the column naming the device that blocked it.
+    hostname: fields.devname || (type === "utm" ? undefined : fields.hostname),
     application: fields.app || fields.appcat,
+    fields: {
+      ...(fields.catdesc ? { category: String(fields.catdesc).slice(0, 128) } : {}),
+      ...(fields.url ? { requestUrl: String(fields.url).slice(0, 500) } : {}),
+      ...(type === "utm" && fields.hostname ? { destinationHost: String(fields.hostname).slice(0, 253) } : {}),
+      ...(fields.attack || fields.virus || fields.threatname
+        ? { threatName: String(fields.attack || fields.virus || fields.threatname).slice(0, 200) } : {}),
+      ...(fields.policyid ? { ruleName: String(fields.policyid).slice(0, 64) } : {}),
+    },
     rawLine: line,
     parserUsed: `fortinet-${product}`,
   };
@@ -2498,7 +2619,16 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
     /\bdb_name=/i, /\bstatement=/i, /\bdb_type=/i].reduce((n, re) => n + (re.test(line) ? 1 : 0), 0);
   if (_damKeys >= 2 || /\bDAM\b/.test(line)) return null;
   // XML format from ePO syslog: <EPOEvent ...> or contains McAfee/Trellix identifiers
-  const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|ENS |Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line);
+  // `ENS ` was in this alternation with the /i flag and no left boundary, so it
+  // matched the TAIL of any word ending in "ens" followed by a space — tokens,
+  // screens, opens, happens, listens, gardens. An HAProxy access log ending
+  // `"POST /v1/tokens HTTP/2.0"` was therefore claimed by the McAfee parser and
+  // rendered as `McAfee event ` with an empty message, source `mcafee-ens` and
+  // category web_filtering: a load balancer's 401 attributed to an endpoint
+  // security product that may not be in the estate at all. ENS is an
+  // initialism, so it is matched case-sensitively and on both boundaries.
+  const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line)
+    || /\bENS\b/.test(line);
   if (!isMcAfee) return null;
   // Cisco ESA mail logs NAME their AV engine ("verdict using engine: McAfee")
   // — that word made this parser claim the gateway's mail log and file a
@@ -2540,7 +2670,12 @@ export function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // Determine product type
   let mcProduct = "mcafee-epo";
   const productLower = (product || line).toLowerCase();
-  if (/endpoint security|ens\b|ens_/i.test(productLower)) mcProduct = "mcafee-ens";
+  // Same trap as the entry guard, one line further on: `ens\b` against the
+  // lowercased LINE matches the tail of "tokens"/"screens", so even a genuine
+  // ePO record could be filed under the wrong McAfee product because of an
+  // unrelated word in its message. The initialism is matched case-sensitively
+  // against the raw text; the descriptive spellings stay case-insensitive.
+  if (/endpoint security/i.test(productLower) || /\bENS(?:\b|_)/.test(product || line)) mcProduct = "mcafee-ens";
   else if (/viruscan|vse\b/i.test(productLower)) mcProduct = "mcafee-vse";
   else if (/mvision|edr\b|trellix edr/i.test(productLower)) mcProduct = "trellix-edr";
   else if (/dlp\b|data loss/i.test(productLower)) mcProduct = "trellix-dlp";
@@ -3753,11 +3888,19 @@ export function parseAzureLog(obj: any): NormalizedLog | null {
     }`.replace(/\s+/g, " ").trim(),
     // SignInLogs / AuditLogs diagnostic exports carry the client address in
     // properties.ipAddress rather than callerIpAddress.
+    // Every spelling above is the DIAGNOSTIC-EXPORT shape, where the payload
+    // hangs off `properties`. Log Analytics flattens the same events into table
+    // columns — SigninLogs and AuditLogs both expose `UserPrincipalName` and
+    // `IPAddress` at the top level — and a record in that shape reached this
+    // parser (operationName matches) and then lost both the account and the
+    // address, because nothing here looked outside `properties`.
     sourceIp: safeIp(obj.callerIpAddress || obj.properties?.clientIpAddress || obj.properties?.callerIpAddress)
-        || obj.properties?.ipAddress || initiator?.ipAddress,
+        || obj.properties?.ipAddress || initiator?.ipAddress
+        || safeIp(obj.IPAddress || obj.ipAddress),
     user: safeUser(obj.caller || claimUser || obj.identity?.claim?.email || obj.identity?.claim?.upn || obj.identity?.claim?.name)
         || obj.properties?.userPrincipalName || obj.properties?.userDisplayName
-        || initiator?.userPrincipalName || initiator?.displayName,
+        || initiator?.userPrincipalName || initiator?.displayName
+        || safeUser(obj.UserPrincipalName || obj.userPrincipalName),
     // operationName is the canonical Azure verb (Add user / Delete role /
     // Microsoft.Compute/virtualMachines/write) — surface it for rules.
     action: obj.operationName || obj.properties?.activityDisplayName || undefined,
@@ -4298,6 +4441,49 @@ export function parseDatabaseLog(line: string): NormalizedLog | null {
       : /^disconnection/.test(msg) ? "disconnect"
       : /authentication failed/.test(msg) ? "auth_failed"
       : undefined;
+    // ── pgaudit ──────────────────────────────────────────────────────────────
+    // pgaudit writes a documented CSV payload after `AUDIT: `:
+    //   AUDIT_TYPE,STATEMENT_ID,SUBSTATEMENT_ID,CLASS,COMMAND,OBJECT_TYPE,
+    //   OBJECT_NAME,STATEMENT,PARAMETER
+    // None of it was read. A `READ,SELECT,TABLE,public.cardholders` — the exact
+    // event pgaudit is deployed to produce — arrived as one prose string with
+    // no action, so the class, the command and the table touched were not
+    // queryable and no rule could group by object or by statement class.
+    //
+    // Split by hand rather than by regex: the STATEMENT field is quoted and
+    // routinely contains commas, and a quote-aware regex over attacker-supplied
+    // SQL is the shape this repo already has a ReDoS gate for.
+    const pgAuditBody = msg.startsWith("AUDIT: ") ? msg.slice(7) : undefined;
+    const pgAuditCols = (() => {
+      if (pgAuditBody === undefined) return undefined;
+      const out: string[] = [];
+      let cur = "", inQ = false;
+      for (let i = 0; i < pgAuditBody.length && out.length < 12; i++) {
+        const ch = pgAuditBody[i];
+        if (inQ) {
+          if (ch === '"') { if (pgAuditBody[i + 1] === '"') { cur += '"'; i++; } else inQ = false; }
+          else cur += ch;
+        } else if (ch === '"') inQ = true;
+        else if (ch === ",") { out.push(cur); cur = ""; }
+        else cur += ch;
+      }
+      out.push(cur);
+      return out;
+    })();
+    // Positions are fixed by the format above; a payload that is too short to
+    // reach them is left alone rather than read at a guess.
+    const pgAuditFields = (() => {
+      if (!pgAuditCols || pgAuditCols.length < 7) return undefined;
+      const [, stmtId, , cls, cmd, objType, objName, statement] = pgAuditCols;
+      const f: Record<string, string | number> = {};
+      if (cls) f.auditClass = cls.slice(0, 32);
+      if (cmd) f.command = cmd.slice(0, 64);
+      if (objType) f.objectType = objType.slice(0, 32);
+      if (objName) f.objectName = objName.slice(0, 200);
+      if (statement) f.statement = statement.slice(0, 500);
+      if (stmtId && /^\d{1,10}$/.test(stmtId)) f.statementId = Number(stmtId);
+      return Object.keys(f).length ? f : undefined;
+    })();
     // pg[1] ends with a tz abbreviation. V8's Date only understands a few US ones
     // (UTC/GMT/EST/PST/…); CET/IST/JST/MSK/AEST/… yield Invalid Date, and the
     // wrapper then silently replaces the real event time with ingest time (which
@@ -4319,7 +4505,11 @@ export function parseDatabaseLog(line: string): NormalizedLog | null {
       user: safeUser((pg[3] && pg[3].includes("@") ? pg[3].split("@")[0] : pg[3])?.replace(/^[\[\(]+/, "") || userFromMsg || undefined),
       sourceIp: safeIp(ipFromMsg),
       port: safePort(msg.match(/\bport=(\d+)/)?.[1]),
-      action: pgAction,
+      // pgaudit's COMMAND is the operation the server actually ran, and it is a
+      // better answer than the generic "statement" this fell back to.
+      action: (typeof pgAuditFields?.command === "string" && pgAuditFields.command
+        ? pgAuditFields.command.toLowerCase() : undefined) ?? pgAction,
+      fields: pgAuditFields,
       rawLine: line,
       parserUsed: "postgresql",
     };

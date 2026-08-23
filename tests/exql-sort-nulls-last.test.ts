@@ -20,6 +20,7 @@ import { db } from "../server/db";
 import { sql } from "drizzle-orm";
 import { executeExQL } from "../server/exqlEngine";
 import { randomUUID } from "crypto";
+import { purgeTenantVia } from "./_tenant-cleanup";
 
 const TENANT = "a5b0c1d2-e3f4-4a5b-8c6d-7e8f9a0b1c2d";
 let passed = 0, failed = 0; const failures: string[] = [];
@@ -82,7 +83,9 @@ async function main() {
     ok(vals[vals.length - 1] === null || vals[vals.length - 1] === undefined, "asc: null row still last", JSON.stringify(vals));
   }
 
-  await db.execute(sql`DELETE FROM security_logs WHERE tenant_id = ${TENANT}`);
+  // Deleting the logs left the TENANT behind, and a leaked tenant carries a full
+  // out-of-box rule library and skews later tests on this database (B52-TEST-001).
+  await purgeTenantVia((text) => db.execute(sql.raw(text)), TENANT);
 
   console.log(`\n=== exql-sort-nulls-last: ${passed} passed, ${failed} failed ===`);
   if (failures.length) console.log("FAILURES:\n" + failures.map(f => "  - " + f).join("\n"));

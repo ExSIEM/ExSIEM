@@ -21,7 +21,16 @@
 // or CI database, look at the top of the list, and give those tests the shared
 // teardown in tests/_tenant-cleanup.ts.
 //
-// Usage: DATABASE_URL=... node tools/leaked-test-tenants.mjs
+// `--gate` makes it a CI check as well as a report: it exits non-zero when a
+// tenant outside the declared baseline is present, so a suite that leaks fails
+// the build instead of quietly handing the next run a bigger database. Still no
+// deletions — failing loudly and letting a human look is the point.
+//
+// The baseline is `default` plus EXSIEM_BASELINE_TENANTS (comma-separated), so a
+// deployment with real tenants can declare its own rather than be told its
+// customers are leaks.
+//
+// Usage: DATABASE_URL=... node tools/leaked-test-tenants.mjs [--gate]
 import pg from "pg";
 
 if (!process.env.DATABASE_URL) {
@@ -62,10 +71,40 @@ for (const r of rows.slice(0, 25)) {
 if (rows.length > 25) console.log(`  … and ${rows.length - 25} more`);
 
 console.log(`\n  ${t.tenants} tenants · ${t.rules} correlation_rules · ${t.playbooks} soar_playbooks · ${t.size}`);
-console.log("\n  Each tenant is re-seeded on EVERY server boot, so this grows without bound.");
-console.log("  Give the tests that create these the shared teardown:\n");
+const BASELINE = new Set(
+  ["default", ...(process.env.EXSIEM_BASELINE_TENANTS ?? "").split(",")]
+    .map((s) => s.trim()).filter(Boolean),
+);
+const leaked = rows.filter((r) => !BASELINE.has(String(r.id)));
+
+if (!process.argv.includes("--gate")) {
+  console.log("\n  Boot-time seeding now skips tenants whose content is already current, so a");
+  console.log("  leak no longer re-seeds on every start — but it is still a tenant nobody");
+  console.log("  meant to keep, holding a full rule library and skewing later tests.");
+  console.log("  Give the tests that create these the shared teardown:\n");
+  console.log("      import { purgeTenant, tenantResidue } from \"./_tenant-cleanup\";");
+  console.log("      await purgeTenant(client, TENANT);");
+  console.log("      ok((await tenantResidue(client, TENANT)).total === 0, \"no residue\");\n");
+  await client.end();
+  process.exit(0);
+}
+
+// ── Gate mode ───────────────────────────────────────────────────────────────
+await client.end();
+if (leaked.length === 0) {
+  console.log(`\n✅ No tenant outside the declared baseline (${[...BASELINE].join(", ")}).\n`);
+  process.exit(0);
+}
+console.log(`\n❌ ${leaked.length} tenant(s) outside the baseline (${[...BASELINE].join(", ")}):\n`);
+for (const r of leaked.slice(0, 40)) {
+  console.log(`   ${String(r.id).padEnd(45)} ${String(r.rules).padStart(7)} rules  ${String(r.logs).padStart(7)} logs`);
+}
+if (leaked.length > 40) console.log(`   … and ${leaked.length - 40} more`);
+console.log("\n   A test that creates a tenant owns removing it. Add the shared teardown:\n");
 console.log("      import { purgeTenant, tenantResidue } from \"./_tenant-cleanup\";");
 console.log("      await purgeTenant(client, TENANT);");
 console.log("      ok((await tenantResidue(client, TENANT)).total === 0, \"no residue\");\n");
-
-await client.end();
+console.log("   `node tools/run-tests.cjs` purges and ATTRIBUTES leaks per test file —");
+console.log("   run it to find which test left these behind.");
+console.log("   If these are real tenants, declare them: EXSIEM_BASELINE_TENANTS=a,b,c\n");
+process.exit(1);

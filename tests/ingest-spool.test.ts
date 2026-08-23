@@ -30,7 +30,8 @@ section("append + accounting");
   ok(s.enabled(), "enabled with a positive cap");
   ok(!s.hasData(), "empty at start");
   const r = s.append([ev("1"), ev("2"), ev("3")]);
-  eq(r, { appended: 3, dropped: 0 }, "append 3 → appended 3, dropped 0");
+  eq(r, { appended: 3, dropped: 0, unserializable: 0, consumed: 3 },
+     "append 3 → appended 3, dropped 0, nothing unserializable, whole input consumed");
   ok(s.hasData(), "hasData after append");
   ok(s.sizeBytes() > 0, "sizeBytes > 0");
 }
@@ -119,7 +120,8 @@ section("cap semantics");
   s.append([ev("1")]);
   s.setMaxDiskMb(0);
   ok(!s.enabled(), "cap 0 → disabled");
-  eq(s.append([ev("2")]), { appended: 0, dropped: 0 }, "append is a no-op when disabled");
+  eq(s.append([ev("2")]), { appended: 0, dropped: 0, unserializable: 0, consumed: 0 },
+     "append is a no-op when disabled (and consumes nothing, so the caller keeps the event)");
   const b = s.nextBatch(10)!;
   eq(b.events.map((e) => e.id), ["1"], "already-spooled data still replayable when disabled");
 }
@@ -129,7 +131,8 @@ section("fsync=always");
 {
   const dir = join(root, "h");
   const s = createIngestSpool<Ev>({ dir, maxDiskMb: 50, fsync: "always" });
-  eq(s.append([ev("1"), ev("2")]), { appended: 2, dropped: 0 }, "fsync=always append works");
+  eq(s.append([ev("1"), ev("2")]), { appended: 2, dropped: 0, unserializable: 0, consumed: 2 },
+     "fsync=always append works");
   const s2 = createIngestSpool<Ev>({ dir, maxDiskMb: 50 });
   eq(s2.nextBatch(10)!.events.map((e) => e.id), ["1", "2"], "fsync=always data recovered after restart");
 }

@@ -64,8 +64,24 @@ cp .env.example .env
 
 # Edit .env with your values:
 # DATABASE_URL=postgresql://exsiem:changeme_strong_password@localhost:5432/exsiem_db
-# SESSION_SECRET=$(openssl rand -hex 32)
+# SESSION_SECRET=$(openssl rand -base64 64)
+# FIELD_ENCRYPTION_KEY=$(openssl rand -base64 32)  <- stored credentials, forensic
+#     signatures and the audit seal chain; falls back to SESSION_SECRET, which
+#     means rotating that one invalidates every existing signature and seal
+# PUBLIC_BASE_URL=https://siem.example.com  <- the address OTHER devices reach you
+#     at. Unset, the mobile QR code is built from your own browser origin, and a
+#     phone scanning http://127.0.0.1:5000 resolves it to itself
+# BACKUP_DIR=/var/lib/exsiem/backups   <- see step 3b; unset means backups fail at first use
 nano .env
+
+# 3b. Provision the backup destination (from-source installs only — install.sh
+#     does this for you). Without it, Backup & Recovery blocks Create Backup
+#     with "Recovery readiness: blocked" because the service user cannot write
+#     the default /var/lib/exsiem/backups. 0700: a backup file is the whole
+#     tenant with only field-level redaction.
+sudo mkdir -p /var/lib/exsiem/backups
+sudo chown "$(id -u):$(id -g)" /var/lib/exsiem/backups
+sudo chmod 700 /var/lib/exsiem/backups
 
 # 4. Install, migrate, build, start
 npm install
@@ -99,6 +115,47 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now exsiem
 sudo systemctl status exsiem
 ```
+
+---
+
+## Installing with pnpm
+
+The commands above use npm. This repository also ships `pnpm-lock.yaml` and `pnpm-workspace.yaml`, and `pnpm install --no-frozen-lockfile` is a supported path — it needs no manual approval step:
+
+```bash
+pnpm --version                      # must satisfy engines.pnpm in package.json
+pnpm install --frozen-lockfile      # exits 0; no `pnpm approve-builds` needed
+pnpm check                          # tsc
+pnpm build
+```
+
+**The pnpm version matters.** `package.json` declares `engines.pnpm`, and pnpm
+enforces it — an older pnpm stops with a message telling you to upgrade rather
+than failing in a way that looks like a repository defect. Two such failures
+were reported from older versions, and neither error names its real cause:
+
+- `ERR_PNPM_IGNORED_BUILDS`, sending you to an interactive `pnpm approve-builds`
+  — an older pnpm does not read the build-script policy from
+  `pnpm-workspace.yaml`, so it thinks nothing has been decided.
+- `SyntaxError: Invalid or unexpected token` partway through `pnpm build` — an
+  older pnpm generates a `node_modules/.bin/esbuild` shim that runs a *native*
+  binary through `node`.
+
+If you see either, check `pnpm --version` first.
+
+pnpm 10 and later will not run a dependency's `install`/`postinstall` script unless the project says which packages may run one. Left undeclared, the install either prints a warning and skips them all, or — in an environment that sets `strictDepBuilds` — exits **1** with `ERR_PNPM_IGNORED_BUILDS` and points you at an interactive `pnpm approve-builds` that an unattended deployment cannot answer.
+
+So the decision is committed to `pnpm-workspace.yaml` instead of left to whoever runs the install:
+
+| Package | Decision | Why |
+|---|---|---|
+| `bcrypt` | build | Password hashing. Ships prebuilt binaries for mainstream platforms; anything outside that set must compile, and an unbuilt bcrypt is a `require()` failure in the authentication path. |
+| `bufferutil` | build | Native frame masking for `ws`, which carries the live event streams. No linux-arm64 prebuild — an ARM host needs the compile. |
+| `esbuild` | build | Links the platform binary the build and `tsx` depend on. |
+| `es5-ext` | **refused** | Its postinstall prints a funding banner. Nothing depends on it running. |
+| `puppeteer` | **refused** | Downloads a ~150MB Chromium used only by the optional browser sweeps, which accept a system browser via `PUPPETEER_EXECUTABLE_PATH`. |
+
+`strictDepBuilds: true` is deliberate: if a future dependency wants to run a build script, the install fails until someone adds it to `onlyBuiltDependencies` or `ignoredBuiltDependencies` with a reason — rather than being skipped behind a warning nobody reads. CI runs this exact clean install on every change (`pnpm-clean-install`).
 
 ---
 

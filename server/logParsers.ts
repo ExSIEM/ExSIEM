@@ -19,6 +19,7 @@
 import {
   NormalizedLog, _extractDetectionFields, _extractIOCsFromMessage, _msgOrSummary, _parseRfc3164Utc, _str, extractIPs, extractTimestamp,
   normalizeAction, normalizeLevel, parseCsvLine, parseSeverityFromPRI, safeIp, safePort, safeProto, safeUser,
+  USER_PROSE_STOPWORDS,
 } from "./parsers/common";
 import {
   parseAIControlPlaneJson, parseAuditd, parseAuthLog, parseAzureLog, parseCEF, parseCiscoSyslog, parseCloudTrail, parseCloudflare,
@@ -45,7 +46,7 @@ import {
   parseAnsibleTower, parseAristaEOS, parseArtifactory, parseArubaOS, parseAzureAppGW, parseBINDNamed, parseBarracudaWAF, parseBeyondTrust,
   parseBlueCoatProxySG, parseBomgar, parseBroadcomPAM, parseCassandra, parseCatoNetworks, parseCentrify, parseCeph, parseCircleCI,
   parseCiscoACI, parseCiscoCatalyst, parseCiscoDNAC, parseCiscoESA, parseCiscoIosXE, parseCiscoNXOS, parseCiscoSDWAN, parseCiscoSNA,
-  parseCiscoUmbrellaCSV, parseCiscoWebex, parseCloudWatchText, parseCommvault, parseConsul, parseHashiCorpHclogJson, parseContainerRuntimeLogfmt, parseCortexAnalytics, parseDB2,
+  parseCiscoUmbrellaCSV, parseCiscoWebex, parseCloudWatchText, parseCommvault, parseConsul, parseHashiCorpHclogJson, parseOracleEBSSyslog, parseContainerRuntimeLogfmt, parseCortexAnalytics, parseDB2,
   parseDatadogAgent, parseDelinea, parseDovecot, parseDuoText, parseElasticsearchLog, parseEnvoy, parseExchange, parseExim,
   parseExtremeXOS, parseFMC, parseFTP, parseFalcoText, parseForescout, parseForgeRock, parseGitlabRunner, parseGlobalProtect,
   parseGrafana, parseHPEiLO, parseHadoop, parseInfobloxNIOS, parseInsightConnect, parseIvanti, parseIvantiVPN, parseJBoss,
@@ -130,7 +131,7 @@ import {
   parsecentreonSyslog,
 } from "./parsers/pack06-pam-secrets-extended";
 import {
-  parseAWSAPIGatewaySyslog, parseAWSBedrockSyslog, parseAirflowSyslog, parseAkamaiETPSyslog, parseAkamaiKonaSyslog, parseAnyRunSyslog, parseApacheNiFiSyslog, parseApigeeGatewaySyslog,
+  parseAWSAPIGatewaySyslog, parseAWSBedrockSyslog, parseAirflowSyslog, parseAkamaiEtpJson, parseAkamaiETPSyslog, parseAkamaiKonaSyslog, parseAnyRunSyslog, parseApacheNiFiSyslog, parseApigeeGatewaySyslog,
   parseAppgateSyslog, parseArcserveSyslog, parseArgoRolloutsSyslog, parseAvananSyslog, parseAzureAPIManagementSyslog, parseAzureOpenAISyslog, parseBackupExecSyslog, parseBarracudaWAFSyslog,
   parseBetterUptimeSyslog, parseBlueVoyantSyslog, parseBrakemanSyslog, parseBroadcomEmailSyslog, parseChainguardEnforceSyslog, parseCheckPointVPNSyslog, parseChecklySyslog, parseCiscoAnyConnectSyslog,
   parseCiscoSecureEmailSyslog, parseCitrixGatewaySyslog, parseCloudCustodianSyslog, parseCockroachDBSyslog, parseCodeQLSyslog, parseCohereSyslog, parseConnectWiseSIEMSyslog, parseCortexXSOARSyslog,
@@ -337,7 +338,8 @@ import {
   parseGCPSCC, parseGELF, parseGitHubActions, parseGitHubAudit, parseGitLabAudit, parseGraylogSyslog, parseGuardDutySyslog, parseHuntress,
   parseIllumio, parseInsightAppSec, parseInsightIDR, parseInsightVMSyslog, parseIronNet, parseJamf, parseJumpCloud, parseK8sAudit,
   parseKeeperSecurity, parseKongGateway, parseLacework, parseMISP, parseMSDefenderXDR, parseMalwarebytes, parseManageEngineAD, parseMetasploit,
-  parseMicrosoftIntune, parseMimecastSyslog, parseNessusScan, parseNetBox, parseNetskope, parseNozomi, parseOPAGatekeeper, parseOrca,
+  parseAuth0TenantLog, parseInsightIDRAlert, parsePingFederateAudit, parseSnykIssue,
+  parseOnePasswordEvent, parseLastPassReport, parseMicrosoftIntune, parseMimecastSyslog, parseNessusScan, parseNetBox, parseNetskope, parseNozomi, parseOPAGatekeeper, parseOrca,
   parseOsqueryJson, parsePantherSIEM, parsePingFederate, parsePingOneAudit, parsePrismaCloud, parsePrometheusAlert, parseQRadar, parseQRadarJson,
   parseQRadarSyslog, parseQualys, parseQualysSyslog, parseRapid7, parseSailPoint, parseSalesforce, parseSecureworks, parseSecuronix,
   parseSlackAudit, parseSnowflake, parseSnyk, parseSophosUTM, parseSophosXG, parseSophosXGJson, parseStamus, parseStrongDM,
@@ -349,7 +351,7 @@ import {
   _GENERIC_JSON_KEYS, _buildGenericJsonResult, _houseCategory, parseA10NetworksB205Json, parseA10NetworksB205Syslog, parseAbbAbilityJson, parseAbbAbilitySyslog, parseAbnormalSecurity,
   parseAppDynamics, parseAquaRuntimeJson, parseAquaRuntimeSyslog, parseArborDDoSB205Json, parseArborDDoSB205Syslog, parseArcSightB202Json, parseArcSightB202Syslog, parseArea1,
   parseAtlassian, parseAuth0Log, parseAzureADB201Json, parseAzureADB201Syslog, parseBarracudaWebGateway, parseBioCatchB208Json, parseBioCatchB208Syslog, parseCaddyAccess,
-  parseCatoJson, parseChronicle, parseCiscoSecureX, parseCiscoWebexJson, parseCloudflareAccessAudit, parseCloudflareGatewayDns, parseCribl, parseDatadog,
+  parseCatoJson, parseChronicle, parseCiscoSecureX, parseCiscoWebexJson, parseCloudflareAccessAudit, parseCloudflareGatewayDns, parseCloudflareGatewayHttp, parseCribl, parseDatadog,
   parseDockerEngineEvent, parseDropbox, parseElasticECS, parseElasticSecurity, parseEmersonDeltaVB209Json, parseEmersonDeltaVB209Syslog, parseExabeamB207Json, parseExabeamB207Syslog,
   parseF5AFMB205Json, parseF5AFMB205Syslog, parseFalcoB210Json, parseFalcoB210Syslog, parseFeaturespaceAricJson, parseFeaturespaceAricSyslog, parseFireEyeHX, parseForescoutJson,
   parseForgeRockB201Json, parseForgeRockB201Syslog, parseGlobalProtectJson, parseGoogleDrive, parseGurucuB207Json, parseGurucuB207Syslog, parseHoneywellForgeB209Json, parseHoneywellForgeB209Syslog,
@@ -952,6 +954,12 @@ function parseJSON(line: string): NormalizedLog | null {
     const extrahop = parseExtraHop(obj);
     if (extrahop) return extrahop;
 
+    // Akamai ETP JSON — the product had a syslog parser only, so its Security
+    // Events API output was unparsed and then mis-claimed by three unrelated
+    // parsers in turn as each generic gate ahead of it was tightened.
+    const etpJson = parseAkamaiEtpJson(obj);
+    if (etpJson) return etpJson;
+
     // HashiCorp hclog JSON (@level/@message/@timestamp) — Consul, Nomad, Vault
     // and Boundary all emit it, and every one of those parsers reads the TEXT
     // form only, so the family reached the generic handler unparsed.
@@ -961,6 +969,28 @@ function parseJSON(line: string): NormalizedLog | null {
     // Darktrace — needs pbid + score + device
     const darktrace = parseDarktrace(obj);
     if (darktrace) return darktrace;
+
+    // Rapid7 InsightIDR alert — needs a title plus an rrn or alert_type+priority
+    const insightIdr = parseInsightIDRAlert(obj);
+    if (insightIdr) return insightIdr;
+
+    // Snyk WEBHOOK payload — `{project, newIssues:[{issueData:{…}}]}`, which is
+    // what a SIEM actually receives. parseSnyk below handles the flat API issue
+    // object (`{id, severity, packageName}`); the two shapes are disjoint.
+    const snykIssue = parseSnykIssue(obj);
+    if (snykIssue) return snykIssue;
+
+    // 1Password Events API — needs target_user + category, its own pairing
+    const onePassword = parseOnePasswordEvent(obj);
+    if (onePassword) return onePassword;
+
+    // LastPass Enterprise report — PascalCase-with-underscore column names
+    const lastPass = parseLastPassReport(obj);
+    if (lastPass) return lastPass;
+
+    // Auth0 tenant log — needs a known `type` code + date + a client/connection
+    const auth0 = parseAuth0TenantLog(obj);
+    if (auth0) return auth0;
 
     // Netskope CASB — needs app + risk_level_id + type
     const netskope = parseNetskope(obj);
@@ -4184,6 +4214,10 @@ function parseJSON(line: string): NormalizedLog | null {
     const cfGatewayDns = parseCloudflareGatewayDns(obj);
     if (cfGatewayDns) return cfGatewayDns;
 
+    // Cloudflare Gateway HTTP — needs HTTPHost + URL + an Action or policy
+    const cfGatewayHttp = parseCloudflareGatewayHttp(obj);
+    if (cfGatewayHttp) return cfGatewayHttp;
+
     // Docker Engine event — needs Type + Action + Actor + timeNano/scope
     const dockerEvent = parseDockerEngineEvent(obj);
     if (dockerEvent) return dockerEvent;
@@ -4271,6 +4305,22 @@ function parseJSON(line: string): NormalizedLog | null {
       return cand.replace(/:\d+$/, "");
     })();
     const _nestedUser = obj?.user?.name ?? obj?.actor?.name ?? obj?.actor?.alternateId ?? obj?.attr?.principalName ?? obj?.attr?.user;
+    // Casing and spelling variants of keys this fallback ALREADY claims to read.
+    // A Citrix ShareFile audit row carries `UserEmail` and `IpAddress` in plain
+    // sight, and both were dropped — `ipAddress` was on the list, `IpAddress`
+    // was not, so an anonymous external download of a forecast workbook landed
+    // with no actor and no address. Products that reach this fallback are by
+    // definition the ones with no parser of their own, so the actor is either
+    // read here or lost. Only unambiguous actor spellings are added: an email,
+    // a UPN, and a bare string `actor` all name the principal who acted. IDs
+    // and account/tenant keys are deliberately left out — a wrong user is worse
+    // than an empty one, because an empty field cannot be counted while a
+    // fabricated one is treated as a real principal.
+    const _caseSrcIp = _str(obj.IpAddress) || _str(obj.IPAddress) || _str(obj.ip_address)
+      || _str(obj.IP) || _str(obj.SourceIPAddress) || _str(obj.RemoteIp) || _str(obj.remoteIp);
+    const _caseUser = _str(obj.User) || _str(obj.userEmail) || _str(obj.UserEmail) || _str(obj.user_email)
+      || _str(obj.userPrincipalName) || _str(obj.UserPrincipalName) || _str(obj.upn)
+      || (typeof obj?.actor === "string" ? obj.actor : undefined);
     const _nestedAction = obj?.event?.action ?? obj?.event?.outcome ?? obj?.action;
     return {
       timestamp: _ts,
@@ -4278,12 +4328,12 @@ function parseJSON(line: string): NormalizedLog | null {
       level: normalizeLevel(_str(obj.level) || _str(obj.severity) || _str(obj.log_level) || _str(obj.s) || "info"),
       category: _houseCategory(obj.category) || _houseCategory(obj.type) || _houseCategory(obj.facility) || _houseCategory(obj?.event?.category) || _houseCategory(obj.c) || "application",
       message: _str(obj.message) || _str(obj.msg) || _str(obj.log) || JSON.stringify(obj).substring(0, 500),
-      sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _nestedSrcIp),
+      sourceIp: safeIp(_str(obj.source_ip) || _str(obj.src_ip) || _str(obj.src) || _str(obj.client_ip) || _str(obj.remote_addr) || _str(obj.ClientIP) || _str(obj.clientIP) || _str(obj.remotehost) || _str(obj.remote_host) || _str(obj.sourceIPAddress) || _str(obj.SourceIP) || _str(obj.ip) || _str(obj.ipAddress) || _str(obj.callerIpAddress) || _str(obj.callerIp) || _str(obj.srcaddr) || _str(obj.aip) || _str(obj.x_forwarded_for) || _str(obj.reqEndUserIP) || _str(obj.PROXY_HOST) || _caseSrcIp || _nestedSrcIp),
       destinationIp: safeIp(_str(obj.dest_ip) || _str(obj.dst_ip) || _str(obj.destination_ip) || _nestedDstIp),
       port: safePort(typeof obj.port === "number" ? obj.port : safePort(obj.port ?? obj.dst_port ?? obj.dest_port)),
       protocol: safeProto(_str(obj.protocol) || _str(obj.proto)),
       action: _str(obj.action) || _str(obj.event_action) || _str(_nestedAction),
-      user: safeUser(_str(obj.user) || _str(obj.username) || _str(obj.user_name) || _str(obj.UserName) || _str(_nestedUser)),
+      user: safeUser(_str(obj.user) || _str(obj.username) || _str(obj.user_name) || _str(obj.UserName) || _str(_nestedUser) || _caseUser),
       hostname: _str(obj.hostname) || _str(obj.host) || _str(obj.computer) || _str(obj.MachineName),
       rawLine: line,
       parserUsed: "json",
@@ -5012,7 +5062,7 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   // Meraki appliance is not obliged to put the word "meraki" in its syslog:
   // the hostname is typically the device model prefix ("mx-branch-01"). Keep
   // the two in step, or a fix to the parser is dead code.
-  if ((NG.has(6712431)||NG.has(7697004)||NG.has(6384741)||NG.has(7562595)||NG.has(6649445)||NG.has(7633264)) && /*lit:flows,urls,alerts,security_event,events,type*/ /\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|\bevents\b|type=\w+/.test(trimmed) && (/meraki/i.test(trimmed) || /\b(?:mx|ms|mr|mv|mg)-[a-z0-9-]+\b/i.test(trimmed))) {
+  if ((NG.has(6712431)||NG.has(7697004)||NG.has(6384741)||NG.has(7562595)||NG.has(6649445)||NG.has(7633264)) && /*lit:flows,urls,alerts,security_event,events,type*/ /\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|\bevents\b|type=\w+/.test(trimmed) && (/meraki/i.test(trimmed) || /\b(?:mx|ms|mr|mv|mg)-[a-z0-9-]+\b/i.test(trimmed) || /\b(?:MX|MS|MR|MV|MG)\d+/i.test(trimmed))) {
     const parsed = parseMeraki(trimmed);
     if (parsed) return _memoHit(parseMeraki, parsed);
   }
@@ -5179,8 +5229,20 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     if (parsed) return _memoHit(parsePostfix, parsed);
   }
 
+  // PingFederate audit.log — the product's own default layout, `key:value`
+  // separated by `| `. Requires the product name plus subject/status.
+  if ((NG.has(7367022)||NG.has(7366189)) && /*lit:pingfederate,pf-audit*/ /\bPingFederate\b|\bpf-audit\b/i.test(trimmed)) {
+    const parsed = parsePingFederateAudit(trimmed);
+    if (parsed) return _memoHit(parsePingFederateAudit, parsed);
+  }
+
   // 48. Pulse Secure / Ivanti VPN
-  if ((NG.has(7370092)||NG.has(6911585)||NG.has(7369321)||NG.has(6387060)) && /*lit:pulsesecure,ivanti,pulse_secure,primaryusername,aut*/ /PulseSecure|ivanti|pulse_secure|primaryUsername=|AUT\d{8}/i.test(trimmed)) {
+  // The pre-filter carried its own copy of the parser's guard, `AUT\d{8}` bug
+  // included — eight digits where Ivanti Connect Secure writes five. Widening
+  // the parser alone would have been dead code, exactly as the Meraki note
+  // above says. The extra 3-gram hashes are ICS's other message-id prefixes, so
+  // a record carrying only an ADM/SYS/NWC/WEB/ERR id still reaches the parser.
+  if ((NG.has(7370092)||NG.has(6911585)||NG.has(7369321)||NG.has(6387060)||NG.has(6382701)||NG.has(7567731)||NG.has(7239523)||NG.has(7824738)||NG.has(6648434)) && /*lit:pulsesecure,ivanti,pulse_secure,primaryusername,aut,adm,sys,nwc,web,err*/ /PulseSecure|ivanti|pulse_secure|primaryUsername=|\b(?:AUT|ADM|SYS|NWC|WEB|ERR)\d{5,8}\b/i.test(trimmed)) {
     const parsed = parsePulseSecure(trimmed);
     if (parsed) return _memoHit(parsePulseSecure, parsed);
   }
@@ -5502,6 +5564,13 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7104866)||NG.has(7299699)) && /*lit:librenms,observium*/ /librenms|observium|LibreNMS/i.test(trimmed)) {
     const parsed = parseLibreNMS(trimmed);
     if (parsed) return _memoHit(parseLibreNMS, parsed);
+  }
+
+  // 94b. Oracle E-Business Suite audit. `MODULE=FND_` is EBS's own
+  // applications-object-library namespace and identifies it unambiguously.
+  if (/\bORACLE[- ]?EBS\b/i.test(trimmed) || /\bMODULE=FND_/i.test(trimmed)) {
+    const parsed = parseOracleEBSSyslog(trimmed);
+    if (parsed) return _memoHit(parseOracleEBSSyslog, parsed);
   }
 
   // 95. SAP security audit
@@ -12589,7 +12658,12 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7823726))) { /*lit:wandera_jamf_mtd_ext*/ const parsed = parseWanderaJamfMTDExtSyslog(trimmed); if (parsed) return _memoHit(parseWanderaJamfMTDExtSyslog, parsed); }
   if ((NG.has(7823726)||NG.has(6971757))) { /*lit:wandera_jamf_mtd_ext_event,wandera_jamf_mtd_ext,jamf*/ const parsed = parseWanderaJamfMTDExtJson(trimmed); if (parsed) return _memoHit(parseWanderaJamfMTDExtJson, parsed); }
   if ((NG.has(6582115))) { /*lit:docusign*/ const parsed = parseDocuSignAuditSyslog(trimmed); if (parsed) return _memoHit(parseDocuSignAuditSyslog, parsed); }
-  if ((NG.has(6582115))) { /*lit:docusign_audit_event,docusign*/ const parsed = parseDocuSignAuditJson(trimmed); if (parsed) return _memoHit(parseDocuSignAuditJson, parsed); }
+  // The DocuSign CONNECT webhook — the shape a SIEM receives — never names the
+  // vendor anywhere in the payload, so a pre-filter keyed on the `doc` 3-gram
+  // could never offer it to the parser however the parser's own guard was
+  // widened. `envelopeId` and the `/restapi/v2` path are what the payload does
+  // carry; the parser's guard remains the specific one.
+  if ((NG.has(6582115)||NG.has(6647414)) && /docusign|envelopeId|\/restapi\/v2/i.test(trimmed)) { /*lit:docusign_audit_event,docusign,envelopeid*/ const parsed = parseDocuSignAuditJson(trimmed); if (parsed) return _memoHit(parseDocuSignAuditJson, parsed); }
   if ((NG.has(6451064))) { /*lit:box_enterprise*/ const parsed = parseBoxEnterpriseAuditSyslog(trimmed); if (parsed) return _memoHit(parseBoxEnterpriseAuditSyslog, parsed); }
   if ((NG.has(6451064))) { /*lit:box_enterprise_audit_event,box_enterprise,box*/ const parsed = parseBoxEnterpriseAuditJson(trimmed); if (parsed) return _memoHit(parseBoxEnterpriseAuditJson, parsed); }
   if ((NG.has(6645614))) { /*lit:egnyte*/ const parsed = parseEgnyteAuditSyslog(trimmed); if (parsed) return _memoHit(parseEgnyteAuditSyslog, parsed); }
@@ -13519,7 +13593,12 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
     if (!result.user) {
       const m = /(?:^|[\s,;(\[])(?:for\s+)?user(?:name)?\s+([A-Za-z0-9._\\@-]{2,64})(?=[,;)\]\s]|$)/i.exec(line);
       const cand = m?.[1];
-      if (cand && !/^(found|none|unknown|name|id|list|account|access|agent|data|input|error|is|was|not|no|the|a|an)$/i.test(cand)) {
+      // The stop-list is shared with the generic syslog parser's own harvest of
+      // this shape (server/parsers/common.ts). It used to be a separate copy
+      // here, missing "directory" among others, so a word stopped there still
+      // arrived through this path: "for the user directory service" wrote
+      // `directory` into the user column of a record that names no principal.
+      if (cand && !USER_PROSE_STOPWORDS.test(cand)) {
         const u = safeUser(cand);
         if (u) result.user = u;
       }

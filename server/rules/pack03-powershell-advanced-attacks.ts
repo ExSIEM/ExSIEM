@@ -102,7 +102,7 @@ export const RULES_PACK03: SeedRule[] = [
     mitreTechniqueIds: ["T1537"],
   },
   {
-    name: "AWS EC2 Instance Metadata Service Abuse",
+    name: "Cloud Instance Metadata Service (IMDS) Abuse",
     description: "Detects attempts to access EC2 instance metadata service (IMDS) for credential theft from within instances.",
     ruleType: "pattern_match",
     conditions: [
@@ -205,22 +205,6 @@ export const RULES_PACK03: SeedRule[] = [
     alertTitle: "Secret/Credential Committed to Git",
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1552.001"],
-  },
-  {
-    name: "Container Image with Critical CVE Deployed",
-    description: "Detects deployment of container images that contain known critical vulnerabilities as identified by image scanning.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\btrivy|\\bgrype|\\bclair|\\bsnyk|\\banchore|image.{0,20}(\\bscan|\\bvuln)|\\bdocker|\\bcontainer|\\bregistry|CVE-[0-9]{4}-[0-9]+)" },
-      { field: "message", operator: "regex", value: "(?i)(critical\\s*[=:]\\s*[1-9]|severity\\s*[=:]\\s*critical|\\bCRITICAL\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Policy Violation",
-    alertTitle: "Container Image with Critical CVE Deployed",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1195.002"],
   },
   {
     name: "Infrastructure as Code Security Violation",
@@ -604,20 +588,18 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects DNS queries to algorithmically generated domains commonly used by malware for resilient C2 communication.",
     ruleType: "pattern_match",
     conditions: [
-      // This rule matched only text describing the FINDING ("algorithmically
-      // generated domain", "entropy high dns") — phrasing that appears in an
-      // analyst's write-up, never in a DNS log — so it could not fire on its
-      // own. Now: a high VOLUME of long-label lookups from one host.
-      { field: "message", operator: "regex", value: "(?i)(\\bdns\\b|\\bnamed|\\bquery\\b|\\bresolver|\\bin\\s+(a|\\baaaa|\\btxt|\\bcname)\\b)" },
-      // LENGTH ALONE IS NOT RANDOMNESS. `[a-z0-9]{10,}` matched the registrable
-      // domain of ordinary providers — "cloudfront.net" is 10 characters — so this
-      // fired on 100/100 CDN lookups (measured). Real DGA labels mix digits into
-      // the alphabetic run; legitimate long labels (cloudfront, googleapis,
-      // sharepoint, salesforce, microsoftonline) essentially never do. Requiring
-      // TWO digits inside a 12+ character label keeps the algorithmic-domain
-      // signal and drops the provider names. Still a heuristic — the sound
-      // version needs entropy scoring, which a flat regex cannot express.
-      { field: "message", operator: "regex", value: "(?i)\\b(?=[a-z0-9]*[0-9][a-z0-9]*[0-9])[a-z0-9]{12,}\\.(\\bcom|\\bnet|\\borg|\\binfo|\\bbiz|\\bru|\\bcn|\\btop|\\bxyz|\\bcc|\\bpw|\\btk|\\bml|\\bga|\\bcf|\\bgq|\\bsu)\\b" },
+      // Survivor of a pair, and the merge is a UNION OF CONDITIONS, not just of
+      // the first one. The retired rule's real work was in its SECOND condition —
+      // a seven-consonant run — and in a third the survivor never had: an
+      // exclusion for internal domains. Retiring it without folding both in took
+      // the consonant-dense scenario dark, and the efficacy gate caught it. That
+      // is the third merge this session to lose a detection by copying only
+      // condition[0].
+      { field: "message", operator: "regex", value: "(?i)(\\bdns\\b|\\bnamed|\\bquery\\b|\\bresolver|\\bnxdomain|\\bin\\s+(a|\\baaaa|\\btxt|\\bcname)\\b)" },
+      { field: "message", operator: "regex", value: "(?i)(\\b(?=[a-z0-9]*[0-9][a-z0-9]*[0-9])[a-z0-9]{12,}\\.(\\bcom|\\bnet|\\borg|\\binfo|\\bbiz|\\bru|\\bcn|\\btop|\\bxyz|\\bcc|\\bpw|\\btk|\\bml|\\bga|\\bcf|\\bgq|\\bsu)\\b|[bcdfghjklmnpqrstvwxz]{7,})" },
+      // Corporate hostnames are consonant-dense too. Without this the union
+      // would alert on srv-sqlcluster.corp.internal every time it resolved.
+      { field: "message", operator: "not_regex", value: "(?i)\\.(internal|local|lan|corp|intranet|home\\.arpa|localdomain)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -710,7 +692,11 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects unauthorized access to industrial data historians (OSIsoft PI, GE Historian, Wonderware) which store operational data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(osisoft.*pi.*unauthorized|GE.*historian.*anomaly|wonderware.*historian.*unauthorized|industrial.*database.*unexpected.*access)" },
+      // Every branch needed the log to state a CONCLUSION, so the rule could not
+      // fire on a real estate however the attack went. The verdict branches stay
+      // — a product that genuinely says this is real evidence — and what the
+      // system actually records is added alongside.
+      { field: "message", operator: "regex", value: "(?i)((OSIsoft|\\bPI[\\s_-]?(Data[\\s_-]?Archive|Web[\\s_-]?API|Vision|AF)\\b|Wonderware|AVEVA[\\s_-]?Historian|Canary[\\s_-]?Historian|GE[\\s_-]?(Proficy|Historian)|\\bPHD\\b)[^\\n]{0,60}(unauthori[sz]|denied|anomal|unexpected|bulk[\\s_-]?export|PIWorld)|\\b5450\\b[^\\n]{0,40}(pi|historian)|historian[^\\n]{0,40}(unauthori[sz]|unexpected[\\s_-]?access|bulk[\\s_-]?(read|export)))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -868,7 +854,7 @@ export const RULES_PACK03: SeedRule[] = [
       // into `message` — this fires on the physical-access leg of the correlation
       // while keeping the same threat intent, severity, and MITRE mapping.
       { field: "source", operator: "regex", value: "(?i)(\\bLenel|\\bGenetec|Software House|\\bCCURE|\\bMilestone|\\bBosch)" },
-      { field: "message", operator: "regex", value: "(?i)(access\\s+(\\bgranted|\\bdenied)|badge\\s+(\\bdenied|not\\s+authorized|\\bread)|door\\s+(\\bforced|held\\s+open)|anti-?passback|\\bcardholder|invalid\\s+badge)" },
+      { field: "message", operator: "regex", value: "(?i)(access\\s+(\\bgranted|\\bdenied)|badge\\s+(\\bdenied|not\\s+authori[sz]ed|\\bread)|door\\s+(\\bforced|held\\s+open)|anti-?passback|\\bcardholder|invalid\\s+badge)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 30,
@@ -883,7 +869,11 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects potential tailgating incidents where badge access logs show multiple door entries with only one badge swipe.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(tailgating.*detected|anti-passback.*violation|PACS.*multiple.*persons.*single.*badge|door.*held.*open.*too.*long|piggybacking.*alarm)" },
+      // Survivor of a pair with "Tailgating Incident Reported" — same technique,
+      // same severity, same three signals in different word order. Union of both
+      // sides: the tailgating/piggybacking alarm, an anti-passback violation, a
+      // two-persons-one-badge report and a door held open.
+      { field: "message", operator: "regex", value: "(?i)(tailgat\\w{0,4}[^\\n]{0,30}(detect|alarm|alert|incident|violat)|anti-?passback[^\\n]{0,20}violat|piggyback\\w{0,3}[^\\n]{0,30}(detect|alarm|alert|access)|(two|2|multiple)[^\\n]{0,20}person[^\\n]{0,20}(one|1|single)[^\\n]{0,20}badge|door[^\\n]{0,20}held[^\\n]{0,10}open[^\\n]{0,20}(too long|alarm|violat))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -898,7 +888,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects badge access to server rooms or data centers by users not in the approved access control list.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(server.*room.*unauthorized.*access|data.*center.*badge.*denied.*then.*entered|PACS.*server.*room.*anomaly|cage.*access.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(server.*room.*unauthori[sz]ed.*access|data.*center.*badge.*denied.*then.*entered|PACS.*server.*room.*anomaly|cage.*access.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -915,7 +905,13 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects any interaction with honeypots, canary tokens, or deception assets which indicates active threat actor presence.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(honeypot.*triggered|canary.*token.*accessed|deception.*asset.*interaction|honeynet.*connection|canary.*file.*opened|honey.*credential.*used)" },
+      // Survivor of FIVE rules. "Honey Credential Used in Authentication", "Honey
+      // User Account Login Attempt", "Honeypot Credentials Used in Production" and
+      // "Honeypot Service Accessed" all said the same thing: a deception asset was
+      // touched. The union crosses every noun (pot, net, token, file, credential,
+      // account, user, asset, service) with every verb, so a fifth spelling does
+      // not need a sixth rule. A honeypot being DEPLOYED stays quiet.
+      { field: "message", operator: "regex", value: "(?i)((honey|canary|decoy|deception|trap)[\\s_-]?(pot|net|token|file|credential|account|user|asset|service)[^\\n]{0,50}(trigger|access|used|open|login|logon|auth|\\bhit\\b|interact)|(trigger|access|used|login|auth)\\w{0,4}[^\\n]{0,40}(honeypot|honeytoken|canary[\\s_-]?(token|file|account))|canarytokens?\\.(com|org|net|io)|\\bthinkst\\b[^\\n]{0,30}canary)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -924,21 +920,6 @@ export const RULES_PACK03: SeedRule[] = [
     alertTitle: "Honeypot or Canary Token Triggered",
     mitreTactics: ["TA0007"],
     mitreTechniqueIds: ["T1083"],
-  },
-  {
-    name: "Honey User Account Login Attempt",
-    description: "Detects any login attempt against honeypot user accounts that should never be used, indicating active credential stuffing or insider knowledge.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(honey.*user.*login|decoy.*account.*auth|canary.*account.*access|trap.*account.*logon)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "Honeypot Account Login Attempt",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1078"],
   },
   {
     name: "Honey File Accessed",
@@ -1066,7 +1047,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects unexpected processes accessing the macOS Keychain, which stores passwords, certificates, and sensitive credentials.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(security.*find-generic-password|security.*find-internet-password|keychain.*dump|chainbreaker|keychain.*unauthorized.*access|OSX\\.KeyStealer)" },
+      { field: "message", operator: "regex", value: "(?i)(security.*find-generic-password|security.*find-internet-password|keychain.*dump|chainbreaker|keychain.*unauthori[sz]ed.*access|OSX\\.KeyStealer)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1158,7 +1139,7 @@ export const RULES_PACK03: SeedRule[] = [
     description: "Detects use of Windows Remote Management (WinRM) for lateral movement, particularly from unusual source hosts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(WinRM.*lateral|Enter-PSSession.*remote|Invoke-Command.*ComputerName|Evil-WinRM|winrm.*unauthorized.*source)" },
+      { field: "message", operator: "regex", value: "(?i)(WinRM.*lateral|Enter-PSSession.*remote|Invoke-Command.*ComputerName|Evil-WinRM|winrm.*unauthori[sz]ed.*source)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1220,7 +1201,14 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects XML External Entity (XXE) injection attempts that could read local files or cause SSRF.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(<!ENTITY.*SYSTEM|<!DOCTYPE.*ENTITY|xxe.*payload|xml.*external.*entity|file:///etc/passwd.*xml|SYSTEM.*file://)" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      // Survivor of a THREE-way now: "XML External Entity (XXE) Injection" and
+      // "XML External Entity Injection Detected" were folded in alongside the pair
+      // merged one release earlier. Added the PUBLIC identifier form and the
+      // `&xxe;` expansion, which neither of the retired rules' unions covered.
+      { field: "message", operator: "regex", value: "(?i)(<!ENTITY[^\\n]{0,60}(SYSTEM|PUBLIC)|<!DOCTYPE[^\\n]{0,80}ENTITY|xml[^\\n]{0,20}external[^\\n]{0,20}entity|SYSTEM[^\\n]{0,20}(file|expect|php):\\/\\/|&xxe;|ENTITY[^\\n]{0,40}SYSTEM[^\\n]{0,40}etc\\/passwd)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1406,7 +1394,10 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects HTML smuggling attacks where malicious files are assembled client-side from encoded blobs in HTML email attachments.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(html.*smuggling|html.*attachment.*base64.*blob|msSaveOrOpenBlob.*malicious|atob.*blob.*createObjectURL|html.*dropper.*detected)" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(html[^\\n]{0,20}smuggl|msSaveOrOpenBlob|atob\\([^\\n]{0,60}(blob|createObjectURL)|createObjectURL[^\\n]{0,40}(download|a\\.click)|html[^\\n]{0,40}base64[^\\n]{0,40}blob)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1468,7 +1459,11 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects unauthenticated or anomalous access to the Kubelet API which can allow node-level command execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kubelet.*api.*unauthenticated|10250.*anonymous|kubelet.*exec.*unauthorized|curl.*10250.*run|\\bkubeletctl)" },
+      // Survivor of a pair whose names differed by the capitalisation of "API".
+      // Union of both, plus kubeletctl by name and the read-only port 10255. The
+      // anonymous/unauthenticated test is bidirectional: a real line puts that
+      // word before the port as often as after it.
+      { field: "message", operator: "regex", value: "(?i)(\\bkubeletctl\\b|kubelet[^\\n]{0,60}(unauthenticated|unauthori[sz]|anonymous)|(10250|10255)[^\\n]{0,40}(anonymous|unauthenticated|unauthori[sz]|exploit|\\/run\\/|\\/exec\\/)|(anonymous|unauthenticated|unauthori[sz])[^\\n]{0,40}(10250|10255)|(curl|wget)[^\\n]{0,40}:10250|kubelet[^\\n]{0,40}(exec|run)[^\\n]{0,30}(unauthori[sz]|anonymous)|kubelet[^\\n]{0,40}cert[^\\n]{0,20}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1554,7 +1549,7 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects attackers abusing cloud event systems (SQS, SNS, Pub/Sub, EventBridge) to trigger functions for code execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SQS.*malicious.*message.*trigger|SNS.*abuse.*function|EventBridge.*unauthorized.*rule|Pub/Sub.*exploit.*trigger|event.*injection.*serverless)" },
+      { field: "message", operator: "regex", value: "(?i)(SQS.*malicious.*message.*trigger|SNS.*abuse.*function|EventBridge.*unauthori[sz]ed.*rule|Pub/Sub.*exploit.*trigger|event.*injection.*serverless)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1571,7 +1566,14 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects tampering with, disabling, or uninstallation of EDR agents, eliminating endpoint visibility.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EDR.*agent.*stopped|CrowdStrike.*tamper|SentinelOne.*disabled|Carbon.*Black.*uninstalled|Defender.*EDR.*stopped|Cortex.*XDR.*tamper|endpoint.*protection.*disabled)" },
+      // Rewritten on real evidence, and narrowed to the REMOVAL path. The prose chain
+      // needed a log naming the vendor and then saying "tamper"; nothing writes that.
+      // What is written is the service-control command or the vendor's own uninstall
+      // tool. Disabling protection while leaving the agent installed is a different
+      // action with a different remediation, and is now its own rule -- these two
+      // used to be near-duplicate prose chains covering neither.
+      { field: "message", operator: "regex", value: "(?i)((sc(\\.exe)?[^\\n]{0,16}(stop|delete)|net[\\s_]stop|systemctl[\\s_](stop|disable|mask)|Stop-Service)[^\\n]{0,60}(CSFalconService|CSAgent|falcon-sensor|SentinelAgent|SentinelOne|cbdefense|CarbonBlack|CylanceSvc|cortex|traps|MsMpEng|WinDefend|\\bSense\\b|sophos|mcafee)|CsUninstallTool|SentinelCtl[^\\n]{0,20}unload|wmic[^\\n]{0,80}(crowdstrike|sentinelone|carbon\\s?black)[^\\n]{0,30}call\\s+uninstall|(EDR|XDR|endpoint[\\s_](protection|security))[^\\n]{0,40}(agent[^\\n]{0,16})?(uninstall|removed|unloaded))" },
+      { field: "message", operator: "not_regex", value: "(?i)((polic|complian|awareness|training|course)[^\\n]{0,30}(complet|assign|pass)|(upgrade|migration)[^\\n]{0,40}(succeeded|completed)|approved[\\s_]maintenance)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1711,27 +1713,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     mitreTechniqueIds: ["T1021"],
   },
   {
-    name: "Sliver C2 Framework Detected",
-    description: "Detects network signatures and process artifacts associated with the Sliver C2 framework used by red teams and threat actors.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 3 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(sliver.*implant|sliver.*c2|sliver.*mtls|sliver.*wg.*beacon|\\bsliverd|sliver.*stager|grpc.*sliver))|(?:(Sliver.*C2.*beacon|sliver.*implant.*connect|sliver.*mtls.*C2|sliver.*wireguard.*tunnel|BishopFox.*sliver.*detect))|(?:(sliver.*implant.*C2|sliver.*framework.*beacon|sliver.*mtls.*C2|sliver.*wg.*C2|sliver.*stager.*detect|sliver.*C2.*server|sliver.*session.*active))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Sliver C2 Framework Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
-  {
     name: "Brute Ratel C4 Activity",
     description: "Detects Brute Ratel C4 (BRC4) framework activity which is sold to legitimate red teams but has been widely adopted by threat actors.",
     ruleType: "pattern_match",
@@ -1767,21 +1748,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     outputSeverity: "critical",
     outputCategory: "Command and Control",
     alertTitle: "Mythic C2 Framework Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
-  {
-    name: "Havoc C2 Framework Activity",
-    description: "Detects Havoc C2 framework demon implant activity, a modern C2 alternative popular among both red teams and threat actors.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(havoc.*c2|havoc.*demon|havoc.*framework.*agent|demon.*implant.*havoc|teamserver.*havoc)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Havoc C2 Framework Activity Detected",
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1071"],
   },
@@ -1874,7 +1840,7 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     description: "Detects GRE tunnel creation to external or unexpected destinations that could be used for C2 or data exfiltration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GRE.*tunnel.*external|protocol.*47.*unexpected|GRE.*unauthorized.*destination|ip.*proto.*47.*new.*destination)" },
+      { field: "message", operator: "regex", value: "(?i)(GRE.*tunnel.*external|protocol.*47.*unexpected|GRE.*unauthori[sz]ed.*destination|ip.*proto.*47.*new.*destination)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

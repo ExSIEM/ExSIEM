@@ -75,6 +75,23 @@ interface SearchResult {
   aiCorrected?: boolean;
   /** Non-fatal warnings (unknown command / field the engine ignored). */
   warnings?: string[];
+  /**
+   * True when these rows came from the tenant-scoped relational evidence store
+   * rather than from the executed query. The server has served this as a marked
+   * fallback since B50-UI-002; this page ignored the flag, so the rows arrived
+   * looking exactly like query results, with the discrepancy explained only by
+   * an amber sentence in a generic warnings list. A first-run engineer read
+   * "returned 0" and a Total Logs of 3 on one screen with nothing tying them
+   * together.
+   */
+  hotStoreFallback?: boolean;
+  /**
+   * Which fault the fallback covered for. Different remedies, so they are never
+   * rendered as one another: "indexing-lag" — the events are not searchable yet,
+   * retry works; "query-rewrite" — they ARE searchable and the executed query
+   * missed them, so only changing the query helps.
+   */
+  fallbackReason?: "indexing-lag" | "query-rewrite" | null;
 }
 
 interface LearnedSearch {
@@ -366,7 +383,9 @@ export default function LogSearchPage() {
       setSearchResults(data);
       toast({
         title: "Search Completed",
-        description: `Found ${data.totalCount} matching logs in ${data.executionTime}ms`,
+        description: data.hotStoreFallback
+          ? `The query matched 0 directly — showing ${data.totalCount} evidence-store match(es), in ${data.executionTime}ms`
+          : `Found ${data.totalCount} matching logs in ${data.executionTime}ms`,
       });
     },
     onError: (error: any) => {
@@ -970,6 +989,32 @@ export default function LogSearchPage() {
                 </div>
               )}
 
+              {/* Deterministic fallback as a RESULT MODE, not a footnote.
+                  These rows did not come from the query above them; saying so
+                  once, prominently, is what stops "0 direct matches" and three
+                  rendered rows reading as a contradiction. */}
+              {searchResults.hotStoreFallback && (
+                <div className="rounded-md border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 px-4 py-3" data-testid="evidence-fallback-banner">
+                  <div className="flex items-start gap-2">
+                    <Database className="h-4 w-4 mt-0.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <div className="text-sm text-gray-700 dark:text-gray-300 space-y-1">
+                      <div className="font-medium text-blue-900 dark:text-blue-200">
+                        Evidence-store results — the executed query matched 0 events directly
+                      </div>
+                      <div>
+                        The {searchResults.totalCount} record(s) below are keyword matches from this tenant's relational
+                        evidence store, shown because{" "}
+                        <code className="font-mono break-all">{searchResults.query}</code>{" "}
+                        returned nothing.{" "}
+                        {searchResults.fallbackReason === "indexing-lag"
+                          ? "Accepted events are still queued for indexing, so the search tier is behind — retrying shortly should return them from the query itself."
+                          : "Those events are indexed and searchable, so this is not indexing lag — the query is what has to change. Search the exact term in quotes, or use logs | search \"<term>\"."}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Non-fatal validation warnings — unknown command/field the
                   engine ignored (so the analyst knows a typo did nothing). */}
               {searchResults.warnings && searchResults.warnings.length > 0 && (
@@ -1046,8 +1091,13 @@ export default function LogSearchPage() {
                     <div className="flex items-center gap-2">
                       <Database className="h-4 w-4 text-blue-600" />
                       <div>
-                        <p className="text-2xl font-bold">{searchResults.totalCount ?? 0}</p>
-                        <p className="text-sm text-muted-foreground">Total Logs</p>
+                        <p className="text-2xl font-bold" data-testid="text-total-count">{searchResults.totalCount ?? 0}</p>
+                        {/* A shared "Total Logs" label over a number that is
+                            sometimes the query's and sometimes the evidence
+                            store's is the other half of the contradiction. */}
+                        <p className="text-sm text-muted-foreground">
+                          {searchResults.hotStoreFallback ? "Evidence-Store Matches" : "Total Logs"}
+                        </p>
                       </div>
                     </div>
                   </CardContent>
@@ -1098,7 +1148,9 @@ export default function LogSearchPage() {
               <Card>
                 <CardHeader>
                   <div className="flex items-center justify-between">
-                    <CardTitle>Log Entries ({(searchResults.logs ?? []).length})</CardTitle>
+                    <CardTitle>
+                      {searchResults.hotStoreFallback ? "Evidence-Store Entries" : "Log Entries"} ({(searchResults.logs ?? []).length})
+                    </CardTitle>
                     <div className="flex items-center gap-2">
                     <Button
                       variant={showRaw ? "default" : "outline"}

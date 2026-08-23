@@ -59,8 +59,97 @@ jobs:
       - run: npm ci
       - name: Repo integrity (version surfaces, changelog collisions, corpus labels)
         run: npx tsx tests/repo-integrity.test.ts
+      # B54-DOC-005: the published OpenAPI spec and Markdown API reference sat
+      # fifty releases behind the running build, so the advertised contract
+      # named a version nobody was running. Fails on any drift between VERSION,
+      # package.json and the two artifacts the API Documentation page serves.
+      - name: Published API artifacts name the build being shipped
+        run: npx tsx tests/api-docs-version-matches-build.test.ts
+      # The documented first-run command, and the one this job just ran. An
+      # override that names a direct dependency without matching its spec makes
+      # `npm install` exit EOVERRIDE before installing anything — which shipped,
+      # because every gate here runs AFTER `npm ci` and none of them asked
+      # whether npm could install the project at all.
+      - name: npm install contract (overrides vs direct dependencies, lockfile usable)
+        run: npx tsx tests/npm-install-contract.test.ts
+      - name: Onboarding progress is persisted, not fabricated
+        run: npx tsx tests/onboarding-progress-persistence.test.ts
+      # A setting an operator must choose before the product works has to be
+      # findable in the documents they read. Three audits in a row failed at
+      # installation because a new first-run setting reached .env.example and
+      # the reference, but not the install guides.
+      - name: First-run settings are documented in every install guide
+        run: npx tsx tests/first-run-docs-coverage.test.ts
+      # The product asserting something it has not verified: a wizard certifying
+      # production readiness, an investigation report that looks model-written
+      # when no model answered, an ingestion probe reporting green on a platform
+      # that has never received an event.
+      - name: First-run claims match what was actually verified
+        run: npx tsx tests/first-run-claims.test.ts
       - name: Security regression invariants (authz / SSRF / injection / detection)
         run: npx tsx tests/security-regression.test.ts
+      # Both are DB-free source gates for the same class: a screen reporting
+      # state that was true a moment ago, or that was never written at all.
+      - name: Control-plane freshness (no invalidated read is browser-cacheable; interrupted work stops claiming to run)
+        run: npx tsx tests/control-plane-freshness-and-recovery.test.ts
+      - name: B57 remediation (onboarding persists, narrative terminates, source test is visible, Ollama tested natively)
+        run: npx tsx tests/b57-remediation.test.ts
+      - name: Tenant workspace predicate (a selection binds every role; no tenant fails closed)
+        run: npx tsx tests/tenant-workspace-predicate.test.ts
+      - name: B57 extended (tenant source scope, IOC liveness, evidence on stitched offenses)
+        run: npx tsx tests/b57-extended-tenant-ioc.test.ts
+      # The DB-backed rule-verification ratchet skips wherever there is no
+      # database — which is every job but detection-gates. So the BASELINE it
+      # guards went stale unnoticed when five releases retired 51 rules. This
+      # bounds the checked-in baseline by the library the source actually
+      # defines, from source alone.
+      - name: Rule ledger baseline is not stale (bounded by the library that ships)
+        run: npx tsx tests/rule-ledger-baseline-freshness.test.ts
+      - name: Pipeline field extraction (a producer's address pair survives, whichever spelling and transport)
+        run: npx tsx tests/pipeline-field-extraction.test.ts
+      - name: Audit attribution (durable rows name the actor, tenant and affected object)
+        run: npx tsx tests/audit-attribution-durability.test.ts
+      - name: SOAR scheduler (scheduled playbooks dispatch, leader-only, cadence-floored, no stale settings)
+        run: npx tsx tests/soar-scheduler.test.ts
+      - name: README claims match the source (parser, rule, cloud and playbook counts)
+        run: npx tsx tests/readme-claims-match-source.test.ts
+      - name: System Health tells verified from unproven from not-configured (no "all systems healthy" without evidence)
+        run: npx tsx tests/health-status-truthfulness.test.ts
+      # This gate already existed and already caught maintenance_check_state being
+      # boot-created without being declared in drizzle.config.ts — it was simply
+      # never wired here, so the defect shipped in 2.1097.0 past a green CI run.
+      - name: Deploy/migration lifecycle (every boot-created table is excluded from db:push)
+        run: npx tsx tests/deploy-migration-lifecycle.test.ts
+      - name: Container stages carry every file they run (deploy build + migrate + VERSION identity)
+        run: npx tsx tests/container-artifact-completeness.test.ts
+      - name: AI model/task ACLs fail CLOSED (no unrestricted-on-error, no env-key bypass, atomic replacement)
+        run: npx tsx tests/ai-acl-fails-closed.test.ts
+      - name: SIEM evidence survives global middleware (no signature rejection, no query rewriting, one rate unit)
+        run: npx tsx tests/siem-evidence-survives-middleware.test.ts
+      - name: No confident answer without data (risk grade, SSRF policy, tenant readiness, coverage counts)
+        run: npx tsx tests/no-confident-answer-without-data.test.ts
+      - name: Route manifest (middleware order, no shadowed literals, no duplicate registrations)
+        run: npx tsx tests/route-manifest.test.ts
+      - name: Legacy forwarder ingest needs a hashed header secret, not a URL-path UUID
+        run: npx tsx tests/forwarder-credential.test.ts
+      - name: Read-scope inventory (every GET route is classified under a scope or baselined with a reason)
+        run: npx tsx tests/read-scope-inventory.test.ts
+      - name: AI microservice trust boundary (no public /ai/ proxy, service token, model allowlist, typed schemas, sha256 cache key)
+        run: npx tsx tests/ai-service-boundary.test.ts
+      - name: Deployment terminates TLS exactly once (no plaintext default, no double-nginx)
+        run: npx tsx tests/deployment-tls-topology.test.ts
+      - name: Private/reserved IPs never reach an external provider (one predicate, checked before the fetch)
+        run: npx tsx tests/ip-scope-centralized.test.ts
+      - name: A policy-store outage keeps enforcing the last known IP/session policy
+        run: npx tsx tests/policy-store-outage-keeps-enforcing.test.ts
+      - name: Ingest spool reports exact durability and honours segmentMaxBytes
+        run: npx tsx tests/ingest-spool-accounting.test.ts
+      - name: Offense triage context (risk seed, detection category, IOC count, MITRE techniques on correlation alerts)
+        run: npx tsx tests/offense-triage-context.test.ts
+      - name: Search fallback is a result mode (no "0 matches" beside rendered rows)
+        run: npx tsx tests/search-fallback-result-mode.test.ts
+      - name: Onboarding follows the chosen deployment model (an internal SOC has a true answer)
+        run: npx tsx tests/onboarding-deployment-model.test.ts
       - name: Notification chat-injection guards (mrkdwn / markdown escaping)
         run: npx tsx tests/notification-injection.test.ts
       - name: Notification dedup identity / severity mapping / Slack header length
@@ -137,8 +226,6 @@ jobs:
         run: npx tsx tests/agent-bundle.test.ts
       - name: Release hygiene (no interpreter caches or build-host artifacts in the tree or tracked)
         run: npx tsx tests/release-hygiene.test.ts
-      - name: Deb postinst failure semantics (activation failure exits non-zero; no-systemd is stated, not hidden)
-        run: npx tsx tests/deb-postinst-failure-semantics.test.ts
       - name: Token-rotation clipboard honesty (copyText contract under denied/insecure/no-DOM; no page claims "copied" while discarding the result)
         run: npx tsx tests/token-rotation-clipboard.test.ts
       - name: Crash-time ingest durability (fatal uncaughtException drains lanes to the spool)
@@ -414,7 +501,7 @@ jobs:
       - name: Agent event loss is reported, not just counted (all four drop paths emit; recovery carries the total; a rule reacts)
         run: npx tsx tests/agent-event-loss-reported.test.ts
       - name: A missing tenant fails closed (tenantPredicate throws rather than silently unscoping a query)
-        run: npx tsx tests/tenant-predicate-fail-closed.test.ts
+        run: npx tsx tests/tenant-workspace-predicate.test.ts
       - name: A containment that did not take is loud (agent grades its own outcome; a rule fires; success stays quiet)
         run: npx tsx tests/containment-failure-is-loud.test.ts
       - name: An expired response action alerts (sweep returns rows, severity follows the verb, one alert per action)
@@ -555,6 +642,29 @@ jobs:
         run: npx tsx tests/license-status-disclosure.test.ts
       - name: API-key read-scope floor (scoped keys can't read sensitive admin namespaces — users/audit/tenants/api-keys/integrations — their scope never granted)
         run: npx tsx tests/api-key-read-scope-floor.test.ts
+      # The AI half of that floor landed in 2.1100.0 with nothing exercising it —
+      # `git grep "read:ai" -- tests/` returned zero hits — so a key scoped
+      # read:logs reading the whole AI configuration surface would have come back
+      # silently. The coverage half reads the mounts out of server/, which is how
+      # /api/ai-analyst was found outside the rule.
+      - name: API-key AI read scope (read:logs and use:ai cannot read AI configuration; every mounted /api/ai* route is covered)
+        run: npx tsx tests/api-key-ai-read-scope.test.ts
+      # Two more namespaces that took keyAllowsReadToPath's lenient default: the
+      # endpoint-agent fleet (per-host OS/version, heartbeat liveness, and which
+      # hosts are NOT mTLS-pinned) and the executive security brief, which is both
+      # a telemetry summary and a model invocation.
+      - name: API-key agent-fleet and security-brief read scope
+        run: npx tsx tests/api-key-agent-fleet-scope.test.ts
+      # An unreadable role table used to restore the built-in admin set — which
+      # carries backups:* and agents:* that NEITHER seeder grants, so a database
+      # blip widened an admin on a stock install, and cached it for 30s.
+      - name: RBAC fails closed (a role-table outage denies, and is never cached)
+        run: npx tsx tests/rbac-fails-closed.test.ts
+      # A board PDF that printed "manageable" / "0h MTTR, reflecting the team's
+      # operational efficiency" from an all-zeros fallback after a telemetry
+      # failure, and two AI callsites that reached the platform key directly.
+      - name: Executive report and security brief are truthful and governed
+        run: npx tsx tests/report-and-brief-governance.test.ts
       - name: Fleet/API-key wave-2 hardening (shared node SSRF guard on ping+alerts; rotate refuses a revoked/expired source key)
         run: npx tsx tests/fleet-apikey-hardening.test.ts
       - name: API-key rotate grace window may only SHORTEN the retired secret's life (never extends a key whose policy expiry falls inside the window)
@@ -1195,6 +1305,303 @@ jobs:
             echo "✅ import graph loaded cleanly; reached the DATABASE_URL config check (F-01 fixed)."; exit 0
           fi
           echo "❌ Unexpected startup output — did not reach the DATABASE_URL config check."; exit 1
+
+  # ── Root-capable lane (Build 61 audit, operational follow-up) ───────────────
+  # tests/deb-postinst-failure-semantics.test.ts drives the real Debian postinst,
+  # which writes to /opt/exsiem-agent and /etc/systemd/system. It was running in
+  # the unprivileged security-gate lane, where creating /opt/exsiem-agent fails —
+  # an external audit hit exactly that and classified the failure as a sandbox
+  # permission gap rather than product behaviour, which is the right call and also
+  # means the test was proving nothing there.
+  #
+  # A container job runs as root, so the script reaches the activation block it
+  # exists to check: does a failed `systemctl` exit non-zero, and does a
+  # no-systemd host get told rather than congratulated.
+  packaging-root:
+    runs-on: ubuntu-latest
+    container: node:22
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - name: Confirm this lane is actually privileged (or the test proves nothing)
+        run: |
+          set -euo pipefail
+          [ "$(id -u)" = "0" ] || { echo "not root — this lane exists to be root"; exit 1; }
+          mkdir -p /opt/exsiem-agent && rmdir /opt/exsiem-agent
+          echo "root-capable: /opt is writable"
+      - name: Deb postinst failure semantics (activation failure exits non-zero; no-systemd is stated, not hidden)
+        run: npx tsx tests/deb-postinst-failure-semantics.test.ts
+
+  # ── Resource-sized lane, on demand (Build 61 audit, operational follow-up) ───
+  # The multi-node tests launch real manager/ingest nodes with multiple workers
+  # and a real connection budget. On a 4-core runner they are not a signal: an
+  # audit ran multinode-connection-exhaustion and ingest-node-live-acceptance in a
+  # constrained sandbox, both timed out after ~200s, and it correctly recorded
+  # them as inconclusive rather than as defects.
+  #
+  # Wiring them into every push would manufacture exactly that ambiguity on every
+  # PR, and a flaky required check gets ignored and then deleted. They run on
+  # demand instead (workflow_dispatch), so there is a button to press on a sized
+  # host — which is what the audit asked for, and better than a red X nobody
+  # trusts.
+  multinode-sized:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DATABASE_URL: postgresql://exsiem_mn:exsiem_mn_pw@localhost:5432/exsiem_mn
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Report the resources this run actually had
+        run: |
+          echo "cores: $(nproc)"; echo "memory:"; free -h || true
+          [ "$(nproc)" -ge 4 ] || echo "WARNING: fewer than 4 cores — these tests document instability below that."
+      - name: Start PostgreSQL and create a fresh database
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql || sudo service postgresql start
+          for i in $(seq 1 30); do pg_isready -h localhost && break || sleep 2; done
+          sudo -u postgres psql -c "CREATE USER exsiem_mn WITH PASSWORD 'exsiem_mn_pw' SUPERUSER;"
+          sudo -u postgres psql -c "CREATE DATABASE exsiem_mn OWNER exsiem_mn;"
+      - run: npx drizzle-kit push --force
+      - name: Multi-node connection-budget exhaustion and recovery
+        run: npx tsx tests/multinode-connection-exhaustion.test.ts
+        timeout-minutes: 20
+      - name: Real multi-worker ingest node acceptance
+        run: npx tsx tests/ingest-node-live-acceptance.test.ts
+        timeout-minutes: 20
+
+  # ── The container install path must actually build and migrate (F-001) ──────
+  # THE OTHER JOB THAT WAS MISSING, and the one that would have caught F-001.
+  #
+  # deploy/Dockerfile's builder stage copied client/, server/, shared/,
+  # migrations/ and scripts/ — not tools/ — and then ran `npm run build`, whose
+  # package `prebuild` script is tools/fetch-world-atlas.cjs. The build died with
+  # MODULE_NOT_FOUND before Vite or esbuild started. The same stage is what
+  # docker-compose builds for its mandatory `migrate` service, whose command is
+  # `node tools/db-push.cjs --force`, and the app waits on
+  # service_completed_successfully. So the documented production installation
+  # path could not build, and could not have migrated if it had.
+  #
+  # Nothing caught it because every container check in this repo reads the
+  # COMPOSE FILE, which references both missing files perfectly happily. A
+  # reference and a payload are different facts.
+  #
+  # tests/container-artifact-completeness.test.ts now compares them statically —
+  # it parses each stage's COPYs and asserts every file that stage runs is a file
+  # it carries. That is fast, runs in the security gate, and catches exactly this
+  # class. It cannot catch a build that fails for some OTHER reason, which is
+  # what this job is for.
+  #
+  # WHAT THIS PROVES: both Dockerfiles build from a clean checkout with no host
+  # node_modules; the compose migrate service completes against an EMPTY database;
+  # the app then reports healthy; and the packaged image knows its own version
+  # (F-009 — the root image omitted VERSION, so /api/health reported its
+  # hard-coded "2.0.0" fallback).
+  # WHAT IT DOES NOT: it does not exercise ClickHouse, nginx TLS, the AI service
+  # or any ingest protocol. It answers "does the documented install path come up
+  # on an empty volume", which is the question F-001 answered no to.
+  container-install-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build deploy/Dockerfile — both stages, clean context
+        run: |
+          set -euo pipefail
+          # The builder stage is the one F-001 broke, and it is also what the
+          # migrate service runs, so build it explicitly rather than only as an
+          # intermediate of the production target.
+          docker build -f deploy/Dockerfile --target builder -t exsiem-deploy:builder .
+          docker build -f deploy/Dockerfile --target production -t exsiem-deploy:prod .
+
+      - name: The builder stage carries the files it is commanded to run
+        run: |
+          set -euo pipefail
+          for f in tools/db-push.cjs tools/fetch-world-atlas.cjs; do
+            docker run --rm --entrypoint sh exsiem-deploy:builder -c "test -f /app/$f"               || { echo "❌ F-001 regression: /app/$f absent from the builder stage"; exit 1; }
+            echo "✅ builder carries $f"
+          done
+          docker run --rm --entrypoint sh exsiem-deploy:prod -c "test -f /app/tools/db-push.cjs"             || { echo "❌ production stage lacks tools/db-push.cjs, which entrypoint.sh prefers"; exit 1; }
+          echo "✅ production carries tools/db-push.cjs"
+
+      - name: Bring up the documented Compose stack on an empty volume
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          # Only the variables the stack refuses to start without. Everything
+          # else is optional by design and left unset on purpose, so this also
+          # proves a minimal install works.
+          cat > .env <<'ENVEOF'
+          DB_PASSWORD=ci-postgres-password
+          CLICKHOUSE_PASSWORD=ci-clickhouse-password
+          REDIS_PASSWORD=ci-redis-password
+          ENVEOF
+          echo "SESSION_SECRET=$(openssl rand -hex 48)" >> .env
+          echo "FIELD_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
+
+          # The migration service is the gate: the app service declares
+          # `depends_on: migrate: service_completed_successfully`.
+          docker compose up -d --wait postgres
+          docker compose up migrate
+          MIGRATE_RC=$(docker compose ps -a --format json migrate | python3 -c 'import sys,json;print(json.loads(sys.stdin.read().splitlines()[0])["ExitCode"])')
+          echo "migrate exit code: $MIGRATE_RC"
+          [ "$MIGRATE_RC" = "0" ] || { docker compose logs migrate; echo "❌ migrate did not exit 0"; exit 1; }
+
+          docker compose up -d exsiem
+          for i in $(seq 1 60); do
+            if docker compose exec -T exsiem curl -fsS http://localhost:5000/api/health >/dev/null 2>&1; then
+              echo "✅ app healthy after ${i}0s"; break
+            fi
+            [ "$i" = "60" ] && { docker compose logs exsiem | tail -80; echo "❌ app never became healthy"; exit 1; }
+            sleep 10
+          done
+
+      # F-009: the root production stage omitted VERSION, so every runtime version
+      # read fell back to a literal — health.ts to "2.0.0", updateService and AI
+      # agent identity to "unknown". Checked by reading the file out of each
+      # image rather than over HTTP: /api/health deliberately returns only
+      # {status, timestamp} (F-013 withholds the exact version from an
+      # unauthenticated probe) and /api/health/detailed is admin-gated, so asking
+      # the API would have tested nothing here.
+      - name: Both production images carry VERSION (F-009)
+        run: |
+          set -euo pipefail
+          EXPECTED=$(tr -d '[:space:]' < VERSION)
+          docker build -t exsiem-root:prod .
+          for image in exsiem-deploy:prod exsiem-root:prod; do
+            GOT=$(docker run --rm --entrypoint sh "$image" -c "cat /app/VERSION 2>/dev/null" | tr -d '[:space:]')
+            echo "$image -> '${GOT:-<absent>}' (VERSION file says '$EXPECTED')"
+            [ "$GOT" = "$EXPECTED" ] || { echo "FAIL: $image does not carry VERSION $EXPECTED"; exit 1; }
+          done
+          echo "OK: both production images carry VERSION $EXPECTED"
+
+      - name: Compose logs on failure
+        if: failure()
+        working-directory: deploy
+        run: docker compose logs --tail 200 || true
+
+      - name: Tear down
+        if: always()
+        working-directory: deploy
+        run: docker compose down -v || true
+
+  # ── The artifact a customer downloads must install (B57-INST-001) ───────────
+  # THE JOB THAT WAS MISSING. Every other job here runs `npm ci` in a checkout,
+  # and a checkout is not what a customer gets: they download the release ZIP
+  # (GitHub builds it with `git archive` from the tag) and run install.sh, which
+  # runs `npm ci` when it finds a package-lock.json.
+  #
+  # Builds 54–57 shipped a package.json whose root overrides conflicted with five
+  # of its own direct dependencies. npm rejects that before it opens a socket —
+  # so `npm ci` could not install ANY of those releases, on any network. It took
+  # an outside auditor to find it, and the reason is worth stating: `npm ci`
+  # catches the EOVERRIDE and reports "The `npm ci` command can only install with
+  # an existing package-lock.json", about a file that is present and valid. The
+  # true cause appears only under --verbose. A human skimming a failed log
+  # reasonably concludes the archive is missing a file.
+  #
+  # WHAT THIS PROVES: the exported tree installs with npm's own clean-install
+  # command and produces the binary install.sh checks for.
+  # WHAT IT DOES NOT: it does not run install.sh. That needs root, a supported
+  # distro and PostgreSQL. It runs install.sh's DEPENDENCY STAGE — the same npm
+  # command with the same flags and the same success test — and asserts against
+  # install.sh's source that those are still the ones it uses, so this gate
+  # cannot drift away from the script it stands in for.
+  release-artifact-installs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          # Deliberately NO npm cache. A warm cache can install a tree the
+          # registry alone would not, which is the opposite of what a first
+          # customer install proves.
+      - name: Export the exact artifact GitHub publishes for a tag
+        run: |
+          set -eu
+          git archive --format=zip -o /tmp/exsiem-release.zip HEAD
+          rm -rf /tmp/release && mkdir -p /tmp/release
+          unzip -q /tmp/exsiem-release.zip -d /tmp/release
+          ls /tmp/release | head
+      - name: The archive must carry the lockfile install.sh branches on
+        run: |
+          set -eu
+          # install.sh: `if [[ -f "$INSTALL_DIR/package-lock.json" ]]` chooses
+          # `npm ci` over `npm install`. A lockfile excluded from the archive
+          # would silently downgrade every customer to an unpinned install.
+          test -f /tmp/release/package.json
+          test -f /tmp/release/package-lock.json
+          test -f /tmp/release/install.sh
+      - name: install.sh still installs the way this job installs
+        run: |
+          set -eu
+          grep -q 'npm ci --no-audit --no-fund' install.sh
+          grep -q 'node_modules/.bin/vite' install.sh
+      - name: npm ci — the command install.sh runs, on the artifact it runs it on
+        working-directory: /tmp/release
+        run: npm ci --no-audit --no-fund
+      - name: …and install.sh's own success test must hold
+        run: test -x /tmp/release/node_modules/.bin/vite
+      - name: The override rules npm enforces, asserted directly
+        working-directory: /tmp/release
+        run: npx tsx tests/dependency-overrides-parity.test.ts
+
+  # ── Clean install under pnpm (B55-INST-001) ─────────────────────────────────
+  # The suite above installs with npm. This repo also ships pnpm-lock.yaml and
+  # pnpm-workspace.yaml, so an evaluator reasonably reaches for pnpm — and under
+  # pnpm >= 10 the documented command exited 1 with ERR_PNPM_IGNORED_BUILDS,
+  # naming five packages and directing the operator to an INTERACTIVE
+  # `pnpm approve-builds`. The build-script policy now lives in
+  # pnpm-workspace.yaml; this job is what keeps it true, by running the exact
+  # command a first-time operator runs, in a workspace that has never seen it.
+  pnpm-clean-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The version the repo REQUIRES (package.json engines.pnpm), not "latest
+      # 10" — B56-INST-001/002 were both an older pnpm behaving differently
+      # with the same repository, so the gate has to run the pinned one.
+      - name: Install the pnpm version this repo requires
+        run: |
+          set -eu
+          required="$(node -p "require('./package.json').engines.pnpm.replace(/^[^0-9]*/,'')")"
+          echo "engines.pnpm requires >= $required"
+          npm install -g "pnpm@$required"
+          pnpm --version
+      - name: The documented clean install must exit zero with no manual approval
+        run: pnpm install --frozen-lockfile
+      - name: No build script may be ignored by DEFAULT — every one is a declared decision
+        run: |
+          set -eu
+          out="$(pnpm ignored-builds)"
+          echo "$out"
+          # `pnpm ignored-builds` separates builds ignored BY POLICY (listed in
+          # ignoredBuiltDependencies, deliberate) from ones ignored because
+          # nobody decided — the second list is the defect this job guards.
+          if echo "$out" | sed -n '/Automatically ignored/,$p' | grep -qvE 'Automatically ignored|None|^\s*$'; then
+            echo "::error::a dependency build script is being ignored with no decision behind it — add it to onlyBuiltDependencies or ignoredBuiltDependencies in pnpm-workspace.yaml, with a reason"
+            exit 1
+          fi
+      - name: …and the installed tree must typecheck and build
+        run: |
+          pnpm check
+          pnpm build
+      - name: The documented command must not rewrite the committed lockfile
+        run: git diff --exit-code -- pnpm-lock.yaml
 
   # ── Go ingest processor ─────────────────────────────────────────────────────
   go-processor:

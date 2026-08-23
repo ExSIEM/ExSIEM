@@ -1557,12 +1557,19 @@ async function runPlaybookSteps(
   // 'cancelled' and an unconditional overwrite to 'completed'/'failed' would erase
   // it. When we didn't ourselves detect the cancel in-loop, guard the write so it
   // only applies while the row is not already cancelled.
+  const firstFailedStep = executionLog.find((entry) => entry.status === "failed");
+  const terminalError = firstFailedStep?.error
+    ? `${firstFailedStep.stepName}: ${firstFailedStep.error}`.slice(0, 2000)
+    : null;
   const finalUpdate = {
     status: finalStatus,
     completedAt,
     duration,
     stepsCompleted,
     stepsFailed,
+    // A failed run previously stored its cause only inside executionLog JSONB,
+    // leaving the list/detail error field blank and obscuring failed containment.
+    errorMessage: (finalStatus === "failed" || finalStatus === "completed_with_errors") ? terminalError : null,
     executionLog: cappedLogForDb,
     outputData: cappedContext,
   };

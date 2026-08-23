@@ -48,7 +48,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized access to legal case management systems containing privileged information.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(legal.*case.*management.*unauth|law.*firm.*DMS.*unauth.*access|Clio.*Filevine.*unauth.*legal|attorney.*client.*privileged.*unauth|legal.*document.*management.*breach)" },
+      // Was `legal.*case.*management.*unauth`. A legal DMS is identifiable by
+      // product — iManage, NetDocuments, Clio, Filevine, Worldox, ProLaw,
+      // Relativity — and the detectable event is a bulk export or mass download,
+      // not the word "unauthorized". An attorney opening their own matter stays
+      // quiet.
+      { field: "message", operator: "regex", value: "(?i)((Clio|Filevine|NetDocuments|iManage|Worldox|ProLaw|Relativity)[^\\n]{0,60}(bulk[\\s_-]?(export|download)|unauthori[sz]|mass[\\s_-]?download)|(matter|case)[\\s_-]?(file|document)[^\\n]{0,40}(bulk|mass)[^\\n]{0,20}(export|download)|attorney[\\s_-]?client[^\\n]{0,40}privileg\\w{0,3}[^\\n]{0,40}(unauthori[sz]|export|denied))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -108,26 +113,17 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Industry Vertical - Retail & E-Commerce ───────────────────────────────
   {
-    name: "POS Malware RAM Scraping",
-    description: "Detects Point-of-Sale RAM scraping malware reading payment card data from memory.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(POS.*RAM.*scraper.*detect|point.*of.*sale.*memory.*scrape|POS.*malware.*track.*data|credit.*card.*RAM.*scrape|POS.*terminal.*memory.*attack)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Collection",
-    alertTitle: "POS RAM Scraping Malware Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1005"],
-  },
-  {
     name: "E-Commerce Cart Data Skimming (Magecart)",
     description: "Detects Magecart-style payment card skimming scripts injected into e-commerce checkout.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Magecart.*skimmer.*detect|ecommerce.*card.*skim|checkout.*page.*inject.*script|payment.*form.*skim.*detect|web.*skimmer.*card.*harvest)" },
+      // Rewritten on real evidence, and absorbs "Credit Card Data Skimming Detected" --
+      // two prose chains for one technique, found by the evidence audit before either
+      // was touched. A skimmer is a script that should not be on the checkout page,
+      // and the browser itself reports it: a Content-Security-Policy violation naming
+      // the host it tried to reach, or a subresource-integrity mismatch on a script
+      // that changed underneath the page.
+      { field: "message", operator: "regex", value: "(?i)(\\bmagecart\\b|(CSP|content-security-policy)[^\\n]{0,60}(report|violation)[^\\n]{0,90}(checkout|payment|cart|billing)|subresource[\\s_-]?integrity[^\\n]{0,50}(mismatch|fail)[^\\n]{0,70}(checkout|payment|script)|(checkout|cart|payment|billing)[^\\n]{0,80}(script[\\s_-]?tag|<script|inline[\\s_-]?script)[^\\n]{0,70}(inject|unexpected|unknown[\\s_-]?(host|origin)|not[\\s_-]allow)|(card|\\bcvv\\b|\\bpan\\b)[^\\n]{0,30}(keylog|skim|harvest)[^\\n]{0,40}(form|checkout|\\bdom\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -142,7 +138,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects manipulation of inventory systems to hide theft or conduct fraud.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(inventory.*system.*manipulate.*fraud|stock.*count.*modify.*unauth|retail.*inventory.*tamper|POS.*inventory.*adjust.*unauthorized|warehouse.*inventory.*fraud.*detect)" },
+      { field: "message", operator: "regex", value: "(?i)(inventory.*system.*manipulate.*fraud|stock.*count.*modify.*unauth|retail.*inventory.*tamper|POS.*inventory.*adjust.*unauthori[sz]ed|warehouse.*inventory.*fraud.*detect)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -174,7 +170,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized access to sensitive actuarial and risk assessment data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(actuarial.*data.*unauth.*access|risk.*model.*data.*steal|insurance.*rating.*data.*unauth|underwriting.*data.*exfil|actuarial.*model.*access.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(actuarial.*data.*unauth.*access|risk.*model.*data.*steal|insurance.*rating.*data.*unauth|underwriting.*data.*exfil|actuarial.*model.*access.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -285,7 +281,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects alert from dark web monitoring service finding corporate credentials for sale.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dark.*web.*credential.*corp.*found|corporate.*credential.*dark.*web.*sale|breach.*monitoring.*corp.*cred.*detect|SpyCloud.*corp.*credential.*found|dark.*web.*monitoring.*alert.*corp)" },
+      // Was `dark.*web.*credential.*corp.*found`. Now reads the services that
+      // report this — SpyCloud, Recorded Future, Flashpoint, Constella, HIBP —
+      // the vocabulary of the finding itself (combo list, stealer log,
+      // breach_name, plaintext password recovered), and a credential described as
+      // exposed or for sale. A feed update is not a finding.
+      { field: "message", operator: "regex", value: "(?i)((SpyCloud|Recorded[\\s_-]?Future|Flashpoint|Intel471|Constella|DeHashed|\\bHIBP\\b)[^\\n]{0,80}(breach|credential|exposure|password)|(dark[\\s_-]?web|underground|combo[\\s_-]?list|stealer[\\s_-]?log)[^\\n]{0,60}(credential|password|corporate|employee|account)|(credential|password)[^\\n]{0,40}(exposed|leaked|for sale)[^\\n]{0,40}(dark[\\s_-]?web|breach|paste)|breach_name|plaintext password recovered)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
@@ -300,7 +301,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects notification from threat intel of corporate data posted on ransomware leak sites.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ransomware.*leak.*site.*corp.*data|dark.*web.*data.*leak.*detect|extortion.*site.*corp.*data.*post|double.*extortion.*data.*post|ransomware.*group.*data.*publish)" },
+      // Was `ransomware.*leak.*site.*corp.*data`. Now reads a leak/extortion site
+      // naming a victim, the current groups by name, and a .onion portal
+      // publishing. `Play` is deliberately absent from the group list: it is too
+      // common a word to carry a critical, and the leak-site branch covers it.
+      { field: "message", operator: "regex", value: "(?i)((leak|extortion|shame)[\\s_-]?(site|blog|portal)[^\\n]{0,60}(post|publish|listed|victim|company)|(LockBit|Cl0p|\\bClop\\b|BlackBasta|Akira|RansomHub|BianLian|Medusa|Qilin|INC Ransom)[^\\n]{0,60}(leak[\\s_-]?site|victim|publish|post)|double[\\s_-]?extortion[^\\n]{0,40}(post|publish|leak)|\\.onion[^\\n]{0,60}(victim|leak|publish))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
@@ -422,7 +427,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized access to vehicle fleet telematics platforms that could allow remote vehicle tracking or control.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(fleet.*telematics.*unauthorized|vehicle.*tracking.*API.*abuse|GPS.*fleet.*credential.*invalid|telematics.*platform.*brute|fleet.*management.*unauthorized.*login|OBD.*remote.*access.*alert)" },
+      { field: "message", operator: "regex", value: "(?i)(fleet.*telematics.*unauthori[sz]ed|vehicle.*tracking.*API.*abuse|GPS.*fleet.*credential.*invalid|telematics.*platform.*brute|fleet.*management.*unauthori[sz]ed.*login|OBD.*remote.*access.*alert)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -437,7 +442,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects intrusion attempts against railway SCADA systems controlling signaling, switching, or traction power.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rail.*SCADA.*intrusion|railway.*signaling.*unauthorized|train.*control.*system.*anomaly|CBTC.*unauthorized.*command|signaling.*PLC.*tamper|traction.*SCADA.*alert|switch.*control.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(rail.*SCADA.*intrusion|railway.*signaling.*unauthori[sz]ed|train.*control.*system.*anomaly|CBTC.*unauthori[sz]ed.*command|signaling.*PLC.*tamper|traction.*SCADA.*alert|switch.*control.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -452,7 +457,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized commands or access to aviation ground support systems including ACARS, ADS-B injectors, or airport management systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ACARS.*unauthorized|ADS-B.*inject|airport.*management.*system.*intrusion|aviation.*ground.*system.*tamper|ASMGCS.*unauthorized|flight.*data.*recorder.*tamper|air.*traffic.*control.*spoof)" },
+      { field: "message", operator: "regex", value: "(?i)(ACARS.*unauthori[sz]ed|ADS-B.*inject|airport.*management.*system.*intrusion|aviation.*ground.*system.*tamper|ASMGCS.*unauthori[sz]ed|flight.*data.*recorder.*tamper|air.*traffic.*control.*spoof)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -467,7 +472,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects compromise of port management systems, cargo tracking, or vessel traffic services.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(port.*management.*unauthorized|cargo.*tracking.*tamper|vessel.*traffic.*system.*intrusion|maritime.*SCADA.*alert|AIS.*spoof|berth.*management.*unauthorized|container.*tracking.*system.*compromise)" },
+      { field: "message", operator: "regex", value: "(?i)(port.*management.*unauthori[sz]ed|cargo.*tracking.*tamper|vessel.*traffic.*system.*intrusion|maritime.*SCADA.*alert|AIS.*spoof|berth.*management.*unauthori[sz]ed|container.*tracking.*system.*compromise)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -482,7 +487,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects manipulation of logistics tracking systems that could mask theft or diversion of shipments.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(shipment.*tracking.*tamper|logistics.*data.*modified.*unauthorized|package.*status.*altered.*anomaly|supply.*chain.*tracking.*injection|waybill.*unauthorized.*update|freight.*system.*unauthorized.*modify)" },
+      { field: "message", operator: "regex", value: "(?i)(shipment.*tracking.*tamper|logistics.*data.*modified.*unauthori[sz]ed|package.*status.*altered.*anomaly|supply.*chain.*tracking.*injection|waybill.*unauthori[sz]ed.*update|freight.*system.*unauthori[sz]ed.*modify)" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 15,
@@ -499,7 +504,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized access to clinical trial management systems or patient trial data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(clinical.*trial.*unauthorized.*access|CTMS.*unauthorized|trial.*data.*exfil|patient.*trial.*record.*access.*anomaly|EDC.*system.*unauthorized|clinical.*study.*data.*breach|IND.*data.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(clinical.*trial.*unauthori[sz]ed.*access|CTMS.*unauthori[sz]ed|trial.*data.*exfil|patient.*trial.*record.*access.*anomaly|EDC.*system.*unauthori[sz]ed|clinical.*study.*data.*breach|IND.*data.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -514,7 +519,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects access to proprietary drug formulation databases or compound libraries indicative of IP theft.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(drug.*formula.*download|compound.*library.*bulk.*access|proprietary.*formula.*export|pharmaceutical.*IP.*exfil|molecule.*database.*unauthorized.*query|synthesis.*route.*download|drug.*compound.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(drug.*formula.*download|compound.*library.*bulk.*access|proprietary.*formula.*export|pharmaceutical.*IP.*exfil|molecule.*database.*unauthori[sz]ed.*query|synthesis.*route.*download|drug.*compound.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 2 },
     timeWindowMinutes: 15,
@@ -529,7 +534,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized modification of FDA regulatory submission documents or validation data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FDA.*submission.*tamper|regulatory.*document.*unauthorized.*modify|NDA.*data.*alteration|IND.*submission.*tamper|clinical.*data.*integrity.*violation|GxP.*data.*unauthorized.*modify|validation.*data.*tamper)" },
+      // Was `FDA.*submission.*tamper`. A GxP system reports this as an audit
+      // trail being switched off, a locked eCTD document changed afterwards, a
+      // record deleted without a reason code, or an electronic signature bypassed
+      // — all of which are 21 CFR Part 11 events. An audit trail being ENABLED is
+      // the control working.
+      { field: "message", operator: "regex", value: "(?i)(21[\\s_-]?CFR[\\s_-]?Part[\\s_-]?11|audit[\\s_-]?trail[^\\n]{0,40}(disabl|delet|purg|turned?[\\s_-]?off)|(GxP|GMP|GLP)[^\\n]{0,60}(modif|delet|alter)[^\\n]{0,40}(unauthori[sz]|without)|(eCTD|submission)[^\\n]{0,50}(document|dataset|record)[^\\n]{0,40}(modif|alter|tamper|delet)|(electronic[\\s_-]?signature|e-?signature)[^\\n]{0,30}(bypass|forged|reused))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -546,43 +556,17 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects tampering with precision agriculture IoT sensors controlling irrigation, fertilization, or crop monitoring.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(agricultural.*sensor.*tamper|irrigation.*control.*unauthorized|precision.*farm.*IoT.*anomaly|crop.*monitoring.*system.*intrusion|soil.*sensor.*data.*tamper|livestock.*monitoring.*unauthorized|farm.*automation.*unauthorized)" },
+      // Every branch needed the log to state a CONCLUSION, so the rule could not
+      // fire on a real estate however the attack went. The verdict branches stay
+      // — a product that genuinely says this is real evidence — and what the
+      // system actually records is added alongside.
+      { field: "message", operator: "regex", value: "(?i)((tamper[\\s_-]?(switch|alarm|detect|flag)|enclosure[\\s_-]?(open|breach)|case[\\s_-]?intrusion|calibration[^\\n]{0,20}(chang|overrid|reset))[^\\n]{0,60}(sensor|node|gateway|probe|irriga|soil|silo|livestock|greenhouse)|(soil|moisture|silo|irrigation|livestock|greenhouse|grain)[^\\n]{0,30}sensor[^\\n]{0,40}(tamper|spoof|unauthori[sz]|implausible|out[\\s_-]?of[\\s_-]?range))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 15,
     outputSeverity: "high",
     outputCategory: "ICS/OT",
     alertTitle: "Agricultural IoT Sensor Tampering",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1565"],
-  },
-  {
-    name: "Food Safety SCADA System Intrusion",
-    description: "Detects intrusion into food production SCADA systems controlling pasteurization, temperature monitoring, or processing.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(food.*safety.*SCADA.*intrusion|pasteurization.*control.*unauthorized|food.*processing.*PLC.*tamper|temperature.*monitoring.*SCADA.*anomaly|HACCP.*system.*unauthorized|food.*production.*control.*intrusion)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "ICS/OT",
-    alertTitle: "Food Safety SCADA Intrusion Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1489"],
-  },
-  {
-    name: "Water Treatment SCADA Chemical Dosing Manipulation",
-    description: "Detects unauthorized changes to chemical dosing controls in water treatment SCADA systems.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(water.*treatment.*chemical.*dosing.*unauthorized|chlorine.*dosing.*setpoint.*changed|fluoride.*control.*unauthorized.*modify|water.*SCADA.*chemical.*setpoint.*anomaly|treatment.*plant.*dosing.*tamper|water.*safety.*control.*unauthorized)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "ICS/OT",
-    alertTitle: "Water Treatment Chemical Dosing Manipulation",
     mitreTactics: ["TA0040"],
     mitreTechniqueIds: ["T1565"],
   },
@@ -593,7 +577,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized command sequences sent to satellite ground stations or mission control systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(satellite.*ground.*station.*unauthorized|mission.*control.*command.*anomaly|satellite.*command.*uplink.*unauthorized|ground.*segment.*intrusion|spacecraft.*command.*unauthorized|TT&C.*unauthorized.*access|satellite.*ops.*unauthorized)" },
+      // Every branch needed the log to state a CONCLUSION, so the rule could not
+      // fire on a real estate however the attack went. The verdict branches stay
+      // — a product that genuinely says this is real evidence — and what the
+      // system actually records is added alongside.
+      { field: "message", operator: "regex", value: "(?i)((telecommand|\\bTC\\b[\\s_-]?(frame|packet)|\\bCCSDS\\b|\\bAPID\\b|uplink)[^\\n]{0,50}(unauthori[sz]|unexpected|reject|invalid|spoof|replay|denied)|ground[\\s_-]?station[^\\n]{0,40}(unauthori[sz]|unexpected[\\s_-]?command|rogue)|(spacecraft|satellite)[^\\n]{0,30}command[^\\n]{0,30}(unauthori[sz]|reject|invalid|out[\\s_-]?of[\\s_-]?sequence))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -608,7 +596,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects potential exfiltration of ITAR-controlled technical data from defense contractor systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ITAR.*data.*exfil|export.*controlled.*data.*unauthorized.*transfer|defense.*technical.*data.*upload|controlled.*technical.*information.*exfil|EAR.*controlled.*data.*transfer|defense.*contractor.*data.*leak|munitions.*data.*exfil)" },
+      // Was `ITAR.*data.*exfil`. The marking is what appears in a real log —
+      // ITAR, CUI, NOFORN, export-controlled — and it has to be next to a
+      // movement verb. ITAR COMPLIANCE TRAINING mentions the same marking and
+      // stays quiet, which the old form would also have caught by luck rather
+      // than by design.
+      { field: "message", operator: "regex", value: "(?i)((\\bITAR\\b|\\bEAR99\\b|export[\\s_-]?controlled|\\bCUI\\b|controlled[\\s_-]?unclassified|\\bNOFORN\\b|technical[\\s_-]?data[\\s_-]?package)[^\\n]{0,80}(upload|exfil|transfer|email|copied|\\bUSB\\b|external|shared)|(upload|exfil|transfer|email)[^\\n]{0,60}(\\bITAR\\b|\\bCUI\\b|export[\\s_-]?controlled|\\bNOFORN\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -698,7 +691,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects exploitation of CVE-2024-27198, a critical authentication bypass in JetBrains TeamCity.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-27198.*teamcity|teamcity.*auth.*bypass.*2024|jetbrains.*teamcity.*unauthenticated.*rce|teamcity.*admin.*created.*unauthorized|/app/rest.*teamcity.*exploit)" },
+      // Rewritten on real evidence. The bypass is a path trick, and the path is what
+      // the web tier logs: any URI plus ?jsp=/app/rest/... , or a REST path with a
+      // ";.jsp" suffix that makes TeamCity's router treat an authenticated endpoint
+      // as a static resource. Creating an admin token is the follow-on.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-27198|\\?jsp=\\/app\\/rest\\/|\\/app\\/rest\\/(users|debug\\/processes|server)[^\\n]{0,60};\\.jsp|\\/[^\\n\\s?]{0,40}\\?jsp=[^\\n\\s]{0,60}\\/app\\/rest|teamcity[^\\n]{0,70}(authentication|auth)[^\\n]{0,20}bypass)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -723,7 +720,13 @@ export const RULES_PACK10: SeedRule[] = [
       // ScreenConnect's bypass is a trailing path segment on SetupWizard.aspx —
       // the wizard itself on a fresh install has none, so the two are
       // distinguishable, and the follow-up CreateUser call is the confirmation.
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-1709|SetupWizard\\.aspx/[^\\s\"]|/Services/PageService\\.ashx[^\\n]{0,80}(\\bCreateUser|\\bAddUser)|screenconnect[^\\n]{0,40}(auth[^\\n]{0,10}bypass|unauthenticated[^\\n]{0,20}admin)|connectwise[^\\n]{0,40}setup[^\\n]{0,10}wizard[^\\n]{0,30}(\\bunauth|\\bbypass))" },
+      // Survivor of a pair. Rewriting "ConnectWise ScreenConnect Exploit
+      // (CVE-2024-1708/1709)" on real evidence is what made the duplication
+      // visible — the same mechanism as every other pair this session. Folded in
+      // what the retired rule had: CVE-2024-1708 and the path-traversal wording.
+      // The auth bypass is /SetupWizard.aspx WITH a trailing path segment; the
+      // plain installer page has none and stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-170[89]|SetupWizard\\.aspx\\/[^\\s\"]|\\/Services\\/PageService\\.ashx[^\\n]{0,80}(\\bCreateUser|\\bAddUser)|screenconnect[^\\n]{0,60}(auth[^\\n]{0,10}bypass|unauthenticated[^\\n]{0,20}admin|path[\\s_-]?travers|setup[\\s_-]?wizard)|connectwise[^\\n]{0,60}(auth[^\\n]{0,10}bypass|\\bRCE\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -763,7 +766,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects exploitation of CVE-2024-38112, a Windows MSHTML platform spoofing vulnerability used in targeted attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-38112|MSHTML.*spoofing.*exploit.*2024|mhtml.*protocol.*handler.*exploit|internet.*explorer.*mshtml.*cve-2024|windows.*mshtml.*rce.*2024|.url.*mhtml.*exploit.*IE)" },
+      // Rewritten on real evidence. The attack is a .url shortcut whose target begins
+      // mhtml: -- that prefix is what forces the retired MSHTML engine to render the
+      // page, and it is written into the file and into the process command line.
+      // The !x-usc: separator is the second half of the same trick.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-38112|mhtml:(https?|file):|URL=\\s{0,3}mhtml:|\\.url\\b[^\\n]{0,140}mhtml:|!x-usc:|(iexplore\\.exe|mshtml\\.dll)[^\\n]{0,70}mhtml:)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -778,7 +785,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects exploitation of CVE-2024-49113 (LDAPNightmare), causing Windows domain controllers to crash via malicious LDAP responses.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-49113|LDAPNightmare|windows.*LDAP.*dos.*2024|domain.*controller.*crash.*LDAP.*exploit|lsass.*crash.*LDAP.*malformed|ldap.*referral.*dos.*attack)" },
+      // Rewritten on real evidence. The victim of LDAPNightmare does not report a CVE --
+      // it reports that LSASS died. Windows writes an Application-log 1000 naming
+      // lsass.exe and the faulting module, and on a domain controller that is a
+      // reboot, so the crash beside wldap32 is the whole detection.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-4911[23]|LDAPNightmare|lsass\\.exe[^\\n]{0,90}(crash|terminated unexpectedly|Faulting|0xc0000005)[^\\n]{0,80}(wldap32|ntdsai|\\bLDAP\\b)|(CLDAP|LDAP)[^\\n]{0,60}referral[^\\n]{0,60}(malformed|oversized|crash)|(^|\\D)100[01]\\D[^\\n]{0,130}lsass\\.exe[^\\n]{0,80}wldap32\\.dll)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -864,7 +875,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects RedLine Stealer infostealer activity, commonly used to exfiltrate browser credentials, crypto wallets, and VPN credentials.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(redline.*stealer|redline.*credential.*exfil|redline.*C2.*tcp|redline.*browser.*theft|redline.*crypto.*wallet|redline.*telegram.*token|redline.*discord.*token)" },
+      // Rewritten on real evidence. An infostealer's whole job is to take browser
+      // credentials, wallets and tokens, archive them, and post the archive to a
+      // panel -- so the detectable shape is the archive going OUT to a channel that
+      // is not a business system, and the family names beside it.
+      { field: "message", operator: "regex", value: "(?i)(\\bRedLine\\b[^\\n]{0,50}(stealer|exfil|\\bc2\\b|\\blog\\b|panel|build)|(stealer|infostealer)[^\\n]{0,40}(RedLine|Raccoon|Vidar|Lumma|Rhadamanthys|StealC)|\\bRedLine\\b[^\\n]{0,40}(credential|browser|wallet|token)|(browser[\\s_-]?(credential|cookie)|wallet)[^\\n]{0,60}(archiv|\\.zip)[^\\n]{0,50}(upload|POST|exfil)[^\\n]{0,40}(telegram|discord|gofile|anonfiles))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -954,7 +969,10 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects IcedID (BokBot) banking malware used as an initial access broker and for credential theft.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(icedid.*malware|bokbot.*detect|icedid.*C2|icedid.*cookie.*steal|icedid.*man.*in.*browser|bokbot.*banking|icedid.*cobalt.*strike.*drop|icedid.*loader)" },
+      // Survivor of a pair with "IcedID Banking Trojan C2 Communication". Both
+      // needed a verdict word next to the family name; the family names are
+      // unambiguous on their own, and PhotoLoader is the third alias.
+      { field: "message", operator: "regex", value: "(?i)(\\bIcedID\\b|\\bBokBot\\b|\\bPhotoLoader\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1050,7 +1068,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects creation of GCP service account keys by non-administrator accounts, which can enable persistent access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(gcp.*serviceAccountKey.*create.*non-admin|google.*cloud.*SA.*key.*created.*user|iam.admin.serviceAccountKeys.create.*non-admin|gcp.*service.*account.*key.*generated.*unauthorized|GCP.*SA.*JSON.*key.*download)" },
+      { field: "message", operator: "regex", value: "(?i)(gcp.*serviceAccountKey.*create.*non-admin|google.*cloud.*SA.*key.*created.*user|iam.admin.serviceAccountKeys.create.*non-admin|gcp.*service.*account.*key.*generated.*unauthori[sz]ed|GCP.*SA.*JSON.*key.*download)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1095,7 +1113,13 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects disabling or deletion of cloud audit logging, which violates CIS benchmarks and impairs security monitoring.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cloudtrail.*stopped|cloudtrail.*deleted|GCP.*logging.*sink.*deleted|azure.*diagnostic.*setting.*deleted|cloudwatch.*log.*group.*deleted|audit.*logging.*disabled.*cloud|cloud.*audit.*trail.*stopped)" },
+      // Rewritten on real evidence. "cloudtrail.*stopped" needed AWS to narrate itself;
+      // CloudTrail records the API NAME, and there are only a handful that blind it --
+      // StopLogging, DeleteTrail, and PutEventSelectors, which quietly narrows what a
+      // trail records while leaving it enabled. The Azure and GCP equivalents are
+      // their resource-provider operation strings, which is likewise what those
+      // audit logs carry.
+      { field: "message", operator: "regex", value: "(?i)(\\b(StopLogging|DeleteTrail|PutEventSelectors|DeleteLogGroup|DeleteLogStream|DeleteFlowLogs|StopConfigurationRecorder|DeleteConfigurationRecorder|DeleteDeliveryChannel)\\b|Microsoft\\.Insights\\/diagnosticSettings\\/delete|google\\.logging\\.v2\\.ConfigServiceV2\\.(DeleteSink|UpdateSink)|logging\\.(sinks|buckets)\\.(delete|update)|(cloudtrail|audit[\\s_-]?log\\w{0,4}|diagnostic[\\s_-]?setting|log[\\s_-]?sink)[^\\n]{0,40}(disabl|delet|stopp|turned[\\s_-]?off))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1112,7 +1136,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects use of GRE tunneling for data exfiltration or establishing covert communication channels.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GRE.*tunnel.*unauthorized|GRE.*encapsulation.*anomaly|protocol.*47.*unexpected.*traffic|GRE.*covert.*channel|generic.*routing.*encapsulation.*suspicious|GRE.*egress.*unusual.*volume)" },
+      { field: "message", operator: "regex", value: "(?i)(GRE.*tunnel.*unauthori[sz]ed|GRE.*encapsulation.*anomaly|protocol.*47.*unexpected.*traffic|GRE.*covert.*channel|generic.*routing.*encapsulation.*suspicious|GRE.*egress.*unusual.*volume)" },
     ],
     ruleLogic: { threshold: 5 },
     timeWindowMinutes: 10,
@@ -1127,7 +1151,18 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects abuse of VXLAN encapsulation to bypass network segmentation controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VXLAN.*segment.*bypass|VXLAN.*unauthorized.*encap|virtual.*extensible.*lan.*anomaly|VXLAN.*flood.*suspicious|VXLAN.*MAC.*spoof|VTEP.*unauthorized.*tunnel)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)(vxlan[^\\n]{0,30}(abuse|unauthori[sz]|unexpected|inject|spoof|hop)|\\b4789\\b[^\\n]{0,40}(vxlan|encap|tunnel)|VNI[\\s\"':=]{0,3}\\d{1,8}[^\\n]{0,30}(mismatch|unexpected|unknown|not[\\s_-]?configured)|(overlay|tunnel)[^\\n]{0,20}(hop|pivot)[^\\n]{0,20}(segment|vlan|vni))" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 10,
@@ -1142,7 +1177,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects use of IPv6 tunneling protocols (6to4, Teredo, ISATAP) to bypass IPv4 security controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(teredo.*tunneling.*suspicious|6to4.*relay.*unauthorized|ISATAP.*tunnel.*anomaly|IPv6.*tunnel.*bypass.*firewall|6in4.*encapsulation.*unauthorized|ipv6.*over.*ipv4.*covert|tunnel.*broker.*suspicious)" },
+      { field: "message", operator: "regex", value: "(?i)(teredo.*tunneling.*suspicious|6to4.*relay.*unauthori[sz]ed|ISATAP.*tunnel.*anomaly|IPv6.*tunnel.*bypass.*firewall|6in4.*encapsulation.*unauthori[sz]ed|ipv6.*over.*ipv4.*covert|tunnel.*broker.*suspicious)" },
     ],
     ruleLogic: { threshold: 3 },
     timeWindowMinutes: 10,
@@ -1323,7 +1358,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects container escapes followed by access to host GPU/CPU resources for unauthorized computation.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(container.*escape.*host.*resource|pod.*breakout.*host.*cpu|container.*cgroup.*bypass.*host|docker.*escape.*host.*mining|container.*privileged.*escalate.*host)" },
+      // Rewritten on real evidence. "docker.*escape.*host.*mining" is a story, not a
+      // log line. The escapes leave concrete traces: nsenter entering PID 1's
+      // namespaces, a read through /proc/1/root, the cgroup release_agent and
+      // core_pattern writes, and a container asking for the host's PID or network
+      // namespace while privileged.
+      { field: "message", operator: "regex", value: "(?i)(\\bnsenter\\b[^\\n]{0,80}(--target[\\s=]?1\\b|-t\\s{0,2}1\\b)|\\/proc\\/1\\/(root|ns\\/(mnt|pid|net|ipc))|release_agent[^\\n]{0,70}(write|echo|notify_on_release)|\\bcore_pattern\\b[^\\n]{0,40}(\\||echo|tee)|docker\\.sock[^\\n]{0,70}(containers\\/create|\\/exec|curl|POST)|privileged[\\s:=\\\"]{1,4}true[^\\n]{0,90}(hostPID|hostNetwork|hostIPC)[\\s:=\\\"]{1,4}true|unshare[^\\n]{0,40}chroot)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
@@ -1415,36 +1455,6 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTechniqueIds: ["T1071.001"],
   },
   {
-    name: "Lazarus Group DPRK Financial Attack Pattern",
-    description: "Detects Lazarus Group (DPRK) attack patterns targeting financial institutions for cryptocurrency theft.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(lazarus.*group.*financial|DPRK.*APT.*banking|hidden.*cobra.*malware|lazarus.*SWIFT.*fraud|lazarus.*crypto.*exchange.*hack|APT38.*financial.*sector|bluenoroff.*malware)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "APT",
-    alertTitle: "Lazarus Group Financial Attack Pattern",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1657"],
-  },
-  {
-    name: "FIN7 Carbanak Payment Card Attack",
-    description: "Detects FIN7/Carbanak group attack patterns targeting point-of-sale systems and payment card data.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FIN7.*carbanak|carbanak.*malware|FIN7.*POS.*attack|carbanak.*anunak|FIN7.*restaurant.*hospitality|carbanak.*financial.*APT|FIN7.*GRIFFON.*script)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "APT",
-    alertTitle: "FIN7/Carbanak Payment Card Attack Pattern",
-    mitreTactics: ["TA0010"],
-    mitreTechniqueIds: ["T1056.001"],
-  },
-  {
     name: "TA453 Charming Kitten Spearphishing",
     description: "Detects TA453 (Charming Kitten/APT35) spearphishing campaigns targeting journalists, researchers, and government officials.",
     ruleType: "pattern_match",
@@ -1461,21 +1471,6 @@ export const RULES_PACK10: SeedRule[] = [
   },
 
   // ── Threat Hunting Rules ──────────────────────────────────────────────────────
-  {
-    name: "Living-Off-the-Land Binary (LOLBin) Abuse Chain",
-    description: "Detects chains of LOLBAS usage patterns that indicate attacker use of trusted binaries for malicious purposes.",
-    ruleType: "sequence",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certutil.*download.*exec|mshta.*vbscript.*exec|wmic.*process.*call.*create|regsvr32.*scrobj.*exec|rundll32.*javascript.*exec|msconfig.*shell.*spawn|pcalua.*exec)" },
-    ],
-    ruleLogic: { threshold: 3 },
-    timeWindowMinutes: 15,
-    outputSeverity: "high",
-    outputCategory: "Defense Evasion",
-    alertTitle: "LOLBin Abuse Chain Detected",
-    mitreTactics: ["TA0005"],
-    mitreTechniqueIds: ["T1218"],
-  },
   {
     name: "Parent-Child Process Anomaly Hunt",
     description: "Detects anomalous parent-child process relationships that indicate process hollowing, injection, or unusual spawning.",
@@ -1590,7 +1585,18 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized write operations to EtherNet/IP tags, which could manipulate industrial process parameters.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EtherNet/IP.*tag.*write.*unauthorized|ENIP.*write.*tag.*anomaly|Allen.*Bradley.*tag.*write.*unauthorized|CIP.*write.*service.*anomaly|Rockwell.*PLC.*tag.*write.*unauthorized|ethernet-ip.*write.*suspicious)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)(ethernet[\\s/_-]?ip[^\\n]{0,30}(unauthori[sz]|tag[\\s_-]?write|service[\\s\"':=]{0,3}(0x)?(4d|53|10)\\b)|\\bCIP\\b[^\\n]{0,30}(write[\\s_-]?tag|Set_Attribute_Single|service[\\s\"':=]{0,3}0x(4d|53))|\\b44818\\b[^\\n]{0,40}(write|forward_open)|(Allen[\\s_-]?Bradley|Rockwell|Logix)[^\\n]{0,30}(tag[\\s_-]?write|unauthori[sz]|program[\\s_-]?mode))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1605,7 +1611,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized manipulation of PROFINET IO communications used in Siemens and other industrial systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PROFINET.*IO.*unauthorized|PROFINET.*packet.*inject|Siemens.*PROFINET.*anomaly|PROFINET.*RT.*manipulate|PN-IO.*unauthorized.*write|profinet.*DCP.*spoof)" },
+      { field: "message", operator: "regex", value: "(?i)(PROFINET.*IO.*unauthori[sz]ed|PROFINET.*packet.*inject|Siemens.*PROFINET.*anomaly|PROFINET.*RT.*manipulate|PN-IO.*unauthori[sz]ed.*write|profinet.*DCP.*spoof)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1620,7 +1626,18 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects unauthorized BACnet commands that could manipulate building automation systems including HVAC and access control.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BACnet.*unauthorized.*command|BACnet.*write.*property.*anomaly|building.*automation.*BACnet.*intrusion|BACnet.*who-is.*scan.*anomaly|HVAC.*BACnet.*tamper|BACnet.*broadcast.*spoof)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)(bacnet[^\\n]{0,30}(unauthori[sz]|unexpected|WriteProperty|ReinitializeDevice|DeviceCommunicationControl|service[\\s\"':=]{0,3}(12|17|20)\\b)|\\b47808\\b[^\\n]{0,40}(write|reinit|command)|(WriteProperty|ReinitializeDevice|DeviceCommunicationControl)[^\\n]{0,40}(object|device|instance)|BBMD[^\\n]{0,20}(foreign[\\s_-]?device|registration))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1635,7 +1652,7 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects attacks against IEC 61850 GOOSE and SV protocol communications used in electrical substation automation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IEC.*61850.*GOOSE.*inject|IEC.*61850.*SV.*spoof|substation.*automation.*attack|GOOSE.*message.*replay|IEC61850.*MMS.*unauthorized|substation.*protection.*relay.*tamper)" },
+      { field: "message", operator: "regex", value: "(?i)(IEC.*61850.*GOOSE.*inject|IEC.*61850.*SV.*spoof|substation.*automation.*attack|GOOSE.*message.*replay|IEC61850.*MMS.*unauthori[sz]ed|substation.*protection.*relay.*tamper)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1703,21 +1720,6 @@ export const RULES_PACK10: SeedRule[] = [
     mitreTactics: ["TA0009"],
     mitreTechniqueIds: ["T1056.004"],
   },
-  {
-    name: "USB Rubber Ducky/HID Attack",
-    description: "Detects USB HID injection attacks using tools like Rubber Ducky, USB Ninja, or O.MG cable.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rubber.*ducky.*HID|USB.*HID.*inject|keystroke.*injection.*USB|BadUSB.*attack|USB.*ninja.*attack|HID.*attack.*USB.*anomaly|OMG.*cable.*HID|USB.*payload.*inject)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 2,
-    outputSeverity: "high",
-    outputCategory: "Initial Access",
-    alertTitle: "USB HID Injection Attack (Rubber Ducky)",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1200"],
-  },
 
   // ── CI/CD Pipeline & DevOps Security ─────────────────────────────────────────
   {
@@ -1725,7 +1727,14 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects indicators of malicious package publishing to NPM or PyPI registries for supply chain attacks.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(malicious.*npm.*package.*publish|typosquat.*npm.*package|pypi.*malicious.*package.*detect|npm.*supply.*chain.*attack|dependency.*confusion.*npm|malicious.*registry.*package|npm.*postinstall.*malware)" },
+      // Rewritten on real evidence. A registry does not label its own packages
+      // malicious. What a CI log shows is the install hook doing something an install
+      // hook has no business doing -- a postinstall or setup.py that reaches the
+      // network or spawns a shell -- and that is the whole supply-chain technique in
+      // one line. `dependency confusion` is not among the tokens: "Dependency
+      // Confusion Attack" is a rule of its own and carrying the phrase here put both
+      // on the same event.
+      { field: "message", operator: "regex", value: "(?i)((npm|yarn|pnpm|pip3?|poetry)[^\\n]{0,60}(postinstall|preinstall|setup\\.py)[^\\n]{0,90}(curl|wget|\\bbash\\b|sh\\s-c|powershell|base64|\\bnc\\b|https?:\\/\\/)|\\\"?(post|pre)install\\\"?[\\s:=\\\"]{1,4}[^\\n\\\"]{0,80}(curl|wget|base64|https?:\\/\\/|\\bnc\\b|\\bbash\\b)|typosquat|starjacking|(npm|pypi|rubygems|crates\\.io)[^\\n]{0,50}package[^\\n]{0,44}(malicious|malware|yanked|removed for))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1740,7 +1749,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects attempts to exfiltrate GitHub Actions secrets or environment variables from CI/CD pipelines.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(github.*actions.*secret.*exfil|CI.*secret.*env.*print|workflow.*secrets.*dump|actions.*env.*GITHUB_TOKEN.*exfil|CI.*pipeline.*credential.*leak|workflow.*secret.*echo.*exfil)" },
+      // Rewritten on real evidence. A workflow run log does not say "secret exfil".
+      // It shows the expression that dumps every secret (toJSON(secrets)), a secrets
+      // expression piped into an outbound client, or the runner token posted to a
+      // collector host.
+      { field: "message", operator: "regex", value: "(?i)(toJSON\\(\\s*secrets\\s*\\)|\\$\\{\\{\\s*secrets\\.[A-Z0-9_]{2,40}\\s*\\}\\}[^\\n]{0,90}(curl|wget|\\bnc\\b|https?:\\/\\/|base64|\\bxxd\\b)|(printenv|\\benv\\b|\\bset\\b)\\s*\\|[^\\n]{0,40}(curl|wget|\\bnc\\b|base64)|curl[^\\n]{0,90}(-d|--data\\S{0,8}|-F)[^\\n]{0,50}\\$\\{?(GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN)|(GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN)[^\\n]{0,80}(webhook\\.site|requestbin|\\bngrok\\b|burpcollaborator|interact\\.sh|pipedream\\.net))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1802,7 +1815,15 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects indicators of Business Email Compromise (BEC) setup including domain spoofing and lookalike domains.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(BEC.*domain.*spoof|business.*email.*compromise|lookalike.*domain.*corporate|CEO.*fraud.*email.*detect|wire.*transfer.*email.*spoof|invoice.*fraud.*email.*detect|vendor.*email.*compromise)" },
+      // Absorbs "Email Account Takeover - Rule Creation Post-Login", which was rewritten
+      // on real evidence in the same release and then turned out to fire with this
+      // rule on 8 of 8 shared events. This one was already bounded and already
+      // correct; the rewrite was redundant before it was written, and only the
+      // multiplicity bench said so. Three branches come across: New-TransportRule,
+      // MarkAsRead, and the folders a hidden rule files mail into. A fourth, matching
+      // subject keywords, was dropped to stay inside the 500-char shape cap -- it was
+      // the only one that could fire on a rule which neither forwards nor hides.
+      { field: "message", operator: "regex", value: "(?i)(New-InboxRule|Set-InboxRule|UpdateInboxRules|New-TransportRule)[^\\n]{0,120}(ForwardTo|ForwardAsAttachmentTo|RedirectTo|DeleteMessage|MarkAsRead[^\\n]{0,16}true|MoveToFolder[^\\n]{0,24}(RSS|Archive|Deleted|Junk|Notes|Conversation))|Set-Mailbox[^\\n]{0,80}(ForwardingSmtpAddress|DeliverToMailboxAndForward)|(Add-MailboxPermission|Add-RecipientPermission)[^\\n]{0,60}(SendAs|FullAccess)|(lookalike|homoglyph|typosquat)[^\\n]{0,30}domain|\\bBEC\\b[^\\n]{0,24}(setup|domain|invoice|payroll[\\s_-]?divert)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1814,21 +1835,6 @@ export const RULES_PACK10: SeedRule[] = [
   },
 
   // ── Data Protection & Privacy ─────────────────────────────────────────────────
-  {
-    name: "GDPR Data Subject Request Data Over-Access",
-    description: "Detects when a GDPR data subject request retrieves an excessive amount of personal data indicating potential abuse.",
-    ruleType: "threshold",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(GDPR.*data.*subject.*access.*request|data.*subject.*request.*excessive|SAR.*data.*over.*collect|personal.*data.*export.*anomaly.*volume|DSAR.*bulk.*export|GDPR.*SAR.*excessive.*records)" },
-    ],
-    ruleLogic: { threshold: 10, groupBy: "user" },
-    timeWindowMinutes: 60,
-    outputSeverity: "medium",
-    outputCategory: "Compliance",
-    alertTitle: "GDPR Data Subject Request Over-Access",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1213"],
-  },
   {
     name: "PCI DSS Cardholder Data Detected in Logs",
     description: "Detects presence of cardholder data (PANs) in log files, which violates PCI DSS requirements.",
@@ -1866,26 +1872,16 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Zero-Day & Unknown Threat Hunting ────────────────────────────────────────
   {
-    name: "Heap Spray Attack Pattern",
-    description: "Detects heap spray attack patterns used to exploit memory corruption vulnerabilities including browser and document exploits.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(heap.*spray.*detect|heap.*spray.*shellcode|memory.*spray.*pattern|nop.*sled.*memory|heap.*corrupt.*spray|0x0c0c0c0c.*heap.*spray|memory.*allocation.*spray.*pattern)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Exploitation",
-    alertTitle: "Heap Spray Exploitation Attempt",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1203"],
-  },
-  {
     name: "Use-After-Free Memory Exploitation",
     description: "Detects use-after-free memory exploitation attempts against browsers, document readers, or system software.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(use-after-free.*exploit|UAF.*vulnerability.*exploit|dangling.*pointer.*exploit|freed.*memory.*access.*exploit|UAF.*browser.*exploit|use.*after.*free.*crash.*suspicious)" },
+      // Absorbs "Use-After-Free Memory Corruption Detected". This rule already read the
+      // sanitizer label, the NT status code and the bare technique name, so the
+      // rewrite next to it added nothing but a second alert on the same crash. Only
+      // double-free comes across -- the same allocator bug class, reported under its
+      // own name by glibc and by ASAN.
+      { field: "message", operator: "regex", value: "(?i)(heap[\\s_-]use[\\s_-]after[\\s_-]free|use[\\s_-]?after[\\s_-]?free|\\bUAF\\b[^\\n]{0,24}(exploit|vulnerab|crash)|0xc0000374\\b|STATUS_HEAP_CORRUPTION|dangling[\\s_-]?pointer|freed[\\s_-]?memory[^\\n]{0,20}(access|read|writ)|(AddressSanitizer|ASAN)[^\\n]{0,30}free|__asan_report|double[\\s_-]?free[^\\n]{0,24}(detect|abort|crash|or corruption))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1900,7 +1896,12 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects return-oriented programming chains used to bypass DEP/NX memory protections in exploitation.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ROP.*chain.*detect|return.*oriented.*programming.*exploit|ROP.*gadget.*chain|DEP.*bypass.*ROP|NX.*bypass.*ROP.*chain|ret2libc.*exploit|ROP.*shellcode.*substitute)" },
+      // Survivor of a pair, and rewritten: a ROP chain is not something a log
+      // narrates, it is something a MITIGATION reports. Exploit Guard names its
+      // own mitigations — StackPivot, SimExecFlow, Caller — and those, plus the
+      // ret2libc/ret2plt family and an explicit DEP/NX/CFG bypass, are what a
+      // real estate sees. An Exploit Guard policy being applied stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(\\bROP[\\s_-]?(chain|gadget)|return[\\s_-]?oriented[\\s_-]?programming|\\bret2(libc|plt|csu)\\b|(DEP|NX|CFG|ASLR)[^\\n]{0,30}bypass[^\\n]{0,30}(ROP|gadget|chain)|ExploitGuard[^\\n]{0,40}(ROP|StackPivot|Caller|SimExec)|\\bStackPivot\\b|\\bSimExecFlow\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

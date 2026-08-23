@@ -58,9 +58,37 @@ console.log("\n=== 3. observability setModeMutation throws standard Errors ===")
   ok(at >= 0, "setModeMutation exists");
   const body = ui.slice(at, at + 1400);
   ok(/mutationFn:\s*async/.test(body), "mutationFn is async (rejections become thrown Errors)");
-  ok(/if \(!r\.ok\)/.test(body) && /throw new Error\(/.test(body), "non-2xx throws an Error for onError");
-  ok(/d\?\.message \|\| d\?\.error/.test(body), "…preferring the server's JSON message over empty statusText");
-  ok(/\.catch\(\(\) => null\)/.test(body), "a malformed error body cannot mask the failure");
+
+  // These three guarantees were originally asserted as INLINE code in this one
+  // mutation — `if (!r.ok)`, `d?.message || d?.error`, `.catch(() => null)`.
+  // They have since moved into the shared apiRequest chain, which is where they
+  // belong: pinned inline, they were only ever true for whichever mutation
+  // someone remembered to copy them into. This file's assertions kept looking
+  // for the copy and had been failing ever since, which is how a red assertion
+  // becomes furniture. Re-pointed at where the behaviour actually lives, so it
+  // now covers EVERY caller rather than this one.
+  ok(/apiRequest\(/.test(body),
+    "setModeMutation routes through apiRequest rather than a hand-rolled fetch that could skip the error handling");
+
+  const qc = readFileSync(new URL("../client/src/lib/queryClient.ts", import.meta.url), "utf8");
+  // Scoped to apiRequest's OWN body, not the file. throwIfResNotOk is called
+  // from several helpers here, so a file-wide match stays green even if
+  // apiRequest stops calling it — an assertion that cannot fail, which is the
+  // fault being corrected in this block rather than one to reintroduce.
+  const reqAt = qc.indexOf("export async function apiRequest");
+  ok(reqAt >= 0, "apiRequest exists");
+  const reqBody = qc.slice(reqAt, reqAt + 900);
+  ok(/await throwIfResNotOk\(res\);/.test(reqBody) &&
+     /if \(!res\.ok\)\s*\{[\s\S]{0,240}?throw new Error\(/.test(qc),
+    "non-2xx throws an Error for onError");
+  ok(/const m = j\?\.message \|\| j\?\.error;/.test(qc),
+    "…preferring the server's JSON message over empty statusText");
+  // The JSON parse is wrapped, so a non-JSON or truncated error body falls
+  // through to a friendly status instead of throwing inside the error path and
+  // replacing the real failure with a parse error.
+  ok(/await res\.clone\(\)\.json\(\);[\s\S]{0,200}?\}\s*catch/.test(qc) &&
+     /return friendlyStatus\(res\.status\);/.test(qc),
+    "a malformed error body cannot mask the failure");
 }
 
 console.log(`\n=== b38-static-review: ${passed} passed, ${failed} failed ===`);

@@ -46,7 +46,7 @@ export const RULES_PACK04: SeedRule[] = [
     description: "Detects unauthorized network sniffers or packet capture tools running on endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(tcpdump.*promiscuous|tshark.*capture.*interface|wireshark.*live.*capture.*unauthorized|packet.*sniffer.*detected|interface.*promiscuous.*mode)" },
+      { field: "message", operator: "regex", value: "(?i)(tcpdump.*promiscuous|tshark.*capture.*interface|wireshark.*live.*capture.*unauthori[sz]ed|packet.*sniffer.*detected|interface.*promiscuous.*mode)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -59,32 +59,11 @@ export const RULES_PACK04: SeedRule[] = [
 
   // ── Healthcare IT Specific ─────────────────────────────────────────────────
   {
-    name: "Medical Device Network Anomaly",
-    description: "Detects anomalous network behavior from connected medical devices such as imaging systems, infusion pumps, or patient monitors.",
-    ruleType: "pattern_match",
-    conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(medical.*device.*anomaly|DICOM.*unauthorized|infusion.*pump.*network.*unexpected|pacemaker.*network.*anomaly|HL7.*unexpected.*source))|(?:(medical.*device.*anomaly.*network|infusion.*pump.*network.*unusual|connected.*medical.*device.*scan|MRI.*scanner.*network.*anomaly|medical.*IoT.*unexpected.*traffic))" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Medical Device Network Anomaly Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T1498"],
-  },
-  {
     name: "HL7 / FHIR API Unauthorized Access",
     description: "Detects unauthorized access to healthcare interoperability APIs (HL7, FHIR) which expose patient health records.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(FHIR.*unauthorized|HL7.*access.*denied|patient.*record.*api.*unauthorized|FHIR.*bulk.*export.*unauthorized|EHR.*api.*anomal)" },
+      { field: "message", operator: "regex", value: "(?i)(FHIR.*unauthori[sz]ed|HL7.*access.*denied|patient.*record.*api.*unauthori[sz]ed|FHIR.*bulk.*export.*unauthori[sz]ed|EHR.*api.*anomal)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -259,7 +238,10 @@ export const RULES_PACK04: SeedRule[] = [
       // Three COM objects and a tool. The old pattern required the word "remote"
       // beside each of them, which Sysmon never writes — it writes the ProgID.
       // mmc.exe spawning a shell is the same technique seen from the other end.
-      { field: "message", operator: "regex", value: "(?i)(\\bdcomexec|Invoke-DCOM|MMC20\\.Application|ShellWindows|ShellBrowserWindow|Excel\\.Application[^\\n]{0,40}(DDEInitiate|RegisterXLL)|Outlook\\.Application[^\\n]{0,40}CreateObject|ParentImage:[^\\n]{0,60}mmc\\.exe[^\\n]{0,200}(cmd\\.exe|\\bpowershell|\\bwscript)|DCOM[^\\n]{0,20}(\\blateral|remote exec))" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(\\bdcomexec|Invoke-DCOM|MMC20\\.Application|ShellWindows|ShellBrowserWindow|dcomcnfg[^\\n]{0,40}remote|impacket[^\\n]{0,30}dcom|Excel\\.Application[^\\n]{0,40}(DDEInitiate|RegisterXLL)|Outlook\\.Application[^\\n]{0,40}CreateObject|ParentImage:[^\\n]{0,60}mmc\\.exe[^\\n]{0,120}(cmd\\.exe|powershell))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -330,48 +312,6 @@ export const RULES_PACK04: SeedRule[] = [
   },
 
   // ── Active Directory Certificate Services (ADCS) ──────────────────────────
-  {
-    name: "ESC1 - ADCS Template Privilege Escalation",
-    description: "Detects abuse of misconfigured Active Directory Certificate Services templates (ESC1) to obtain certificates for high-privilege accounts.",
-    ruleType: "pattern_match",
-    conditions: [
-      // The observable is the CA's OWN request record: event 4886/4887 carrying a
-      // `san:` attribute, i.e. the requester supplied the subject. The old pattern
-      // needed "certificate SAN UPN domain admin" in that fixed order, or the
-      // attacker's tool to be named in the DC's log. Measured SILENT on a real
-      // 4886 requesting `san:upn=administrator@corp.local` — the actual ESC1.
-      // A routine machine or user enrolment carries no `san:` attribute at all,
-      // which is what makes this precise rather than merely broader.
-      { field: "message", operator: "regex", value: "(?i)(\\bESC1\\b|Certify\\.exe|certipy[^\\n]{0,20}(\\breq|\\bauth|\\bshadow|\\btemplate)|\\bForgeCert|(?:^|\\D)(4886|4887)\\b[^\\n]{0,200}\\bsan:|CertificateTemplate:[^\\n]{0,60}\\bsan:(\\bupn|\\bdns)=|SubjectAltName[^\\n]{0,40}(\\bupn|userPrincipalName)=)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "ADCS ESC1 Certificate Template Abuse",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1649"],
-  },
-  {
-    name: "ESC8 - ADCS Web Enrollment NTLM Relay",
-    description: "Detects NTLM relay attacks against ADCS web enrollment endpoints (ESC8) to obtain domain controller certificates.",
-    ruleType: "pattern_match",
-    conditions: [
-      // A leading \b with no TRAILING one does not scope a short token: `\bESC8`
-      // matches the ticket id ESC81042, `\bzmap` matches zmap1042, `\bphish`
-      // matches phish1042. Found by embedding each rule's own shortest satisfying
-      // string mid-word in ordinary log lines — the alphanumeric counterpart to
-      // the integer-collision audit, which asks the same question about numbers.
-      { field: "message", operator: "regex", value: "(?i)(\\bESC8\\b|ntlm[^\\n]{0,20}relay[^\\n}]{0,20}certsrv|petitpotam[^\\n]{0,20}adcs|certipy[^\\n]{0,20}relay|ntlmrelayx[^\\n]{0,20}adcs|certenroll[^\\n]{0,20}ntlm[^\\n]{0,20}relay)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Credential Access",
-    alertTitle: "ADCS ESC8 NTLM Relay Attack",
-    mitreTactics: ["TA0006"],
-    mitreTechniqueIds: ["T1649"],
-  },
   {
     name: "Unauthorized Certificate Enrollment",
     description: "Detects anomalous certificate enrollment activity from accounts not normally requesting certificates.",
@@ -512,7 +452,10 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects abuse of msiexec.exe to execute malicious MSI packages from remote locations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(msiexec.*/i.*(\\bhttp|\\bftp|\\\\\\\\)|msiexec.*\\.msi.*(\\bAppData|\\bTemp)|msiexec.*quiet.*hidden.*http|msiexec.*remote.*msi)" },
+            // Survivor of a name-collision pair found by `npm run rules:names`. The
+      // union keeps every alternative both sides had; the twin is retired so one
+      // event raises one alert.
+      { field: "message", operator: "regex", value: "(?i)(msiexec[^\\n]{0,60}(https?:\\/\\/|ftp:\\/\\/|\\\\\\\\)|msiexec[^\\n]{0,60}(AppData|ProgramData|\\\\Temp\\\\)[^\\n]{0,60}\\.msi|msiexec[^\\n]{0,40}\\/q[^\\n]{0,40}\\/i[^\\n]{0,40}http|msiexec[^\\n]{0,40}(\\/y|\\/z)\\b[^\\n]{0,30}\\.dll)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -545,21 +488,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
   },
 
   // ── Data Staging & Collection ──────────────────────────────────────────────
-  {
-    name: "Archive File Created with Unusual Password",
-    description: "Detects creation of password-protected archives (ZIP, RAR, 7z) in staging locations commonly used before data exfiltration.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(7z.*-p.*\\.(\\bzip|\\brar|\\b7z)|winrar.*-hp.*Temp|zip.*password.*AppData|archive.*encrypted.*Temp|rar.*-hp.*public)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 10,
-    outputSeverity: "high",
-    outputCategory: "Exfiltration",
-    alertTitle: "Encrypted Archive Created in Staging Directory",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1560.001"],
-  },
   {
     name: "Screen Capture Tool Executed",
     description: "Detects execution of screen capture tools that may be used to collect sensitive information displayed on screen.",
@@ -616,7 +544,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects access to local email client data stores (Outlook PST/OST, Thunderbird profiles) for bulk email harvesting.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(outlook\\.pst.*copy|outlook\\.ost.*exfil|\\.pst.*archive.*collect|thunderbird.*profiles.*bulk|email.*store.*unauthorized.*copy|mapi.*bulk.*export)" },
+      { field: "message", operator: "regex", value: "(?i)(outlook\\.pst.*copy|outlook\\.ost.*exfil|\\.pst.*archive.*collect|thunderbird.*profiles.*bulk|email.*store.*unauthori[sz]ed.*copy|mapi.*bulk.*export)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -786,7 +714,11 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects HTTP requests using user agent strings associated with attack tools, scripts, or known malware families.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(user.agent.*(\\bsqlmap|\\bnikto|\\bnmap|\\bmasscan|python-requests.*scanner|Go-http-client.*attack|curl.*exploit|wget.*malicious|\\bhydra|\\bmetasploit))" },
+      // `user.agent` is the RAW spelling. Parsers write the agent as `ua=` —
+      // the AWS WAF, web-access and proxy paths all do — so a request from
+      // sqlmap, already blocked and already labelled, matched nothing once it
+      // had been normalised. Accept both spellings of the same field.
+      { field: "message", operator: "regex", value: "(?i)((?:user.agent|\\bua\\s*[=:]).*(\\bsqlmap|\\bnikto|\\bnmap|\\bmasscan|python-requests.*scanner|Go-http-client.*attack|curl.*exploit|wget.*malicious|\\bhydra|\\bmetasploit))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -882,26 +814,11 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
 
   // ── Operational Technology (OT) Extended ──────────────────────────────────
   {
-    name: "Safety System Tampering Detected",
-    description: "Detects unauthorized access or modification of Safety Instrumented Systems (SIS) which prevent equipment damage and worker injuries.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(safety.*instrumented.*system.*tamper|SIS.*unauthorized.*access|triconex.*anomaly|safety.*plc.*modify|IEC61511.*violation|SIS.*bypass|TRITON.*malware)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Safety Instrumented System Tampering Detected",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T0881"],
-  },
-  {
     name: "OT Device Firmware Update Outside Maintenance",
     description: "Detects firmware updates applied to OT devices outside of scheduled maintenance windows, which could introduce malicious code.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(firmware.*update.*outside.*maintenance|OT.*device.*firmware.*unauthorized.*update|plc.*firmware.*download.*unscheduled|HMI.*firmware.*unexpected.*update)" },
+      { field: "message", operator: "regex", value: "(?i)(firmware.*update.*outside.*maintenance|OT.*device.*firmware.*unauthori[sz]ed.*update|plc.*firmware.*download.*unscheduled|HMI.*firmware.*unexpected.*update)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -916,7 +833,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects unauthorized changes to industrial process control setpoints that could cause physical damage or safety hazards.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(setpoint.*changed.*unauthorized|process.*parameter.*modified.*unexpected|control.*loop.*setpoint.*anomaly|temperature.*setpoint.*override|pressure.*setpoint.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(setpoint.*changed.*unauthori[sz]ed|process.*parameter.*modified.*unexpected|control.*loop.*setpoint.*anomaly|temperature.*setpoint.*override|pressure.*setpoint.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -948,7 +865,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects API requests attempting to access other users' resources by manipulating object IDs in API endpoints.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(IDOR.*detected|object.*level.*authorization.*fail|api.*access.*other.*user.*resource|BOLA.*attempt|horizontal.*privilege.*escalation.*api)" },
+      { field: "message", operator: "regex", value: "(?i)(IDOR.*detected|object.*level.*authori[sz]ation.*fail|api.*access.*other.*user.*resource|BOLA.*attempt|horizontal.*privilege.*escalation.*api)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
     timeWindowMinutes: 10,
@@ -995,7 +912,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects anomalous transactions from corporate or custodial cryptocurrency wallets indicating unauthorized fund transfers.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wallet.*drain.*transaction|crypto.*theft.*transfer|unauthorized.*crypto.*send|hot.*wallet.*empty|private.*key.*stolen.*transaction|rug.*pull.*detected)" },
+      { field: "message", operator: "regex", value: "(?i)(wallet.*drain.*transaction|crypto.*theft.*transfer|unauthori[sz]ed.*crypto.*send|hot.*wallet.*empty|private.*key.*stolen.*transaction|rug.*pull.*detected)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1010,7 +927,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects attempted exploitation of smart contract vulnerabilities such as reentrancy attacks and integer overflow.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(reentrancy.*attack|smart.*contract.*exploit|flash.*loan.*attack|oracle.*manipulation|integer.*overflow.*contract|price.*manipulation.*defi)" },
+      // The `flash.*loan.*attack` and `oracle.*manipulation` branches moved out to
+      // "DeFi Flash Loan Attack", which is named for them — carrying both meant
+      // one drained pool raised two criticals. What is left is what only this
+      // rule reads: reentrancy, integer overflow, delegatecall injection,
+      // selfdestruct, and an unprotected initializer or upgrade path.
+      { field: "message", operator: "regex", value: "(?i)(reentrancy[^\\n]{0,30}(attack|exploit|guard)|smart[\\s_-]?contract[^\\n]{0,40}(exploit|vulnerab|attack|drain)|integer[\\s_-]?(overflow|underflow)[^\\n]{0,30}contract|delegatecall[^\\n]{0,30}(inject|hijack|arbitrary)|selfdestruct[^\\n]{0,30}(call|invoked)|(unchecked|unprotected)[^\\n]{0,20}(external[\\s_-]?call|initializer|upgrade))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1027,7 +949,18 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects SIM swap fraud attempts where attackers transfer a victim's phone number to an attacker-controlled SIM.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SIM.*swap.*detected|SIM.*port.*out.*unauthorized|mobile.*number.*transfer.*suspicious|SIM.*clone.*detected|phone.*number.*hijack)" },
+      // Every branch of this rule needed the log to state a CONCLUSION —
+      // `.*unauthorized`, `.*anomaly`, `.*detect`, `.*exploit`. No device on
+      // this protocol describes its own traffic that way, so the rule could
+      // not fire on a real estate however the attack went. The reachability
+      // audit passed it because a record built from the rule's own conditions
+      // contains the verdict word — that is the gap a per-BRANCH sweep closes
+      // and a whole-rule one does not.
+      //
+      // The verdict branches STAY: a product that genuinely does say this is
+      // real evidence. What is added is what the protocol actually puts on the
+      // wire, so the rule no longer depends on somebody else's conclusion.
+      { field: "message", operator: "regex", value: "(?i)((SIM|IMSI|MSISDN)[^\\n]{0,30}(swap|clone|chang|re-?assign|re-?issue|port[\\s_-]?out)|UpdateLocation[^\\n]{0,40}(new|unexpected|foreign)[^\\n]{0,20}(VLR|MSC|IMSI)|(HLR|HSS)[^\\n]{0,30}(subscriber[^\\n]{0,20}(updat|chang)|IMSI[^\\n]{0,20}chang)|number[\\s_-]?port(ing|-?out)[^\\n]{0,30}(request|complete)|eSIM[^\\n]{0,20}(profile[^\\n]{0,20}(download|swap)|re-?provision))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1063,21 +996,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
   },
 
   // ── Advanced Persistence Mechanisms ───────────────────────────────────────
-  {
-    name: "Boot or Pre-OS Malware (Bootkit)",
-    description: "Detects bootkit-level malware indicators including MBR/VBR infection and pre-OS rootkits.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(bootkit.*detected|MBR.*infected|VBR.*modified.*malicious|pre-OS.*malware|TDL.*rootkit|Necurs.*bootkit|BlackMatter.*boot)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Persistence",
-    alertTitle: "Bootkit / Boot-Level Malware Detected",
-    mitreTactics: ["TA0003"],
-    mitreTechniqueIds: ["T1542.003"],
-  },
   {
     name: "Active Directory Backdoor via SIDHistory",
     description: "Detects manipulation of SIDHistory attribute in Active Directory to grant hidden privileged access.",
@@ -1172,7 +1090,22 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects execution of files matching known malware hashes from threat intelligence or EDR telemetry.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(known.*malware.*hash.*executed|file.*hash.*match.*threat.*intel|IOC.*hash.*match.*execution|malware.*hash.*database.*match)" },
+      // Rewritten on real evidence. "known.*malware.*hash.*executed" was the rule's
+      // own title spelled as a regex. An EDR writes a hash and an outcome: a 32-64
+      // hex digest beside a verdict, a concrete action, or a family name.
+      //
+      // The middle and last branches are keyed on the ACTION the product took --
+      // quarantined, blocked, convicted -- or on a malware family, rather than on
+      // the adjective "malicious". A rule whose every branch waits for another
+      // product to publish a verdict is only relaying that product's alert; the
+      // dead-branch audit fails one outright, and it was right to.
+      //
+      // The not_regex keeps a feed LOADING hashes from reading as a file RUNNING
+      // one -- the same catalogue-as-sighting confusion fixed in the ransomware
+      // rules, and a hashset import names thousands of digests beside the word
+      // malware.
+      { field: "message", operator: "regex", value: "(?i)((sha256|sha-?1|md5|hash)[\\s:=\"]{1,4}[a-f0-9]{32,64}\\b[^\\n]{0,140}(\\bmalicious\\b|verdict[\\s:=\"]{1,4}(bad|mal)|threat[\\s_-]?name[\\s:=\"])|(sha256|sha-?1|md5|hash)[\\s:=\"]{1,4}[a-f0-9]{32,64}\\b[^\\n]{0,140}(quarantin|convicted|\\bblocked\\b|\\btrojan\\b|backdoor|ransom\\w{0,4}|\\bworm\\.|\\bdropper\\b)|(quarantin\\w{0,3}|convicted|\\bblocked\\b)[^\\n]{0,100}(sha256|sha-?1|md5)[\\s:=\"]{1,4}[a-f0-9]{32,64}\\b)" },
+      { field: "message", operator: "not_regex", value: "(?i)((feed|indicator|\\bIOC\\b|signature|ruleset|hashset|allow[\\s_-]?list|deny[\\s_-]?list)[^\\n]{0,40}(updat|load|import|sync|refresh|publish|ingest)|(updat|load|import|sync|ingest)\\w{0,3}[^\\n]{0,30}(indicator|\\bIOC\\b|hash)e?s\\b|verdict[\\s:=\"]{1,4}(good|benign|clean))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1250,7 +1183,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects anomalous replication activity between domain controllers that does not follow expected AD replication topology.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(replication.*unexpected.*partner|IDL_DRSGetNCChanges.*unauthorized|AD.*replication.*anomaly|domain.*controller.*replicate.*unknown|DRSUAPI.*unexpected)" },
+      { field: "message", operator: "regex", value: "(?i)(replication.*unexpected.*partner|IDL_DRSGetNCChanges.*unauthori[sz]ed|AD.*replication.*anomaly|domain.*controller.*replicate.*unknown|DRSUAPI.*unexpected)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1265,7 +1198,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects the Skeleton Key attack that patches LSASS on a domain controller to allow any user to authenticate with a single master password.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(skeleton.*key|mimikatz.*misc.*skeleton|LSASS.*patched.*domain.*controller|dc.*lsass.*unusual.*modification|NetLogon.*anomaly.*every.*user)" },
+      // Rewritten on real evidence. The attack patches LSASS on a DC so every account
+      // accepts one master password -- and by design it is quiet: no log says
+      // "NetLogon anomaly every user". What IS observable is the tool invocation
+      // (mimikatz misc::skeleton), a remote process writing into lsass.exe, or the
+      // DC being rebooted into DSRM to allow the patch.
+      { field: "message", operator: "regex", value: "(?i)(misc::skeleton|skeleton[\\s_-]?key[^\\n]{0,40}(inject|install|patch|attack|implant)|mimikatz[^\\n]{0,40}skeleton|lsass\\.exe[^\\n]{0,90}(WriteProcessMemory|VirtualAllocEx|CreateRemoteThread)|(^|\\D)4673\\D[^\\n]{0,120}SeDebugPrivilege[^\\n]{0,60}lsass|safe[\\s_-]?mode[^\\n]{0,20}(with[\\s_-]?)?(DSRM|directory[\\s_-]?services[\\s_-]?restore))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1280,7 +1218,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects unauthorized machines attempting to register as domain controllers in the Active Directory environment.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(rogue.*domain.*controller|unauthorized.*dc.*register|new.*dc.*not.*approved|\\bDCShadow|IDL_DRSAddEntry.*unauthorized|dcpromo.*unapproved)" },
+      { field: "message", operator: "regex", value: "(?i)(rogue.*domain.*controller|unauthori[sz]ed.*dc.*register|new.*dc.*not.*approved|\\bDCShadow|IDL_DRSAddEntry.*unauthori[sz]ed|dcpromo.*unapproved)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1289,21 +1227,6 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     alertTitle: "Rogue Domain Controller Detected (DCShadow)",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1207"],
-  },
-  {
-    name: "MS-NRPC Zerologon Exploitation",
-    description: "Detects exploitation of the Zerologon vulnerability (CVE-2020-1472) against the MS-NRPC protocol to reset domain controller machine accounts.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(\\bZerologon|CVE-2020-1472|NetrServerPasswordSet2.*anomaly|netlogon.*zero.*iv.*bytes|computer.*account.*password.*reset.*dc|zerologon.*exploit)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Zerologon (CVE-2020-1472) Exploitation Attempt",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1068"],
   },
   {
     name: "Active Directory Forest Trust Enumeration",
@@ -1370,26 +1293,11 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
 
   // ── Web Server Specific Attacks ────────────────────────────────────────────
   {
-    name: "Apache Log4j JNDI Callback Detected",
-    description: "Detects outbound JNDI callbacks from web servers, confirming successful Log4Shell exploitation (not just the probe).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(outbound.*ldap.*log4j|jndi.*callback.*observed|log4j.*dns.*beacon|ldap.*callback.*log4shell|CVE-2021-44228.*confirmed)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Intrusion",
-    alertTitle: "Log4Shell JNDI Callback Confirmed",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1190"],
-  },
-  {
     name: "Nginx / Apache Config File Modified",
     description: "Detects unauthorized modifications to web server configuration files which could enable malicious redirects or expose sensitive paths.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(nginx\\.conf.*modified|apache.*httpd\\.conf.*changed|\\.htaccess.*suspicious.*write|vhost.*config.*unauthorized.*change|web.*server.*config.*tampered)" },
+      { field: "message", operator: "regex", value: "(?i)(nginx\\.conf.*modified|apache.*httpd\\.conf.*changed|\\.htaccess.*suspicious.*write|vhost.*config.*unauthori[sz]ed.*change|web.*server.*config.*tampered)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1471,7 +1379,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects unauthenticated Redis access and remote code execution via CONFIG SET dir and SLAVEOF commands.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(redis.*no.*auth.*command|CONFIG.*SET.*dir.*redis|SLAVEOF.*redis.*rce|redis.*unauthorized.*config|redis.*crontab.*inject|redis-cli.*no.*password)" },
+      { field: "message", operator: "regex", value: "(?i)(redis.*no.*auth.*command|CONFIG.*SET.*dir.*redis|SLAVEOF.*redis.*rce|redis.*unauthori[sz]ed.*config|redis.*crontab.*inject|redis-cli.*no.*password)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1486,7 +1394,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects access to unprotected Cassandra or Elasticsearch instances, a common misconfiguration leading to data exposure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(elasticsearch.*no.*auth.*access|cassandra.*no.*auth|kibana.*anonymous.*access|elastic.*unauthenticated.*index|_cat.*indices.*unauthorized)" },
+      { field: "message", operator: "regex", value: "(?i)(elasticsearch.*no.*auth.*access|cassandra.*no.*auth|kibana.*anonymous.*access|elastic.*unauthenticated.*index|_cat.*indices.*unauthori[sz]ed)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1518,7 +1426,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects suspicious parent-child process relationships like browsers spawning PowerShell or Adobe Reader spawning cmd.exe.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)((\\bAcroRd32|FoxitReader|\\bSumatraPDF|libreoffice).*(cmd\\.exe|\\bpowershell|\\bwscript|\\bcscript|\\bmshta)|pdf.*spawn.*shell|reader.*spawn.*script)" },
+      // Survivor of a pair with "Process Spawned from Unusual Parent", whose every
+      // branch needed the log to say "unusual" or "suspicious". Unusual is a
+      // property of the PAIR, so the rule names the pairs: an Office or PDF
+      // reader, or a web-server worker, launching an interpreter. WINWORD being
+      // started by explorer.exe is how Word normally starts.
+      { field: "message", operator: "regex", value: "(?i)((AcroRd32|FoxitReader|SumatraPDF|libreoffice|soffice|WINWORD|EXCEL|POWERPNT|OUTLOOK|msaccess)[^\\n]{0,60}(cmd\\.exe|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin)|(w3wp|httpd|nginx|tomcat|java)[^\\n]{0,40}(spawn|child)[^\\n]{0,30}(cmd\\.exe|powershell|\\/bin\\/(bash|sh))|ParentImage[^\\n]{0,60}(WINWORD|EXCEL|AcroRd32|OUTLOOK)[^\\n]{0,120}(cmd\\.exe|powershell|wscript))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1581,7 +1494,11 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects process hollowing through VirtualProtect calls changing memory regions from RW to RX, a hallmark of shellcode injection.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VirtualProtect.*PAGE_EXECUTE_READ|memory.*region.*RW.*to.*RX|NtProtectVirtualMemory.*exec.*permission|shellcode.*injection.*memory.*protect)" },
+      // Kept the VirtualProtect core and added what process hollowing actually
+      // does: NtUnmapViewOfSection on a suspended child, and the
+      // WriteProcessMemory -> SetThreadContext -> ResumeThread sequence. A JIT
+      // reserving heap stays quiet.
+      { field: "message", operator: "regex", value: "(?i)(VirtualProtect[^\\n]{0,60}(PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|0x20\\b|0x40\\b)|NtProtectVirtualMemory[^\\n]{0,60}(PAGE_EXECUTE|exec)|(RW|PAGE_READWRITE)[\\s_-]{0,3}(to|->|=>)[\\s_-]{0,3}(RX|PAGE_EXECUTE)|NtUnmapViewOfSection|WriteProcessMemory[^\\n]{0,60}SetThreadContext|SetThreadContext[^\\n]{0,60}ResumeThread)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1715,7 +1632,7 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects newly issued certificates for corporate domains that were not requested through official channels, possibly for phishing or MITM.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(certificate.*transparency.*new.*domain|CT.*log.*unexpected.*cert|new.*certificate.*corporate.*domain.*unauthorized|cert.*issued.*not.*in.*system)" },
+      { field: "message", operator: "regex", value: "(?i)(certificate.*transparency.*new.*domain|CT.*log.*unexpected.*cert|new.*certificate.*corporate.*domain.*unauthori[sz]ed|cert.*issued.*not.*in.*system)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,
@@ -1755,7 +1672,11 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
       // bench only sees rules a SCENARIO reaches, and none of these had one, so
       // 2 rules for one signal cost nothing until the signal arrived. This is
       // the union of the family, at the highest severity any member carried.
-      { field: "message", operator: "regex", value: "(?i)(?:(/var/run/docker\\.sock.*mount|docker.*socket.*container.*exposed|volume.*docker\\.sock|container.*docker.*socket.*escape))|(?:(docker\\.sock|/var/run/docker.*access|docker.*socket.*mount|curl.*docker\\.sock|docker.*privileged.*container|--privileged.*docker|docker.*socket.*escape|container.*docker.*socket))" },
+      // Survivor of a pair, and tightened while merging. Both sides matched a bare
+      // `docker.sock`, which appears in every daemon start-up line, and
+      // `--privileged.*docker`, which is an ordinary privileged run. The rule now
+      // needs the socket to be MOUNTED, bound, exposed or spoken to directly.
+      { field: "message", operator: "regex", value: "(?i)((mount|volume|bind|hostPath|-v\\s)[^\\n]{0,60}\\/var\\/run\\/docker\\.sock|\\/var\\/run\\/docker\\.sock[^\\n]{0,60}(mount|volume|bind|expos)|docker[\\s_-]?socket[^\\n]{0,40}(mount|expos|escape)|(curl|wget)[^\\n]{0,40}docker\\.sock|docker-in-docker[^\\n]{0,40}socket)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1785,7 +1706,23 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects containers with sensitive host paths mounted as writable volumes, enabling host filesystem modification.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(hostPath.*(\\/(\\betc|\\bbin|\\busr|\\bsbin|\\bboot|\\bsys|\\bproc)).*readWrite|volume.*host.*path.*/etc.*rw|container.*host.*volume.*sensitive.*write)" },
+      // Rewritten on real evidence, then narrowed by its own decoy. A Kubernetes
+      // admission or audit record carries the volume spec as JSON --
+      // "hostPath":{"path":"/etc"} with "readOnly":false -- not the phrase
+      // "volume host path /etc rw".
+      //
+      // The sensitive-path branch first stood alone and alerted at critical on a
+      // READ-ONLY mount of /usr/share/zoneinfo, which half the cluster does for
+      // timezone data. The rule is named for a WRITABLE mount, so writability is now
+      // required throughout -- expressed as a negation because Kubernetes defaults
+      // hostPath to read-write: a spec with no readOnly key at all IS writable, and
+      // demanding the literal "readOnly":false would miss exactly that case.
+      //
+      // The docker socket is deliberately outside the qualifier. Mounting it is a
+      // full host takeover whether or not it is read-only, since the daemon on the
+      // other end will happily start a privileged container.
+      { field: "message", operator: "regex", value: "(?i)(hostPath[^\\n]{0,140}\\\"?readOnly\\\"?[\\s:=\\\"]{1,4}false|\\\"?readOnly\\\"?[\\s:=\\\"]{1,4}false[^\\n]{0,140}hostPath|hostPath[^\\n]{0,90}\\\"?path\\\"?[\\s:=\\\"]{1,4}\\\"?\\/(etc|root|var|usr|bin|sbin|boot|proc|sys)?[\\\"\\/,}]|(-v|--volume|--mount)[^\\n]{0,20}\\/var\\/run\\/docker\\.sock|docker\\.sock[^\\n]{0,40}(:\\/|mount|volume)|(-v|--volume)\\s{1,3}\\/:\\/)" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\\"?readOnly\\\"?[\\s:=\\\"]{1,4}true|:ro\\b|,ro[,\\s\\\"}]|\\bread-only\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1798,26 +1735,16 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
 
   // ── SCADA / ICS Communication ──────────────────────────────────────────────
   {
-    name: "Modbus Coil / Register Write from Unexpected Host",
-    description: "Detects write operations to Modbus coils or holding registers from hosts outside the approved operator workstations.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Modbus.*FC05.*unauthorized|Modbus.*FC06.*unauthorized|Modbus.*write.*coil.*unexpected.*host|Modbus.*write.*register.*unapproved|modbus.*force.*single.*coil.*anomaly)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Impact",
-    alertTitle: "Modbus Write from Unauthorized Host",
-    mitreTactics: ["TA0040"],
-    mitreTechniqueIds: ["T0855"],
-  },
-  {
     name: "DNP3 Unsolicited Response Attack",
     description: "Detects spoofed DNP3 unsolicited responses injected into SCADA communications to falsify sensor data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(DNP3.*unsolicited.*spoof|DNP3.*fake.*response|DNP3.*replay.*attack|DNP3.*authentication.*bypass|DNP3.*data.*integrity.*fail)" },
+      // Was `DNP3.*unsolicited.*spoof`. An unsolicited response is a normal DNP3
+      // feature, so the rule needs what makes one an attack: it arrives from an
+      // outstation not configured for it, is spoofed or replayed, or the secure
+      // authentication that should protect it failed. Unsolicited responses
+      // enabled BY DESIGN stay quiet.
+      { field: "message", operator: "regex", value: "(?i)(DNP3[^\\n]{0,50}unsolicited[^\\n]{0,40}(spoof|unexpected|not[\\s_-]?configured|flood|replay)|unsolicited[^\\n]{0,30}response[^\\n]{0,40}(spoof|unexpected|rogue|replay)|DNP3[^\\n]{0,40}(secure[\\s_-]?auth\\w{0,10}[^\\n]{0,20}fail|authentication[^\\n]{0,20}fail|replay))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1849,7 +1776,12 @@ operator: "regex", value: "(?i)([\\\\/](AppData|Temp|Downloads|Desktop|Public|Pr
     description: "Detects threat intelligence alerts indicating corporate credentials, data, or infrastructure mentioned on darkweb forums or markets.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(darkweb.*company.*credentials|dark.*web.*corporate.*data|threat.*intel.*darknet.*mention|credential.*leak.*dark.*forum|company.*data.*sale.*darkweb)" },
+      // Deliberately scoped AWAY from credentials, which "Corporate Credentials
+      // Found on Dark Web" already owns. This rule is for the other half of the
+      // underground economy: an access broker advertising RDP or VPN into the
+      // estate, a database dump or source tree listed for sale. A combo-list
+      // finding stays with the credential rule and raises ONE alert, not two.
+      { field: "message", operator: "regex", value: "(?i)((dark[\\s_-]?web|darknet|\\.onion|underground[\\s_-]?forum|access[\\s_-]?broker)[^\\n]{0,80}(source[\\s_-]?code|repositor|database[\\s_-]?dump|customer[\\s_-]?(list|data)|network[\\s_-]?access|for[\\s_-]?sale|auction|listing)|access[\\s_-]?broker[^\\n]{0,60}(listing|advertis|sale))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 60,

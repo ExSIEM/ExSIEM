@@ -1,0 +1,94 @@
+# Working agreements for this repository
+
+Several Claude sessions work on ExSIEM at once — three different session IDs appear in a
+typical week of `git log`, cutting releases minutes apart. Nothing any one of them keeps
+in its head survives into the next. This file is what does.
+
+Everything here was written after the thing it prevents had already happened.
+
+## The README is part of the change, not a follow-up
+
+If a change touches **install steps, environment variables, first-run behaviour, or a
+user-visible feature**, it updates `README.md` in the *same commit*. Not the next one,
+not "when the docs get a pass".
+
+This is not a style preference. Three consecutive external audits failed at
+installation, and in each case the fix reached the code and one or two documents while
+the front door still described the old world:
+
+- `BACKUP_DIR` reached `.env.example`, `docs/CONFIGURATION.md` and `GETTING_STARTED.md`
+  — but not README, whose Development setup is the exact from-source path that breaks
+  without it.
+- `PUBLIC_BASE_URL` reached `.env.example` and the reference only. No install document
+  mentioned it at all, so the mobile QR code kept pointing phones at themselves.
+- `FIELD_ENCRYPTION_KEY` is listed under `── Required ──` and appeared in no install
+  guide for months.
+
+Two gates enforce the parts that can be enforced:
+
+- `tests/first-run-docs-coverage.test.ts` — a section in `.env.example` tagged
+  `[first-run]` must have every variable it declares named in `README.md`,
+  `GETTING_STARTED.md` and `DEPLOYMENT.md`, with an entry in `docs/CONFIGURATION.md`.
+  Tag the section and the gate does the remembering.
+- `tests/readme-claims-match-source.test.ts` — README's headline counts (parsers,
+  rules, playbooks) recomputed from the sources the seeders use. They had drifted, all
+  in the flattering direction: SOAR playbooks read `400+` against an actual 52.
+
+Both cover *claims*. The rest of the rule — that a user-visible change reaches the
+front door at all — is still yours to keep.
+
+## Which document owns what
+
+Put the detail in one place and have the others point at it — duplicating it is how the
+three above drifted apart in the first place.
+
+| Document | Role |
+|---|---|
+| `README.md` | Front door. Quick Start, what the product is, short pointers with a sentence on *why a setting matters*. Never the full option table. |
+| `GETTING_STARTED.md` / `DEPLOYMENT.md` | The install paths, step by step. |
+| `docs/CONFIGURATION.md` | The environment-variable reference. Every setting gets an entry here. |
+| `CHANGELOG.md` / README banner | Written by the release tool. Never by hand. |
+
+## Never hand-edit the release surfaces
+
+`tools/release-notes.mjs` writes `VERSION`, `package.json`, `package-lock.json`,
+`README.md`'s version line and "Latest" banner, and `CHANGELOG.md` — atomically, in one
+pass, validating each file before writing any of them. `tools/stamp-docs-version.mjs`
+does the same for the published API artifacts.
+
+Cutting a release by hand broke `main` three times: `package.json` shipped with conflict
+markers around the version key (invalid JSON, so `npm install` and Node itself refused
+to start), and twice more `VERSION` and `package.json` simply disagreed. Use the tool.
+
+## Every fix gets a gate, and the gate must be shown to fail
+
+A test that cannot fail is not protection, and this repo has already shipped one: an
+assertion scoped file-wide still matched after the behaviour it pinned was deleted.
+
+So after writing a gate, reintroduce the defect and watch it go red. Then fix it back.
+If reintroducing the defect leaves the suite green, the gate is decoration.
+
+Gates live in `tests/*.test.ts`, run standalone via `npx tsx tests/<name>.test.ts`, and
+are wired into `.github/workflows/ci.yml`. Prefer a check that reads ground truth from
+source (`tests/parser-count-consistency.test.ts`, `tests/npm-install-contract.test.ts`)
+over one that pins a copy of it.
+
+## Both package managers have to work
+
+The repo ships `package-lock.json` **and** `pnpm-lock.yaml`, and a policy declared for
+one is not a policy for the other. `npm install` was broken for four releases because
+exact pins were added to `overrides` while `dependencies` kept their caret ranges — npm
+refuses that combination, pnpm does not care, and only pnpm had been tested.
+
+- Changing dependency pins or overrides → verify **both** `npm ci` and
+  `pnpm install --frozen-lockfile` on a clean extract.
+- Regenerating `package-lock.json` → use `tools/regenerate-npm-lock.mjs`, which applies
+  the repo's release-age window (npm has no `minimumReleaseAge`; a plain
+  `npm install --package-lock-only` will happily lock a package published this morning).
+
+## Say what is true
+
+Report what was verified and how. If something could not be exercised here — Docker, a
+live database, a real provider key — say so rather than implying it passed. An audit
+finding that does not reproduce gets stated as not reproducing, with the evidence, not
+quietly fixed to look responsive.

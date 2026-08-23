@@ -136,6 +136,376 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1114.0 ─────────────────────────────────────────────────────────────
+  // Four duplicates. Three were found by their NAMES and one by the evidence
+  // audit, which is the split the two tools keep producing: all eight rules here
+  // were prose chains, and a prose chain's tokens are description words rather
+  // than evidence, so the evidence audit sees most of them only when the authors
+  // happened to reach for the same nouns.
+  "POS Malware RAM Scraping": "Point-of-Sale RAM Scraping",
+  "Multi-Cloud Privilege Escalation Chain": "Cross-Cloud Lateral Movement",
+  "Industrial Network Purdue Model Violation": "IT-to-OT Network Lateral Movement",
+  // This one the evidence audit did catch, at 0.56 overlap and 0.75 containment,
+  // on magecart / skim / inject / script / payment / form.
+  "Credit Card Data Skimming Detected": "E-Commerce Cart Data Skimming (Magecart)",
+  // A fifth, found only after the rewrite made it fire: two Havoc rules in two
+  // packs. Neither the name audit nor the evidence audit paired them beforehand,
+  // because while both were prose chains there was nothing to pair.
+  "Havoc C2 Framework Activity": "Havoc C2 Framework Demon Agent",
+  // ── 2.1111.0 ─────────────────────────────────────────────────────────────
+  // Three duplicates and one rename. Two of the three were found by the NAME
+  // audit rather than the evidence audit, and that is worth recording: both
+  // members of each pair were prose chains, whose tokens are English description
+  // words ("detect", "network", "group") rather than evidence, so their token
+  // sets barely intersect and the evidence audit scored the Turla pair ZERO.
+  // The two tools are complementary in exactly that way — evidence pairs BOUNDED
+  // rules well and prose chains badly.
+  "Turla Snake Rootkit Network Indicator": "Turla Snake/Uroburos Rootkit",
+  "Open Source Package Dependency Confusion": "Dependency Confusion Attack",
+  "Prototype Pollution Attack in JavaScript": "Prototype Pollution Attack",
+  // Renamed, not retired. Its conditions are IDENTICAL to "Port Scan - Single
+  // Source Hitting Many Destination Ports" and only the aggregation differs: that
+  // rule counts DISTINCT PORTS, which is what defines a scan, while this one
+  // counts denies and reaches fifteen from a single port being hammered. Calling
+  // both a port scan meant a blocked brute force raised one under a title
+  // asserting a breadth nobody had checked.
+  "Port Scan - Firewall Mass Deny From One Source": "Firewall Deny Burst From One Source",
+  // ── 2.1109.0 ─────────────────────────────────────────────────────────────
+  // Eight duplicates, and the first batch found BEFORE any of them was rewritten
+  // rather than after. tools/rule-evidence-overlap-audit.mjs exists because the
+  // previous release rewrote three rules that a rule already covered, and only a
+  // full corpus run said so. Four of the eight below were named by that tool.
+  //
+  // Both members of these three pairs were dead prose chains, so each pair is one
+  // rule now and the survivor is rewritten on evidence:
+  "Backup Server Admin Credentials Accessed": "Backup System Credential Access",
+  "Royal Ransomware Network Discovery": "Royal Ransomware Indicators",
+  "Mobile Device SIM Swap Attack": "SIM Swapping Attack Indicator",
+  "Smart Contract Reentrancy Attack": "Web3/Blockchain Smart Contract Exploit",
+  // And these four duplicated a rule that was already correct — three of them
+  // rules rewritten in the last two releases, which is how a prose chain hides:
+  // it never fires, so nothing reveals that something else covers it.
+  "SWIFT Financial Fraud": "SWIFT Network Unauthorized Transaction",
+  "Ivanti Connect Secure Command Injection (CVE-2023-46805)": "Ivanti Connect Secure Zero-Day",
+  "OT/ICS Modbus Protocol Anomaly": "OT Protocol Anomaly Detected",
+  "Persistence via Windows Accessibility Features": "Accessibility Feature Hijacking (Sticky Keys)",
+  // ── 2.1107.0 ─────────────────────────────────────────────────────────────
+  // Two prose chains for one technique in two packs, both carrying TRITON and
+  // "SIS bypass". A safety instrumented system is the last thing between a
+  // process excursion and people being hurt; its bypass deserves one unambiguous
+  // alert, not two competing ones.
+  "Safety System Tampering Detected": "Safety Instrumented System Bypass",
+  // Three rules rewritten on real evidence in this same release, then retired
+  // into rules that already covered the ground correctly — each pair fired
+  // together on every event they shared. The rewrites were redundant BEFORE they
+  // were written, and only the multiplicity bench said so. The lesson is a
+  // process one: check the technique's neighbourhood before rewriting, not after.
+  "Email Account Takeover - Rule Creation Post-Login": "Business Email Compromise Setup",
+  "Kubernetes ClusterRoleBinding Privilege Escalation": "Kubernetes RBAC Cluster Admin Binding Created",
+  "Use-After-Free Memory Corruption Detected": "Use-After-Free Memory Exploitation",
+  // Renamed, not merged. Two web-shell rules shared their request-side tokens
+  // (c99, b374k, China Chopper, ?cmd=) and fired together; those describe a
+  // REQUEST, which "Web Shell Upload or Access Detected" owns. What is left in
+  // this one is the shell's SOURCE — eval on request input, shell_exec, passthru
+  // — seen by a file-integrity monitor rather than by watching traffic. The old
+  // name said nothing about which of the two it was.
+  "Web Shell Detection": "Web Shell Code Constructs in a Served File",
+  // ── 2.1104.0 ─────────────────────────────────────────────────────────────
+  // Two rules for one artefact, in two packs, firing together on every event
+  // they shared — named by the multiplicity bench, not by reading them.
+  "Cobalt Strike Named Pipe Communication": "Cobalt Strike Named Pipe Detected",
+  // ── 2.1098.0 ─────────────────────────────────────────────────────────────
+  // Found by the multiplicity bench, not by reading names: a single container
+  // escape raised FOUR alerts, and two of them were this pair reading the same
+  // hostPath spec. The survivor is named for what is actually observed — a
+  // writable mount is a PRECONDITION for an escape, not an escape — and it
+  // carries the readOnly logic the retired rule lacked, which is what stopped it
+  // alerting on a read-only timezone mount.
+  "Container Escape via Host Mount": "Writable Host Path Mounted in Container",
+  // The multiplicity bench named all three of these: rules that fired together on
+  // 100% of the events they shared. Reading their names would not have found any
+  // of them.
+  //
+  // "Antivirus Process Tampering" was a third rule for `sc stop <sensor>`. The
+  // split kept is by ACTION — protection STOPPED (Security Tool Disabled) versus
+  // the agent REMOVED (EDR Agent Tampered or Uninstalled) — because those have
+  // different remediations. Its unique verbs and seven service names were unioned
+  // into the survivor.
+  "Antivirus Process Tampering": "Security Tool Disabled",
+  // Retired into the rule it duplicated, even though this one had been rewritten
+  // on real evidence a release earlier. The Azure rule is the better of the two:
+  // it carries the directory role GUID, which keeps matching after a display-name
+  // change. Being newly written is not a reason to survive.
+  "Microsoft 365 Admin Role Added via Graph API": "Azure Global Administrator Role Assigned",
+  // A prose chain ("7z.*-p.*\\.zip") that is a strict subset of the rewritten
+  // staging rule, which reads the same archiver flags without the ordering.
+  "Archive File Created with Unusual Password": "Data Staging Before Exfiltration",
+  // Renamed because its scope grew: it now reads the backup SERVICE being stopped,
+  // not only a job or schedule being deleted.
+  "Backup Job Disabled or Deleted": "Backup Service or Job Disabled or Deleted",
+  // ── 2.1092.0 ─────────────────────────────────────────────────────────────
+  // Two rules that shipped under one CVE from two different packs. The survivor
+  // already matched the payload itself; the retired one held only prose chains,
+  // every alternative of which was a strict subset of the survivor's first
+  // branch ("spring4shell.*exploit" cannot match anything "spring4shell" does
+  // not). The collision audit scored the pair 0.67 and it sat unreviewed.
+  "Spring4Shell Exploitation Attempt (CVE-2022-22965)": "Spring4Shell Exploitation Attempt",
+  // Both were prose chains for one CVE and one framework, shipped from separate
+  // packs. Rewriting the survivors is what surfaced them: the rewritten rule and
+  // the duplicate fired together on the same evidence line.
+  "PrintNightmare Exploit Detection": "PrintNightmare Exploitation",
+  "Metasploit Framework Activity": "Metasploit Framework Activity Detected",
+  "Metasploit Meterpreter Session Detected": "Metasploit Framework Activity Detected",
+  // WITHDRAWN, not renamed. This was a second prose chain for the same technique
+  // as "EDR Agent Tampered or Uninstalled" and was named for an uninstall it had
+  // no way to observe. The first fix renamed it to cover disabling-in-place
+  // instead — until checking the neighbourhood showed T1562.001 already has five
+  // rules, two of them Defender-specific and both good. Renaming would have made
+  // a sixth rule for ground already covered, which is the backlog this release is
+  // trying to shrink. Its evidence lives in "Windows Defender Real-Time
+  // Protection Disabled", "Windows Defender Exclusion Added" and "Security Tool
+  // Disabled"; nothing is lost by it going away.
+  "Security Agent Uninstall Detected": null,
+  // Renamed only; the pattern was already good. It claimed to have ruled out a
+  // sanctioned engagement, and nothing in it consults a change calendar.
+  "Exploitation Framework Detected Without Authorized Change": "Exploitation or Post-Exploitation Framework Executed",
+  // A three-way cluster for one CVE, found by writing a decoy rather than by
+  // reading names: a WSUS record saying KB4565351 had been APPLIED raised two
+  // criticals, because naming a CVE is what patch reporting does all day.
+  "MS-NRPC Zerologon Exploitation": "Zerologon Exploitation Attempt",
+  "ZeroLogon (CVE-2020-1472) Exploitation": "Zerologon Exploitation Attempt",
+  // Folded into the multi-protocol rule, which now carries the same
+  // outside-the-baseline qualifier this one had. Three rules were alerting on a
+  // single Modbus write, and a Modbus write is what the protocol is FOR.
+  "Modbus Coil / Register Write from Unexpected Host": "OT Protocol Anomaly Detected",
+  // ── 2.1089.0 ─────────────────────────────────────────────────────────────
+  // A three-way actor cluster: one group split across two verticals plus a
+  // general rule, none of which could fire. And a third rule for /etc/passwd,
+  // which already had a survivor two releases ago — the name differed by the
+  // word "Linux", so the collision audit had it at 0.75 and it was judged then
+  // as possibly distinct. It is not.
+  "Lazarus Group Cryptocurrency Attack Pattern": "Lazarus Group Activity Detected",
+  "Lazarus Group DPRK Financial Attack Pattern": "Lazarus Group Activity Detected",
+  "Linux PAM Module Modification": "Linux PAM Module Backdoor",
+  "Linux /etc/passwd or /etc/shadow Modification": "/etc/passwd or /etc/shadow Modified",
+  // ── 2.1087.0 ─────────────────────────────────────────────────────────────
+  // A FIVE-way deception cluster: four rules describing "a decoy was touched" in
+  // four vocabularies, none of which could fire because each needed its own
+  // verdict word. The survivor crosses every deception noun with every access
+  // verb, so a fifth spelling will not need a sixth rule.
+  "Honey Credential Used in Authentication": "Honeypot / Canary Token Triggered",
+  "Honey User Account Login Attempt": "Honeypot / Canary Token Triggered",
+  "Honeypot Credentials Used in Production": "Honeypot / Canary Token Triggered",
+  "Honeypot Service Accessed": "Honeypot / Canary Token Triggered",
+  "IcedID Banking Trojan C2 Communication": "IcedID/BokBot Banking Malware",
+  "Ransomware Mass File Rename": "Ransomware File Extension Mass Change",
+  "Communication with Known Malware C2 Infrastructure": "Connection to Known Malware C2 Infrastructure",
+  // Exposed the same way as the LD_PRELOAD and container-exec pairs before it:
+  // the rewrite made one side fire, and the multiplicity bench named its twin.
+  "HMI Remote Access Unauthorized": "HMI Remote Access from Unexpected Location",
+  // A strict subset: "Ransomware Indicator" already read `hive` next to a ransom
+  // word, so the Hive-specific rule could only ever add a second alert.
+  "Hive Ransomware Indicators": "Ransomware Indicator",
+  // ── 2.1080.0 ─────────────────────────────────────────────────────────────
+  // The audit's fourth tier, 0.60-0.99. The pairs are getting harder to judge:
+  // at this overlap a name can differ by two real words and still be one
+  // detection, or differ by one and be two. Each of these was read alongside its
+  // twin's PATTERN before being retired, not just its name.
+  "Reflective DLL Injection": "DLL Injection or Reflective Loading",
+  "Container Process Execution Anomaly": "Container Process Execution via exec",
+  "LD_PRELOAD Hijacking Detected": "Linux LD_PRELOAD Hijacking",
+  "Kernel Driver Exploitation": "Kernel Driver Exploitation (BYOVD)",
+  "GDPR Data Subject Request Data Over-Access": "GDPR Data Subject Request System Access",
+  "Living-Off-the-Land Binary (LOLBin) Abuse Chain": "Living-Off-the-Land Binary Execution Chain",
+  "Email Attachment Malware Detected": "Malicious Email Attachment Detected",
+  "Container Escape Attempt Detected": "Container Runtime Escape Detected",
+  "Large File Upload to Personal Storage": "Large File Upload to External Storage",
+  // Two the NAME audit could not see, found by the multiplicity bench the moment
+  // the merges above made their twins fire. "Linux LD_PRELOAD Hijacking" scored
+  // below the reporting threshold against "…Injection"; "Container Process
+  // Execution via exec" shares almost no words with "Kubernetes Pod Exec into
+  // Running Container". This is the audit's stated blind spot, demonstrated —
+  // and the reason the older, slower instrument is still worth running.
+  "Linux LD_PRELOAD Hijacking": "Linux LD_PRELOAD Injection",
+  "Container Process Execution via exec": "Kubernetes Pod Exec into Running Container",
+  // A multi-cloud duplicate, plus a name that was narrower than the rule. The
+  // survivor keys on 169.254.169.254, which is the metadata address on AWS, Azure
+  // and GCP alike — so calling it "AWS EC2" told a responder it covered one cloud
+  // when it covers three.
+  "Cloud Metadata Service IMDS Abuse": "Cloud Instance Metadata Service (IMDS) Abuse",
+  "AWS EC2 Instance Metadata Service Abuse": "Cloud Instance Metadata Service (IMDS) Abuse",
+  // ── 2.1075.0 ─────────────────────────────────────────────────────────────
+  // The audit's third tier, 0.66-0.99. Two three-way clusters this time: COM
+  // object hijacking under three names, and four kernel-module rules that were
+  // really two detections (a module loading, and a module being a rootkit).
+  // "Kubernetes Secret Bulk Enumeration" is the plainest case yet — its first
+  // condition was `contains "kubernetes"`, which is every line a cluster emits.
+  "COM Object Hijacking for Persistence": "COM Object Hijacking",
+  "Windows COM Object Hijacking": "COM Object Hijacking",
+  "Linux Kernel Module Rootkit Insertion": "Linux Kernel Module Rootkit",
+  "Kernel Module Loaded": "Linux Kernel Module Loaded",
+  "Return-Oriented Programming Chain Detected": "Return-Oriented Programming (ROP) Chain Detected",
+  "Heap Spray Attack Pattern": "Heap Spray Shellcode Pattern Detected",
+  "Fast-Flux DNS Infrastructure Detected": "Fast Flux DNS Detected",
+  "Kubernetes Secret Bulk Enumeration": "Kubernetes Secret Enumeration",
+  "Windows DCOM Lateral Movement": "DCOM Lateral Movement Detected",
+  "WMI Subscription for Persistence": "WMI Event Subscription for Persistence",
+  // ── 2.1074.0 ─────────────────────────────────────────────────────────────
+  // The name-collision audit's second tier. The 1.00-score band is exhausted, so
+  // these come from 0.75-0.99: names that differ by a real word rather than by
+  // "Detected". In every pair one side was built out of verdict vocabulary and
+  // could not fire, which is why none of them had ever co-fired in the bench.
+  "AWS EC2 Instance Metadata Service v1 Abuse": "AWS EC2 Instance Metadata Service Abuse",
+  "Image File Execution Options Injection": "Windows Image File Execution Options Injection",
+  "Known Tor Exit Node Communication": "Tor Exit Node Communication",
+  "XML External Entity (XXE) Injection": "XXE Injection Attack",
+  "XML External Entity Injection Detected": "XXE Injection Attack",
+  "Credential Access via Windows Credential Manager": "Credential Manager / Windows Vault Access",
+  "Domain Generation Algorithm Traffic Detected": "Domain Generation Algorithm (DGA) Traffic",
+  "Kubernetes Node Compromise via kubelet": "Kubernetes Node Compromise via Kubelet API",
+  "Process Spawned from Unusual Parent": "Child Process Spawned from Unusual Parent",
+  "Protocol Anomaly - Non-Standard Port Usage": "Protocol on Non-Standard Port (Protocol Anomaly)",
+  "Docker Socket Mounted in Container": "Docker Socket Exposed or Mounted in Container",
+  // ── 2.1070.0 ─────────────────────────────────────────────────────────────
+  // The largest consolidation yet: FIVE clusters at once — three ADCS rules,
+  // three token-impersonation rules, three FIN7 rules, two executive-impersonation
+  // rules and a named-pipe pair. Found the same way as all the others: the
+  // library was listed by name and the collisions were read off it. That is a
+  // cheaper instrument than making each dead rule fire, and it should have been
+  // run four releases ago.
+  "ESC1 - ADCS Template Privilege Escalation": "Active Directory Certificate Services (ADCS) ESC1-8 Abuse",
+  "ESC8 - ADCS Web Enrollment NTLM Relay": "Active Directory Certificate Services (ADCS) ESC1-8 Abuse",
+  "Evilginx2 Reverse Proxy Phishing": "Adversary-in-the-Middle Phishing (AiTM)",
+  "Executive Email Impersonation": "Business Email Compromise Detected",
+  "Executive Impersonation Email Detected": "Business Email Compromise Detected",
+  "FIN7 Carbanak Payment Card Attack": "FIN7 Carbanak Activity Detected",
+  "FIN7 POS Malware Activity": "FIN7 Carbanak Activity Detected",
+  "Token Impersonation for Privilege Escalation": "Token Impersonation / Token Theft",
+  "Windows Token Impersonation/Theft": "Token Impersonation / Token Theft",
+  "Named Pipe Impersonation for Privilege Escalation": "Named Pipe Impersonation",
+  // Fourteen more, all found by the new name-collision audit in a single pass.
+  // Every one is the same detection under two names that differ only by a filler
+  // word — "Detected", "Attempt", a slash instead of a hyphen. None of them had
+  // ever appeared in the multiplicity bench, because the bench can only see a
+  // pair once BOTH sides fire on the same corpus event, and most of these were
+  // built out of verdict vocabulary that never fires at all.
+  "Account Lockout": "Account Lockout Detected",
+  "DCOM Lateral Movement": "DCOM Lateral Movement Detected",
+  "SMB Lateral Movement - Admin Share Access": "SMB Lateral Movement / Admin Share Access",
+  "XXE Injection Attempt Detected": "XXE Injection Attack",
+  "HTML Smuggling Email Attachment": "HTML Smuggling via Email Attachment",
+  "Havoc C2 Framework Detected": "Havoc C2 Framework Activity",
+  "USB Rubber Ducky/HID Attack": "USB Rubber Ducky / HID Attack",
+  "USB HID Attack (Rubber Ducky)": "USB Rubber Ducky / HID Attack",
+  "Hypervisor Escape Attempt Detected": "Hypervisor Escape Attempt",
+  "ARP Spoofing / Cache Poisoning": "ARP Spoofing / ARP Cache Poisoning",
+  "WMI Event Subscription Persistence": "WMI Event Subscription for Persistence",
+  "Signed Binary Proxy Execution - Msiexec": "Signed Binary Proxy Execution via msiexec",
+  "DICOM Medical Imaging System Unauthorized Access": "DICOM Medical Imaging System Access",
+  // The retired phishing rule matched `url.*clicked` and `proxy.*allow`, which is
+  // every allowed web request with a click in it. The survivor needs the message
+  // to say the URL was a phish.
+  "Phishing Link Clicked - Multiple Users": "Phishing Link Clicked by Multiple Users",
+  // ── 2.1067.0 ─────────────────────────────────────────────────────────────
+  // Three rules for one deepfake. All three were built from `deepfake.*detect`
+  // phrasings, so none of them fired and the triplication never showed up in the
+  // multiplicity bench — the same blind spot every cluster this session has had.
+  "DeepFake Audio/Video Used in Social Engineering": "AI-Generated Deepfake for Fraud",
+  "Voice Cloning / Deepfake Audio Attack": "AI-Generated Deepfake for Fraud",
+  // ── 2.1065.0 ─────────────────────────────────────────────────────────────
+  // Two more, and the second is the plainest kind: "Credential Dumping Tool
+  // Signatures" named five tools, and the survivor already named all five. A
+  // strict subset can only ever produce a second alert for the same event.
+  "Container Sensitive Mount Detection": "Container Escape via Host Mount",
+  "Credential Dumping Tool Signatures": "Credential Dumping Tool Detected",
+  // Found by a DECOY rather than by a rewrite: the benign template written for
+  // the clean-scan case ("0 CRITICAL, 3 MEDIUM") raised this rule 100 times,
+  // because its second condition was a bare `\bCRITICAL\b`. Same defect as the
+  // survivor's, in a rule nobody was looking at.
+  "Container Image with Critical CVE Deployed": "Container Image Critical Vulnerability",
+  "ConnectWise ScreenConnect Exploit (CVE-2024-1708/1709)": "CVE-2024-1709 ConnectWise ScreenConnect Authentication Bypass",
+  // Three reverse-shell rules for one bash one-liner, and a Run-key pair whose
+  // names differ by the word "Windows". Neither showed up until this release's
+  // rewrites pushed the corpus past them.
+  "Reverse Shell Detection": "Reverse Shell Detected on Linux",
+  "Linux Reverse Shell Execution": "Reverse Shell Detected on Linux",
+  "Registry Run Key Persistence": "Windows Registry Run Key Persistence",
+  "Container Breakout via CVE Exploit": "Container Runtime Escape Detected",
+  // ── 2.1062.0 ─────────────────────────────────────────────────────────────
+  // Five more clusters, found the same way as the ones below: a rule that could
+  // not fire was rewritten on real evidence, and the rules it had silently
+  // duplicated for years became visible the moment it started firing. Three of
+  // these were bootkit rules describing one event in one vocabulary.
+  "Badge Cloning/Physical Access Anomaly": "Badge Cloning Suspected",
+  "Boot or Pre-OS Malware (Bootkit)": "Bootkit Installation Detected",
+  "Boot/Pre-OS Bootloader Persistence": "Bootkit Installation Detected",
+  "BlackCat/ALPHV Ransomware Precursor": "ALPHV/BlackCat Ransomware Indicators",
+  "Business Email Compromise - Wire Transfer Request": "Business Email Compromise Detected",
+  // Two more, both exposed by a rewrite in this same release. The BCD pair
+  // differed by four words in the name and nothing in the evidence; the survivor
+  // is the one whose pattern reads bcdedit properly, at HIGH — `bcdedit /set`
+  // is also how an administrator troubleshoots a boot problem.
+  "Cached Kerberos Ticket Golden Ticket Indicators": "Golden Ticket Attack Detected",
+  "Windows Boot Configuration Data (BCD) Modification": "Windows Boot Configuration Modified",
+  // The clearest name collision in the library: two criticals on the same AD
+  // object, differing by the letters "AD ", mapped to two different techniques.
+  "AD AdminSDHolder Modification": "AdminSDHolder Modification",
+  // ── 2.1059.0 ─────────────────────────────────────────────────────────────
+  // Five rules were one AMSI detection written five times, and the pair below
+  // was one Log4Shell detection written twice. Neither cluster had ever shown up
+  // in the multiplicity bench for the same reason the pairs below it never did:
+  // rules that cannot fire never co-fire. Rewriting one member of each cluster
+  // on real evidence is what made the rest visible — and cost five alerts per
+  // AMSI bypass until they were folded in.
+  "AMSI Bypass Attempt": "AMSI / ETW Bypass Attempt",
+  "AMSI Bypass Detected": "AMSI / ETW Bypass Attempt",
+  "AMSI Bypass Attempt Detected": "AMSI / ETW Bypass Attempt",
+  "AMSI Bypass Technique Detected": "AMSI / ETW Bypass Attempt",
+  "Apache Log4j JNDI Callback Detected": "Log4Shell / Log4j Exploit Attempt",
+  "Tailgating Incident Reported": "Tailgating / Piggybacking Detected",
+  // Two more pairs the same sweep turned up. The Sliver pair is the clearest
+  // case in the library: the retired rule's pattern was one alternation written
+  // out three times in a row, and the survivor said the same thing once.
+  "Sliver C2 Framework Detected": "Sliver C2 Framework Activity",
+  "Linux /etc/passwd Modification": "/etc/passwd or /etc/shadow Modified",
+  // Two more pairs that had never co-fired for the same reason as the pairs
+  // below: neither side could fire. Both members of each pair were built out of
+  // `<thing>.*detect` phrasings, so the duplication was invisible to the
+  // multiplicity bench — two rules that never fire never fire together. The
+  // survivor in each pair is the one now rewritten on real evidence.
+  "ALPHV/BlackCat Ransomware Group": "ALPHV/BlackCat Ransomware Indicators",
+  "AiTM Phishing Session Cookie Hijack": "Adversary-in-the-Middle Phishing (AiTM)",
+  // The rule name promised a check the rule never made. Every signal it reads —
+  // GitHub secret scanning, gitleaks, trufflehog, a raw key in a commit — is
+  // just as true of a private repository, and suppressing those would be worse
+  // than the inaccurate name. Renamed to what it actually finds.
+  "API Key Exposed in Public Repository": "Secret Committed to a Source Repository",
+  // ── 2.1057.0 ─────────────────────────────────────────────────────────────
+  // Another pair that had never co-fired because neither side could fire: the
+  // chemical-dosing rule and the facility rule described the same Oldsmar-shaped
+  // event in two sets of verdict vocabulary. The survivor reads the setpoint.
+  "Water Treatment SCADA Chemical Dosing Manipulation": "Water Treatment Facility Attack",
+  // ── 2.1054.0 — duplicate pairs the dead-branch sweep exposed ─────────────
+  // Each pair described one signal in two rules, and BOTH sides were mostly
+  // verdict vocabulary — which is why neither had ever fired and neither had
+  // shown up as duplication: two rules that cannot fire never co-fire. The
+  // survivor is the one now rewritten on real evidence.
+  "Medical Device Network Anomaly": "Medical Device Network Communication Anomaly",
+  "BGP Hijacking Detected": "BGP Route Hijacking Detected",
+  "Safety System Compromise Attempt": "Safety Instrumented System (SIS) Attack",
+  "iOS Jailbreak Detection Bypass": "iOS Jailbreak Detected",
+  // ── 2.1050.0 — two rules a rewrite could not honestly save ───────────────
+  // Both had every branch waiting on a verdict word, and neither has evidence
+  // to key on instead. "Food Safety SCADA System Intrusion" was OT with a
+  // vertical label on it — pasteurisation runs on the same Modbus and
+  // EtherNet/IP that "OT Protocol Anomaly Detected" now reads properly, and
+  // inventing food-specific evidence would have been speculation dressed as
+  // detection. "Unpatched Critical Vulnerability Exploited" is a CORRELATION
+  // — a vulnerability finding joined to an exploit attempt — with no single
+  // line to match; the exploit-attempt rules already cover the half that has
+  // one.
+  "Food Safety SCADA System Intrusion": "OT Protocol Anomaly Detected",
+  "Unpatched Critical Vulnerability Exploited": null,
   // ── 2.1033.0 — the second duplicate-cluster pass ─────────────────────────
   // Six more rules that fired on the survivor's records and it on theirs. The
   // withdrawn side was in every case the weaker pattern: unbounded `.*`
@@ -322,6 +692,24 @@ export const RETIRED_RULE_NAMES: Record<string, string | null> = {
   "Midnight Blizzard (Russian APT) Tactics": "APT29 Cozy Bear TTPs Detected",
   "Cobalt Strike Beacon Activity": "Cobalt Strike Beacon Indicator",
   "Cobalt Strike Beacon Detected": "Cobalt Strike Beacon Indicator",
+
+  // ── 2.1062.0 ─────────────────────────────────────────────────────────────
+  // The APT29 consolidation above retired the aliases the library carried AT
+  // THE TIME, and nothing stopped a later pack from adding another. One did:
+  // "Midnight Blizzard Russia-Nexus Credential Attack" shipped in pack12 as a
+  // second enabled threshold-one CRITICAL whose pattern named the same actor —
+  // SUNBURST, TEARDROP, NOBELIUM, APT29, Cozy Bear, Midnight Blizzard — so a
+  // single SUNBURST detection was back to raising two identical criticals
+  // (B52-DET-001). Its name promised credential/OAuth behaviour, but an earlier
+  // fix had already removed those conditions for firing on routine app consent;
+  // what remained was actor identification, which is the survivor's job. Its
+  // six unique indicators were folded into the survivor's pattern first.
+  //
+  // `tools/rule-actor-alias-overlap-audit.mjs` (pnpm rules:aliases) now walks
+  // representative indicators through the compiled library and fails on a
+  // second threshold-one rule for the same actor family, so the next pack that
+  // reintroduces one is caught before release rather than by an auditor.
+  "Midnight Blizzard Russia-Nexus Credential Attack": "APT29 Cozy Bear TTPs Detected",
 
   // ── Sequences written as single-event ANDs (tools/rule-conjunction-audit) ──
   // The engine requires EVERY condition of a rule to hold on ONE log line
@@ -699,6 +1087,45 @@ async function getResolvedRules(): Promise<SeedRule[]> {
 }
 
 
+// ── Per-tenant content fingerprint ───────────────────────────────────────────
+// Seeding used to walk EVERY tenant on EVERY boot: it fetched every
+// correlation_rule of every tenant into memory, compared each against the
+// built-in library, and only then decided there was nothing to do. In steady
+// state that is the entire answer thrown away — and it is paid per boot, scaled
+// by tenant count. The Build 52 audit database reached 68 tenants and 112,526
+// rules, at which point start-up was doing six figures of comparisons to
+// conclude "unchanged" (B52-TEST-001).
+//
+// So record what a tenant was last seeded WITH, and skip the ones that already
+// match. The fingerprint covers the resolved library and the retirement map, so
+// any content change invalidates every tenant at once and the full pass runs;
+// an unchanged library costs one aggregate count query for the whole database.
+//
+// The stored rule count is the second half of the check, and it is what keeps
+// this honest: a fingerprint alone would happily skip a tenant whose rules
+// someone had deleted. A count mismatch — rules removed, or rules added — sends
+// that tenant back through the full pass, which then stores the new count, so
+// the skip re-establishes itself on the following boot rather than being lost
+// for good.
+let _libraryFingerprint: string | null = null;
+async function libraryFingerprint(rules: SeedRule[]): Promise<string> {
+  if (_libraryFingerprint) return _libraryFingerprint;
+  const { createHash } = await import("crypto");
+  const h = createHash("sha256");
+  // Names are unique after resolveRuleLibrary, so sorting by name is a stable
+  // order independent of how the packs happen to be concatenated.
+  for (const r of [...rules].sort((a, b) => a.name.localeCompare(b.name))) {
+    h.update(JSON.stringify([
+      r.name, r.ruleType, r.conditions, r.ruleLogic, r.timeWindowMinutes,
+      r.outputSeverity, r.outputCategory, r.alertTitle, r.description,
+      r.mitreTactics, r.mitreTechniqueIds, r.isEnabled ?? true,
+    ]));
+  }
+  h.update(JSON.stringify(Object.entries(RETIRED_RULE_NAMES).sort()));
+  _libraryFingerprint = h.digest("hex");
+  return _libraryFingerprint;
+}
+
 // ── Seed function (runs on first startup) ────────────────────────────────────
 
 export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: number }> {
@@ -757,10 +1184,60 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       // below uses this, never the raw OUT_OF_BOX_RULES, so no strategy is dropped.
       const RESOLVED_RULES = await getResolvedRules();
 
+      // Which tenants actually need work? One aggregate over correlation_rules
+      // plus the fingerprint table answers that for the whole database, and in
+      // the steady state the answer is "none" — at which point everything below
+      // is skipped instead of being computed and discarded (B52-TEST-001).
+      const fingerprint = await libraryFingerprint(RESOLVED_RULES);
+      let tenantIds: string[] = (allTenants as Array<{ id: string; name?: string }>).map(t => t.id);
+      let contentSeedUsable = true;
+      try {
+        await db.execute(sql`
+          CREATE TABLE IF NOT EXISTS tenant_content_seed (
+            tenant_id   VARCHAR PRIMARY KEY,
+            fingerprint TEXT NOT NULL,
+            rule_count  INTEGER NOT NULL,
+            updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )`);
+        const counts: any = await db.execute(sql`
+          SELECT tenant_id, count(*)::int AS n FROM correlation_rules GROUP BY tenant_id`);
+        const actual = new Map<string, number>();
+        for (const r of (counts?.rows ?? counts ?? [])) actual.set(String(r.tenant_id), Number(r.n));
+        const marks: any = await db.execute(sql`
+          SELECT tenant_id, fingerprint, rule_count FROM tenant_content_seed`);
+        const mark = new Map<string, { fingerprint: string; rule_count: number }>();
+        for (const r of (marks?.rows ?? marks ?? [])) {
+          mark.set(String(r.tenant_id), { fingerprint: String(r.fingerprint), rule_count: Number(r.rule_count) });
+        }
+        const stale = tenantIds.filter((id) => {
+          const m = mark.get(id);
+          return !m || m.fingerprint !== fingerprint || m.rule_count !== (actual.get(id) ?? 0);
+        });
+        if (stale.length === 0) {
+          rulesLog.info(`[Seed] Content already current for all ${tenantIds.length} tenant(s) — nothing to do`);
+          return { seeded: 0, skipped: tenantIds.length * RESOLVED_RULES.length };
+        }
+        if (stale.length < tenantIds.length) {
+          rulesLog.info(`[Seed] ${stale.length} of ${tenantIds.length} tenant(s) need content work; the rest are current`);
+        }
+        tenantIds = stale;
+      } catch (e: any) {
+        // The fingerprint is an optimisation, never a gate: if it cannot be read
+        // or written, fall back to processing every tenant exactly as before.
+        contentSeedUsable = false;
+        rulesLog.warn(`[Seed] content fingerprint unavailable (${e?.message ?? String(e)}) — processing all tenants`);
+      }
+
       // ── Apply renames/withdrawals BEFORE anything reads existing names ───────
       // Must run first: the snapshot below decides what each tenant is "missing"
       // by name, so a row renamed after that snapshot would be inserted a second
       // time under its new name while the stale one lived on.
+      //
+      // This is also why the staleness check above runs BEFORE it rather than
+      // after: the retirement map is part of the fingerprint, so "every tenant
+      // is current" already means every retirement in it has been applied.
+      // Leaving this pass ahead of the check cost ~4 statements per retirement
+      // on every boot to re-discover that there was nothing left to retire.
       const retirements = Object.entries(RETIRED_RULE_NAMES);
       if (retirements.length > 0) {
         let renamed = 0, withdrawn = 0, keptTuned = 0;
@@ -842,7 +1319,6 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
       // full ~1,800-rule library — the "I only see 50 rules" gap. Now we insert
       // only the rules each tenant is MISSING (matched by name): partially
       // seeded tenants are completed, fully seeded tenants are a no-op.
-      const tenantIds: string[] = (allTenants as Array<{ id: string; name?: string }>).map(t => t.id);
       const existing = await db
         .select({
           id: correlationRules.id,
@@ -967,7 +1443,8 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         rulesLog.warn(`[Seed] orphaned-variant sweep failed: ${e?.message ?? String(e)}`);
       }
 
-      const ruleValues = (allTenants as Array<{ id: string }>).flatMap(tenant => {
+      const ruleValues = tenantIds.flatMap((tenantId) => {
+        const tenant = { id: tenantId };
         const have = existingByTenant.get(tenant.id) ?? new Set<string>();
         const seen = new Set<string>(); // belt-and-braces: RESOLVED_RULES is already unique-by-name
         const out: any[] = [];
@@ -1003,6 +1480,33 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
         seeded = ruleValues.length;
         const toppedTenants = new Set(ruleValues.map((r: any) => r.tenantId)).size;
         rulesLog.info(`[Seed] Seeded/topped-up ${ruleValues.length} correlation rules across ${toppedTenants} tenant(s)`);
+      }
+
+      // Record what each processed tenant now holds, so the next boot can skip
+      // it. Written LAST and only for tenants this pass actually completed — a
+      // mark written before the work would let a failure mid-pass be remembered
+      // as success and never retried.
+      if (contentSeedUsable && tenantIds.length > 0) {
+        try {
+          const finalCounts: any = await db.execute(sql`
+            SELECT tenant_id, count(*)::int AS n FROM correlation_rules
+             WHERE tenant_id IN (${sql.join(tenantIds.map((id) => sql`${id}`), sql`, `)})
+             GROUP BY tenant_id`);
+          const now = new Map<string, number>();
+          for (const r of (finalCounts?.rows ?? finalCounts ?? [])) now.set(String(r.tenant_id), Number(r.n));
+          for (const id of tenantIds) {
+            await db.execute(sql`
+              INSERT INTO tenant_content_seed (tenant_id, fingerprint, rule_count, updated_at)
+              VALUES (${id}, ${fingerprint}, ${now.get(id) ?? 0}, NOW())
+              ON CONFLICT (tenant_id) DO UPDATE
+                SET fingerprint = EXCLUDED.fingerprint,
+                    rule_count  = EXCLUDED.rule_count,
+                    updated_at  = NOW()`);
+          }
+        } catch (e: any) {
+          // Failing to record the mark costs a redundant pass next boot, nothing more.
+          rulesLog.warn(`[Seed] could not record content fingerprint: ${e?.message ?? String(e)}`);
+        }
       }
     } finally {
       try {

@@ -19,13 +19,14 @@
  *   docs/openapi-spec.yaml      — OpenAPI 3.0, served at /docs/openapi-spec.yaml
  *   docs/API_DOCUMENTATION.md   — grouped Markdown reference, served at /docs/…
  */
-import { readFileSync, writeFileSync, readdirSync, statSync } from "fs";
+import { readFileSync, writeFileSync } from "fs";
 import { resolve, join, dirname } from "path";
 import { fileURLToPath } from "url";
+import { scanSource, type Route } from "./routeSourceScan";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-interface Route { method: string; path: string; }
+
 
 // ── 1. Obtain the route inventory ──────────────────────────────────────────
 function loadInventory(): Route[] {
@@ -39,99 +40,6 @@ function loadInventory(): Route[] {
   return scanSource();
 }
 
-// A file may be mounted at several prefixes (socOperations serves /api,
-// /api/v1 and /api/soc) — every prefix gets its own documented route, matching
-// what the live router actually serves.
-const ROUTER_PREFIX: Record<string, string | string[]> = {
-  "productionSiem.ts": "/api/siem",
-  "mobileRoutes.ts": "/api/mobile",
-  "integrationRoutes.ts": "/api/integrations",
-  "enterpriseRoutes.ts": "/api/enterprise",
-  "securityRoutes.ts": "/api/security",
-  "aiHarnessRoutes.ts": "/api/ai/harness",
-  "entityProfilingRoutes.ts": "/api",
-  "featureRoutes.ts": "/api",
-  "missingRoutes.ts": "/api",
-  "socOperations.ts": ["/api", "/api/v1", "/api/soc"],
-  "detectionCoverage.ts": "/api", // its own paths already carry /detection-coverage
-  "ssoConfig.ts": "/api/sso-configs",
-  "cloudTrailPoller.ts": "/api/cloudtrail-collectors",
-  "ingestAdminRoutes.ts": "/api", // registers on `r` with /azure-collectors, /firewall-connectors, …
-  "federatedSearch.ts": "/api/federated",
-  "netflowRoutes.ts": "/api/netflow",
-  "agentIdentity.ts": "/api/ais",
-};
-
-function walkTs(dir: string, out: string[] = []): string[] {
-  for (const e of readdirSync(dir)) {
-    const p = join(dir, e);
-    const s = statSync(p);
-    if (s.isDirectory()) walkTs(p, out);
-    else if (e.endsWith(".ts")) out.push(p);
-  }
-  return out;
-}
-
-// Routes registered with template-literal paths (invisible to the regex scan).
-// hecReceiver.ts mounts the Splunk-compatible HEC surface under two bases in a
-// loop; only the /api-prefixed spellings belong in the docs.
-const EXTRA_ROUTES: Route[] = [
-  { method: "GET", path: "/api/hec/services/collector/health" },
-  { method: "GET", path: "/api/hec/services/collector/health/1.0" },
-  { method: "POST", path: "/api/hec/services/collector/health" },
-  { method: "POST", path: "/api/hec/services/collector/event" },
-  { method: "POST", path: "/api/hec/services/collector/raw" },
-  { method: "POST", path: "/api/hec/services/collector" },
-];
-
-function scanSource(): Route[] {
-  // `r` covers ingestAdminRoutes.ts; the leading `/` requirement keeps
-  // non-route calls (headers.get("content-length"), map.get(key), …) out.
-  const re = /\b(app|router|r)\.(get|post|patch|put|delete)\(\s*(['"`])(\/[^'"`]*)\3/g;
-  // Array form: app.get(["/api/a", "/api/b"], …) — emit one route per path.
-  const reArr = /\b(app|router|r)\.(get|post|patch|put|delete)\(\s*\[([^\]]*)\]/g;
-  const seen = new Set<string>();
-  const routes: Route[] = [];
-  const add = (base: string, obj: string, method: string, path: string) => {
-    const prefixes = obj === "app" ? [""] : (() => {
-      const p = ROUTER_PREFIX[base];
-      return p === undefined ? [] : (Array.isArray(p) ? p : [p]);
-    })();
-    for (const prefix of prefixes) {
-      const full = prefix === "" ? path
-        : (path === "/" ? prefix : prefix.replace(/\/$/, "") + "/" + path.replace(/^\//, ""));
-      if (!full.startsWith("/api")) continue;
-      const key = method.toUpperCase() + " " + full;
-      if (!seen.has(key)) { seen.add(key); routes.push({ method: method.toUpperCase(), path: full }); }
-    }
-  };
-  for (const f of walkTs(join(ROOT, "server"))) {
-    const base = f.split("/").pop()!;
-    // Strip comment lines before scanning — rbac.ts (and others) carry
-    // `app.post('/api/…')` usage examples in doc comments that would otherwise
-    // become phantom documented routes. Line-based (drop lines starting with
-    // //, /* or *) rather than a cross-line /*…*/ regex, which could eat real
-    // code between two glob strings like "**/*.ts".
-    const txt = readFileSync(f, "utf8")
-      .split("\n")
-      .filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l))
-      .join("\n");
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(txt))) add(base, m[1], m[2], m[4]);
-    while ((m = reArr.exec(txt))) {
-      const [, obj, method, list] = m;
-      let p: RegExpExecArray | null;
-      const rePath = /(['"`])(\/[^'"`]*)\1/g;
-      while ((p = rePath.exec(list))) add(base, obj, method, p[2]);
-    }
-  }
-  for (const r of EXTRA_ROUTES) {
-    const key = r.method + " " + r.path;
-    if (!seen.has(key)) { seen.add(key); routes.push(r); }
-  }
-  return routes;
-}
-
 // ── 2. Heuristic summaries (+ curated overrides for key endpoints) ─────────
 const OVERRIDES: Record<string, string> = {
   "POST /api/auth/login": "Log in with email + password; returns a session cookie",
@@ -139,6 +47,8 @@ const OVERRIDES: Record<string, string> = {
   "GET /api/auth/user": "Get the current authenticated user",
   "POST /api/auth/accept-eula": "Record EULA acceptance for the current user",
   "GET /api/health": "Liveness/readiness probe (no auth)",
+  "GET /api/mobile/install-config": "Public base URL and origin guidance for mobile install",
+  "GET /api/meta/api-docs": "Version identity of the published API artifacts vs the running build",
   "GET /api/meta/routes": "List every API route the server serves (admin)",
   "POST /api/siem/logs/ingest": "Ingest a single structured log event",
   "POST /api/siem/logs/ingest/batch": "Ingest a batch of log events ({\"logs\":[…]})",

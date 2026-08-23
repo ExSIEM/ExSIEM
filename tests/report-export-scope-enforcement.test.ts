@@ -104,7 +104,15 @@ async function main() {
     const src = readFileSync(join(process.cwd(), "server/routes.ts"), "utf8");
     const start = src.indexOf('app.get("/api/reports/:id/download');
     ok(start > 0, "found the report-download handler");
-    const handler = src.slice(start, start + 8000);
+    // Slice to the END of the handler (the next top-level route registration),
+    // not a fixed byte count. This was `start + 8000`, and the handler sits close
+    // to that line: adding a few lines of comment moved `FROM offenses` from
+    // ~7,900 to 8,062, which made the ordering assertion below fail over prose
+    // while the order it exists to check was untouched. A window measured in
+    // bytes expires.
+    const nextRoute = src.slice(start + 1).search(/\n\s{2}app\.(get|post|put|patch|delete|use)\(/);
+    const handler = nextRoute > 0 ? src.slice(start, start + 1 + nextRoute) : src.slice(start);
+    ok(handler.length > 2000, `the handler slice reaches its end (${handler.length} chars)`);
     const checkIdx = handler.indexOf("insufficient_scope");
     const offensesSelectIdx = handler.indexOf("FROM offenses");
     ok(checkIdx > 0, "handler returns insufficient_scope for an unauthorized key");

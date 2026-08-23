@@ -10,7 +10,10 @@ import { db } from "../server/db";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { aiModelProvider } from "../server/aiModelProvider";
-import { setUserModelAccess, listUserModelAccess, getAllowedModelIds } from "../server/aiModelAcl";
+// getAllowedModelIds is gone: its `Set | null` contract spelled "unrestricted"
+// and "the lookup failed" the same way, and every consumer read that shared
+// value as unrestricted. getModelAclState answers with a named state instead.
+import { setUserModelAccess, listUserModelAccess, getModelAclState } from "../server/aiModelAcl";
 
 const T = "acl11111-2222-3333-4444-555566660000";
 const U = "acluser1-0000-0000-0000-000000000001";
@@ -33,7 +36,7 @@ async function main() {
   await db.execute(sql`INSERT INTO ai_models (id, name, display_name, model_type, api_key, is_enabled, priority, tenant_id) VALUES (${idB}, 'model-b', 'Model B', 'openai', 'sk-b', true, 2, ${T})`);
 
   // 1. unrestricted user → inherits tenant default (highest priority = model-a)
-  check((await getAllowedModelIds(U)) === null, "no ACL rows → unrestricted (null)");
+  check((await getModelAclState(U)).status === "unrestricted", "no ACL rows → unrestricted");
   let c = await aiModelProvider.getFallbackClient(T, U);
   check(!!c && c.model === "model-a", "unrestricted user gets tenant default (model-a)", `got ${c?.model}`);
 
@@ -53,11 +56,29 @@ async function main() {
   let fkRejected = false;
   try { await setUserModelAccess(U, T, [randomUUID()]); } catch { fkRejected = true; }
   check(fkRejected, "granting a non-existent model id is rejected (FK)");
-  await setUserModelAccess(U, T, []); // reset after the partial/failed grant
+
+  // …and the REJECTED replacement left the prior restriction standing.
+  //
+  // This is the behavioural half of the transaction fix. The DELETE and the
+  // INSERTs used to autocommit separately, over a model where no rows means
+  // UNRESTRICTED — so an insert failing after the delete had committed did not
+  // merely fail, it removed the restriction it was replacing. The route returned
+  // an error while the user's authorization had already widened to the whole
+  // tenant model set. The gate for this was a source-shape check that
+  // `db.transaction(...)` wraps both statements; that cannot tell a real
+  // transaction from one whose statements escaped it, which is what this does.
+  const afterFailure = await listUserModelAccess(U);
+  check(afterFailure.length === 1 && afterFailure[0] === idB,
+    "a failed replacement rolls back — the prior restriction survives rather than being cleared",
+    `got ${JSON.stringify(afterFailure)}`);
+  check((await getModelAclState(U)).status === "restricted",
+    "…so the user is still RESTRICTED, not silently promoted to unrestricted");
+
+  await setUserModelAccess(U, T, []); // reset after the failed grant
 
   // 4. clearing the ACL restores tenant default
   await setUserModelAccess(U, T, []);
-  check((await getAllowedModelIds(U)) === null, "empty ACL clears restriction");
+  check((await getModelAclState(U)).status === "unrestricted", "empty ACL clears restriction");
   c = await aiModelProvider.getFallbackClient(T, U);
   check(!!c && c.model === "model-a", "cleared ACL → back to tenant default", `got ${c?.model}`);
 

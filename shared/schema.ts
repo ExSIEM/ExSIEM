@@ -21,9 +21,28 @@ export const DEFAULT_TENANT_ID = "default";
 export const tenants = pgTable("tenants", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   name: text("name").notNull(),
-  // Legacy fields - will be deprecated
+  // Legacy forwarder IDENTIFIERS. Not secrets — see forwarderSecretHash.
+  //
+  // These used to be the entire credential for POST /api/bindplane/logs/:agentId
+  // and /api/fluentbit/logs/:agentId: the handlers validated the UUID's shape and
+  // looked up the tenant that owned it, so anyone who could read a tenant row
+  // could forge events into that tenant's evidence store. A path-borne bearer
+  // credential also leaks through reverse-proxy access logs, browser history,
+  // screenshots, support bundles and pasted configuration — disclosure, not
+  // guessing, was always the threat.
   bindplaneAgentId: text("bindplane_agent_id").unique(),
   fluentbitAgentId: text("fluentbit_agent_id").unique(),
+  // SHA-256 of the tenant's forwarder secret, presented by the collector as
+  // X-API-Key or `Authorization: Bearer`. Only the hash is stored; the raw value
+  // is shown once at generation and never again.
+  //
+  // NULL means no secret has been set yet, which is the deprecation window: those
+  // tenants still ingest on the identifier alone (with a warning) so an upgrade
+  // does not silently break every deployed forwarder. Setting a secret makes it
+  // REQUIRED for that tenant from the next request; EXSIEM_REQUIRE_FORWARDER_SECRET=true
+  // closes the window fleet-wide.
+  forwarderSecretHash: text("forwarder_secret_hash"),
+  forwarderSecretSetAt: timestamp("forwarder_secret_set_at"),
   contactEmail: text("contact_email").notNull(),
   alertThreshold: text("alert_threshold").notNull().default("high"), // critical, high, medium, low
   emailEnabled: boolean("email_enabled").default(true),
@@ -586,10 +605,30 @@ export const insertSystemMetricsSchema = createInsertSchema(systemMetrics).omit(
   recordedAt: true,
 });
 
+/**
+ * B55-CONFIG-005: a model saved with a BLANK identifier, reported as success.
+ *
+ * `ai_models.name` is the identifier sent to the provider in the inference
+ * request body — `{"model": name, ...}` — and the column is only
+ * `text().notNull().unique()`. NOT NULL does not mean non-empty: the empty
+ * string satisfies it, satisfies UNIQUE (once), and satisfies the insert schema
+ * derived straight from the table. So a create whose name arrived as "" was
+ * persisted, answered 201, and produced the toast "AI model added
+ * successfully" — for a record no inference can ever use, because there is no
+ * model to ask for.
+ *
+ * The invariant belongs here rather than in one route: every path that inserts
+ * or updates a model (the UI, the API, an importer, a seeder) goes through this
+ * schema. `.trim()` runs before `.min(1)`, so "   " is rejected too — a name of
+ * spaces would be accepted by a bare `.min(1)` and is just as unusable.
+ */
 export const insertAiModelSchema = createInsertSchema(aiModels).omit({
   id: true,
   createdAt: true,
   updatedAt: true,
+}).extend({
+  name: z.string().trim().min(1, "Model identifier is required — this is the model name sent to the provider"),
+  displayName: z.string().trim().min(1, "Display name is required"),
 });
 
 export const insertModelConfigurationSchema = createInsertSchema(modelConfigurations).omit({

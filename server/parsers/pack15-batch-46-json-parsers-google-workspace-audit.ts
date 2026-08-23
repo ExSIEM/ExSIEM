@@ -305,8 +305,16 @@ export function parseAWSSSMJson(obj: any): NormalizedLog | null {
   // was filed as an AWS SSM session, with the approver, the requester and the
   // decision all dropped. Session Manager's own identifier is what identifies
   // an SSM record; a bare target is not.
-  if (!sessionId && !obj?.documentName && !obj?.document_name
-      && !/ssm/i.test(String(obj?.eventSource ?? obj?.source ?? ""))) return null;
+  // A bare `session_id` is not an SSM marker either — every UEBA, VPN and
+  // broker product has one. Tightening this gate to require a session id (from
+  // a previous round) simply moved the problem: an Exabeam UEBA session then
+  // arrived here as "AWS SSM: session target=? initiator=? status=?". Require
+  // something AWS-shaped alongside it.
+  const ssmAws = /ssm/i.test(String(obj?.eventSource ?? obj?.source ?? ""))
+    || obj?.documentName || obj?.document_name
+    || /^(?:i-|mi-)[0-9a-f]/i.test(String(target ?? ""))
+    || /^s-[0-9a-f]/i.test(String(sessionId ?? ""));
+  if (!ssmAws) return null;
   if (!eventType && !initiator && !sessionId) return null;
   return {
     timestamp: obj?.startDate ?? obj?.timestamp ? new Date(obj?.startDate ?? obj?.timestamp) : new Date(),
@@ -849,7 +857,18 @@ export function parseSysmonJson(obj: any): NormalizedLog | null {
     source: computer ?? "sysmon",
     level: (eidStr === "10" && isLsass) ? "error" : isShell && eidStr === "1" ? "warn" : evtInfo.level,
     category: "endpoint",
-    message: `Sysmon [${eidStr}] ${evtInfo.desc}: ${subject} user=${user ?? "?"}${parent ? " parent=" + parent.split("\\").pop() : ""}${grantedAccess ? " access=" + grantedAccess : ""}${destIp ? " dst=" + destIp + ":" + (destPort ?? "?") : ""}${hashes ? " " + hashes.slice(0, 32) + "..." : ""}`,
+    // The COMMAND LINE was extracted at the top of this function and then never
+    // put anywhere a rule can read it. Conditions resolve `log.message` and
+    // never the raw payload or `fields`, so on Sysmon Event 1 — the single
+    // highest-volume, highest-value process-execution source there is — the
+    // normalized text named the image and the parent and stopped. Every
+    // detection written against what was actually RUN was therefore dark on
+    // Sysmon: encoded PowerShell, rundll32/mshta/regsvr32 LOLBins, certutil
+    // downloads, the lot. The sibling 4688 parser had already been given this
+    // and this one had not. Bounded and cut on a safe boundary for the same
+    // reason as every other attacker-authored value in this file.
+    message: `Sysmon [${eidStr}] ${evtInfo.desc}: ${subject} user=${user ?? "?"}${parent ? " parent=" + parent.split("\\").pop() : ""}${grantedAccess ? " access=" + grantedAccess : ""}${destIp ? " dst=" + destIp + ":" + (destPort ?? "?") : ""}${hashes ? " " + hashes.slice(0, 32) + "..." : ""}${
+      cmdLine ? " cmd=" + String(cmdLine).slice(0, 300) + (String(cmdLine).length > 300 ? "…" : "") : ""}`,
     user: safeUser(user),
     hostname: computer,
     // Event 22 (DnsQuery) has no DestinationIp — the answer is in QueryResults,
@@ -921,6 +940,18 @@ export function parseWindowsLogonJson(obj: any): NormalizedLog | null {
   const computer = obj?.Computer ?? obj?.host?.name ?? obj?.Hostname ?? obj?.hostname;
   const authPkg = ed?.AuthenticationPackageName ?? obj?.AuthenticationPackageName;
   const failureReason = ed?.FailureReason ?? ed?.SubStatus ?? obj?.FailureReason;
+  // KeyLength is the other half of the pass-the-hash signature: a network logon
+  // that negotiated NTLM with a key length of ZERO is what a hash-relay tool
+  // produces, and an ordinary NTLM session is not. It was never read, so the
+  // shipped Pass-the-Hash rule — which keys on AuthenticationPackageName and
+  // KeyLength together — could match the RAW JSON and nothing else. Conditions
+  // resolve `log.message`, so on parsed Windows telemetry, which is all a SIEM
+  // ever sees, the rule was inert.
+  const keyLenRaw = ed?.KeyLength ?? obj?.KeyLength;
+  const keyLen = keyLenRaw === undefined || keyLenRaw === null || keyLenRaw === ""
+    ? undefined
+    : (Number.isFinite(Number(keyLenRaw)) ? Number(keyLenRaw) : undefined);
+  const workstation = ed?.WorkstationName ?? obj?.WorkstationName;
   if (!targetUser) return null;
   const fullUser = targetDomain && targetUser && targetDomain !== "-" ? `${targetDomain}\\${targetUser}` : targetUser;
   const logonTypeMap: Record<string, string> = {
@@ -941,10 +972,20 @@ export function parseWindowsLogonJson(obj: any): NormalizedLog | null {
     // the human string and falls back to SubStatus, so on a record carrying both
     // the codes never appeared anywhere — and a rule keyed on the sub-status,
     // which is how password-spray detection is normally written, could not fire.
-    message: `[EID ${eidStr}] ${evt.desc}: user=${fullUser} logonType=${ltStr} from=${srcIp ?? "?"} auth=${authPkg ?? "?"}${failureReason ? " reason=" + failureReason : ""}${_winStatus(ed, obj) ?? ""}`,
+    message: `[EID ${eidStr}] ${evt.desc}: user=${fullUser} logonType=${ltStr} from=${srcIp ?? "?"} auth=${authPkg ?? "?"}${
+      keyLen !== undefined ? " keyLength=" + keyLen : ""}${
+      workstation && workstation !== "-" ? " workstation=" + String(workstation).slice(0, 64) : ""}${failureReason ? " reason=" + failureReason : ""}${_winStatus(ed, obj) ?? ""}`,
     user: safeUser(fullUser),
     sourceIp: safeIp(srcIp),
     hostname: computer,
+    fields: {
+      eventId: Number(eidStr),
+      ...(logonType !== undefined && Number.isFinite(Number(logonType)) ? { logonType: Number(logonType) } : {}),
+      ...(targetUser ? { targetUser: String(targetUser).slice(0, 128) } : {}),
+      ...(keyLen !== undefined ? { keyLength: keyLen } : {}),
+      ...(authPkg ? { authPackage: String(authPkg).slice(0, 64) } : {}),
+      ...(workstation && workstation !== "-" ? { workstation: String(workstation).slice(0, 64) } : {}),
+    },
     // The outcome was set as no field, so on the single most rule-carrying
     // event class in Windows — 4624 vs 4625 — nothing could be filtered to
     // failures. Every brute-force and spray rule keyed on `action` was blind to
@@ -1302,6 +1343,12 @@ export function parseTrellixDLPJson(obj: any): NormalizedLog | null {
       && !(typeof evtType === "string" && /dlp/i.test(evtType))
       && !(policyName && (obj?.trellix || obj?.mcafee || obj?.epo_event
                           || obj?.destination_type || obj?.DestinationType))) return null;
+  // A policy name plus a file name is the shape of EVERY DLP product, so this
+  // claimed a Symantec CASB incident and rendered it "rule=? user=? action=?"
+  // — every Trellix field absent because the record is not Trellix's. A
+  // competing vendor's own marker is decisive.
+  if (obj?.symantec_casb || obj?.netskope || obj?.forcepoint || obj?.digitalguardian
+      || /^(?:symantec|netskope|forcepoint|zscaler|digital ?guardian)$/i.test(String(obj?.vendor ?? ""))) return null;
   if (!ruleName && !policyName) return null;
   if (!evtType && !severity) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
@@ -1764,13 +1811,21 @@ export function parseSonatypeLifecycleJson(obj: any): NormalizedLog | null {
 //   { "timestamp": "...", "type": "threat", "service": "Office365", "user": "...", "severity": "high", "policy_name": "...", "action": "block" }
 export function parseSkyhighSecurityJson(obj: any): NormalizedLog | null {
   const evtType = obj?.type ?? obj?.event_type;
-  const service = obj?.service ?? obj?.cloud_service ?? obj?.app;
+  // `?? obj.app` used to be here, and `app` is every CASB's spelling, not
+  // Skyhigh's. Combined with the `user`-only fallback below, the gate read as
+  // "any JSON with a type, an app and a user" — which is most cloud telemetry
+  // there is. A Netskope DLP alert matched it and was reported as coming from
+  // Skyhigh Security: not a missing field but a wrong vendor stated as fact,
+  // on a record whose own product was identifiable from its own field names.
+  // `service` / `cloud_service` are the spellings this parser's documented
+  // shape uses, and a policy name is required alongside them.
+  const service = obj?.service ?? obj?.cloud_service;
   const user = obj?.user ?? obj?.user_name;
   const severity = obj?.severity;
   const policyName = obj?.policy_name ?? obj?.policyName;
   const action = obj?.action;
   if (!evtType || !service) return null;
-  if (!user && !policyName) return null;
+  if (!policyName) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
   };
@@ -1779,8 +1834,18 @@ export function parseSkyhighSecurityJson(obj: any): NormalizedLog | null {
     source: "skyhigh-security",
     level: sevMap[String(severity ?? "").toLowerCase()] ?? "warn",
     category: "cloud_security",
-    message: `Skyhigh: ${evtType} on ${service} user=${user ?? "?"} policy="${policyName ?? "?"}" action=${action ?? "?"}`,
+    // A `?` is not a value. The message rendered `policy="?"` and `action=?`
+    // for anything the record did not carry, so an absent field arrived looking
+    // like a policy literally named "?" — a string an analyst can search for
+    // and a rule can match. Name only what is there.
+    message: [`Skyhigh: ${evtType} on ${service}`,
+              user ? `user=${user}` : "",
+              policyName ? `policy="${policyName}"` : "",
+              action ? `action=${action}` : ""].filter(Boolean).join(" "),
     user: safeUser(user),
+    // The source address was never read at all, on a CASB record whose whole
+    // purpose is to say where the access came from.
+    sourceIp: safeIp(obj?.src_ip ?? obj?.srcip ?? obj?.source_ip ?? obj?.client_ip),
     action: action,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseSkyhighSecurityJson",
@@ -2296,8 +2361,20 @@ export function parseDattoJson(obj: any): NormalizedLog | null {
   // most OT/ICS platforms name a site and an alert type too. A Claroty
   // unauthorized-PLC-configuration-change alert was filed as Datto, an MSP backup
   // product. Require Datto's own asset namespace (deviceName), not the site alone.
+  // `deviceName` + `alertType` is the shape of every device-monitoring product,
+  // so this claimed an Asimily medical-device alert once the NetWitness gate
+  // stopped taking it — the same record, one parser further down. Datto RMM
+  // identifies itself; require that.
   if (!device) return null;
   if (!alertType) return null;
+  // Requiring a Datto marker was too strict: the product's own alerts carry
+  // none (an "Agent Offline" record is alertType + deviceName + siteName and
+  // nothing else). Defer on a COMPETING vendor's marker instead — that stops an
+  // Asimily medical-device alert from landing here without breaking the records
+  // Datto actually sends.
+  if (obj?.asimily || obj?.armis || obj?.ordr || obj?.medigate || obj?.claroty
+      || obj?.nozomi || obj?.mds_score !== undefined
+      || /^(?:asimily|armis|ordr|medigate|claroty|nozomi)$/i.test(String(obj?.vendor ?? ""))) return null;
   if (!severity && !desc) return null;
   const sevMap: Record<string, "error" | "warn" | "info"> = {
     critical: "error", high: "error", medium: "warn", low: "info", informational: "info", info: "info",
@@ -3198,7 +3275,14 @@ export function parseChefInSpecJson(obj: any): NormalizedLog | null {
 // Avast/AVG Business JSON threat event
 //   { "threatName": "...", "type": "Malware", "action": "quarantined", "filePath": "...", "hostname": "...", "username": "..." }
 export function parseAvastAVGJson(obj: any): NormalizedLog | null {
-  if (!obj?.threatName && !obj?.threat_name) return null;
+  // Every alternative in these three guards is a key twenty or more other
+  // parsers also read — `threat_name`, `action`, `type` — so the combination
+  // identified no vendor at all and would claim the first AV-shaped record to
+  // reach it. Avast/AVG's console writes the CAMEL-case spellings; the
+  // snake_case ones are the generic form every other product uses. Gate on the
+  // vendor's own spelling, and go on READING both once the record is claimed,
+  // so nothing that already parsed loses a field.
+  if (!obj?.threatName) return null;
   if (!obj?.action && !obj?.result) return null;
   if (!obj?.type && !obj?.threatType) return null;
   const threatName = String(obj.threatName ?? obj.threat_name ?? "");
