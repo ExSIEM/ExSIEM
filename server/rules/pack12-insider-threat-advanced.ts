@@ -106,7 +106,11 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects Salt Typhoon (Earth Estries/FamousSparrow) China-nexus APT targeting telecom carriers.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(salt.*typhoon.*detect|earth.*estries.*telecom|famous.*sparrow.*APT|salt.*typhoon.*wiretap|salt.*typhoon.*CALEA.*access|telecom.*carrier.*APT.*China)" },
+      // Rewritten on real evidence. The campaign is known by its tooling -- Demodex,
+      // JumbledPath -- and by what it went after: the lawful-intercept plane, where
+      // an unauthorised configuration change is both the finding and, in most
+      // jurisdictions, a reportable event on its own.
+      { field: "message", operator: "regex", value: "(?i)(\\bSalt[\\s_-]?Typhoon\\b|\\bGhostEmperor\\b|\\bDemodex\\b|\\bJumbledPath\\b|\\bFamousSparrow\\b|(lawful[\\s_-]?intercept|\\bCALEA\\b)[^\\n]{0,60}(unauthori[sz]ed|export|configuration[\\s_-]?chang|tap[\\s_-]?add)|(telecom|carrier)[^\\n]{0,40}(core|signalling)[^\\n]{0,40}(espionage|implant|persistent[\\s_-]?access))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -999,13 +1003,20 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects credit card numbers or PCI data sent via unencrypted email, violating PCI DSS requirements.",
     ruleType: "pattern_match",
     conditions: [
-      // Rewritten on real evidence, as two conditions. A DLP engine names the policy it
-      // matched and, separately, the transport it matched on -- it does not write
+      // Rewritten on real evidence, as three conditions. A DLP engine names the policy
+      // it matched and, separately, the transport it matched on -- it does not write
       // "credit card number email unencrypt" in that order. The card-number shapes
       // are included because a mail gateway without DLP still logs the body it
       // rejected, and an IIN prefix plus length is what a PAN looks like.
+      //
+      // The not_regex is carried across from the PHI rule next door, which had the
+      // identical hole and was caught by a decoy: DLP inspects every outbound
+      // message and logs each scan, so a scan that matched NOTHING must not read as
+      // a finding. Fixed here on the same evidence rather than waiting for it to be
+      // demonstrated twice.
       { field: "message", operator: "regex", value: "(?i)((\\bDLP\\b|data[\\s_-]?loss|content[\\s_-]?filter)[^\\n]{0,60}(\\bPAN\\b|\\bPCI\\b|credit[\\s_-]?card|cardholder)|(\\bPAN\\b|\\bPCI\\b|credit[\\s_-]?card|cardholder)[^\\n]{0,60}(\\bDLP\\b|polic|violation|match)|\\b(4[0-9]{3}|5[1-5][0-9]{2})[\\s-]?[0-9]{4}[\\s-]?[0-9]{4}[\\s-]?[0-9]{4}\\b)" },
       { field: "message", operator: "regex", value: "(?i)(\\bsmtp\\b|\\bemail\\b|\\bmail\\b|message[\\s_-]?id|recipient|attachment|outbound[\\s_-]?mail)" },
+      { field: "message", operator: "not_regex", value: "(?i)(no[\\s_-]polic\\w{0,4}[\\s_-]?match|no[\\s_-]violation|nothing[\\s_-]?match|scan[\\s_-]?complet\\w{0,3}[^\\n]{0,40}\\bno\\b|permitted and delivered|\\bdelivered\\b[^\\n]{0,20}\\bclean\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

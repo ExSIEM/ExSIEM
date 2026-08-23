@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1110.0** | Free & Open Source | Enterprise-Grade Security | **3,879 Log Parsers · 1,543 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1112.0** | Free & Open Source | Enterprise-Grade Security | **3,879 Log Parsers · 1,540 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -28,8 +28,8 @@ pricing, no license key.
 | 95-day investigation across all three tiers (download + decrypt + merge) | **719–745 ms p50** |
 | Recent-window search | **4 ms p50** |
 
-**In the box:** 3,879 log parsers · 1,543 detection rules mapped to MITRE ATT&CK
-(1,463 out-of-box · 49 cloud · 31 AI/MCP), of which **1,522 are enabled on a fresh
+**In the box:** 3,879 log parsers · 1,540 detection rules mapped to MITRE ATT&CK
+(1,460 out-of-box · 49 cloud · 31 AI/MCP), of which **1,519 are enabled on a fresh
 install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
 52 SOAR playbooks with a visual builder · statistical UEBA (self-baseline **and**
@@ -122,7 +122,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
 
-> **Latest (2.1110.0)** — **a severity that never varies, and three fields beside it.** **Forcepoint** stamps CEF severity `0` on every web transaction, permitted and blocked alike — so **a blocked download from a Malicious Web Sites category graded `debug`**, below info, below everything, while `act=blocked` sat one field over. The same record then *said the opposite of what happened*: Forcepoint's CEF Name is the generic label "Transaction permitted", and the verdict never reached the message because only the labelled `cs<N>` pairs were consulted, not CEF's own `act=`. **Vectra**'s Detect v2 object has no top-level `src_ip` — the source is nested under `src_host` — so both Vectra parsers declined the documented shape and a **COMMAND & CONTROL detection at threat 88 / certainty 92** reached the generic JSON handler with neither endpoint. **ProxySG** printed the authenticated proxy user into the *message* and never into the user column. And **OneLogin**'s `event_type_name` was not in the action chain at all, so **removing a user's MFA device** arrived as the opaque `event_24`, at `info`.
+> **Latest (v2.1112.0) — the first batch where checking the neighbourhood first kept alert multiplicity from rising at all.** Thirteen more prose-chain criticals rewritten on what the products actually emit: the forged `Forwarded: for=[127.0.0.1]` header that is the Fortinet auth bypass, a 1000 crash naming `lsass.exe` and `wldap32.dll` for LDAPNightmare, `google.iam.admin.v1.CreateServiceAccountKey`, `user.lifecycle.deactivate` from Okta, an Oracle EBS concurrent program registered with execution method `Host`, and `__proto__` in a request body. Every candidate was run past the evidence-overlap audit **before** a line was changed, and the result was measurable: multiplicity held flat at 1.47 with coverage up 701 → 716, and no new co-firing pair appeared. The decoys still found three things. **Oracle EBS fired on every completed report** — the qualifier list contained the word `program`, and an EBS instance finishes thousands a day. **The PHI mail rule fired on a DLP scan that explicitly matched nothing**, because `DLP` beside the word `patient` was enough; the identical hole was then fixed in the credit-card rule on the same evidence rather than waiting for it to be demonstrated twice. And a USB decoy was **withdrawn as unfair**: "USB Mass Storage Device Connected" fired on it and was not wrong to — reporting removable media is its whole purpose. Two audits also proved complementary in a way worth recording: the evidence audit scored a Turla pair **zero** while their names shouted duplicate, because a prose chain's tokens are English description words rather than evidence. Efficacy 748 → **763/763**, false positives 0.00%, critical UNTESTED **208 → 195**; prose-chain ratchet 961 → 945.
+
+> **2.1110.0** — **a severity that never varies, and three fields beside it.** **Forcepoint** stamps CEF severity `0` on every web transaction, permitted and blocked alike — so **a blocked download from a Malicious Web Sites category graded `debug`**, below info, below everything, while `act=blocked` sat one field over. The same record then *said the opposite of what happened*: Forcepoint's CEF Name is the generic label "Transaction permitted", and the verdict never reached the message because only the labelled `cs<N>` pairs were consulted, not CEF's own `act=`. **Vectra**'s Detect v2 object has no top-level `src_ip` — the source is nested under `src_host` — so both Vectra parsers declined the documented shape and a **COMMAND & CONTROL detection at threat 88 / certainty 92** reached the generic JSON handler with neither endpoint. **ProxySG** printed the authenticated proxy user into the *message* and never into the user column. And **OneLogin**'s `event_type_name` was not in the action chain at all, so **removing a user's MFA device** arrived as the opaque `event_24`, at `info`.
 
 > **2.1109.0** — **a second audit that finds duplicate rules before they are rewritten, not after.** The previous release rewrote twelve prose-chain rules and the multiplicity bench then reported that **three of them duplicated a rule that already existed** — redundant before they were written, and nothing said so until a database, a full corpus run and a bench had all been paid for. The name audit could not have found them: *"Email Account Takeover - Rule Creation Post-Login"* and *"Business Email Compromise Setup"* share not one significant word. What they share is `New-InboxRule`, `ForwardTo`, `DeleteMessage` — the tokens a log line actually contains. So `npm run rules:evidence` now compares **evidence rather than names**, scoring both set similarity and containment, because the shape that keeps turning up is a small dead rule swallowed whole by a bigger correct one. It earned its place in the same release: of **eight duplicates retired**, four were found this way before a line was changed, including a Smart Contract rule caught while it was still on the shortlist to rewrite. Eleven more criticals rewritten on real evidence — `Get-VBRCredentials` for backup credential theft, the `.royal` extension and its `-ep` partial-encryption flag, `dropDatabase` beside a `READ_ME_TO_RECOVER` collection, `demon.x64.exe` and `KaynLdr` for Havoc, `AKIA`/`ghp_`/`xoxb-` prefixes for leaked keys. Where a word is ordinary English it is qualified throughout: `\bhavoc\b` is checked against an incident note about a storm, and `royal` against a payment from the Royal Bank of Scotland. Efficacy 726 → **748/748**, false positives 0.00% across twelve new decoys, worst-case alerts on one event held at 4. Critical UNTESTED **228 → 208**; prose-chain ratchet 980 → 961.
 
@@ -6449,7 +6451,7 @@ capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
 
-- **SIEM** — server-side log aggregation, 1,463 correlation rules, MITRE mapping
+- **SIEM** — server-side log aggregation, 1,460 correlation rules, MITRE mapping
 - **+ EDR** — endpoint telemetry & response: FIM, process-exec lineage,
   credential-theft (T1003), rootkit checks, YARA/hash scanning, active response
 - **+ NDR** — network detection: live-connection monitoring, C2 beaconing
@@ -6577,7 +6579,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,463 out-of-box correlation rules, 3,879 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,460 out-of-box correlation rules, 3,879 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -6752,7 +6754,7 @@ is honest — and the docs say so in the same words.
 
 ## Out-of-Box Detection
 
-**1,463 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
+**1,460 Correlation Rules** covering MITRE ATT&CK tactics including: brute force (threshold + spray), account lockout, sudo/su abuse, admin group changes, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware indicators, shadow copy deletion, data exfiltration, DNS tunneling, port scans, Kerberos attacks, DCOM lateral movement, SMB admin share abuse, LSASS dump, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing, Active Directory enumeration, cloud storage exposure, cloud IAM privilege escalation, container escape, and more.
 
 **49 Cloud Detection Rules** — built-in coverage across three major cloud platforms:
 - **25 AWS CloudTrail rules**: root account usage, IAM access key creation, S3 public ACL changes, GuardDuty findings, console login without MFA, and more

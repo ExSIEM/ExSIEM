@@ -120,13 +120,18 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
   // THRESHOLD rules: one denied packet or one odd domain is noise, the burst is
   // the signal, so a single benign line cannot raise an alert.
   {
-    name: "Port Scan - Firewall Mass Deny From One Source",
+    name: "Firewall Deny Burst From One Source",
     description: "Many denied/blocked connections from a single source IP in a short window — the classic port/host scan that precedes exploitation.",
     ruleType: "threshold",
     conditions: [
-      // Must be an explicit DENY verdict. An earlier draft also accepted a bare
-      // destination-port field (dpt=/dport=), which every firewall log carries —
-      // it matched ~37% of a benign corpus. Verdict tokens only.
+      // Renamed only; the pattern and the threshold are unchanged. Its conditions are
+      // IDENTICAL to "Port Scan - Single Source Hitting Many Destination Ports" and
+      // only the aggregation differs -- that rule counts DISTINCT PORTS, which is
+      // what defines a scan, while this one counts denies and will reach fifteen from
+      // a single port being hammered. Calling both a port scan meant a brute force
+      // being blocked raised one, under a title asserting a breadth nobody had
+      // checked. The evidence-overlap audit scored the pair 1.00; the threshold rules
+      // are excluded from the multiplicity bench, so nothing else would have.
       { field: "message", operator: "regex", value: "(?i)(iptables-deny|ufw block|action\\s*=\\s*(\\bdeny|\\bblock|\\bdrop)|disposition\\s*=\\s*block|\\b(denied|blocked|rejected)\\b)" },
       { field: "message", operator: "regex", value: "(?i)(dpt=|dport=|dst_?port|destination\\s*port|proto=tcp|proto=udp|\\btcp\\b|\\budp\\b)" },
     ],

@@ -794,7 +794,11 @@ export const RULES_PACK10: SeedRule[] = [
     description: "Detects exploitation of CVE-2024-49113 (LDAPNightmare), causing Windows domain controllers to crash via malicious LDAP responses.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2024-49113|LDAPNightmare|windows.*LDAP.*dos.*2024|domain.*controller.*crash.*LDAP.*exploit|lsass.*crash.*LDAP.*malformed|ldap.*referral.*dos.*attack)" },
+      // Rewritten on real evidence. The victim of LDAPNightmare does not report a CVE --
+      // it reports that LSASS died. Windows writes an Application-log 1000 naming
+      // lsass.exe and the faulting module, and on a domain controller that is a
+      // reboot, so the crash beside wldap32 is the whole detection.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2024-4911[23]|LDAPNightmare|lsass\\.exe[^\\n]{0,90}(crash|terminated unexpectedly|Faulting|0xc0000005)[^\\n]{0,80}(wldap32|ntdsai|\\bLDAP\\b)|(CLDAP|LDAP)[^\\n]{0,60}referral[^\\n]{0,60}(malformed|oversized|crash)|(^|\\D)100[01]\\D[^\\n]{0,130}lsass\\.exe[^\\n]{0,80}wldap32\\.dll)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -396,13 +396,12 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects installation of private package names from public registries, indicating a dependency confusion attack.",
     ruleType: "pattern_match",
     conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(dependency.*confusion|private.*package.*public.*registry|internal.*package.*npmjs|internal.*module.*pypi.*install|namespace.*confusion.*attack))|(?:(dependency.*confusion|private.*package.*public.*registry|internal.*namespace.*hijack.*npm|package.*scope.*confusion.*detect|npm.*internal.*package.*public.*shadow))" },
+      // Rewritten on real evidence, and absorbs "Open Source Package Dependency
+      // Confusion" -- two prose chains, one technique. The attack is an internal
+      // package name resolving from the PUBLIC registry, and a package manager says
+      // so: it prints the registry it fetched from. That is the observable, not the
+      // phrase "dependency confusion supply chain".
+      { field: "message", operator: "regex", value: "(?i)(dependency[\\s_-]?confusion|namespace[\\s_-]?confusion|(internal|private|scoped)[\\s_-]?(package|module|artifact)[^\\n]{0,70}(public[\\s_-]?registr|registry\\.npmjs\\.org|pypi\\.org|repo1\\.maven\\.org)|(registry\\.npmjs\\.org|pypi\\.org)[^\\n]{0,70}(internal|private)[\\s_-]?(package|scope|namespace)|resolved[^\\n]{0,60}(public|upstream|registry\\.npmjs\\.org|pypi\\.org|repo1\\.maven\\.org)[^\\n]{0,40}instead of[^\\n]{0,40}(internal|private|local))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1622,7 +1621,19 @@ operator: "regex", value: "(?i)(local forwarding listening|remote forwarding (\\
     description: "Detects protected health information transmitted via email without proper encryption or authorization.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PHI.*email.*unencrypted|health.*record.*email.*external|patient.*data.*email.*unauthori[sz]ed|HIPAA.*disclosure.*email.*violation|medical.*record.*sent.*external)" },
+      // Rewritten on real evidence, as three conditions. A mail gateway's DLP names the
+      // POLICY it matched and, separately, the transport -- it does not write "PHI
+      // email unencrypted" in that order. Kept distinct from "Healthcare PHI Data
+      // Exfiltration", which reads a bulk EHR export: different channel, different
+      // remediation, and a nurse mailing one record is not a database dump.
+      //
+      // The third condition is the one that matters. DLP inspects EVERY outbound
+      // message and logs each scan, so `DLP` beside the word `patient` matched a
+      // clean referral to a colleague that had explicitly matched no policy. A scan
+      // that found nothing is the system working.
+      { field: "message", operator: "regex", value: "(?i)((\\bDLP\\b|content[\\s_-]?filter|data[\\s_-]?loss)[^\\n]{0,60}(\\bPHI\\b|HIPAA|patient|medical[\\s_-]?record|health[\\s_-]?record|\\bePHI\\b)|(\\bPHI\\b|HIPAA|\\bePHI\\b)[^\\n]{0,60}(polic|violation|match|disclosure))" },
+      { field: "message", operator: "regex", value: "(?i)(\\bsmtp\\b|\\bemail\\b|\\bmail\\b|recipient|message[\\s_-]?id|attachment|outbound)" },
+      { field: "message", operator: "not_regex", value: "(?i)(no[\\s_-]polic\\w{0,4}[\\s_-]?match|no[\\s_-]violation|nothing[\\s_-]?match|scan[\\s_-]?complet\\w{0,3}[^\\n]{0,40}\\bno\\b|permitted and delivered|\\bdelivered\\b[^\\n]{0,20}\\bclean\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -1245,4 +1245,38 @@ export const BENIGN_TEMPLATES: BenignTemplate[] = [
     line: `<134>Aug 22 20:5{i}:00 mail-gw symantec: DLP scan completed on outbound smtp message id 41{i}b, no policy matched, TLS=1.3, delivered` },
   { id: "order-number-16-digits", bucket: "clean", why: "Sixteen digits is not automatically a card number. The rule uses the issuer prefixes (4xxx, 51-55xx) that a PAN actually starts with.",
     line: `<134>Aug 22 20:5{i}:00 erp01 sap: order reference 8812 3344 5566 77{i}0 confirmed for customer ACME-{i}, invoice emailed` },
+  // ── 2.1111.0 — decoys for the thirteen rewrites ──────────────────────────
+  { id: "fortigate-normal-api", bucket: "clean", why: "The FortiGate REST API is used by every automation job. The bypass rule needs the forged loopback Forwarded header or the admin-creation call.",
+    line: `<134>Aug 22 22:0{i}:00 fgt01 fortigate: 10.4.1.{i} "GET /api/v2/monitor/system/status HTTP/1.1" 200 41{i}0 User-Agent: acme-netops/2.{i}` },
+  { id: "lsass-normal-restart", bucket: "clean", why: "A clean reboot restarts LSASS. The LDAP rule reads a 1000 crash naming wldap32 as the faulting module.",
+    line: `<134>Aug 22 22:0{i}:00 dc01 System: 6005 The Event log service was started, lsass.exe running normally after scheduled reboot {i}` },
+  { id: "gcp-list-service-accounts", bucket: "clean", why: "Listing service accounts is ordinary tooling. The rule names the key-CREATION method.",
+    line: `<134>Aug 22 22:1{i}:00 gcp-audit cloudaudit: methodName=google.iam.admin.v1.ListServiceAccounts resource=projects/acme-prod principal=soc-reader{i}@acme.com` },
+  { id: "okta-normal-login", bucket: "clean", why: "Okta writes thousands of sign-in events. The rule reads a lifecycle deactivation, and the mass comes from its threshold.",
+    line: `<134>Aug 22 22:1{i}:00 okta-sys okta: eventType=user.session.start actor=jdoe{i}@acme.com outcome=SUCCESS, client 10.4.1.{i}` },
+  { id: "ebs-normal-report", bucket: "clean", why: "EBS runs concurrent programs continuously. The rule needs an execution method of Host, or FNDCPASS.",
+    line: `<134>Aug 22 22:2{i}:00 ebs-prd oracle: FND_CONCURRENT request 41{i}0 completed normally, program XXAR_AGING execution method SQL*Plus` },
+  { id: "trading-normal-fill", bucket: "clean", why: "Order fills are the venue's ordinary output. The rule reads a surveillance alert naming a market-abuse pattern.",
+    line: `<134>Aug 22 22:2{i}:00 surv01 nasdaq-smarts: order 41{i}0 filled 1,{i}00 ACME.L at 412.{i}0, no surveillance alert raised` },
+  { id: "snake-word-in-prose", bucket: "clean", why: "Snake and carbon are ordinary words. The Turla rule matches Uroburos and ComRAT bare and qualifies the rest.",
+    line: `<134>Aug 22 22:3{i}:00 facilities ticket: INC-41{i} — carbon monoxide sensor in the snake enclosure at the visitor centre reading low` },
+  { id: "npm-internal-registry", bucket: "clean", why: "Internal packages resolving from the internal registry is the correct outcome. The rule needs the public registry serving an internal name.",
+    line: `<134>Aug 22 22:3{i}:00 build01 npm: @acme/internal-auth@2.{i}.0 resolved from https://npm.acme.internal/, integrity verified` },
+  { id: "firmware-signed-update", bucket: "clean", why: "Signed firmware updates are routine maintenance. The rule needs an unsigned image, a downgrade, or a skipped signature check.",
+    line: `<134>Aug 22 22:4{i}:00 srv-12 bmc: firmware update applied to NIC slot {i}, vendor signature verified, version 7.1{i}` },
+  // A USB mass-storage mount was tried here as a decoy for the firmware rule and
+  // withdrawn: "USB Mass Storage Device Connected" fired on it, and that rule is
+  // NOT wrong to. Reporting removable media is its entire purpose, it says so in
+  // its name, and it is medium severity precisely because the finding is "this
+  // happened", not "this was an attack". A decoy has to be benign for every rule
+  // that sees it, and this one was only benign for the rule it was aimed at.
+  // "firmware-signed-update" above covers the firmware rule without that problem.
+  { id: "dlp-card-scan-no-match", bucket: "clean", why: "DLP logs every scan, including the ones that match nothing. Naming cardholder data in a scan record is not a finding — the not_regex on both DLP rules excludes it.",
+    line: `<134>Aug 22 23:1{i}:00 mail-gw symantec: DLP scan of outbound smtp message id 88{i}c against the cardholder data policy — no policy matched, delivered` },
+  { id: "tenant-normal-request", bucket: "clean", why: "Every request in a multi-tenant app carries a tenant id. The rule needs a mismatch, a denial, or a cross-tenant verdict.",
+    line: `<134>Aug 22 22:5{i}:00 app01 acme-api: tenant acme-uk requested resource owned by tenant acme-uk, row level security passed, 200 in {i}2 ms` },
+  { id: "dlp-phi-internal-ok", bucket: "clean", why: "Clinical mail moves inside the hospital constantly. The rule needs a DLP policy match on PHI, not the word patient.",
+    line: `<134>Aug 22 22:5{i}:00 mail-gw proofpoint: DLP scan on internal smtp message id 41c{i}, patient referral to consultant@acme.nhs.internal, no policy matched` },
+  { id: "prototype-word-in-doc", bucket: "clean", why: "Prototype is an ordinary engineering word. The rule matches the __proto__ payload itself, plain or URL-encoded.",
+    line: `<134>Aug 22 23:0{i}:00 wiki01 confluence: page updated — \"Prototype design review notes, iteration {i}\" by jdoe{i}@acme.com` },
 ];

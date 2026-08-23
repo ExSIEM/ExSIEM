@@ -78,7 +78,11 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects prototype pollution attacks in JavaScript applications",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(prototype.*pollut|__proto__.*inject|constructor.*prototype.*attack|Object\\.prototype.*tamper|proto.*pollut.*detect|prototype.*chain.*attack|nodejs.*prototype.*pollut|express.*prototype.*pollut)" },
+      // Rewritten on real evidence, and absorbs "Prototype Pollution Attack in
+      // JavaScript" -- two prose chains for one technique. The payload is the
+      // signature and it appears in a request body or query string verbatim, plain
+      // or URL-encoded. Nothing writes "prototype chain inject attack".
+      { field: "message", operator: "regex", value: "(?i)(__proto__|constructor[\\[\\.]{1,2}prototype|%5f%5fproto%5f%5f|Object\\.prototype[^\\n]{0,40}(pollut|tamper|modif)|prototype[\\s_-]?pollut|CVE-2019-10744|(lodash|hoek|merge|extend|defaults)[^\\n]{0,40}prototype[^\\n]{0,20}pollut)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

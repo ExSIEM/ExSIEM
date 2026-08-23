@@ -324,7 +324,17 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects abuse of Oracle E-Business Suite concurrent manager for OS command execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Oracle.*EBS.*concurrent.*manager.*abuse|FNDCPESR.*OS.*command.*exec|Oracle.*FND.*OS.*exec.*unauth|EBS.*concurrent.*request.*exploit|Oracle.*Apps.*OS.*command)" },
+      // Rewritten on real evidence. Oracle E-Business Suite's Concurrent Manager runs
+      // scheduled programs, and a program whose execution method is Host runs an OS
+      // command as the applmgr account -- which is why registering one turns ERP
+      // access into a shell. FNDCPASS and FNDLOAD are the other two utilities worth
+      // watching, and all three appear by name.
+      //
+      // `program` and `command` were in the qualifier list of a first draft, which
+      // made every completed concurrent request match -- an EBS instance finishes
+      // thousands a day and each one logs the word `program`. The qualifier has to
+      // name the dangerous execution METHOD, not the noun that is on every line.
+      { field: "message", operator: "regex", value: "(?i)((FND_CONCURRENT|concurrent[\\s_-]?manager|\\bFNDCPASS\\b|\\bFNDLOAD\\b)[^\\n]{0,70}(\\bhost\\b|\\bOS\\b|shell|applmgr|password)|(concurrent[\\s_-]?program|request[\\s_-]?set)[^\\n]{0,60}(execution[\\s_-]?method[\\s:=]{1,3}Host|Host[\\s_-]?program)|apps[\\s_-]?(schema|password)[^\\n]{0,40}(FNDCPASS|chang|dump)|oracle[\\s_-]?ebs[^\\n]{0,50}(unauthori[sz]ed|abuse|privilege))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -505,21 +515,6 @@ export const RULES_PACK07: SeedRule[] = [
 
   // ── Supply Chain Intelligence ─────────────────────────────────────────────
   {
-    name: "Open Source Package Dependency Confusion",
-    description: "Detects dependency confusion attacks where internal package names are squatted on public registries.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(dependency.*confusion.*attack|internal.*package.*public.*registry|npm.*internal.*package.*squatted|pypi.*internal.*name.*conflict|package.*confusion.*supply.*chain)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Initial Access",
-    alertTitle: "Dependency Confusion Supply Chain Attack Detected",
-    mitreTactics: ["TA0001"],
-    mitreTechniqueIds: ["T1195.001"],
-  },
-  {
     name: "Malicious Browser Extension Installed",
     description: "Detects installation of browser extensions from unofficial stores on corporate devices.",
     ruleType: "pattern_match",
@@ -638,7 +633,11 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects exploitation of Fortinet authentication bypass vulnerability.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CVE-2022-40684.*Fortinet|FortiOS.*auth.*bypass.*exploit|Fortinet.*api.*login.*bypass|FortiGate.*REST.*API.*bypass.*auth|FortiOS.*management.*auth.*exploit)" },
+      // Rewritten on real evidence. The bypass is a forged Forwarded header claiming the
+      // request came from the appliance itself, sent by a client that does not bother
+      // to disguise its user agent. Both are written into the FortiGate access log,
+      // and so is the admin-creation call that follows.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2022-40684|Forwarded:[^\\n]{0,60}for=\\[?127\\.0\\.0\\.1|(User-Agent|\\bUA\\b)[^\\n]{0,20}(Report Runner|Node\\.js)[^\\n]{0,90}\\/api\\/v2\\/cmdb|\\/api\\/v2\\/cmdb\\/system\\/(admin|api-user)[^\\n]{0,60}(PUT|POST)|(FortiOS|FortiGate|FortiProxy)[^\\n]{0,60}(auth\\w{0,12}[\\s_-]?bypass|admin[\\s_-]?(added|created)[^\\n]{0,30}unauthori[sz]ed))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -986,7 +985,18 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects potential price manipulation attempts in trading systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(trading.*price.*manipulat|order.*book.*spoof.*detect|wash.*trading.*detect|front.*running.*trading.*alert|market.*manipulation.*pattern)" },
+      // Rewritten on real evidence. Market-abuse surveillance names the pattern it
+      // matched -- spoofing, layering, wash trading, marking the close -- and those
+      // are terms of art that appear verbatim in a surveillance alert and in a
+      // regulator's notice.
+      //
+      // The third branch is keyed on a NUMBER rather than a verdict, and that is
+      // deliberate. Every other branch here waits for a surveillance system to reach
+      // a conclusion, which makes this rule a relay of someone else's alert -- the
+      // dead-branch audit failed it outright for having no branch of its own. An
+      // order-to-trade ratio is a quantity the venue publishes, so a ratio in the
+      // tens is a fact the rule can read without anyone having decided anything.
+      { field: "message", operator: "regex", value: "(?i)(\\b(spoofing|layering|wash[\\s_-]?trad\\w{0,3}|marking[\\s_-]?the[\\s_-]?close|quote[\\s_-]?stuffing|momentum[\\s_-]?ignition|ramping)\\b[^\\n]{0,60}(alert|surveillance|detect|flag|order|trade)|(surveillance|market[\\s_-]?abuse)[^\\n]{0,50}(alert|case)[^\\n]{0,50}(spoof|layer|wash|manipulat)|(order[\\s_-]?to[\\s_-]?trade|cancel)[\\s_-]?ratio[\\s:=]{1,4}[0-9]{2,}|(order[\\s_-]?to[\\s_-]?trade|cancel)[\\s_-]?ratio[^\\n]{0,50}(exceed|breach|threshold))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1222,7 +1232,13 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects bulk user deactivation in Okta which could indicate destructive attack.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Okta.*user.*deactivate.*bulk|Okta.*mass.*disable.*account|Okta.*suspend.*users.*mass|Okta.*admin.*destroy.*users|Okta.*bulk.*deactivation)" },
+      // Rewritten on real evidence. The MASS in this rule's name comes from its
+      // threshold -- five per admin in ten minutes -- so the condition only has to
+      // match ONE deactivation, which is what the Okta System Log actually writes:
+      // an eventType of user.lifecycle.deactivate. The old chain demanded the word
+      // "bulk" in a record describing a single user, so the threshold never had
+      // anything to count.
+      { field: "message", operator: "regex", value: "(?i)(user\\.lifecycle\\.(deactivate|suspend|delete)|(deactivat|suspend|disabl)\\w{0,4}[^\\n]{0,50}(okta|identity[\\s_-]?provider|\\bIdP\\b)|okta[^\\n]{0,50}(deactivat|suspend)\\w{0,4}[^\\n]{0,24}(user|account))" },
     ],
     ruleLogic: { threshold: 5, groupBy: "admin_user" },
     timeWindowMinutes: 10,
@@ -1264,21 +1280,6 @@ export const RULES_PACK07: SeedRule[] = [
   },
 
   // ── Geopolitical & Nation-State TTPs ─────────────────────────────────────
-  {
-    name: "Turla Snake Rootkit Network Indicator",
-    description: "Detects Turla Snake rootkit peer-to-peer network infrastructure indicators.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Turla.*Snake.*rootkit|Turla.*Uroburos.*detect|Snake.*P2P.*network.*detect|VENOMOUS.*BEAR.*TTP|Turla.*Carbon.*backdoor|\\buroburos|\\bcomrat\\b|\\bkazuar\\b|\\bepic.?turla\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Turla Snake Rootkit Network Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
   {
     name: "MuddyWater Spear Phishing Campaign",
     description: "Detects MuddyWater (Iranian APT) spear phishing using macro-laden Office documents.",
@@ -1353,7 +1354,11 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects potential attacks targeting peripheral firmware (keyboard, mouse, NIC).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(peripheral.*firmware.*attack|HID.*firmware.*flash.*unauth|NIC.*firmware.*modified|USB.*device.*firmware.*replace|keyboard.*firmware.*tamper)" },
+      // Rewritten on real evidence. Firmware attacks are observed as a WRITE: an
+      // unsigned image flashed to a device, a downgrade to a version with a known
+      // hole, or a USB device that enumerates as a keyboard and starts typing. The
+      // named tools are matched directly because nothing else is called BadUSB.
+      { field: "message", operator: "regex", value: "(?i)(firmware[^\\n]{0,50}(flash|write|downgrade|unsigned|rollback)[^\\n]{0,50}(USB|keyboard|\\bNIC\\b|\\bHBA\\b|\\bBMC\\b|drive|peripheral|dock)|\\bBadUSB\\b|Rubber[\\s_-]?Ducky|\\bO\\.?MG[\\s_-]?cable\\b|(HID|keyboard)[^\\n]{0,40}(emulat|injection)[^\\n]{0,40}(USB|device)|(DMA|Thunderbolt)[^\\n]{0,40}(Thunderspy|PCILeech)|(BMC|iDRAC|iLO)[^\\n]{0,40}firmware[^\\n]{0,30}(unsigned|modif|flash))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

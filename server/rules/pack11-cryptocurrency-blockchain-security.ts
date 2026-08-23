@@ -1228,21 +1228,6 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1190"],
   },
-  {
-    name: "Prototype Pollution Attack in JavaScript",
-    description: "Detects prototype pollution attacks against Node.js or client-side JavaScript applications.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(prototype.*pollution.*attack|__proto__.*inject|constructor.*prototype.*tamper|Object\\.prototype.*pollution|prototype.*chain.*inject.*attack|nodejs.*prototype.*pollution.*detect)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "high",
-    outputCategory: "Exploitation",
-    alertTitle: "Prototype Pollution Attack Detected",
-    mitreTactics: ["TA0002"],
-    mitreTechniqueIds: ["T1190"],
-  },
 
   // ── Cloud-Native Advanced ─────────────────────────────────────────────────────
   {

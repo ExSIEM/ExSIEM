@@ -3,6 +3,91 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1112.0] - 2026-08-22
+
+### Checking the neighbourhood first, and what it bought
+
+Every rewrite candidate in this batch was run past `rules:evidence` before it was
+touched — the discipline the previous release added after three rewrites turned
+out to duplicate rules that already existed. The result is measurable:
+
+| | 2.1104.0 | 2.1107.0 | 2.1109.0 | **2.1112.0** |
+| --- | --- | --- | --- | --- |
+| new co-firing pairs found after the fact | 1 | 3 | 0 | **0** |
+| multiplicity mean | 1.44 → 1.46 | 1.46 → 1.47 | 1.47 | **1.47 → 1.47** |
+
+This is the first batch where the mean did not move at all while coverage rose
+(701 → 716 detected). One candidate — a smart-contract rule in the previous
+release, and a reentrancy rule here — was dropped from the shortlist because the
+audit found its neighbour first.
+
+### The two audits are complementary, and now say so
+
+The evidence audit scored **"Turla Snake/Uroburos Rootkit"** and **"Turla Snake
+Rootkit Network Indicator"** at *zero*, while their names shout duplicate — and
+they are duplicates, carrying the same three malware names between them.
+
+The reason is worth recording in the tool: a prose chain's literals are English
+description words — "detect", "network", "group", "activity" — not evidence, and
+the noise list strips many of them, so two rules describing one technique in
+different prose barely intersect. **The evidence audit pairs bounded rules well
+and prose chains badly; the name audit is what finds those.** Neither replaces
+reading the pair. That limitation is now stated in the tool's own header.
+
+### Thirteen criticals rewritten
+
+The forged `Forwarded: for=[127.0.0.1]` header and the `Report Runner` user agent
+that are the Fortinet bypass. An Application-log 1000 naming `lsass.exe` and
+`wldap32.dll` — the victim of LDAPNightmare does not report a CVE, it reports
+that LSASS died. `google.iam.admin.v1.CreateServiceAccountKey`. Okta's
+`user.lifecycle.deactivate` — the *mass* in that rule's name comes from its
+threshold of five per admin, so the condition only ever had to match one event,
+and the old chain demanded the word "bulk" in a record describing a single user.
+An Oracle EBS concurrent program registered with execution method `Host`.
+`__proto__` in a request body, plain and URL-encoded.
+
+### What the decoys found
+
+- **Oracle EBS fired on every completed report.** A first draft's qualifier list
+  contained `program` — and an EBS instance finishes thousands of concurrent
+  requests a day, each logging that word. The qualifier has to name the dangerous
+  execution *method*.
+- **The PHI mail rule fired on a DLP scan that matched nothing.** DLP inspects
+  every outbound message and logs each scan, so `DLP` beside `patient` was enough
+  to raise a critical on a clean referral to a colleague. The **identical hole**
+  was then closed in the credit-card rule on the same evidence, with a decoy to
+  prove it, rather than waiting for it to be demonstrated a second time.
+- **A USB decoy was withdrawn as unfair.** "USB Mass Storage Device Connected"
+  fired on it and is not wrong to: reporting removable media is its entire
+  purpose, it says so in its name, and it is medium severity precisely because
+  the finding is *this happened*, not *this was an attack*. A decoy has to be
+  benign for every rule that sees it, and that one was only benign for the rule
+  it was aimed at.
+
+### A rule that asserted a breadth nobody had checked
+
+"Port Scan - Firewall Mass Deny From One Source" has conditions **identical** to
+"Port Scan - Single Source Hitting Many Destination Ports"; only the aggregation
+differs. That rule counts distinct ports, which is what defines a scan. This one
+counts denies and reaches fifteen from a single port being hammered — so a
+blocked brute force raised an alert titled *port scan*. Renamed to **"Firewall
+Deny Burst From One Source"**; the pattern and threshold are untouched.
+
+The evidence audit scored that pair 1.00. Nothing else would have found it:
+threshold rules are excluded from the multiplicity bench, because one event
+cannot fire them.
+
+### Gates
+
+**efficacy 763/763** (floor 636, was 748) · **false positives 0.00%** ·
+**multiplicity 1.47, worst case 4** with coverage 701 → 716 · every shipped rule
+reachable · no rule fires on the state it protects · no rule needs a verdict word
+on every branch · security regression **3,109** · repo-integrity 14 · README
+claims 21 · tsc clean.
+
+PROVEN 534 → 548, UNTESTED 986 → 969, **critical UNTESTED 208 → 195**.
+Prose-chain ratchet 961 → 945.
+
 ## [2.1110.0] - 2026-08-23
 
 ### Fixed

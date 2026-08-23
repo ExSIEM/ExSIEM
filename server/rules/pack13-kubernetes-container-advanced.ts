@@ -342,7 +342,19 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects Turla group's Snake/Uroburos rootkit activity used for long-term espionage.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Turla.*Snake.*rootkit|Uroburos.*malware.*detect|Turla.*group.*detect|Snake.*rootkit.*Turla|Turla.*peer.*to.*peer.*C2|Turla.*kernel.*rootkit|VENOMOUS.*BEAR.*detect|\\buroburos|\\bcomrat\\b|\\bkazuar\\b)" },
+      // Rewritten on real evidence, and absorbs "Turla Snake Rootkit Network Indicator"
+      // -- two prose chains for one actor, each carrying the same three malware names.
+      //
+      // Worth recording: the evidence-overlap audit scored this pair ZERO. Both were
+      // prose chains, and a prose chain's tokens are English description words
+      // ("detect", "network", "group") rather than evidence, so their token sets
+      // barely intersect. That tool pairs BOUNDED rules well and prose chains badly;
+      // the name audit is the one that finds these, and the two are complementary in
+      // exactly that way.
+      //
+      // The malware names are matched bare because nothing else is called Uroburos
+      // or ComRAT. Snake and Carbon are ordinary words and are qualified.
+      { field: "message", operator: "regex", value: "(?i)(\\buroburos\\b|\\bcomrat\\b|\\bkazuar\\b|\\bepic[\\s_-]?turla\\b|(VENOMOUS|Venomous)[\\s_-]BEAR|comadmin\\.dat|(Turla|Snake[\\s_-]?rootkit)[^\\n]{0,50}(implant|rootkit|kernel|driver|\\bc2\\b|p2p|backdoor)|(snake|turla|carbon)[^\\n]{0,40}(queue[\\s_-]?file|WerFault[^\\n]{0,20}persist))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -729,7 +741,11 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects creation or export of GCP service account keys for exfiltration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(gcp.*service.*account.*key.*create.*suspicious|serviceAccounts.*keys.*create.*bulk|GCP.*SA.*key.*exfil|google.*cloud.*service.*account.*key.*download|iam.*serviceAccounts.*keys.*create.*unusual)" },
+      // Rewritten on real evidence. A GCP audit record names the method, and creating a
+      // user-managed service-account key is the one that hands out a credential which
+      // never expires and leaves the platform entirely. That method name is the
+      // detection; "service account key exfil" is not a phrase GCP writes.
+      { field: "message", operator: "regex", value: "(?i)(google\\.iam\\.admin\\.v1\\.CreateServiceAccountKey|iam\\.serviceAccountKeys\\.create|CreateServiceAccountKey[^\\n]{0,200}(serviceAccounts\\/|iam\\.gserviceaccount\\.com)|gcloud[^\\n]{0,40}iam[^\\n]{0,30}service-accounts[^\\n]{0,30}keys[^\\n]{0,20}create|service[\\s_-]?account[\\s_-]?key[^\\n]{0,50}(creat|download|export)[^\\n]{0,60}(external|unusual|off-?hours|first[\\s_-]?time))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -40,6 +40,15 @@
 //     truth, because it measures rules firing on real lines rather than tokens
 //     resembling each other.
 //
+// A KNOWN BLIND SPOT, measured rather than assumed. This tool pairs BOUNDED rules
+// well and PROSE CHAINS badly. A prose chain's literals are English description
+// words -- "detect", "network", "group", "activity" -- not evidence, and the noise
+// list strips many of them, so two rules describing one technique in different
+// prose barely intersect. "Turla Snake/Uroburos Rootkit" and "Turla Snake Rootkit
+// Network Indicator" scored ZERO here and are obviously one rule by their names.
+// The name audit is what finds those. The two are complementary, and neither
+// replaces reading the pair.
+//
 // What this buys is ORDER: run it before rewriting a rule, not after, and the
 // neighbourhood is on screen in a second instead of an afternoon.
 //

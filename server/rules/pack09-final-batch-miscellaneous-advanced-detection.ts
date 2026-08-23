@@ -111,7 +111,11 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects cross-tenant data access in multi-tenant SaaS or platform applications.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cross.*tenant.*data.*access|tenant.*isolation.*breach|multi-tenant.*data.*leak|tenant.*ID.*mismatch.*data.*access|IDOR.*cross.*tenant.*access)" },
+      // Rewritten on real evidence. A multi-tenant application that catches this writes
+      // the comparison it failed -- the tenant on the session against the tenant on
+      // the resource -- or its database refuses the row and names row-level security.
+      // Neither of those is the sentence "cross tenant data access".
+      { field: "message", operator: "regex", value: "(?i)((tenant|org(ani[sz]ation)?|customer)[\\s_-]?id[^\\n]{0,40}mismatch|cross[\\s_-]?tenant[^\\n]{0,40}(access|read|query|leak|violation)|(session|token)[\\s_-]?tenant[^\\n]{0,40}(!=|does not match|differs)|(IDOR|insecure[\\s_-]?direct[\\s_-]?object)[^\\n]{0,40}(tenant|org)|row[\\s_-]?level[\\s_-]?security[^\\n]{0,40}(bypass|disabled|violation|denied))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

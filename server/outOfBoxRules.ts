@@ -129,6 +129,24 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1111.0 ─────────────────────────────────────────────────────────────
+  // Three duplicates and one rename. Two of the three were found by the NAME
+  // audit rather than the evidence audit, and that is worth recording: both
+  // members of each pair were prose chains, whose tokens are English description
+  // words ("detect", "network", "group") rather than evidence, so their token
+  // sets barely intersect and the evidence audit scored the Turla pair ZERO.
+  // The two tools are complementary in exactly that way — evidence pairs BOUNDED
+  // rules well and prose chains badly.
+  "Turla Snake Rootkit Network Indicator": "Turla Snake/Uroburos Rootkit",
+  "Open Source Package Dependency Confusion": "Dependency Confusion Attack",
+  "Prototype Pollution Attack in JavaScript": "Prototype Pollution Attack",
+  // Renamed, not retired. Its conditions are IDENTICAL to "Port Scan - Single
+  // Source Hitting Many Destination Ports" and only the aggregation differs: that
+  // rule counts DISTINCT PORTS, which is what defines a scan, while this one
+  // counts denies and reaches fifteen from a single port being hammered. Calling
+  // both a port scan meant a blocked brute force raised one under a title
+  // asserting a breadth nobody had checked.
+  "Port Scan - Firewall Mass Deny From One Source": "Firewall Deny Burst From One Source",
   // ── 2.1109.0 ─────────────────────────────────────────────────────────────
   // Eight duplicates, and the first batch found BEFORE any of them was rewritten
   // rather than after. tools/rule-evidence-overlap-audit.mjs exists because the
