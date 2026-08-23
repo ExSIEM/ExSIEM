@@ -38,8 +38,16 @@ console.log("IP-gate: private-range exemption is no longer unconditional (securi
 
 // Isolate the passesIpAccessGate body.
 const gateStart = security.indexOf("async function passesIpAccessGate");
-const gateBody = security.slice(gateStart, gateStart + 2200);
+// Slice to the END of the function, not a fixed byte count. This was
+// `gateStart + 2200`, and the function grew to 3,281 chars when it learned to
+// serve the last-known rule set through a policy-store outage (EX63-007) —
+// pushing `evaluateIpAccessRules` from offset ~1,900 to 2,814, outside the
+// window. The assertion below then failed over a window size while the property
+// it checks was untouched. A window measured in bytes expires.
+const gateEnd = security.indexOf("\n}\n", gateStart);
+const gateBody = gateEnd > gateStart ? security.slice(gateStart, gateEnd + 3) : security.slice(gateStart);
 ok(gateStart !== -1, "passesIpAccessGate located");
+ok(gateBody.length > 800 && gateEnd > gateStart, `gate body slice reaches its end (${gateBody.length} chars)`);
 
 // The old unconditional `if (!ip || isLoopbackOrPrivateIp(ip)) return true;` is gone.
 ok(
@@ -61,8 +69,16 @@ ok(
 );
 
 // Rules are still evaluated (the gate reaches the rule-eval path).
+//
+// Matched on the SHAPE rather than on one helper's name: this pinned
+// `getCachedActiveIpRules(tenantId)` and went red when that helper became
+// `readActiveIpRules(tenantId)` — which returns fresh/stale/unavailable so a
+// policy-store failure keeps enforcing the last known rules instead of allowing
+// everything (EX63-007). The rename was the fix, not a regression, and the
+// property this line exists for — the gate reads the tenant's rules and
+// evaluates them against the client IP — was never in question.
 ok(
-  /getCachedActiveIpRules\(tenantId\)/.test(gateBody) &&
+  /\bread\w*IpRules\(tenantId\)|getCachedActiveIpRules\(tenantId\)/.test(gateBody) &&
     /evaluateIpAccessRules/.test(gateBody),
   "gate still evaluates the tenant's rules against the client IP",
 );

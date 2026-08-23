@@ -46,7 +46,14 @@ console.log("A transient feed failure (429) is cached only briefly, not for the 
 
 // VirusTotal returns 429 (rate limited) → queryVirusTotal returns null → degraded path.
 mockFetch(() => ({ status: 429, ok: false, json: async () => ({}) }));
-const degradedIp = "203.0.113.77"; // ordinary public IP, not in SUSPICIOUS_PREFIXES
+// A genuinely PUBLIC address. This was 203.0.113.77 — TEST-NET-3 (RFC 5737
+// documentation space), chosen because it is safe to write in a test. It stopped
+// exercising this path once isPrivateOrReservedIp learned the reserved ranges
+// (EX63-006): the enrichment service now short-circuits documentation addresses
+// before querying VirusTotal, which is correct — a documentation range is not a
+// host, and sending it to a third party is both meaningless and a disclosure.
+// The path under test needs an address the service will actually look up.
+const degradedIp = "93.184.216.34";
 const dResult = await enrichIndicator(degradedIp); // no tenantId → heuristic skips the DB
 ok(dResult !== null && dResult.malicious === false, "a rate-limited lookup falls back to a (clean) heuristic result");
 const dTtl = __peekCacheTtlMsForTest(degradedIp);
@@ -61,7 +68,7 @@ mockFetch(() => ({
   status: 200, ok: true,
   json: async () => ({ data: { attributes: { last_analysis_stats: { malicious: 8, harmless: 60, undetected: 2 } } } }),
 }));
-const maliciousIp = "198.51.100.42";
+const maliciousIp = "104.244.42.1"; // public; was 198.51.100.42 (TEST-NET-2) — see above
 const mResult = await enrichIndicator(maliciousIp);
 ok(mResult !== null && mResult.malicious === true, "a real VirusTotal detection is reported malicious");
 const mTtl = __peekCacheTtlMsForTest(maliciousIp);
