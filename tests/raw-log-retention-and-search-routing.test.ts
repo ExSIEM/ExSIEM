@@ -119,6 +119,40 @@ async function main() {
     "raw line retains src/port/serial that the parsed message ('Possible port scan detected') omits",
   );
 
+  // ── 3. The opt-out still works, and still emits valid SQL ─────────────────
+  // hot→warm builds its UPDATE by interpolating a conditional sql`` fragment, so
+  // the EXSIEM_WARM_KEEP_RAW=false branch is a DIFFERENT statement that nothing
+  // else exercises. If it were malformed, tiering would break outright for the
+  // operators who chose the smaller warm footprint — the ones least likely to be
+  // watching for it. Read per call (not at module load) so setting it here
+  // actually takes effect; a load-time constant silently ignored this.
+  console.log("\n=== EXSIEM_WARM_KEEP_RAW=false opt-out ===");
+  const T2 = TENANT + "-optout";
+  await db.execute(sql`INSERT INTO tenants (id,name,contact_email) VALUES (${T2},'OptOut','o@local') ON CONFLICT (id) DO NOTHING`);
+  await db.execute(sql`DELETE FROM security_logs WHERE tenant_id=${T2}`);
+  await db.execute(sql`DELETE FROM retention_policies WHERE tenant_id=${T2}`);
+  const ts2 = new Date(Date.now() - 5 * 24 * 3600 * 1000);
+  await db.execute(sql`
+    INSERT INTO security_logs (id,timestamp,source,level,message,category,tenant_id,storage_tier,raw_payload,created_at)
+    VALUES ('optout-row',${ts2},'p','info','m','test',${T2},'hot',${JSON.stringify({ raw: RAW_LINE })}::jsonb,${ts2})`);
+  // warm kept long so the row stays in PG and its raw_payload is inspectable.
+  await db.execute(sql`
+    INSERT INTO retention_policies (tenant_id,name,hot_retention_hours,warm_retention_days,cold_retention_days,frozen_retention_days)
+    VALUES (${T2},'optout',1,3650,3650,0)`);
+  const prev = process.env.EXSIEM_WARM_KEEP_RAW;
+  process.env.EXSIEM_WARM_KEEP_RAW = "false";
+  try { await runTieringCycle(); } finally {
+    if (prev === undefined) delete process.env.EXSIEM_WARM_KEEP_RAW; else process.env.EXSIEM_WARM_KEEP_RAW = prev;
+  }
+  const [o] = (await db.execute(
+    sql`SELECT storage_tier, raw_payload FROM security_logs WHERE id='optout-row'`,
+  ) as any).rows ?? [];
+  ok(o?.storage_tier === "warm", `opt-out branch produced valid SQL and moved the row (tier=${o?.storage_tier})`);
+  ok(o?.raw_payload === null, "opt-out branch actually strips raw_payload when asked");
+  await db.execute(sql`DELETE FROM security_logs WHERE tenant_id=${T2}`);
+  await db.execute(sql`DELETE FROM retention_policies WHERE tenant_id=${T2}`);
+  await db.execute(sql`DELETE FROM tenants WHERE id=${T2}`);
+
   await db.execute(sql`DELETE FROM security_logs WHERE tenant_id=${TENANT}`);
   await db.execute(sql`DELETE FROM log_object_references WHERE tenant_id=${TENANT}`);
   await db.execute(sql`DELETE FROM retention_policies WHERE tenant_id=${TENANT}`);

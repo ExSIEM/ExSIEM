@@ -253,7 +253,15 @@ async function getTenantGzipLevel(tenantId: string): Promise<number> {
 // Operators who genuinely need the old footprint back can set
 // EXSIEM_WARM_KEEP_RAW=false, which restores the strip — deliberately, and with
 // the consequence written down here rather than buried in an UPDATE.
-const WARM_KEEP_RAW = process.env.EXSIEM_WARM_KEEP_RAW !== "false";
+// Read per call, not at module load — same reason as tenantSweepCap(): a
+// load-time constant makes the setting depend on whether the env was set before
+// this module was first imported, so anything configuring the process
+// programmatically (a test, an embedder, a wrapper that reads config before
+// booting the engines) silently gets the default instead of what it asked for.
+// The transition runs hourly; the property read is free.
+function warmKeepRaw(): boolean {
+  return process.env.EXSIEM_WARM_KEEP_RAW !== "false";
+}
 
 async function transitionHotToWarm(tenantId: string, config: TierConfig): Promise<number> {
   const cutoff = new Date(Date.now() - config.hotRetentionHours * 60 * 60 * 1000).toISOString();
@@ -264,7 +272,7 @@ async function transitionHotToWarm(tenantId: string, config: TierConfig): Promis
   while (batchMoved >= BATCH_SIZE) {
     const result = await db.execute(sql`
       UPDATE security_logs
-      SET storage_tier = 'warm'${WARM_KEEP_RAW ? sql`` : sql`, raw_payload = NULL`}
+      SET storage_tier = 'warm'${warmKeepRaw() ? sql`` : sql`, raw_payload = NULL`}
       WHERE id IN (
         SELECT id FROM security_logs
         WHERE tenant_id = ${tenantId}
