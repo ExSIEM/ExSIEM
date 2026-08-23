@@ -4648,7 +4648,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 232;    // may only grow
+  const FIXED_FLOOR = 237;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -5807,7 +5807,7 @@ const covered = new Set<string>();
   // May only grow. Every realistic record added to the corpus raises it, and
   // this is the only coverage number that means a parser has been proven
   // against something a product actually sends.
-  const REALISTIC_FLOOR = 760;
+  const REALISTIC_FLOOR = 769;
   ok(realistic.size >= REALISTIC_FLOOR,
     `3bv: identities proven against a REALISTIC record ${realistic.size} >= floor ${REALISTIC_FLOOR}`);
   // The vacuity guard: if the synthetic classifier ever matches everything, the
@@ -7313,6 +7313,108 @@ const covered = new Set<string>();
     `3cn: whose device, and a critical mobile threat is not warn (got ${lk?.user}/${lk?.level})`);
   ok(lk?.fields?.threatName === "Pegasus" && lk?.fields?.threatType === "MALWARE",
     `3cn: the threat is a column, not only prose (got ${JSON.stringify(lk?.fields)})`);
+}
+
+// ── 3co. Records that do not name their own product, and words that are not ──
+//        verdicts
+{
+  // A PostgreSQL csvlog ROW DOES NOT NAME ITS PRODUCT. Its format is a column
+  // layout; the string "postgres" appears only when the database user or the
+  // database happens to be called that, or `application_name` is `psql`. The
+  // dispatch pre-filter demanded that word, so ordinary traffic — an `app_rw`
+  // user on `acmedb` with no application_name — never reached the parser and a
+  // FATAL 28P01 password failure fell to `raw`: no user, no database, no
+  // SQLSTATE, nothing for a brute-force rule to count. A client that sets no
+  // application_name is exactly what a credential-stuffing tool looks like,
+  // and the single fixture guarding this used the `postgres` superuser AND
+  // `psql`, so it passed throughout. The tidiest possible record hid it.
+  const pgReal: any = parseLogLine(
+    '2026-08-23 10:23:44.555 UTC,"app_rw","acmedb",44231,"10.4.9.5:52344",68a1b2c3.acd7,3,'
+    + '"authentication",2026-08-23 10:23:44 UTC,5/12,0,FATAL,28P01,'
+    + '"password authentication failed for user ""app_rw""",,,,,,,,,"","client backend",,0');
+  ok(pgReal?.parserUsed === "postgresql-csvlog",
+    `3co: a csvlog row that never says "postgres" is still a csvlog row (got ${pgReal?.parserUsed})`);
+  ok(pgReal?.user === "app_rw" && pgReal?.sourceIp === "10.4.9.5",
+    `3co: the sprayed principal and the client address (got ${pgReal?.user}/${pgReal?.sourceIp})`);
+  ok(pgReal?.level === "error" && pgReal?.category === "authentication",
+    `3co: FATAL 28P01 is an authentication failure (got ${pgReal?.level}/${pgReal?.category})`);
+  ok(/28P01/.test(String(pgReal?.message)),
+    `3co: the SQLSTATE a brute-force rule counts (got ${pgReal?.message})`);
+  // And the shape test must not start claiming arbitrary CSV.
+  ok(parseLogLine('2026-08-23 10:23:44.555 UTC,alpha,beta,gamma,delta,epsilon,zeta,eta,theta,iota,kappa,lambda,mu')
+       ?.parserUsed !== "postgresql-csvlog",
+    `3co: an unquoted CSV line with no PostgreSQL severity is not claimed`);
+
+  // Cisco says "fail" about hardware as readily as about people.
+  // `%ETHPORT-5-IF_DOWN_LINK_FAILURE` and `%PLATFORM-2-FANMOD_FAN_FAILED` both
+  // landed on `action="failed"` — the same verdict column an analyst counts to
+  // find rejected credentials, so every flapping optic and dead PSU became an
+  // authentication failure in the totals.
+  for (const [label, line] of [
+    ["link down", "<190>2026 Aug 23 10:21:00 sw-core-01 %ETHPORT-5-IF_DOWN_LINK_FAILURE: Interface Ethernet1/12 is down (Link failure)"],
+    ["fan module", "<187>2026 Aug 23 10:21:30 sw-core-01 %PLATFORM-2-FANMOD_FAN_FAILED: Fan module 2 failed"],
+  ] as [string, string][]) {
+    const hw: any = parseLogLine(line);
+    ok(!hw?.action,
+      `3co: a ${label} failure is not a verdict about a principal (got ${hw?.action})`);
+  }
+  // Every authentication failure the branch used to catch must still be caught.
+  for (const [label, line, wantUser] of [
+    ["IOS login", "<189>2026 Aug 23 10:20:11 UTC: %SEC_LOGIN-4-LOGIN_FAILED: Login failed [user: admin] [Source: 198.51.100.23] [localport: 22] [Reason: Login Authentication Failed]", "admin"],
+    ["ASA 611102", "<166>Aug 23 2026 10:30:00 fw-01 : %ASA-6-611102: User authentication failed: IP address: 203.0.113.5, Uname: jdoe", "jdoe"],
+  ] as [string, string, string][]) {
+    const af: any = parseLogLine(line);
+    ok(af?.action === "fail" || af?.action === "failed",
+      `3co: a ${label} failure still renders a verdict (got ${af?.action})`);
+    ok(af?.user === wantUser && af?.category === "authentication",
+      `3co: ${label} keeps the principal (got ${af?.user}/${af?.category})`);
+  }
+
+  // GCP: an OPERATION is not a verdict. `action` fell back to methodName when
+  // GCP stated no verdict, so grouping by action returned thousands of method
+  // names instead of allow/deny — and a DENIED IAM change read the same as one
+  // that succeeded. The resource, the object of the action, was dropped whole.
+  const gcp: any = parseLogLine(JSON.stringify({ protoPayload: {
+      "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+      authenticationInfo: { principalEmail: "deployer@acme.iam.gserviceaccount.com" },
+      requestMetadata: { callerIp: "203.0.113.77" },
+      serviceName: "storage.googleapis.com", methodName: "storage.buckets.setIamPolicy",
+      resourceName: "projects/_/buckets/acme-prod-backups",
+      authorizationInfo: [{ permission: "storage.buckets.setIamPolicy", granted: true }] },
+    resource: { type: "gcs_bucket", labels: { project_id: "acme-prod" } },
+    timestamp: "2026-08-23T10:15:00Z", severity: "NOTICE",
+    logName: "projects/acme-prod/logs/cloudaudit.googleapis.com%2Factivity" }));
+  ok(gcp?.parserUsed === "gcp",
+    `3co: the audit record routes to the GCP parser (got ${gcp?.parserUsed})`);
+  ok(!gcp?.action || /^(?:allow|block)$/.test(String(gcp.action)),
+    `3co: a method name is not a verdict (got ${gcp?.action})`);
+  ok(gcp?.fields?.operation === "storage.buckets.setIamPolicy",
+    `3co: the operation is a typed column, more pivotable than free text (got ${gcp?.fields?.operation})`);
+  ok(gcp?.fields?.targetObject === "projects/_/buckets/acme-prod-backups",
+    `3co: an IAM policy was rewritten — on WHAT (got ${gcp?.fields?.targetObject})`);
+  ok(gcp?.fields?.outcome === "success" && gcp?.fields?.cloudService === "storage.googleapis.com",
+    `3co: GCP's own authorization result and service (got ${JSON.stringify(gcp?.fields)})`);
+  ok(gcp?.user === "deployer@acme.iam.gserviceaccount.com",
+    `3co: the service account that did it (got ${gcp?.user})`);
+  // The two GCP log types that DO state a verdict must still state it.
+  const armor: any = parseLogLine(JSON.stringify({
+    httpRequest: { requestMethod: "GET", requestUrl: "https://shop.acme.com/?id=1", status: 403,
+      remoteIp: "203.0.113.200" },
+    jsonPayload: { enforcedSecurityPolicy: { name: "acme-waf", outcome: "DENY", priority: 1000 } },
+    resource: { type: "http_load_balancer", labels: { project_id: "acme-prod" } },
+    timestamp: "2026-08-23T10:40:00Z", severity: "WARNING",
+    logName: "projects/acme-prod/logs/requests" }));
+  ok(armor?.action === "block",
+    `3co: a Cloud Armor DENY still renders its real verdict (got ${armor?.action})`);
+  const fw: any = parseLogLine(JSON.stringify({
+    jsonPayload: { connection: { src_ip: "203.0.113.9", src_port: 51515, dest_ip: "10.128.0.4",
+      dest_port: 22, protocol: 6 }, disposition: "DENIED",
+      rule_details: { reference: "network:default/firewall:deny-ssh" } },
+    resource: { type: "gce_subnetwork", labels: { project_id: "acme-prod" } },
+    timestamp: "2026-08-23T10:41:00Z",
+    logName: "projects/acme-prod/logs/compute.googleapis.com%2Ffirewall" }));
+  ok(fw?.action === "block" && fw?.sourceIp === "203.0.113.9",
+    `3co: a firewall DENIED still renders its real verdict (got ${fw?.action}/${fw?.sourceIp})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

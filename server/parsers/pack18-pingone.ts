@@ -1168,6 +1168,11 @@ export function parseCloudflareGatewayHttp(obj: any): NormalizedLog | null {
              .filter(Boolean).join(" "),
     sourceIp: safeIp(obj.SourceIP ?? obj.SourceInternalIP),
     destinationIp: safeIp(obj.DestinationIP),
+    // `DestinationPort` is on every Gateway HTTP record and was read by
+    // nothing, so the destination was half an address: rules and pivots that
+    // key a service port — 443 against 8080, a proxy on an odd port — had
+    // nothing to match, though the column was right there in the record.
+    port: safePort(obj.DestinationPort ?? obj.DstPort),
     user: safeUser(obj.Email),
     hostname: typeof obj.DeviceName === "string" ? obj.DeviceName : undefined,
     action: act || undefined,
