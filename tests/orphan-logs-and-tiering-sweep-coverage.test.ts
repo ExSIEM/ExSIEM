@@ -91,6 +91,26 @@ async function main() {
   const orphansLeft = await q(sql`SELECT count(*)::int n FROM security_logs WHERE tenant_id IS NULL`);
   ok(Number((orphansLeft as any[])[0].n) === 0, "no security_logs row is left without a tenant");
 
+  // Adoption must target the DEFAULT tenant specifically, never "whichever
+  // tenant came first". The tenant list the cycle works from is capped, so on a
+  // fleet past the cap the default may be absent from it — and falling back to
+  // an arbitrary entry would move unattributed logs into a real CUSTOMER's
+  // tenant, where that customer would then see them. An unowned row is a
+  // storage-and-visibility bug; a row adopted into someone else's tenant is a
+  // tenant-isolation breach, which is strictly worse. Probed with a YOUNG orphan
+  // so adoption can be observed on its own, without the row tiering out of PG in
+  // the same cycle and taking the evidence with it.
+  const YOUNG_ID = "orphan-young-row";
+  await q(sql`DELETE FROM security_logs WHERE id=${YOUNG_ID}`);
+  await q(sql`
+    INSERT INTO security_logs (id,timestamp,source,level,message,category,tenant_id,storage_tier,created_at)
+    VALUES (${YOUNG_ID},NOW(),'probe','info','young orphan','test',NULL,'hot',NOW())`);
+  await runTieringCycle();
+  const [younger] = (await q(sql`SELECT tenant_id FROM security_logs WHERE id=${YOUNG_ID}`)) as any[];
+  ok(younger?.tenant_id === "default", `the orphan was adopted into "default" (got ${JSON.stringify(younger?.tenant_id)})`);
+  ok(younger?.tenant_id !== OWNER, "the orphan was NOT adopted into the unrelated probe tenant");
+  await q(sql`DELETE FROM security_logs WHERE id=${YOUNG_ID}`);
+
   // ── 2. The tenant sweep reports its own truncation ────────────────────────
   console.log("\n=== tiering tenant-cap coverage signal ===");
   const existing = Number((await q(sql`SELECT count(*)::int n FROM tenants`) as any[])[0].n);

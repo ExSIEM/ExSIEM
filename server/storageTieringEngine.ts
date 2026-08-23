@@ -1278,16 +1278,43 @@ async function runTieringCycle(): Promise<void> {
  * them visible, which is the safer failure mode for a SIEM: a log nobody can
  * find is indistinguishable from a log that was never collected.
  */
-async function adoptOrphanLogs(knownTenantIds: string[]): Promise<number> {
-  // Only adopt into a tenant that exists — the FK would reject anything else,
-  // and on a install with no tenants at all there is nowhere to put them.
-  const target = knownTenantIds.includes(DEFAULT_TENANT_ID) ? DEFAULT_TENANT_ID : knownTenantIds[0];
-  if (!target) return 0;
+async function adoptOrphanLogs(): Promise<number> {
+  // ONLY the default tenant, and it is looked up directly rather than taken from
+  // the caller's tenant list. Two reasons, both about not making this worse than
+  // the bug it fixes:
+  //
+  //  - The caller's list is capped (takeCapped), so on a fleet past the cap the
+  //    default tenant may not be in it. Falling back to "whatever tenant came
+  //    first" would move unattributed logs into an arbitrary CUSTOMER's tenant,
+  //    where that customer would then see them. Orphan rows sitting unowned is a
+  //    storage-and-visibility bug; orphan rows landing in someone else's tenant
+  //    is a tenant-isolation breach. Never trade the first for the second.
+  //  - `default` is the documented home for unattributed ingest — the same
+  //    destination syslogServer resolves an unmatched source to — so adoption
+  //    puts them where an operator already looks for ungated traffic.
+  //
+  // No default tenant → adopt nothing and say so. The rows stay exactly as
+  // broken as they were, which is strictly better than guessing an owner.
+  const [target] = await db.select({ id: tenants.id }).from(tenants)
+    .where(eq(tenants.id, DEFAULT_TENANT_ID)).limit(1);
+  if (!target) {
+    const [{ n }] = (await db.execute(
+      sql`SELECT count(*)::int AS n FROM security_logs WHERE tenant_id IS NULL`,
+    ) as any).rows ?? [{ n: 0 }];
+    if (Number(n) > 0) {
+      tlog.warn(
+        `[Tiering] ${n} orphan security_logs row(s) (tenant_id IS NULL) cannot be adopted: no "${DEFAULT_TENANT_ID}" ` +
+        `tenant exists. They stay outside every retention and tiering sweep, and invisible to search. ` +
+        `Adopting them into an arbitrary tenant would expose them to that tenant, so they are left alone.`,
+      );
+    }
+    return 0;
+  }
 
   let total = 0, moved = BATCH_SIZE;
   while (moved >= BATCH_SIZE) {
     const res = await db.execute(sql`
-      UPDATE security_logs SET tenant_id = ${target}
+      UPDATE security_logs SET tenant_id = ${target.id}
       WHERE id IN (
         SELECT id FROM security_logs WHERE tenant_id IS NULL LIMIT ${BATCH_SIZE}
       )`);
@@ -1297,7 +1324,7 @@ async function adoptOrphanLogs(knownTenantIds: string[]): Promise<number> {
   }
   if (total > 0) {
     tlog.warn(
-      `[Tiering] adopted ${total} orphan security_logs row(s) (tenant_id IS NULL) into "${target}" — ` +
+      `[Tiering] adopted ${total} orphan security_logs row(s) (tenant_id IS NULL) into "${target.id}" — ` +
       `until adopted these were outside every tenant's retention and tiering sweep, and invisible to search`,
     );
   }
@@ -1329,7 +1356,7 @@ async function _runTieringCycleInner(): Promise<void> {
   // Orphans first: adopting them before the per-tenant loop means they are
   // tiered by this same cycle rather than waiting an hour for the next one.
   try {
-    await adoptOrphanLogs(allTenants.map(t => t.id));
+    await adoptOrphanLogs();
   } catch (err: any) {
     tlog.error(` Orphan adoption failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
