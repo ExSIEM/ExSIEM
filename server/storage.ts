@@ -181,7 +181,7 @@ import {
 import { db, pool, copyPool, isConnectionError } from "./db";
 // Shared retention-policy precedence, so this reader and the retention/tiering
 // engines can never resolve a tenant to different policy rows.
-import { POLICY_PRECEDENCE_SQL } from "./retentionPolicyResolution";
+import { POLICY_PRECEDENCE_SQL, pickPolicyPerTenant } from "./retentionPolicyResolution";
 import { IPV4_SEARCH_RE } from "./lib/searchTerms";
 import { eq, desc, asc, and, or, sql, gt, gte, lt, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
 
@@ -491,6 +491,7 @@ export interface IStorage {
   createRetentionPolicy(policy: InsertRetentionPolicy): Promise<RetentionPolicy>;
   getRetentionPolicies(tenantId?: string): Promise<RetentionPolicy[]>;
   getRetentionPolicyForTenant(tenantId: string): Promise<RetentionPolicy | undefined>;
+  getEffectiveRetentionPolicies(tenantIds: string[]): Promise<Map<string, RetentionPolicy | undefined>>;
   getDefaultRetentionPolicy(): Promise<RetentionPolicy | undefined>;
   getRetentionPolicy(id: string): Promise<RetentionPolicy | undefined>;
   updateRetentionPolicy(id: string, policy: Partial<RetentionPolicy>): Promise<RetentionPolicy>;
@@ -2571,6 +2572,34 @@ export class DatabaseStorage implements IStorage {
       .limit(1);
     if (result) return result;
     return this.getDefaultRetentionPolicy();
+  }
+
+  /**
+   * getRetentionPolicyForTenant, for many tenants, in ONE query.
+   *
+   * The /tenants page renders a retention line per tenant card. Asking the
+   * single-tenant reader once per card meant N HTTP round trips and up to 2N
+   * database queries to paint one screen — measured at 79 of the page's 87
+   * requests on a 79-tenant deployment.
+   *
+   * Resolution is delegated to the SAME precedence helpers the single-tenant
+   * reader uses (pickPolicyPerTenant / getDefaultRetentionPolicy), because a
+   * bulk reader that ranked rows differently is exactly the class of bug
+   * retentionPolicyResolution.ts exists to prevent: the console would show one
+   * policy while the engine enforced another.
+   */
+  async getEffectiveRetentionPolicies(tenantIds: string[]): Promise<Map<string, RetentionPolicy | undefined>> {
+    const out = new Map<string, RetentionPolicy | undefined>();
+    const ids = Array.from(new Set((tenantIds ?? []).filter(Boolean)));
+    if (ids.length === 0) return out;
+
+    const rows = await db.select().from(retentionPolicies)
+      .where(inArray(retentionPolicies.tenantId, ids));
+    const byTenant = pickPolicyPerTenant(rows);
+    // One default lookup for the whole batch, not one per tenant.
+    const fallback = await this.getDefaultRetentionPolicy();
+    for (const id of ids) out.set(id, (byTenant.get(id) as RetentionPolicy | undefined) ?? fallback);
+    return out;
   }
 
   async getDefaultRetentionPolicy(): Promise<RetentionPolicy | undefined> {
@@ -7973,6 +8002,7 @@ export class MemStorage implements IStorage {
   async getRetentionPolicy(_id: string): Promise<any> { return undefined; }
   async getDefaultRetentionPolicy(): Promise<any> { return undefined; }
   async getRetentionPolicyForTenant(_tenantId: string): Promise<any> { return undefined; }
+  async getEffectiveRetentionPolicies(_tenantIds: string[]): Promise<Map<string, any>> { return new Map(); }
   async updateRetentionPolicy(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
   async updateRetentionPolicyWithTenantCheck(_id: string, _tenantId: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
   async deleteRetentionPolicy(_id: string, _tenantId?: string): Promise<void> {}

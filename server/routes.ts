@@ -17298,6 +17298,41 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Every visible tenant's effective retention policy in ONE request.
+  //
+  // The /tenants page draws a retention line on each tenant card. It used to
+  // ask /api/retention-policies/tenant/:id once per card: measured at 79 of the
+  // page's 87 requests on a 79-tenant deployment, ~160 database queries, and
+  // 79 React Query subscriptions each committing its own render — 572ms of
+  // main-thread blocking with a 318ms freeze, on a backend answering each
+  // individual call in under 50ms. The server was never slow; the page just
+  // asked it 79 times.
+  //
+  // MUST stay registered before "/api/retention-policies/:id" below, or Express
+  // matches this path as an id lookup for a policy named "effective".
+  app.get("/api/retention-policies/effective", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentTenantId = (req as any).tenantId;
+      const isSuper = (req as any).isSuperAdmin === true;
+      // Same visibility rule as the single-tenant route: superadmins manage
+      // every tenant from /tenants, everyone else is locked to their own. A
+      // non-superadmin asking about other tenants gets their own scope back
+      // rather than a 403, because the batch is a page-level read, not an
+      // attempt to address one specific foreign tenant.
+      const tenantIds = isSuper
+        ? (await storage.getTenants()).map((t: any) => t.id)
+        : (currentTenantId ? [currentTenantId] : []);
+
+      const policies = await storage.getEffectiveRetentionPolicies(tenantIds);
+      const out: Record<string, any> = {};
+      for (const id of tenantIds) out[id] = policies.get(id) ?? null;
+      res.json(out);
+    } catch (error: any) {
+      routeLog.error(`Error fetching effective retention policies: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch effective retention policies" });
+    }
+  });
+
   app.get("/api/retention-policies/tenant/:tenantId", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentTenantId = (req as any).tenantId;

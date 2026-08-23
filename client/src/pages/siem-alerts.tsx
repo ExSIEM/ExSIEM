@@ -333,6 +333,20 @@ export default function SIEMAlerts() {
     });
   }, [safeAlerts, searchQuery, statusFilter, severityFilter]);
 
+  // Cap what reaches the DOM. The list fetches limit:200 and mapped every row —
+  // each one an expanding card with badges, action buttons, an AI-investigate
+  // control and a SOAR panel, ~32 nodes apiece. Measured: 6,399 DOM nodes on the
+  // page an analyst keeps open all shift.
+  //
+  // The KPI cards are unaffected: they already read global totals from
+  // /metrics/realtime, not from this list. "Select all" is likewise unchanged —
+  // it still acts on every FILTERED alert and says how many, because capping the
+  // render must not quietly change what "all" selects.
+  const ALERTS_PAGE = 50;
+  const [alertsShown, setAlertsShown] = useState(ALERTS_PAGE);
+  useEffect(() => { setAlertsShown(ALERTS_PAGE); }, [searchQuery, statusFilter, severityFilter]);
+  const visibleAlerts = filteredAlerts.slice(0, alertsShown);
+
   const openAlerts = useMemo(
     () => safeAlerts.filter((a: Alert) => !['resolved', 'closed', 'false_positive'].includes(a?.status || '')),
     [safeAlerts]
@@ -577,7 +591,7 @@ export default function SIEMAlerts() {
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    {filteredAlerts.map((alert: Alert) => (
+                    {visibleAlerts.map((alert: Alert) => (
                       <div
                         key={alert.id}
                         className={`border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors ${
@@ -739,6 +753,18 @@ export default function SIEMAlerts() {
                         )}
                       </div>
                     ))}
+                    {filteredAlerts.length > visibleAlerts.length && (
+                      <div className="flex justify-center pt-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setAlertsShown((n) => n + ALERTS_PAGE)}
+                          data-testid="button-show-more-alerts"
+                        >
+                          Show more ({filteredAlerts.length - visibleAlerts.length} remaining)
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 )}
                 </>

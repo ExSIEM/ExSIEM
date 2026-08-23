@@ -1578,6 +1578,7 @@ GET  /api/timescaledb/status         — extension version + compression stats (
 ```
 GET    /api/retention-policies                  — list
 GET    /api/retention-policies/default          — platform default (admin)
+GET    /api/retention-policies/effective       — effective policy for EVERY visible tenant, keyed by id
 GET    /api/retention-policies/tenant/:tenantId — effective policy for a tenant (superadmin may read any)
 GET    /api/retention-policies/:id              — one
 POST   /api/retention-policies                  — create (admin; isDefault: true needs superadmin)
