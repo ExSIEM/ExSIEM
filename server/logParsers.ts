@@ -12649,7 +12649,12 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   if ((NG.has(7823726))) { /*lit:wandera_jamf_mtd_ext*/ const parsed = parseWanderaJamfMTDExtSyslog(trimmed); if (parsed) return _memoHit(parseWanderaJamfMTDExtSyslog, parsed); }
   if ((NG.has(7823726)||NG.has(6971757))) { /*lit:wandera_jamf_mtd_ext_event,wandera_jamf_mtd_ext,jamf*/ const parsed = parseWanderaJamfMTDExtJson(trimmed); if (parsed) return _memoHit(parseWanderaJamfMTDExtJson, parsed); }
   if ((NG.has(6582115))) { /*lit:docusign*/ const parsed = parseDocuSignAuditSyslog(trimmed); if (parsed) return _memoHit(parseDocuSignAuditSyslog, parsed); }
-  if ((NG.has(6582115))) { /*lit:docusign_audit_event,docusign*/ const parsed = parseDocuSignAuditJson(trimmed); if (parsed) return _memoHit(parseDocuSignAuditJson, parsed); }
+  // The DocuSign CONNECT webhook — the shape a SIEM receives — never names the
+  // vendor anywhere in the payload, so a pre-filter keyed on the `doc` 3-gram
+  // could never offer it to the parser however the parser's own guard was
+  // widened. `envelopeId` and the `/restapi/v2` path are what the payload does
+  // carry; the parser's guard remains the specific one.
+  if ((NG.has(6582115)||NG.has(6647414)) && /docusign|envelopeId|\/restapi\/v2/i.test(trimmed)) { /*lit:docusign_audit_event,docusign,envelopeid*/ const parsed = parseDocuSignAuditJson(trimmed); if (parsed) return _memoHit(parseDocuSignAuditJson, parsed); }
   if ((NG.has(6451064))) { /*lit:box_enterprise*/ const parsed = parseBoxEnterpriseAuditSyslog(trimmed); if (parsed) return _memoHit(parseBoxEnterpriseAuditSyslog, parsed); }
   if ((NG.has(6451064))) { /*lit:box_enterprise_audit_event,box_enterprise,box*/ const parsed = parseBoxEnterpriseAuditJson(trimmed); if (parsed) return _memoHit(parseBoxEnterpriseAuditJson, parsed); }
   if ((NG.has(6645614))) { /*lit:egnyte*/ const parsed = parseEgnyteAuditSyslog(trimmed); if (parsed) return _memoHit(parseEgnyteAuditSyslog, parsed); }

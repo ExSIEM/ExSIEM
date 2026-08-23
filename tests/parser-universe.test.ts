@@ -4639,7 +4639,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 205;    // may only grow
+  const FIXED_FLOOR = 209;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6884,6 +6884,69 @@ const covered = new Set<string>();
     `3ci: an absent field is absent, not a value of "?" (got ${arm?.message})`);
   ok(arm?.sourceIp === "10.30.1.55" && arm?.destinationIp === "203.0.113.66",
     `3ci: "communicating with an external IP" says with which (got ${arm?.sourceIp} → ${arm?.destinationIp})`);
+}
+
+// ── 3cj. Three products whose own payload never names them ─────────────────
+{
+  // KnowBe4's marker list named none of the fields the product sends. `pst_id`
+  // is its Phishing Security Test identifier and `phish_prone_percentage` its
+  // own metric; `campaign_id` is the spelling its API uses. Without them a real
+  // "Clicked Link" was declined and reached the generic JSON handler.
+  const kb: any = parseLogLine(JSON.stringify({ id: 4412, campaign_id: 1, pst_id: 9911,
+    user: { id: 1, first_name: "J", last_name: "Rivera", email: "jrivera@acme.com" },
+    event_type: "Clicked Link", ip: "10.4.9.22", browser: "Chrome", os: "Windows",
+    event_time: "2026-08-20T16:14:00Z", phish_prone_percentage: 42,
+    template: { id: 1, name: "Payroll Update Required" } }));
+  ok(String(kb?.source ?? "") === "knowbe4" && kb?.user === "jrivera@acme.com",
+    `3cj: the target is nested under user.email (got ${kb?.parserUsed}/${kb?.user})`);
+  ok(kb?.level === "warn" && /Payroll Update Required/.test(String(kb?.message ?? "")),
+    `3cj: taking the bait is not informational (got ${kb?.level})`);
+  ok(!/campaign=""|clicked=\s|risk=0/.test(String(kb?.message ?? "")),
+    `3cj: no values the record never made (got ${kb?.message})`);
+  // Typing credentials into the simulated page is worse than clicking.
+  const kbData: any = parseLogLine(JSON.stringify({ pst_id: 9912, event_type: "Data Entered",
+    user: { email: "jrivera@acme.com" }, event_time: "2026-08-20T16:15:00Z",
+    template: { name: "Payroll Update Required" } }));
+  ok(kbData?.level === "error",
+    `3cj: credentials typed outrank a click (got ${kbData?.level})`);
+  // Merely opening the email is not taking the bait.
+  const kbOpen: any = parseLogLine(JSON.stringify({ pst_id: 9913, event_type: "Opened Email",
+    user: { email: "jrivera@acme.com" }, event_time: "2026-08-20T16:16:00Z",
+    template: { name: "Payroll Update Required" } }));
+  ok(kbOpen?.level === "info",
+    `3cj: opening the email is still info (got ${kbOpen?.level})`);
+
+  // DocuSign's Connect webhook never names the vendor anywhere in the payload,
+  // so a pre-filter keyed on the `doc` 3-gram could never offer it to the
+  // parser however the parser's own guard was widened — the two had to move
+  // together.
+  const ds: any = parseLogLine(JSON.stringify({ event: "envelope-completed", apiVersion: "v2.1",
+    uri: "/restapi/v2.1/accounts/1/envelopes/9f2b", generatedDateTime: "2026-08-20T16:08:00Z",
+    data: { accountId: "acct-1", envelopeId: "9f2b",
+      envelopeSummary: { status: "completed", emailSubject: "Wire authorization - Q3",
+        sender: { userName: "cfo@acme.com", ipAddress: "203.0.113.44" },
+        recipients: { signers: [{ email: "external@gmail.com", name: "V Smith", status: "completed" }] } } } }));
+  ok(/docusign/i.test(String(ds?.source ?? "")),
+    `3cj: a Connect webhook is a DocuSign record (got ${ds?.parserUsed})`);
+  ok(ds?.user === "cfo@acme.com" && ds?.sourceIp === "203.0.113.44",
+    `3cj: the sender is the principal in our directory (got ${ds?.user}/${ds?.sourceIp})`);
+  ok(/Wire authorization/.test(String(ds?.message ?? ""))
+     && /external@gmail\.com/.test(String(ds?.message ?? "")),
+    `3cj: the document and who signed it (got ${ds?.message})`);
+  ok(ds?.fields?.recipientAddress === "external@gmail.com",
+    `3cj: …and the external signer is a column (got ${JSON.stringify(ds?.fields)})`);
+
+  // BeyondTrust PRA writes the event under the bare key `event=`, and only the
+  // two `EventType` spellings were read — so with no event and no verdict the
+  // message fell through to the raw syslog line.
+  const bt: any = parseLogLine('<134>Aug 20 15:16:00 pra1 BeyondTrust: event=session_start session_id=9f2b jump_item="prod-db-01" user="contractor.smith" user_id=44 remote_ip=203.0.113.99 jump_group="Production Databases" session_type="shell_jump" duration=0');
+  ok(!/^BeyondTrust: event=/.test(String(bt?.message ?? "")),
+    `3cj: the message is the event, not the syslog line (got ${bt?.message})`);
+  ok(bt?.fields?.targetObject === "prod-db-01" && bt?.fields?.site === "Production Databases",
+    `3cj: the system reached and the group it belongs to (got ${JSON.stringify(bt?.fields)})`);
+  ok(bt?.user === "contractor.smith" && bt?.action === "session_start"
+     && bt?.fields?.operation === "shell_jump",
+    `3cj: who, what kind of session, and on what (got ${bt?.user}/${bt?.action})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

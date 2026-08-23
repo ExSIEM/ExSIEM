@@ -253,8 +253,20 @@ export function parseBeyondTrust(line: string): NormalizedLog | null {
   // EMPTY action — indistinguishable from one that was allowed, on the product
   // whose entire job is refusing launches.
   const verdict = action || kv.Result || kv.result || kv.status || kv.Status || "";
-  const evt = kv.EventType || kv.eventType || "";
-  const target = kv.target || kv.asset || kv.Application || kv.application || "";
+  // BeyondTrust Privileged Remote Access writes the event under the bare key
+  // `event=` — `session_start`, `session_end`, `file_transfer` — and only the
+  // two `EventType` spellings were read. With no event and no verdict the
+  // message fell through to the RAW LINE, so a contractor opening a shell
+  // session on a production database rendered as the syslog line itself, at
+  // `info`, with the jump target and the group it came from unread.
+  const evt = kv.EventType || kv.eventType || kv.event || "";
+  // `jump_item` is PRA's name for the system reached; `jump_group` is the
+  // collection it belongs to, which is what an access review is written
+  // against. Neither was read.
+  const target = kv.target || kv.asset || kv.Application || kv.application
+    || kv.jump_item || kv.jumpItem || "";
+  const jumpGroup = kv.jump_group || kv.jumpGroup;
+  const sessionType = kv.session_type || kv.sessionType;
   const user = kv.user || kv.User || kv.username;
   return {
     timestamp: new Date(),
@@ -262,7 +274,13 @@ export function parseBeyondTrust(line: string): NormalizedLog | null {
     level: /fail|error|den(?:y|ied)|unauthorized|reject|block/i.test(verdict + line) ? "warn" : "info",
     category: "iam",
     message: verdict || evt
-      ? `${evt || verdict}${evt && verdict ? ` ${verdict.toLowerCase()}` : ""} user=${user || ""} target=${target}${kv.Reason ? ` reason="${kv.Reason}"` : ""}${kv.PolicyName ? ` policy=${kv.PolicyName}` : ""}`.replace(/\s+/g, " ").trim()
+      ? [`${evt || verdict}${evt && verdict ? ` ${verdict.toLowerCase()}` : ""}`,
+         user ? `user=${user}` : "",
+         target ? `target=${target}` : "",
+         sessionType ? `session_type=${sessionType}` : "",
+         jumpGroup ? `jump_group="${jumpGroup}"` : "",
+         kv.Reason ? `reason="${kv.Reason}"` : "",
+         kv.PolicyName ? `policy=${kv.PolicyName}` : ""].filter(Boolean).join(" ").replace(/\s+/g, " ").trim()
       : line.substring(0, 300),
     // The workstation is the entity a privilege-management rule groups on, and
     // it was never populated, so every threshold rule keyed on hostname was
@@ -270,8 +288,14 @@ export function parseBeyondTrust(line: string): NormalizedLog | null {
     hostname: kv.Host || kv.host || kv.hostname || kv.ComputerName || kv.computer,
     sourceIp: safeIp(kv.client_ip || kv.ClientIP || extractIPs(line)[0]),
     protocol: safeProto(kv.protocol),
-    action: verdict ? verdict.toLowerCase() : undefined,
+    action: verdict ? verdict.toLowerCase() : (evt ? String(evt).toLowerCase() : undefined),
     user: safeUser(user),
+    fields: {
+      ...(target ? { targetObject: String(target).slice(0, 200) } : {}),
+      ...(jumpGroup ? { site: String(jumpGroup).slice(0, 128) } : {}),
+      ...(sessionType ? { operation: String(sessionType).slice(0, 64) } : {}),
+      ...(kv.session_id || kv.SessionID ? { sessionId: String(kv.session_id ?? kv.SessionID).slice(0, 64) } : {}),
+    },
     rawLine: line,
     parserUsed: "beyondtrust",
   };

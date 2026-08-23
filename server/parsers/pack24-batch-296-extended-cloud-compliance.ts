@@ -2692,17 +2692,48 @@ export function parseDocuSignAuditSyslog(line: string): NormalizedLog | null {
 export function parseDocuSignAuditJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.docusign_audit_event && obj.product !== "docusign" && obj.vendor !== "docusign") return null;
+    // Those three are markers no DocuSign deployment sends. The Connect
+    // webhook — the shape a SIEM receives — identifies itself with an
+    // `envelopeId` under `data` and a `/restapi/` uri, so a completed envelope
+    // reached the generic JSON handler: a wire-authorization document signed by
+    // an external address, with the sender, the subject and the signer all
+    // unread.
+    const dsData = obj.data ?? {};
+    const isConnect = typeof dsData.envelopeId === "string"
+      || (typeof obj.uri === "string" && /\/restapi\//.test(obj.uri) && typeof obj.event === "string");
+    if (!obj.docusign_audit_event && obj.product !== "docusign" && obj.vendor !== "docusign"
+        && !isConnect) return null;
+    const dsSummary = dsData.envelopeSummary ?? {};
+    const dsSender = dsSummary.sender ?? {};
+    const dsSigners: any[] = Array.isArray(dsSummary.recipients?.signers) ? dsSummary.recipients.signers : [];
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "DocuSign Audit",
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
-      message: _msgOrSummary(obj),
-      sourceIp: safeIp(obj.src_ip || obj.source_ip),
+      message: isConnect
+        ? [obj.event ?? "envelope event",
+           dsSummary.status ? `status=${dsSummary.status}` : "",
+           dsSummary.emailSubject ? `subject="${String(dsSummary.emailSubject).slice(0, 200)}"` : "",
+           dsSender.userName ? `sender=${dsSender.userName}` : "",
+           dsSigners.length
+             ? `signers=${dsSigners.map((r: any) => r?.email).filter(Boolean).slice(0, 5).join(",")}` : "",
+           dsData.envelopeId ? `envelope=${dsData.envelopeId}` : ""].filter(Boolean).join(" ")
+        : _msgOrSummary(obj),
+      // The SENDER is the principal in our directory; the signers are external
+      // parties named in the message rather than promoted to the user column.
+      sourceIp: safeIp(obj.src_ip || obj.source_ip || dsSender.ipAddress),
       destinationIp: safeIp(obj.dst_ip || obj.dest_ip),
-      user: safeUser(obj.user || obj.username),
+      user: safeUser(obj.user || obj.username || dsSender.userName),
       hostname: obj.hostname || obj.host,
+      action: isConnect && typeof obj.event === "string" ? obj.event : undefined,
+      fields: isConnect ? {
+        ...(dsData.envelopeId ? { targetObject: String(dsData.envelopeId).slice(0, 128) } : {}),
+        ...(dsSummary.status ? { disposition: String(dsSummary.status).slice(0, 64) } : {}),
+        ...(dsSigners.length
+          ? { recipientAddress: dsSigners.map((r: any) => r?.email).filter(Boolean).slice(0, 5).join(",").slice(0, 320) }
+          : {}),
+      } : undefined,
       rawLine: line,
       parserUsed: "parseDocuSignAuditJson",
     };

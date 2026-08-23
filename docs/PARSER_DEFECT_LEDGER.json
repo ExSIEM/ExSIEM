@@ -1372,6 +1372,30 @@
       "severity": "medium",
       "status": "fixed",
       "hasRealisticFixture": false
+    },
+    {
+      "id": "knowbe4-gate-named-none-of-the-fields-it-sends",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "knowbe4-event-type-was-not-read-as-the-outcome",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "docusign-connect-webhook-never-names-the-vendor",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "beyondtrust-pra-event-key-unread-message-was-the-raw-line",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }
