@@ -28,6 +28,7 @@ import { wsManager } from "./websocket";
 import { isAllowedFetchUrl, encryptField, decryptField, isEncrypted } from "./security";
 import { guardedFetch } from "./lib/ssrfGuard";
 import ipaddr from "ipaddr.js";
+import { probe, takeCapped } from "./sweepCoverage";
 
 // Every canonical textual form of an IP, so an IPv6 IOC matches a log regardless of
 // how the log stored the address — compressed (`2001:db8::1`), expanded
@@ -918,7 +919,10 @@ export async function runThreatIntelCycle(tenantIdFilter?: string): Promise<{ fe
   try {
     const tenantRows = tenantIdFilter
       ? [{ id: tenantIdFilter }]
-      : await db.select({ id: tenants.id }).from(tenants).limit(1000);
+      : takeCapped(
+          await db.select({ id: tenants.id }).from(tenants).limit(probe(1000)),
+          1000, "threat-intel:tenants", "tenant",
+        );
 
     for (const tenant of tenantRows) {
       // Seed defaults so brand-new tenants get the abuse.ch feeds without a UI visit

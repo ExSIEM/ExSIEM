@@ -30,6 +30,7 @@ import { db, pool } from "./db";
 import {
   securityLogs, retentionPolicies, tenants,
   logStorageBuckets, logObjectReferences, logStorageConfigs,
+  DEFAULT_TENANT_ID,
   type SecurityLog,
 } from "@shared/schema";
 import { eq, and, sql, lte, gte, lt, inArray, asc } from "drizzle-orm";
@@ -37,6 +38,7 @@ import { eq, and, sql, lte, gte, lt, inArray, asc } from "drizzle-orm";
 // the retention engine must agree on the row, or one can archive/purge under a
 // policy the other (and the UI) never saw. See retentionPolicyResolution.ts.
 import { POLICY_PRECEDENCE_SQL, pickPolicyPerTenant } from "./retentionPolicyResolution";
+import { probe, takeCapped } from "./sweepCoverage";
 import { createGzip, gzip } from "zlib";
 import { promisify } from "util";
 import { pipeline } from "stream/promises";
@@ -77,6 +79,17 @@ const DEFAULT_CONFIG: TierConfig = {
 };
 
 const BATCH_SIZE = 5000;
+
+// Matches the retention engine's RETENTION_TENANT_CAP knob so an MSSP raising
+// one does not silently leave the other capped at a different number. Read per
+// cycle rather than at module load: the cycle is hourly, so the parseInt is
+// free, and a load-time constant makes the value depend on whether the env was
+// set before this module was first imported — a footgun for anything that
+// configures the process programmatically (tests, embedders, a wrapper that
+// reads config before booting the engines).
+function tenantSweepCap(): number {
+  return Math.max(100, parseInt(process.env.RETENTION_TENANT_CAP ?? "5000", 10) || 5000);
+}
 // v13 QA bug #6: defaults used to be /opt/exsiem/{cold,frozen}-storage, but
 // /opt is root-owned — the service user can't mkdir there, every tier
 // transition EACCES'd until the operator noticed disk usage wasn't growing.
@@ -1174,13 +1187,85 @@ async function runTieringCycle(): Promise<void> {
   }
 }
 
+/**
+ * Adopt `tenant_id IS NULL` security_logs rows into the default tenant.
+ *
+ * Every stage of the lifecycle is keyed by tenant: the cycle below iterates
+ * `SELECT id FROM tenants` and each transition filters `WHERE tenant_id = $1`.
+ * A row with a NULL tenant therefore matches NO tenant's iteration — it is never
+ * moved hot→warm, never exported to cold, never purged by the retention engine,
+ * and never returned by a tenant-scoped search. Verified against a live cluster:
+ * with a 1h-hot/1d-warm policy and three full cycles, an identical tenant-owned
+ * row left PostgreSQL while the NULL-tenant twin was still sitting in the hot
+ * tier. It is immortal AND invisible — it occupies uncompressed hot-tier storage
+ * for the life of the install and shows up in no query that would reveal it.
+ *
+ * This is the same NULL-invisibility class the engine already defends against
+ * for storage_tier (transitionHotToWarm matches `storage_tier IS NULL` as hot,
+ * and getStorageTierStats counts it as hot); tenant_id was simply never given
+ * the same treatment.
+ *
+ * Adoption — rather than a parallel NULL-tenant tiering path — mirrors what
+ * ingest already does with unattributable traffic: syslogServer resolves an
+ * unmatched source to the default tenant instead of writing a NULL. Bringing
+ * orphans to the same place puts them back under a retention policy AND makes
+ * them visible, which is the safer failure mode for a SIEM: a log nobody can
+ * find is indistinguishable from a log that was never collected.
+ */
+async function adoptOrphanLogs(knownTenantIds: string[]): Promise<number> {
+  // Only adopt into a tenant that exists — the FK would reject anything else,
+  // and on a install with no tenants at all there is nowhere to put them.
+  const target = knownTenantIds.includes(DEFAULT_TENANT_ID) ? DEFAULT_TENANT_ID : knownTenantIds[0];
+  if (!target) return 0;
+
+  let total = 0, moved = BATCH_SIZE;
+  while (moved >= BATCH_SIZE) {
+    const res = await db.execute(sql`
+      UPDATE security_logs SET tenant_id = ${target}
+      WHERE id IN (
+        SELECT id FROM security_logs WHERE tenant_id IS NULL LIMIT ${BATCH_SIZE}
+      )`);
+    moved = (res as any).rowCount || 0;
+    total += moved;
+    if (moved >= BATCH_SIZE) await new Promise(r => setTimeout(r, 100));
+  }
+  if (total > 0) {
+    tlog.warn(
+      `[Tiering] adopted ${total} orphan security_logs row(s) (tenant_id IS NULL) into "${target}" — ` +
+      `until adopted these were outside every tenant's retention and tiering sweep, and invisible to search`,
+    );
+  }
+  return total;
+}
+
 async function _runTieringCycleInner(): Promise<void> {
   let allTenants: { id: string }[] = [];
   try {
-    allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);
+    // takeCapped, not a bare .limit(5000): this sweep is the ONLY thing that
+    // moves a tenant's logs out of the hot tier and (past warm) out of
+    // PostgreSQL entirely, so a tenant that falls past the cap does not merely
+    // miss a housekeeping pass — its hot tier grows without bound and nothing
+    // says so. sweepCoverage exists for exactly this failure (see its header,
+    // which cites this very call site); the retention engine was converted and
+    // the tiering engine was missed. There is still no ORDER BY, so WHICH
+    // tenants fall past the cap is heap order — stable enough to exclude the
+    // same ones every run, unstable enough to change after a VACUUM.
+    const cap = tenantSweepCap();
+    allTenants = takeCapped(
+      await db.select({ id: tenants.id }).from(tenants).limit(probe(cap)),
+      cap, "tiering:tenants", "tenant",
+    );
   } catch (err: any) {
     tlog.error(` Cycle error fetching tenants: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return;
+  }
+
+  // Orphans first: adopting them before the per-tenant loop means they are
+  // tiered by this same cycle rather than waiting an hour for the next one.
+  try {
+    await adoptOrphanLogs(allTenants.map(t => t.id));
+  } catch (err: any) {
+    tlog.error(` Orphan adoption failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
   // Pre-fetch default policy once instead of once per tenant
