@@ -22,6 +22,10 @@ type pattern struct {
 	tacticName  string
 	name        string
 	severity    string
+	// triggers are conjunctive literal groups derived from the regex at init
+	// (see prefilter.go): the lowered line must contain ≥1 literal from EVERY
+	// group before the regex is worth running. nil (unprovable) = always run.
+	triggers [][]string
 }
 
 var patterns []pattern
@@ -77,11 +81,17 @@ func init() {
 		if err != nil {
 			continue
 		}
-		patterns = append(patterns, pattern{re: re, techniqueID: d.tid, tacticName: d.tactic, name: d.name, severity: d.sev})
+		patterns = append(patterns, pattern{
+			re: re, techniqueID: d.tid, tacticName: d.tactic, name: d.name, severity: d.sev,
+			triggers: triggerGroups("(?i)" + d.regex),
+		})
 	}
 }
 
 // Match returns all MITRE detections for a log message (deduped by techniqueID).
+// The literal prefilter (prefilter.go) skips a pattern's regex unless the line
+// contains its required trigger literals — benign lines (the vast majority)
+// cost a handful of substring scans instead of ~31 regex executions.
 func Match(message string) []Detection {
 	lower := strings.ToLower(message)
 	seen := make(map[string]struct{}, 4)
@@ -90,6 +100,9 @@ func Match(message string) []Detection {
 	for i := range patterns {
 		p := &patterns[i]
 		if _, dup := seen[p.techniqueID]; dup {
+			continue
+		}
+		if p.triggers != nil && !triggersHit(lower, p.triggers) {
 			continue
 		}
 		if p.re.MatchString(lower) {

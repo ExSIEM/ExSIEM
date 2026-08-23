@@ -133,7 +133,12 @@ var (
 // ── Level Detection ──────────────────────────────────────────────────────────
 
 func inferLevel(msg string) string {
-	lower := strings.ToLower(msg)
+	return inferLevelLower(strings.ToLower(msg))
+}
+
+// inferLevelLower is inferLevel over an already-lowercased string, so callers
+// that need the lowered form for other checks (parseRaw) lower only once.
+func inferLevelLower(lower string) string {
 	if reError.MatchString(lower) {
 		return "error"
 	}
@@ -828,6 +833,12 @@ func Parse(line string) *ParsedLog {
 			return p
 		}
 	}
+	// Cheap literal prescreens gate each regex below: a regex only runs when a
+	// substring it REQUIRES is present (memchr-fast Contains/IndexByte), so a
+	// line that ends up at parseRaw no longer pays every regex in the chain.
+	// Each gate must be provably implied by its regex — a gate that can skip a
+	// line its regex matches changes routing, which the format/route tests and
+	// the Go↔Node parity harness would flag.
 	if reJSON.MatchString(line) {
 		if p := parseJSON(line); p != nil {
 			return p
@@ -836,17 +847,23 @@ func Parse(line string) *ParsedLog {
 	// Sysmon and generic Windows Event XML both route to parseWindowsXML. reWinXML
 	// (<Event…>) is specific enough to check up front; the looser text form
 	// (EventID:N) is checked LATE (just before raw) so structured formats win first.
-	if reSysmon.MatchString(line) || reWinXML.MatchString(line) {
-		return parseWindowsXML(line)
-	}
-	if reSys5424.MatchString(line) {
-		if p := parseSyslog5424(line); p != nil {
-			return p
+	// Gate: reSysmon requires the literal "<Provider", reWinXML requires "<Event".
+	if strings.Contains(line, "<Event") || strings.Contains(line, "<Provider") {
+		if reSysmon.MatchString(line) || reWinXML.MatchString(line) {
+			return parseWindowsXML(line)
 		}
 	}
-	if reSys3164.MatchString(line) {
-		if p := parseSyslog3164(line); p != nil {
-			return p
+	// Both syslog regexes are anchored on a leading '<PRI>'.
+	if line[0] == '<' {
+		if reSys5424.MatchString(line) {
+			if p := parseSyslog5424(line); p != nil {
+				return p
+			}
+		}
+		if reSys3164.MatchString(line) {
+			if p := parseSyslog3164(line); p != nil {
+				return p
+			}
 		}
 	}
 	// High-volume vendor formats (Round 282): claimed here at firehose speed
@@ -855,7 +872,8 @@ func Parse(line string) *ParsedLog {
 	if p := parseVendorLine(line); p != nil {
 		return p
 	}
-	if reAudit.MatchString(line) {
+	// Gate: reAudit is anchored `^type=`.
+	if strings.HasPrefix(line, "type=") && reAudit.MatchString(line) {
 		if p := parseAuditd(line); p != nil {
 			return p
 		}
@@ -866,23 +884,31 @@ func Parse(line string) *ParsedLog {
 	// firewall parser (client IP/user/status dropped, a 500 mislabeled info). reWebLog
 	// is strongly anchored (^IP ident user [date] "request" NNN bytes), so no genuine
 	// firewall log matches it — checking it first is safe and removes the shadowing.
-	if reWebLog.MatchString(line) {
+	// Gate: reWebLog requires a `"request"` segment, so a '"' must be present.
+	if strings.IndexByte(line, '"') >= 0 && reWebLog.MatchString(line) {
 		if p := parseWebLog(line); p != nil {
 			return p
 		}
 	}
-	if reIPTables.MatchString(line) {
-		if p := parseIPTables(line); p != nil {
-			return p
+	// Gate: every reIPTables alternative requires one of these literals
+	// (`[UFW` contains `UFW`; the netfilter form requires `DPT=`).
+	if strings.Contains(line, "UFW") || strings.Contains(line, "iptables") ||
+		strings.Contains(line, "IPTABLES") || strings.Contains(line, "nftables") ||
+		strings.Contains(line, "DPT=") {
+		if reIPTables.MatchString(line) {
+			if p := parseIPTables(line); p != nil {
+				return p
+			}
 		}
 	}
-	if reZeek.MatchString(line) {
+	// Gate: reZeek is tab-separated by construction.
+	if strings.IndexByte(line, '\t') >= 0 && reZeek.MatchString(line) {
 		return parseZeek(line)
 	}
 	// Text-form Windows Event (EventID:N) — loose pattern, so checked only after all
 	// structured formats have had a chance to claim the line. Previously compiled but
 	// never dispatched, so plain Windows Event lines fell to raw (no EventID/level).
-	if reWinText.MatchString(line) {
+	if strings.Contains(line, "EventID:") && reWinText.MatchString(line) {
 		return parseWindowsXML(line)
 	}
 
@@ -896,13 +922,14 @@ func parseRaw(line string) *ParsedLog {
 	if len(ips) > 0 {
 		ip = ips[0]
 	}
-	level := inferLevel(line)
+	lower := strings.ToLower(line)
+	level := inferLevelLower(lower)
 	// A block/deny keyword marks a noteworthy security action, so escalate a
 	// merely-informational line to "warn". It must ONLY escalate, never lower an
 	// already-derived error/warn: reBlocked's tokens (reject|deny|drop|…) co-occur
 	// constantly with real errors ("ERROR: token rejected", "fatal: packet dropped"),
 	// and clobbering error→warn silently under-alerts on those lines.
-	if level == "info" && reBlocked.MatchString(strings.ToLower(line)) {
+	if level == "info" && reBlocked.MatchString(lower) {
 		level = "warn"
 	}
 	msg := truncRunes(line, 500)

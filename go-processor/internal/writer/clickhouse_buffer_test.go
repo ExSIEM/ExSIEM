@@ -31,6 +31,7 @@ import (
 type fakeBatch struct {
 	driver.Batch
 	sentTotal *atomic.Int64
+	sendDelay time.Duration
 	appended  int64
 	// captured mirrors what Append read, so a backing-array-reuse race manifests as
 	// both a -race report AND wrong data.
@@ -48,6 +49,9 @@ func (b *fakeBatch) Append(v ...any) error {
 }
 
 func (b *fakeBatch) Send() error {
+	if b.sendDelay > 0 {
+		time.Sleep(b.sendDelay)
+	}
 	b.sentTotal.Add(b.appended)
 	return nil
 }
@@ -63,29 +67,21 @@ func (b *fakeBatch) Column(int) driver.BatchColumn { return nil }
 type fakeConn struct {
 	driver.Conn
 	sentTotal atomic.Int64
+	sendDelay time.Duration
 }
 
 func (c *fakeConn) PrepareBatch(ctx context.Context, query string, opts ...driver.PrepareBatchOption) (driver.Batch, error) {
-	return &fakeBatch{sentTotal: &c.sentTotal}, nil
+	return &fakeBatch{sentTotal: &c.sentTotal, sendDelay: c.sendDelay}, nil
 }
 
 func (c *fakeConn) Close() error { return nil }
 
-// newTestWriter builds a BatchWriter over a fake conn (no ClickHouse), same wiring
-// NewBatchWriter uses minus the dial.
+// newTestWriter builds a BatchWriter over a fake conn (no ClickHouse) via the
+// same constructor NewBatchWriter uses minus the dial — flusher goroutines
+// included, so these tests exercise the real async flush path.
 func newTestWriter(flushSize, flushTimeoutMs int) (*BatchWriter, *fakeConn) {
 	conn := &fakeConn{}
-	w := &BatchWriter{
-		conn:         conn,
-		batch:        make([]LogRow, 0, flushSize),
-		flushSize:    flushSize,
-		flushTimeout: time.Duration(flushTimeoutMs) * time.Millisecond,
-		lastFlush:    time.Now(),
-	}
-	w.mu.Lock()
-	w.resetTimerLocked()
-	w.mu.Unlock()
-	return w, conn
+	return newBatchWriter(conn, flushSize, flushTimeoutMs), conn
 }
 
 // TestBatchWriterConcurrentNoLoss: N goroutines each Write M rows concurrently; after
@@ -150,5 +146,41 @@ func TestBatchWriterCloseDrainsTail(t *testing.T) {
 	}
 	if got := conn.sentTotal.Load(); got != tail {
 		t.Fatalf("tail dropped on shutdown: sent %d, wrote %d", got, tail)
+	}
+}
+
+// TestWriteNotBlockedBySlowInsert pins the async-flush property: a slow (or
+// retrying) ClickHouse insert must NOT stall the ingest workers. Before the
+// flusher-pool change, the worker whose Write crossed flushSize ran the insert
+// inline — with wait_for_async_insert=1 that meant every 5000th log paused a
+// Kafka consumer for the durable round trip (up to ~90s across the retry
+// ladder). Here each insert takes 300ms; three batches' worth of Writes must
+// complete without absorbing that latency (they only enqueue), and Close must
+// still account for every row. Reverting Flush to inline insertion makes the
+// write loop take ≥600ms and fails the elapsed bound.
+func TestWriteNotBlockedBySlowInsert(t *testing.T) {
+	const (
+		flushSize = 100
+		batches   = 3
+	)
+	conn := &fakeConn{sendDelay: 300 * time.Millisecond}
+	w := newBatchWriter(conn, flushSize, 60_000) // 60s timer: only size flushes
+
+	start := time.Now()
+	for i := 0; i < flushSize*batches; i++ {
+		w.Write(LogRow{ID: "row"})
+	}
+	elapsed := time.Since(start)
+	// 3 batches land on 2 flushers + the 4-deep queue — no Write should have
+	// waited on an insert. Generous bound: well under one sendDelay.
+	if elapsed > 150*time.Millisecond {
+		t.Fatalf("Write path blocked on slow insert: %d writes took %v (insert delay is 300ms — flush ran inline?)", flushSize*batches, elapsed)
+	}
+
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := conn.sentTotal.Load(); got != flushSize*batches {
+		t.Fatalf("row loss under async flush: sent %d, wrote %d", got, flushSize*batches)
 	}
 }

@@ -275,6 +275,13 @@ JSON:`, level, truncated)
 // ── Main ──────────────────────────────────────────────────────────────────────
 
 func main() {
+	// Row IDs are minted per processed log; without the pool every uuid.New()
+	// takes the crypto/rand fast path individually (a global lock + 16-byte
+	// read), which is measurable at high EPS. The pool amortizes the entropy
+	// reads 16× while remaining crypto/rand-sourced. Must be set before any
+	// worker goroutine starts.
+	uuid.EnableRandPool()
+
 	cfg := config.Load()
 
 	fmt.Printf("ExSIEM Go Processor starting\n")

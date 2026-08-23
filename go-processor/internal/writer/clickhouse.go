@@ -45,6 +45,16 @@ type LogRow struct {
 }
 
 // BatchWriter accumulates rows and flushes to ClickHouse in batches.
+//
+// Inserts run on dedicated flusher goroutines, NOT on the caller: previously
+// the worker that pushed the batch over flushSize executed insertBatch inline,
+// so with wait_for_async_insert=1 that worker stopped consuming Kafka for the
+// full durable-insert round trip — and on a ClickHouse hiccup, for the whole
+// 3-attempt retry ladder (~90s worst case). Flush now hands the batch to a
+// bounded queue drained by flusherCount goroutines; workers only block when
+// pendingBatches full batches are already queued, which is exactly the
+// backpressure we want when ClickHouse can't keep up (bounded memory:
+// ~(pendingBatches+flusherCount+1)×flushSize rows resident worst case).
 type BatchWriter struct {
 	conn         driver.Conn
 	batch        []LogRow
@@ -52,12 +62,31 @@ type BatchWriter struct {
 	flushSize    int
 	flushTimeout time.Duration
 	timer        *time.Timer
+	stopTimer    bool
+
+	pending   chan []LogRow
+	flusherWG sync.WaitGroup
+	// sendMu serializes enqueue against Close's channel-close (a send on a
+	// closed channel panics). Enqueuers hold the read side; Close takes the
+	// write side to flip closed, after which late batches (e.g. a racing timer
+	// flush) insert synchronously — deferred, never lost.
+	sendMu sync.RWMutex
+	closed bool
+
 	// stats
 	inserted  atomic.Int64
 	dropped   atomic.Int64
 	flushes   atomic.Int64
 	lastFlush time.Time
 }
+
+const (
+	// flusherCount inserts run concurrently; ClickHouse coalesces them
+	// server-side (async_insert), and the conn pool has MaxOpenConns 8.
+	flusherCount = 2
+	// pendingBatches bounds the queue of full batches awaiting insert.
+	pendingBatches = 4
+)
 
 // insertSettings are the ClickHouse session settings for the ingest connection.
 //
@@ -126,17 +155,35 @@ func NewBatchWriter(dsn, cfgUser, cfgPass, cfgDB string, flushSize int, flushTim
 		return nil, fmt.Errorf("clickhouse ping: %w", err)
 	}
 
+	return newBatchWriter(conn, flushSize, flushTimeoutMs), nil
+}
+
+// newBatchWriter wires a BatchWriter over an established conn — shared by
+// NewBatchWriter and the unit tests (which substitute a fake conn).
+func newBatchWriter(conn driver.Conn, flushSize, flushTimeoutMs int) *BatchWriter {
 	w := &BatchWriter{
 		conn:         conn,
 		batch:        make([]LogRow, 0, flushSize),
 		flushSize:    flushSize,
 		flushTimeout: time.Duration(flushTimeoutMs) * time.Millisecond,
 		lastFlush:    time.Now(),
+		pending:      make(chan []LogRow, pendingBatches),
+	}
+	for i := 0; i < flusherCount; i++ {
+		w.flusherWG.Add(1)
+		go w.flushLoop()
 	}
 	w.mu.Lock()
 	w.resetTimerLocked()
 	w.mu.Unlock()
-	return w, nil
+	return w
+}
+
+func (w *BatchWriter) flushLoop() {
+	defer w.flusherWG.Done()
+	for rows := range w.pending {
+		w.insertRows(rows)
+	}
 }
 
 func (w *BatchWriter) Write(row LogRow) {
@@ -181,6 +228,26 @@ func (w *BatchWriter) Flush() {
 	w.resetTimerLocked()
 	w.mu.Unlock()
 
+	w.enqueue(rows)
+}
+
+// enqueue hands a full batch to the flusher pool, blocking (backpressure) when
+// pendingBatches are already queued. After Close has flipped `closed`, the
+// batch is inserted synchronously instead — a late timer flush must defer,
+// never drop.
+func (w *BatchWriter) enqueue(rows []LogRow) {
+	w.sendMu.RLock()
+	if w.closed {
+		w.sendMu.RUnlock()
+		w.insertRows(rows)
+		return
+	}
+	w.pending <- rows
+	w.sendMu.RUnlock()
+}
+
+// insertRows performs one durable insert (with retries) and settles the stats.
+func (w *BatchWriter) insertRows(rows []LogRow) {
 	if err := w.insertBatch(rows); err != nil {
 		fmt.Printf("[clickhouse-writer] insert error (dropped %d rows): %v\n", len(rows), err)
 		w.dropped.Add(int64(len(rows)))
@@ -249,8 +316,13 @@ func (w *BatchWriter) tryInsertBatch(rows []LogRow) error {
 	return batch.Send()
 }
 
-// resetTimerLocked re-arms the flush timer. Caller MUST hold w.mu.
+// resetTimerLocked re-arms the flush timer. Caller MUST hold w.mu. After Close
+// (stopTimer set) it becomes a no-op so an empty timer-Flush can't re-arm the
+// timer forever on a closed writer.
 func (w *BatchWriter) resetTimerLocked() {
+	if w.stopTimer {
+		return
+	}
 	if w.timer != nil {
 		w.timer.Stop()
 	}
@@ -267,13 +339,27 @@ func (w *BatchWriter) Stats() map[string]int64 {
 	}
 }
 
+// Close drains the buffered tail and every queued batch, waits for the
+// flushers to finish their in-flight inserts, then closes the connection.
+// Idempotent — a second Close only re-closes the conn.
 func (w *BatchWriter) Close() error {
-	w.Flush()
 	w.mu.Lock()
+	w.stopTimer = true
 	if w.timer != nil {
 		w.timer.Stop()
 	}
 	w.mu.Unlock()
+
+	w.Flush() // enqueue the buffered tail (if any)
+
+	w.sendMu.Lock()
+	alreadyClosed := w.closed
+	w.closed = true
+	w.sendMu.Unlock()
+	if !alreadyClosed {
+		close(w.pending)
+		w.flusherWG.Wait()
+	}
 	return w.conn.Close()
 }
 
