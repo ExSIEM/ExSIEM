@@ -129,6 +129,22 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1114.0 ─────────────────────────────────────────────────────────────
+  // Four duplicates. Three were found by their NAMES and one by the evidence
+  // audit, which is the split the two tools keep producing: all eight rules here
+  // were prose chains, and a prose chain's tokens are description words rather
+  // than evidence, so the evidence audit sees most of them only when the authors
+  // happened to reach for the same nouns.
+  "POS Malware RAM Scraping": "Point-of-Sale RAM Scraping",
+  "Multi-Cloud Privilege Escalation Chain": "Cross-Cloud Lateral Movement",
+  "Industrial Network Purdue Model Violation": "IT-to-OT Network Lateral Movement",
+  // This one the evidence audit did catch, at 0.56 overlap and 0.75 containment,
+  // on magecart / skim / inject / script / payment / form.
+  "Credit Card Data Skimming Detected": "E-Commerce Cart Data Skimming (Magecart)",
+  // A fifth, found only after the rewrite made it fire: two Havoc rules in two
+  // packs. Neither the name audit nor the evidence audit paired them beforehand,
+  // because while both were prose chains there was nothing to pair.
+  "Havoc C2 Framework Activity": "Havoc C2 Framework Demon Agent",
   // ── 2.1111.0 ─────────────────────────────────────────────────────────────
   // Three duplicates and one rename. Two of the three were found by the NAME
   // audit rather than the evidence audit, and that is worth recording: both

@@ -445,7 +445,20 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects legitimate software update signed with valid certificate but delivering malicious payload.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(signed.*update.*malicious.*payload|valid.*cert.*malware.*deliver|software.*update.*trojan.*signed|legitimate.*update.*backdoor|signed.*binary.*malicious.*code)" },
+      // Rewritten on real evidence. A signature proves who BUILT a package, not that the
+      // package is safe -- which is the whole lesson of the supply-chain compromises
+      // named here, every one of which shipped correctly signed.
+      //
+      // The hash-mismatch branch is order-independent on purpose. A first draft
+      // required the noun before the verb -- package ... signed -- and the release
+      // pipeline writes "signed package acme-agent-7.1.2.msi has unexpected hash",
+      // which is the same words the other way round. The efficacy corpus caught it.
+      //
+      // The incident names are kept to four. They are catalogue entries, the sort of
+      // thing a threat-intel feed lists rather than something a customer's own
+      // pipeline writes, and the hash-mismatch and stolen-certificate branches beside
+      // them are what fires on a compromise happening here.
+      { field: "message", operator: "regex", value: "(?i)((sign\\w{0,3}|software|firmware|package|update)[^\\n]{0,60}(backdoor|trojani[sz]ed|tamper|unexpected[\\s_-]?(hash|payload|artifact))|(hash|checksum|digest)[^\\n]{0,50}(differ|mismatch|does not match)[^\\n]{0,60}(artifact|build|pipeline)|code[\\s_-]?signing[\\s_-]?cert\\w{0,7}[^\\n]{0,50}(stolen|compromis|revok|abuse)|(SolarWinds|SUNBURST|\\b3CX\\b|xz-utils)[^\\n]{0,50}(supply[\\s_-]?chain|backdoor|compromis|trojani[sz]ed)|(update[\\s_-]?server|build[\\s_-]?pipeline)[^\\n]{0,50}(compromis|poison))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -805,7 +818,14 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects unauthorized commands to power grid SCADA systems (substations, generators).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(power.*grid.*SCADA.*unauth.*command|substation.*control.*unauthori[sz]ed|generator.*SCADA.*unauth.*command|IEC.*61850.*unauth.*control|power.*system.*control.*attack)" },
+      // Rewritten on real evidence, as two conditions -- the same shape the Modbus rule
+      // needed and for the same reason. A breaker being opened is what the protocol
+      // is FOR: a control room does it deliberately, on schedule, during switching.
+      // Firing on the command alone would alarm on ordinary grid operation, so the
+      // protocol vocabulary is condition one and the monitor's own verdict about the
+      // SOURCE is condition two.
+      { field: "message", operator: "regex", value: "(?i)((IEC[\\s_-]?(104|60870|61850)|DNP3|\\bICCP\\b|TASE\\.?2)[^\\n]{0,60}(C_SC_NA|C_DC_NA|C_RC_NA|direct[\\s_-]?operate|select[\\s_-]?before[\\s_-]?operate|\\btrip\\b|breaker)|(breaker|recloser|tap[\\s_-]?changer|\\bRTU\\b|\\bIED\\b)[^\\n]{0,40}(open|close|trip|operate)[^\\n]{0,40}command)" },
+      { field: "message", operator: "regex", value: "(?i)(unauthori[sz]ed|unapproved|unexpected[\\s_-]?(source|host|master|client)|not[\\s_-]in[\\s_-](the[\\s_-])?(baseline|allow[\\s_-]?list|whitelist|approved)|outside[\\s_-](the[\\s_-])?(baseline|approved)|rogue|policy[\\s_-]?violation|\\banomal|no[\\s_-]?work[\\s_-]?order)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -848,21 +868,6 @@ export const RULES_PACK08: SeedRule[] = [
 
   // ── Multi-Cloud Security ────────────────────────────────────────────────────
   {
-    name: "Multi-Cloud Privilege Escalation Chain",
-    description: "Detects privilege escalation that spans multiple cloud providers (AWS→Azure or AWS→GCP).",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(multi-cloud.*privesc.*chain|cross.*cloud.*privilege.*escalate|AWS.*to.*Azure.*pivot.*escalate|cloud.*federation.*privilege.*chain|multi.*cloud.*lateral.*escalate)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 30,
-    outputSeverity: "critical",
-    outputCategory: "Privilege Escalation",
-    alertTitle: "Multi-Cloud Privilege Escalation Chain Detected",
-    mitreTactics: ["TA0004"],
-    mitreTechniqueIds: ["T1078.004"],
-  },
-  {
     name: "Cloud-to-On-Premise Lateral Movement",
     description: "Detects lateral movement from cloud workloads into on-premise network via VPN or ExpressRoute.",
     ruleType: "pattern_match",
@@ -884,7 +889,15 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects PHI or sensitive health data transmitted over unencrypted channels.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PHI.*unencrypted.*transmission|health.*data.*HTTP.*not.*HTTPS|patient.*data.*plaintext.*transfer|HIPAA.*encryption.*violation|ePHI.*unencrypted.*send)" },
+      // Rewritten on real evidence, and scoped so it does not restate the mail rule.
+      // "HIPAA PHI Unauthorized Email Disclosure" owns SMTP; this one owns every
+      // other transport -- an HL7 feed over plain TCP, a FHIR call over http, an
+      // FTP export -- which is where most PHI actually moves inside a hospital. The
+      // not_regex keeps the two apart, and the second half of it is the same
+      // exclusion both DLP rules carry: a scan that matched nothing is the system
+      // working, not a finding.
+      { field: "message", operator: "regex", value: "(?i)((\\bPHI\\b|\\bePHI\\b|HIPAA|patient[\\s_-]?(record|data)|medical[\\s_-]?record|\\bHL7\\b|\\bFHIR\\b)[^\\n]{0,70}(unencrypt|plain[\\s_-]?text|cleartext|http:\\/\\/|ftp:\\/\\/|TLS[\\s:=]{1,3}(none|off|disabled)|no[\\s_-]?TLS)|(unencrypt|cleartext|plain[\\s_-]?text)[^\\n]{0,60}(\\bPHI\\b|\\bePHI\\b|patient|medical[\\s_-]?record|\\bHL7\\b))" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\bsmtp\\b|\\bemail\\b|outbound[\\s_-]?mail|message[\\s_-]?id|no[\\s_-]polic\\w{0,4}[\\s_-]?match|no[\\s_-]violation|scan[\\s_-]?complet\\w{0,3}[^\\n]{0,40}\\bno\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1391,21 +1404,6 @@ export const RULES_PACK08: SeedRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1572"],
   },
-  {
-    name: "Industrial Network Purdue Model Violation",
-    description: "Detects traffic violations in the Purdue Model network segmentation for OT environments.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Purdue.*model.*violation|OT.*Level.*0.*corporate.*access|ICS.*network.*segmentation.*breach|Level.*1.*to.*Level.*5.*direct|Purdue.*network.*hierarchy.*bypass)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Industrial Purdue Model Network Segmentation Violation",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1599"],
-  },
 
   // ── Shadow IT & Unauthorized Assets ──────────────────────────────────────
   {
@@ -1428,7 +1426,11 @@ export const RULES_PACK08: SeedRule[] = [
     description: "Detects unauthorized network tap devices connected to corporate infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(network.*tap.*unauthori[sz]ed|packet.*capture.*device.*unauth|network.*span.*port.*unauth|physical.*tap.*detect.*switch|network.*mirror.*port.*unauth.*add)" },
+      // Rewritten on real evidence. A tap is either a MIRROR SESSION someone configured
+      // -- which the switch logs, with the session number -- or an interface that has
+      // entered promiscuous mode, which the kernel announces by name. Neither writes
+      // the sentence "unauthorized network tap".
+      { field: "message", operator: "regex", value: "(?i)((monitor[\\s_-]?session|port[\\s_-]?mirror|\\bSPAN\\b|RSPAN|ERSPAN)[^\\n]{0,60}(add|creat|configur|enabl|modif)\\w{0,4}[^\\n]{0,70}(unauthori[sz]ed|unapproved|unexpected|no[\\s_-]?change[\\s_-]?(record|ticket)|out[\\s_-]of[\\s_-]band)|(promiscuous[\\s_-]?mode|\\bPROMISC\\b)[^\\n]{0,50}(enter|enabl|\\bset\\b)|entered[^\\n]{0,20}promiscuous|(mirror|span)[\\s_-]?(destination|session)[^\\n]{0,50}(unknown|rogue|unexpected))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

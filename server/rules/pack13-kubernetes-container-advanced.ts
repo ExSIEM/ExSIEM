@@ -1208,21 +1208,6 @@ export const RULES_PACK13: SeedRule[] = [
     mitreTechniqueIds: ["T1530"],
   },
   {
-    name: "Credit Card Data Skimming Detected",
-    description: "Detects web skimming or Magecart-style JavaScript injection for credit card theft.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Magecart.*detect|web.*skim.*detect|javascript.*inject.*payment|card.*skim.*malware|PAN.*skim.*detect|e-skim.*detect|payment.*form.*inject.*script|credit.*card.*harvest.*script)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Collection",
-    alertTitle: "Credit Card Data Skimming (Magecart) Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1185"],
-  },
-  {
     name: "GDPR Data Breach Indicator",
     description: "Detects indicators that a GDPR-reportable data breach may have occurred.",
     ruleType: "pattern_match",

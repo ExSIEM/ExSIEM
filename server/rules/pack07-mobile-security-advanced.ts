@@ -899,7 +899,18 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects attackers pivoting from on-prem AD to cloud via synchronized hybrid identity.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(on-prem.*to.*cloud.*pivot|hybrid.*identity.*lateral.*move|AD.*to.*AAD.*pivot.*attack|on-premise.*cloud.*sync.*abuse|hybrid.*join.*exploit.*lateral)" },
+      // Rewritten on real evidence. Hybrid identity has service accounts with fixed name
+      // shapes -- MSOL_ followed by hex, AZUREADSSOACC for seamless SSO -- and those
+      // accounts are the pivot: the directory-sync account can reset any password,
+      // and AZUREADSSOACC's Kerberos key forges a silver ticket for Entra.
+      //
+      // Naming the account is NOT enough, which a decoy demonstrated. MSOL_ signs in
+      // every thirty minutes for the rest of time -- that is its job -- and a first
+      // draft paired the account with `sign-in`, `logon` and a bare `\\bfrom\\b`, so
+      // the scheduled sync raised a critical on 100 of 100 samples. The qualifier has
+      // to be something the sync account has no reason to do: reset passwords,
+      // replicate directory changes, or appear from somewhere it has never been.
+      { field: "message", operator: "regex", value: "(?i)((MSOL_[a-f0-9]{8,16}|AZUREADSSOACC|Sync_[A-Za-z0-9-]{1,20}_[a-f0-9]{8,16})[^\\n]{0,90}(krbtgt|\\bhash\\b|password[\\s_-]?reset|DRSGetNCChanges|DCSync|unexpected|unusual|impersonat|token[\\s_-]?forge)|(AD|Azure[\\s_-]?AD|Entra)[\\s_-]?Connect[^\\n]{0,70}(credential|dump|export|unexpected|compromis)|Pass-?through[\\s_-]?Auth\\w{0,10}[^\\n]{0,50}agent[^\\n]{0,24}(register|install)|Seamless[\\s_-]?SSO[^\\n]{0,50}(silver[\\s_-]?ticket|forge|abuse))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1422,7 +1433,14 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects anonymous access to the Kubernetes API server indicating misconfiguration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(k8s.*api.*anonymous.*access|kubernetes.*--anonymous-auth.*true|system:anonymous.*API.*call|k8s.*unauthenticated.*API.*request|kubernetes.*anonymous.*endpoint.*hit)" },
+      // Rewritten on real evidence, with an exclusion that is the whole point. A
+      // Kubernetes audit record names the user as system:anonymous, and that is
+      // NORMAL on the health and version endpoints -- every load balancer and every
+      // readiness probe in the cluster hits them unauthenticated, constantly. The
+      // finding is anonymous reaching an actual RESOURCE, or the API server being
+      // started with anonymous auth left on.
+      { field: "message", operator: "regex", value: "(?i)(--anonymous-auth[\\s=]{1,3}true|system:anonymous[^\\n]{0,200}\\\"?verb\\\"?[\\s:=\\\"]{1,4}(create|update|patch|delete|list|watch|get)|system:anonymous[^\\n]{0,140}(pods|secrets|configmaps|nodes|clusterrole|deployments)|system:unauthenticated[^\\n]{0,90}(cluster-admin|system:masters|binding))" },
+      { field: "message", operator: "not_regex", value: "(?i)(\\/healthz|\\/livez|\\/readyz|\\/version\\b|\\/openapi|\\/\\.well-known)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

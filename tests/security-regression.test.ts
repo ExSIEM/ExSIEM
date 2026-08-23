@@ -17224,6 +17224,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const FOREIGN: Record<string, RegExp> = {
     "Metasploit Framework Activity Detected": /sliver|cobalt|\bbrute\s*ratel|\bhavoc\b/i,
     "Sliver C2 Framework Activity": /metasploit|meterpreter|cobalt/i,
+    // Added after a Havoc Demon check-in raised "Cobalt Strike Beacon Indicator".
+    // The token was `\bteamserver\b`, unqualified — and teamserver is what EVERY
+    // modern framework calls its controller: Havoc ships one, so does Sliver, so
+    // does Mythic. A generic word for a component is not an attribution, and this
+    // is the same defect as the sliver branch above, one layer less obvious.
+    "Cobalt Strike Beacon Indicator": /\bhavoc\b|\bsliver\b|\bmythic\b|metasploit|\bbrute\s*ratel/i,
+    "Havoc C2 Framework Demon Agent": /cobalt|metasploit|meterpreter|\bsliver\b/i,
   };
   for (const [name, foreign] of Object.entries(FOREIGN)) {
     const vals = [...bodyOf(name).matchAll(/operator: "regex", value: "((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
@@ -17437,7 +17444,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     }
   }
   // Ratchet: lower this whenever a batch is rewritten. Never raise it.
-  const CEILING = 945;
+  const CEILING = 929;
   ok(chains <= CEILING,
     `852: the prose-chain backlog did not grow  [${chains} of ${conditions} conditions, ceiling ${CEILING}]`);
   // And keep the ceiling honest — one left far above the real number stops

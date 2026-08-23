@@ -113,26 +113,17 @@ export const RULES_PACK10: SeedRule[] = [
 
   // ── Industry Vertical - Retail & E-Commerce ───────────────────────────────
   {
-    name: "POS Malware RAM Scraping",
-    description: "Detects Point-of-Sale RAM scraping malware reading payment card data from memory.",
-    ruleType: "pattern_match",
-    conditions: [
-      { field: "message", operator: "regex", value: "(?i)(POS.*RAM.*scraper.*detect|point.*of.*sale.*memory.*scrape|POS.*malware.*track.*data|credit.*card.*RAM.*scrape|POS.*terminal.*memory.*attack)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Collection",
-    alertTitle: "POS RAM Scraping Malware Detected",
-    mitreTactics: ["TA0009"],
-    mitreTechniqueIds: ["T1005"],
-  },
-  {
     name: "E-Commerce Cart Data Skimming (Magecart)",
     description: "Detects Magecart-style payment card skimming scripts injected into e-commerce checkout.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Magecart.*skimmer.*detect|ecommerce.*card.*skim|checkout.*page.*inject.*script|payment.*form.*skim.*detect|web.*skimmer.*card.*harvest)" },
+      // Rewritten on real evidence, and absorbs "Credit Card Data Skimming Detected" --
+      // two prose chains for one technique, found by the evidence audit before either
+      // was touched. A skimmer is a script that should not be on the checkout page,
+      // and the browser itself reports it: a Content-Security-Policy violation naming
+      // the host it tried to reach, or a subresource-integrity mismatch on a script
+      // that changed underneath the page.
+      { field: "message", operator: "regex", value: "(?i)(\\bmagecart\\b|(CSP|content-security-policy)[^\\n]{0,60}(report|violation)[^\\n]{0,90}(checkout|payment|cart|billing)|subresource[\\s_-]?integrity[^\\n]{0,50}(mismatch|fail)[^\\n]{0,70}(checkout|payment|script)|(checkout|cart|payment|billing)[^\\n]{0,80}(script[\\s_-]?tag|<script|inline[\\s_-]?script)[^\\n]{0,70}(inject|unexpected|unknown[\\s_-]?(host|origin)|not[\\s_-]allow)|(card|\\bcvv\\b|\\bpan\\b)[^\\n]{0,30}(keylog|skim|harvest)[^\\n]{0,40}(form|checkout|\\bdom\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

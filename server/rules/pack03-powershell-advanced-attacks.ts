@@ -1751,24 +1751,6 @@ operator: "regex", value: "(?i)(\\bpsexec\\b|\\bPSEXESVC\\b|\\bsmbexec\\b|crackm
     mitreTactics: ["TA0011"],
     mitreTechniqueIds: ["T1071"],
   },
-  {
-    name: "Havoc C2 Framework Activity",
-    description: "Detects Havoc C2 framework demon implant activity, a modern C2 alternative popular among both red teams and threat actors.",
-    ruleType: "pattern_match",
-    conditions: [
-            // Survivor of a name-collision pair found by `npm run rules:names`. The
-      // union keeps every alternative both sides had; the twin is retired so one
-      // event raises one alert.
-      { field: "message", operator: "regex", value: "(?i)(havoc[^\\n]{0,30}(c2|demon|framework|teamserver|agent|implant|beacon)|HavocFramework|demon[^\\n]{0,20}implant[^\\n]{0,20}havoc)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Command and Control",
-    alertTitle: "Havoc C2 Framework Activity Detected",
-    mitreTactics: ["TA0011"],
-    mitreTechniqueIds: ["T1071"],
-  },
 
   // ── Disk & Partition Manipulation ─────────────────────────────────────────
   {

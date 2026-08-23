@@ -190,7 +190,11 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects tools scanning process memory to extract credentials from running applications.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(process.*memory.*scan.*credential|ReadProcessMemory.*credential.*extract|process.*scan.*password.*memory|memory.*scraper.*credential.*detect|process.*memory.*hunt.*password)" },
+      // Rewritten on real evidence. Reading another process's memory is one API call and
+      // an ordinary one; what makes it credential scanning is doing it ACROSS many
+      // processes, or against a target chosen for what it holds. EDR telemetry says
+      // which, and /proc/<pid>/mem is the same act on Linux.
+      { field: "message", operator: "regex", value: "(?i)((ReadProcessMemory|NtReadVirtualMemory|process_vm_readv|\\/proc\\/[0-9]+\\/mem)[^\\n]{0,90}(scan|sweep|search|harvest|enumerat|multiple[\\s_-]?process|credential|password|\\bsecret\\b)|(memory|\\bRAM\\b)[\\s_-]?(scan|scrap|sweep)[^\\n]{0,50}(credential|password|token|\\bsecret\\b)|MiniDumpWriteDump[^\\n]{0,80}(multiple|all[\\s_-]?process|enumerat))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -257,7 +261,12 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects reverse shell establishment using netcat or its variants.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(nc.*-e.*\\/bin\\/bash|netcat.*reverse.*shell|ncat.*-e.*cmd|ncat.*reverse.*shell|nc.*-lvp.*exec.*shell|netcat.*bind.*shell)" },
+      // Rewritten on real evidence. A reverse shell is a COMMAND LINE, and process
+      // telemetry records it verbatim -- nc with -e, bash redirecting a session into
+      // /dev/tcp, or the mkfifo pipe trick used where netcat was built without -e.
+      // The interpreter one-liners are here too, because a socket followed by dup2
+      // is the same shell in another language.
+      { field: "message", operator: "regex", value: "(?i)((\\bnc\\b|\\bncat\\b|netcat|busybox\\s+nc\\b)[^\\n]{0,60}(-e\\s{0,2}\\/bin\\/(sh|bash)|--exec|-c\\s{0,2}\\/bin\\/(sh|bash))|\\/dev\\/tcp\\/[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\/[0-9]{2,5}|bash[^\\n]{0,20}-i[^\\n]{0,30}>&[^\\n]{0,20}\\/dev\\/(tcp|udp)|mkfifo[^\\n]{0,60}(\\bnc\\b|netcat)|(python[0-9]?|perl|ruby)[^\\n]{0,90}socket[^\\n]{0,90}(dup2|exec[lv]))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -272,7 +281,12 @@ export const RULES_PACK09: SeedRule[] = [
     description: "Detects Office VBA macros executing external shell commands via WScript or Shell.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(VBA.*Shell.*cmd.*exec|Office.*macro.*WScript.*exec|Excel.*VBA.*CreateObject.*WScript|Word.*macro.*Shell.*cmd|VBA.*macro.*run.*external.*cmd)" },
+      // Rewritten on real evidence. The observable is LINEAGE: an Office application as
+      // the PARENT of a script host, which Sysmon writes on every process create.
+      // Both directions are matched because vendors put parent and child in either
+      // order, and the macro entry points are added for the case where script-block
+      // logging catches the document instead of the child.
+      { field: "message", operator: "regex", value: "(?i)((WINWORD|EXCEL|POWERPNT|MSPUB|MSACCESS|VISIO)\\.EXE[^\\n]{0,120}(spawn|child|->|created process|CommandLine)[^\\n]{0,60}(cmd\\.exe|powershell|wscript|cscript|mshta|rundll32|regsvr32|certutil)|(cmd\\.exe|powershell|wscript|cscript|mshta|rundll32|regsvr32)[^\\n]{0,120}(ParentImage|parent)[^\\n]{0,50}(WINWORD|EXCEL|POWERPNT|MSPUB|MSACCESS)\\.EXE|(Auto_?Open|Document_Open|Workbook_Open)[^\\n]{0,60}(\\bShell\\b|CreateObject|WScript))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

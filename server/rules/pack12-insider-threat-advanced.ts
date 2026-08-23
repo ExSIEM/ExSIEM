@@ -1622,7 +1622,12 @@ export const RULES_PACK12: SeedRule[] = [
     description: "Detects lateral movement between cloud environments (AWS to Azure, Azure to GCP) using shared credentials or misconfigurations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(cross.*cloud.*lateral.*move|AWS.*to.*Azure.*lateral|multi.*cloud.*pivot.*attack|cloud.*federation.*lateral.*move|cross.*cloud.*credential.*reuse|multi.*cloud.*attack.*pivot)" },
+      // Rewritten on real evidence, and absorbs "Multi-Cloud Privilege Escalation
+      // Chain" -- two prose chains for one technique. The pivot between clouds runs
+      // over federation, and CloudTrail records exactly which: AssumeRoleWithWebIdentity
+      // carrying an issuer that belongs to another provider. That issuer URL is the
+      // detection, and it is in the event.
+      { field: "message", operator: "regex", value: "(?i)((AssumeRoleWithWebIdentity|AssumeRoleWithSAML)[^\\n]{0,220}(sts\\.windows\\.net|login\\.microsoftonline|accounts\\.google\\.com|token\\.actions\\.githubusercontent)|(workload[\\s_-]?identity[\\s_-]?federation|OIDC[\\s_-]?federat\\w{0,3})[^\\n]{0,70}(assume|token[\\s_-]?exchange|impersonat)|cross[\\s_-]?cloud[^\\n]{0,50}(lateral|pivot|credential[\\s_-]?reuse)|(AWS|Azure|GCP)[^\\n]{0,30}(credential|token)[^\\n]{0,40}(used|replay)[^\\n]{0,40}(Azure|AWS|GCP))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

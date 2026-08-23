@@ -897,7 +897,12 @@ operator: "regex", value: "(?i)\\b(requersts|reqeusts|loging|loggging|bto3|boto3
     description: "Detects unusual connections from IT network segments to OT/ICS network segments, indicating potential lateral movement into critical infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(it.*to.*ot.*connection|corporate.*to.*scada|dmz.*to.*control.*network|firewall.*it.*ot.*permit|purdue.*level.*violation)" },
+      // Rewritten on real evidence, and absorbs "Industrial Network Purdue Model
+      // Violation" -- two prose chains for one boundary. What a firewall or an ICS
+      // monitor writes is the zones and the verdict: a session PERMITTED from an
+      // enterprise level into a control level. The Purdue level numbers appear
+      // verbatim in ICS monitoring output, which is why they can be matched at all.
+      { field: "message", operator: "regex", value: "(?i)((Purdue|IEC[\\s_-]?62443)[^\\n]{0,60}(level|zone)[^\\n]{0,50}(violation|bypass|cross|breach)|(Level\\s?[45]|corporate|enterprise|\\bIT\\b|\\bDMZ\\b)[^\\n]{0,60}(to|->)[^\\n]{0,30}(Level\\s?[0-3]|\\bOT\\b|SCADA|control[\\s_-]?network|process[\\s_-]?network)[^\\n]{0,60}(permit|allow|accept|connect|session)|(\\bOT\\b|\\bICS\\b|SCADA)[^\\n]{0,40}(segmentation|conduit)[^\\n]{0,40}(breach|violation|bypass))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

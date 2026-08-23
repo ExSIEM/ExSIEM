@@ -920,7 +920,7 @@ export const RULES_PACK01: SeedRule[] = [  // ── Gaps found by sweeping the 
       // sleep/jitter` — the rule-fixtures corpus and the alias-consolidation
       // gate both encode them): restored as one beacon-anchored branch, so a
       // bare "watermark"/"jitter" in an unrelated record stays quiet.
-      { field: "message", operator: "regex", value: "(?i)(cobalt\\s?strike|\\bbeacon\\.(dll|exe|x64|smb)\\b|\\bbeacon\\b[^\\n]{0,30}(watermark|sleep|jitter)|\\bteamserver\\b|msf[^\\n]{0,20}beacon|malleable[^\\n]{0,20}c2|c2profile|c2\\.profile|\\\\\\\\\\.\\\\pipe\\\\(msagent|postex|status|mojo)_[0-9a-f]{2,}|jquery-3\\.3\\.[12]\\.min\\.js[^\\n]{0,40}(POST|/submit\\.php|/pixel)|(/pixel\\.gif|/submit\\.php|/updates\\.rss|/__utm\\.gif)[^\\n]{0,60}(MSIE|Mozilla/4)|\\bartifact(32|64)?\\.exe\\b|rundll32[^\\n]{0,40}\\.dll,?\\s?(StartW|ReflectiveLoader))" },
+      { field: "message", operator: "regex", value: "(?i)(cobalt\\s?strike|\\bbeacon\\.(dll|exe|x64|smb)\\b|\\bbeacon\\b[^\\n]{0,30}(watermark|sleep|jitter)|cobalt[^\\n]{0,24}teamserver|msf[^\\n]{0,20}beacon|malleable[^\\n]{0,20}c2|c2profile|c2\\.profile|\\\\\\\\\\.\\\\pipe\\\\(msagent|postex|status|mojo)_[0-9a-f]{2,}|jquery-3\\.3\\.[12]\\.min\\.js[^\\n]{0,40}(POST|/submit\\.php|/pixel)|(/pixel\\.gif|/submit\\.php|/updates\\.rss|/__utm\\.gif)[^\\n]{0,60}(MSIE|Mozilla/4)|\\bartifact(32|64)?\\.exe\\b|rundll32[^\\n]{0,40}\\.dll,?\\s?(StartW|ReflectiveLoader))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,
