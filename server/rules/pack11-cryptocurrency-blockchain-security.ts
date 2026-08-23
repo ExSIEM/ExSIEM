@@ -1498,26 +1498,6 @@ export const RULES_PACK11: SeedRule[] = [
     mitreTechniqueIds: ["T1071.001"],
   },
   {
-    name: "Cobalt Strike Named Pipe Communication",
-    description: "Detects Cobalt Strike beacon communication via named pipes used for SMB lateral movement.",
-    ruleType: "pattern_match",
-    conditions: [
-      // The pipe names ARE the signature — that is the whole point of naming
-      // them — but every branch demanded the words "cobalt strike" beside them,
-      // which only a threat-intel report ever writes. Sysmon writes
-      // `PipeName: \postex_ssh_a4f2` and nothing else. Matched now with one or
-      // two backslashes, because collectors disagree about escaping.
-      { field: "message", operator: "regex", value: "(?i)(cobalt[^\\n]{0,20}strike[^\\n]{0,40}(named\\s?)?pipe|\\\\{1,2}(pipe\\\\{1,2})?(msagent_|postex_|status_|MSSE-|mojo_7\\d{3})|PipeName:?\\s*\\\\{1,2}(msagent_|postex_|status_|MSSE-)|beacon[^\\n]{0,20}named[^\\n]{0,10}pipe|\\bsmb[^\\n]{0,10}beacon\\b)" },
-    ],
-    ruleLogic: { threshold: 1 },
-    timeWindowMinutes: 5,
-    outputSeverity: "critical",
-    outputCategory: "Lateral Movement",
-    alertTitle: "Cobalt Strike Named Pipe SMB Lateral Movement",
-    mitreTactics: ["TA0008"],
-    mitreTechniqueIds: ["T1021.002"],
-  },
-  {
     name: "Empire PowerShell Post-Exploitation",
     description: "Detects PowerShell Empire post-exploitation framework activity on endpoints.",
     ruleType: "pattern_match",
@@ -1723,7 +1703,17 @@ export const RULES_PACK11: SeedRule[] = [
     description: "Detects attempts to steal password manager databases (KeePass, 1Password, Bitwarden) from endpoints.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(keepass.*database.*copy|1password.*vault.*steal|bitwarden.*database.*theft|\\.kdbx.*file.*access.*unauthori[sz]ed|password.*manager.*db.*copy|lastpass.*vault.*steal)" },
+      // Rewritten on real evidence. "keepass.*database.*copy" needed those three words
+      // in that order; a file-access event writes a PATH, and the vault file names are
+      // fixed -- .kdbx for KeePass, .opvault and .agilekeychain for 1Password.
+      //
+      // The BROWSER credential stores are deliberately not here. logins.json, key4.db
+      // and Chromium's "Login Data" belong to "Browser Credential Theft", which reads
+      // them alongside the browser name; a first draft claimed them too and the two
+      // rules fired together on the same stealer. A browser is not a password manager
+      // and the remediation differs -- one is a profile reset, the other is a master
+      // password and every secret behind it.
+      { field: "message", operator: "regex", value: "(?i)((\\.kdbx|\\.kdb\\b|\\.opvault|\\.agilekeychain|\\.psafe3|Enpass[^\\n]{0,20}\\.walletx?)[^\\n]{0,90}(copy|copied|exfil|upload|archiv|staged|TargetFilename|read by|opened by)|(copy|xcopy|robocopy|Copy-Item|\\btype\\b|curl|scp)\\b[^\\n]{0,90}(\\.kdbx|\\.opvault|\\.psafe3)|(keepass|1password|lastpass|dashlane|enpass|keeper)[^\\n]{0,50}(vault|database)[^\\n]{0,40}(copy|copied|exfil|steal|dump|export))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

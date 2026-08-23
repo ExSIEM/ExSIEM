@@ -251,7 +251,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects QakBot delivery via malicious OneNote attachments with embedded scripts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(onenote.*spawn.*cmd|ONENOTE.*embed.*script.*exec|QakBot.*OneNote.*delivery|qbot.*onenote.*infection|one.*note.*malicious.*embed)" },
+      // Rewritten on real evidence. The delivery is a .one file with an embedded script
+      // the user is tricked into double-clicking, so the observable is ONENOTE.EXE
+      // as the PARENT of a script host -- a lineage Sysmon writes on every process
+      // create. Both directions are matched because vendors put parent and child in
+      // either order.
+      { field: "message", operator: "regex", value: "(?i)(onenote\\.exe[^\\n]{0,120}(spawn|child|->|created process|CommandLine)[^\\n]{0,60}(cmd\\.exe|powershell|wscript|cscript|mshta|rundll32|curl\\.exe|hh\\.exe)|(cmd\\.exe|powershell|wscript|cscript|mshta|rundll32)[^\\n]{0,120}(ParentImage|parent)[^\\n]{0,50}onenote\\.exe|\\.one\\b[^\\n]{0,80}(attach|embedded)[^\\n]{0,60}\\.(cmd|bat|hta|js|vbs|wsf|ps1|exe)|OneNote[^\\n]{0,40}embedded[^\\n]{0,30}(file|attachment)[^\\n]{0,30}(extract|open|launch))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -959,13 +964,12 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects AtomBombing technique that uses Windows atom tables for code injection.",
     ruleType: "pattern_match",
     conditions: [
-      // Materialised: 2 definitions shipped under this one name and
-      // the seeder unioned them AT SEED TIME, so the shipped pattern was a
-      // machine-made OR that no one had read and the source described a rule
-      // that did not run. This IS that union, written out -- same pattern, same
-      // highest-of severity, same unioned technique ids -- so behaviour is
-      // unchanged and the rule is finally reviewable.
-      { field: "message", operator: "regex", value: "(?i)(?:(atom.*bomb.*inject|GlobalAddAtom.*malicious|NtQueueApcThread.*atom.*inject|AtomBombing.*technique|atom.*table.*code.*inject))|(?:(atom.*bomb.*inject|GlobalAddAtom.*QueueUserAPC|atom.*table.*inject.*detect|NtQueueApcThread.*atom.*inject|atom.*bomb.*technique|GlobalAddAtomW.*inject))" },
+      // Rewritten on real evidence, and the machine-made union of two identical
+      // definitions written out by hand. The technique is a specific API pair: the
+      // payload is stashed in the global atom table with GlobalAddAtom and pulled
+      // into the victim by an APC that calls GlobalGetAtomName. Those names appear
+      // in EDR telemetry; "AtomBombing.technique" appears nowhere.
+      { field: "message", operator: "regex", value: "(?i)(\\batom[\\s_-]?bombing\\b|GlobalAddAtom[AW]?[^\\n]{0,90}(NtQueueApcThread|QueueUserAPC|GlobalGetAtomName)|(NtQueueApcThread|QueueUserAPC)[^\\n]{0,90}GlobalGetAtomName[AW]?|GlobalGetAtomName[AW]?[^\\n]{0,70}(inject|remote|WriteProcessMemory)|atom[\\s_-]?table[^\\n]{0,40}(inject|payload|shellcode))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -980,7 +984,11 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects EDR unhooking attempts where malware removes API hooks to bypass security tools.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EDR.*unhook.*detected|ntdll.*hook.*removal|API.*unhook.*bypass.*EDR|direct.*syscall.*NtAllocateVirtualMemory|syscall.*stub.*bypass.*userland)" },
+      // Rewritten on real evidence. An EDR does not log "EDR unhook detected"; it logs
+      // the memory operation. Unhooking means restoring ntdll's .text section from a
+      // clean copy, or calling the syscall directly to skip the hooked stub, and the
+      // public implementations have names that appear in tooling and telemetry.
+      { field: "message", operator: "regex", value: "(?i)((ntdll|kernel32|kernelbase)\\.dll[^\\n]{0,90}(\\.text[^\\n]{0,30}(restor|overwrit|remap|unhook)|section[^\\n]{0,20}remap|re-?(load|map)\\w{0,3} from disk)|NtProtectVirtualMemory[^\\n]{0,80}(ntdll|PAGE_EXECUTE_READWRITE)|(direct|indirect)[\\s_-]?syscall[^\\n]{0,40}(stub|invoke|\\bNt[A-Z])|\\bHell'?s\\s?Gate\\b|\\bHalo'?s\\s?Gate\\b|\\bSysWhispers\\b|unhook\\w{0,3}[^\\n]{0,30}(ntdll|\\bEDR\\b|userland|API))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1069,8 +1077,17 @@ operator: "regex", value: "(?i)(\\bEmotet\\b.*detected|winword.*spawn.*cmd|Word.
     description: "Detects execution of files within minutes of email delivery, indicating malicious attachment.",
     ruleType: "sequence",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(email.*attachment.*saved|Outlook.*saved.*attachment|email.*download.*attachment)" },
-      { field: "message", operator: "regex", value: "(?i)(attachment.*process.*exec|downloaded.*file.*executed|email.*attachment.*run)" },
+      // Rewritten on real evidence. Outlook does not announce that an attachment was
+      // saved -- it writes the file into a fixed cache directory, and that PATH is the
+      // whole detection: a process whose image sits under Content.Outlook or an OLK
+      // temp folder was an email attachment a moment ago.
+      //
+      // The dangerous extension has to follow the CACHE PATH, which a first draft did
+      // not require -- it asked only for an execution word and an executable
+      // extension somewhere on the line, and WINWORD.EXE opening a .docx out of that
+      // same cache satisfied both. The [^\n"] guard stops the match crossing the
+      // closing quote of the path into an unrelated token.
+      { field: "message", operator: "regex", value: "(?i)((Process Create|CommandLine|\\bImage\\b|executed|launched|\\brun\\b)[^\\n]{0,140}(\\\\Content\\.Outlook\\\\|\\\\INetCache\\\\Content\\.Outlook|\\\\Temporary Internet Files\\\\OLK|\\\\OLK[0-9A-F]{4,}\\\\)[^\\n\\\"]{0,80}\\.(exe|scr|js|jse|vbs|vbe|hta|cmd|bat|ps1|jar|lnk|iso|img|pif|com)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 10,

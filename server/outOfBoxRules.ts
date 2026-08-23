@@ -129,6 +129,10 @@ function unionRegexValues(values: string[]): string {
 // Customer-tuned rows are never touched (same untouched-since-creation rule the
 // refresh uses), so a rule someone has edited keeps its own name and logic.
 export const RETIRED_RULE_NAMES: Record<string, string | null> = {
+  // ── 2.1104.0 ─────────────────────────────────────────────────────────────
+  // Two rules for one artefact, in two packs, firing together on every event
+  // they shared — named by the multiplicity bench, not by reading them.
+  "Cobalt Strike Named Pipe Communication": "Cobalt Strike Named Pipe Detected",
   // ── 2.1098.0 ─────────────────────────────────────────────────────────────
   // Found by the multiplicity bench, not by reading names: a single container
   // escape raised FOUR alerts, and two of them were this pair reading the same

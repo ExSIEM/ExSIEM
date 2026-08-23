@@ -3,6 +3,71 @@
 All notable changes to ExSIEM will be documented in this file.
 
 
+## [2.1104.0] - 2026-08-22
+
+### Thirteen more prose-chain criticals
+
+The shape work continues. A prose chain is three or more words joined by
+unbounded `.*`, which demands those tokens in that order on one line — 7.3%
+PROVEN against 78.4% for bounded rules. Each of these had never fired:
+
+- **ProxyLogon / ProxyShell** — `autodiscover.json?@` smuggling, the
+  `X-BEResource` SSRF cookie, `Set-OabVirtualDirectory` planting the web shell.
+  The old rule needed IIS to diagnose the request it was serving.
+- **Cobalt Strike named pipes** — Sysmon event 17 writes the pipe name verbatim.
+  The framework's other default names, `ntsvcs` and `scerpc`, are deliberately
+  excluded: those are real Windows RPC pipes on every domain member, and matching
+  them would alert on the operating system doing its job.
+- **Citrix Bleed** — CVE-2023-4966 paired with the appliance name, because the
+  OpenID discovery path exists on plenty of products and is ordinary traffic on
+  its own.
+- **Atom bombing** — `GlobalAddAtom` followed by `NtQueueApcThread`, which is
+  what the technique *is*.
+- **Userland unhooking** — an ntdll `.text` overwrite or a direct syscall stub,
+  not `EDR.*unhook.*detected`.
+- **SAP RFC** — the audit log names the function module, and a short list of them
+  grant code execution or a bulk read of the credential table.
+- Plus **Kerberos RC4 service tickets**, **POS RAM scraping**, **password
+  manager vaults**, **QakBot via OneNote**, **crypto wallet theft**, **Outlook
+  attachment execution**, and **historian tampering**.
+
+### What the decoys found
+
+- **The SAP rule fired on an ordinary batch job.** A first draft matched any AU5
+  audit record mentioning an RFC call — and a healthy SAP system makes RFC calls
+  continuously, so the message class says nothing by itself. The named modules
+  were always the point; the branch went.
+- **"Email Attachment Executed After Receipt" fired on WINWORD.EXE.** It asked
+  for an execution word and an executable extension somewhere on the line, and
+  Word opening a `.docx` out of the Outlook cache satisfied both — the launching
+  binary's own name ends in `.exe`. The dangerous extension must follow the
+  CACHE PATH, and a `[^\n"]` guard stops the match crossing the closing quote
+  into an unrelated token.
+
+### Three overlaps this batch introduced against rules that already existed
+
+Caught by the multiplicity bench, not by reading anything:
+
+| overlap | resolution |
+| --- | --- |
+| A second Cobalt Strike pipe rule in another pack, firing together on 6/6 shared events | Retired into the rewritten rule, folding in the `mojo_7###` branch it had |
+| Golden/silver ticket names duplicated from "Golden Ticket Attack Detected" | Removed. That rule owns forgery evidence — `kerberos::golden`, Rubeus, 4768 with RC4, absurd lifetimes. What is left here is the one thing it does not read: a SERVICE ticket (4769) issued with RC4 in an AES domain |
+| Browser credential stores claimed by the password-manager rule | Removed. `logins.json`, `key4.db` and Chromium's "Login Data" belong to "Browser Credential Theft", which reads them alongside the browser name. A browser is not a password manager and the remediation differs — one is a profile reset, the other is a master password and every secret behind it |
+
+The third fix exposed a scenario that would then have gone uncovered: the stealer
+line named no browser, so it was corrected to carry the full Chrome profile path
+an EDR actually logs.
+
+### Gates
+
+**efficacy 702/702** (floor 636) · **false positives 0.00%** · **multiplicity
+1.44** with detected coverage 630 → 655 · every shipped rule reachable · no rule
+fires on the state it protects · no rule needs a verdict word on every branch ·
+security regression **3,100** · repo-integrity 14 · README claims 21 · tsc clean.
+
+PROVEN 499 → 512, UNTESTED 1,034 → 1,020, **critical UNTESTED 255 → 241**.
+Prose-chain ratchet 1,007 → 993.
+
 ## [2.1103.0] - 2026-08-22
 
 ### Security

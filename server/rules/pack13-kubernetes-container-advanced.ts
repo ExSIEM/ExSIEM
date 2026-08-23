@@ -953,7 +953,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects exploitation of Microsoft Exchange ProxyLogon/ProxyShell vulnerabilities.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(ProxyLogon.*detect|ProxyShell.*detect|CVE-2021-26855|CVE-2021-34473|exchange.*autodiscover.*exploit|exchange.*OWA.*SSRF.*detect|MSExchange.*OAB.*virtual.*directory.*exploit|exchange.*webshell.*drop)" },
+      // Rewritten on real evidence. "exchange.*autodiscover.*exploit" needed IIS to
+      // diagnose the request it was serving. What IIS actually writes is the URI, and
+      // both chains have a distinctive one: ProxyShell smuggles its target through
+      // `autodiscover.json?@` and ProxyLogon carries the SSRF in an X-BEResource
+      // cookie. The OAB virtual-directory rewrite is how the web shell gets planted.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2021-(26855|26857|26858|27065|34473|34523|31207)|\\bProxyLogon\\b|\\bProxyShell\\b|\\bProxyNotShell\\b|autodiscover\\.json\\?@|X-BEResource|X-Rps-CAT|Set-OabVirtualDirectory[^\\n]{0,80}(ExternalUrl|script|eval)|\\/ecp\\/(y|x|t|xx|shell|one)\\.js\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1014,7 +1019,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects exploitation of CVE-2023-4966 Citrix Bleed vulnerability to steal session tokens.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(CitrixBleed.*detect|CVE-2023-4966.*detect|Citrix.*session.*token.*steal|Netscaler.*bleed.*detect|Citrix.*ADC.*session.*hijack.*CVE)" },
+      // Rewritten on real evidence. The exploit is an oversized Host header sent to one
+      // endpoint, and a web log records the endpoint even when it cannot show the
+      // header length -- so the appliance plus that path is the observable. It is
+      // paired with the appliance name on purpose: the OpenID discovery path exists
+      // on plenty of products, and on its own it is ordinary traffic.
+      { field: "message", operator: "regex", value: "(?i)(CVE-2023-4966|\\bCitrix\\s?Bleed\\b|(NetScaler|Citrix[\\s_-]?(ADC|Gateway))[^\\n]{0,80}(\\/oauth\\/idp\\/\\.well-known\\/openid-configuration|session[\\s_-]?(token[\\s_-]?(theft|steal|reuse)|hijack)|memory[\\s_-]?(leak|disclosure))|NSC_AAAC[^\\n]{0,40}(replay|reuse|hijack|from a different))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1239,7 +1249,11 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects unauthori[sz]ed modification of OT historian databases storing process data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(OSIsoft.*PI.*tamper|historian.*data.*falsif|SCADA.*historian.*modify.*unauth|process.*data.*historian.*corrupt|PI.*server.*unauth.*write|Wonderware.*historian.*tamper|GE.*Proficy.*historian.*manipulat)" },
+      // Rewritten on real evidence. A process historian is an append-only record of what
+      // the plant did, so the attack is an EDIT of archived values -- which is
+      // exactly what these products log, by name, along with the audit trail being
+      // switched off or retention cut so the edit cannot be seen afterwards.
+      { field: "message", operator: "regex", value: "(?i)((OSIsoft|\\bPI\\s?(Data\\s?Archive|Server|System|Point)|Wonderware|\\bInSQL\\b|Proficy|Historian|Aspen\\s?InfoPlus|Canary\\s?Labs)[^\\n]{0,80}(archive[\\s_-]?edit|value[\\s_-]?(edit|overwrit|delet)|backfill|point[\\s_-]?delet|audit[\\s_-]?trail[\\s_-]?(disabl|clear|purg)|retention[\\s_-]?(chang|reduc))|\\bpiconfig\\b[^\\n]{0,60}(delete|edit)|(historian|archive)[^\\n]{0,50}(record|value|\\btag\\b)[^\\n]{0,40}(modif|overwrit|delet|falsif))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1552,7 +1566,12 @@ export const RULES_PACK13: SeedRule[] = [
     description: "Detects attempts to steal cryptocurrency wallet files or private keys.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(wallet\\.dat.*copy.*unauth|private.*key.*crypto.*steal|seed.*phrase.*exfil|crypto.*wallet.*file.*access|metamask.*seed.*steal|ledger.*private.*key.*exfil|bitcoin.*wallet.*access.*unauthori[sz]ed|ethereum.*keystore.*exfil)" },
+      // Rewritten on real evidence. Infostealers take FILES, and the file names are
+      // fixed: wallet.dat for Bitcoin Core, the UTC-- keystore for Ethereum, and the
+      // MetaMask extension id, which is the same on every Chrome install on earth.
+      // Each is qualified by a copy or exfiltration verb so that a wallet simply
+      // being open raises nothing.
+      { field: "message", operator: "regex", value: "(?i)((wallet\\.dat|keystore[\\/\\\\]UTC--|electrum[\\/\\\\]wallets|exodus\\.wallet|nkbihfbeogaeaoehlefnkodbefgpgknn|MetaMask[^\\n]{0,30}(vault|log\\.log))[^\\n]{0,90}(copy|copied|exfil|upload|archiv|staged|TargetFilename|read by)|(copy|xcopy|robocopy|Copy-Item|curl|scp)\\b[^\\n]{0,90}(wallet\\.dat|keystore[\\/\\\\]UTC--|electrum)|(seed[\\s_-]?phrase|mnemonic|private[\\s_-]?key)[^\\n]{0,60}(exfil|upload|posted|sent to|clipboard))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -300,7 +300,16 @@ export const RULES_PACK07: SeedRule[] = [
     description: "Detects unauthorized Remote Function Call (RFC) executions in SAP systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(SAP.*RFC.*unauthori[sz]ed|SAP.*SM49.*OS.*command|SAP.*STRUST.*certificate.*unauth|SAP.*RFC.*critical.*function.*unauth|SAP.*backdoor.*RFC.*call)" },
+      // Rewritten on real evidence. SAP's Security Audit Log names the function module
+      // that was called, and a short list of them are the ones that give an attacker
+      // code execution or a bulk read of the credential table. Those names ARE the
+      // detection; "SAP.*RFC.*unauthorised" waited for SAP to editorialise.
+      //
+      // A first draft also matched any AU5 audit record mentioning an RFC call, which
+      // fired on `BAPI_USER_GET_DETAIL` from a batch job -- a healthy SAP system
+      // makes RFC calls continuously, so the message class says nothing on its own.
+      // The named modules are the whole point and the branch went.
+      { field: "message", operator: "regex", value: "(?i)(RFC_ABAP_INSTALL_AND_RUN|RFC_START_PROGRAM|SXPG_(COMMAND_EXECUTE|CALL_SYSTEM)|\\bTH_GREP\\b|RFC_READ_TABLE[^\\n]{0,70}(USR0[24]|PA000[38]|CDHDR|REGUH)|(SM49|SM69)[^\\n]{0,60}(external|\\bOS\\b)[^\\n]{0,24}command|SAP[^\\n]{0,40}RFC[^\\n]{0,40}(unauthori[sz]ed|denied|no authori[sz]ation))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

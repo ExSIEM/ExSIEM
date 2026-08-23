@@ -619,7 +619,19 @@ export const RULES_PACK05: SeedRule[] = [
     description: "Detects Kerberos tickets with abnormally long lifetimes or tickets issued outside normal hours, indicating forged Golden/Silver tickets.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(kerberos.*ticket.*lifetime.*10.*years|TGT.*lifetime.*anomaly|ticket.*10000.*days|kerberos.*golden.*ticket.*lifetime|forged.*ticket.*lifetime)" },
+      // Rewritten on real evidence, and scoped so it does not restate the rule next
+      // door. A 4769 does NOT carry the ticket lifetime, so "ticket.*10000.*days"
+      // could never match a Windows log -- the ten-year lifetime shows up in `klist`
+      // output, not in the event.
+      //
+      // "Golden Ticket Attack Detected" already owns forgery evidence: the golden and
+      // silver ticket names, kerberos::golden, Rubeus, 4768 with an RC4 etype, and
+      // the absurd lifetimes. A first draft of this rewrite carried those too and the
+      // pair fired together. What is left here is the one thing that rule does not
+      // read: the SERVICE ticket (4769) issued with RC4 in a domain that otherwise
+      // hands out AES, which is how a silver ticket or a kerberoasting request looks
+      // from the KDC's side.
+      { field: "message", operator: "regex", value: "(?i)((^|\\D)4769\\D[^\\n]{0,240}Ticket[\\s_-]?Encryption[\\s_-]?Type[\\s:=]{1,3}0x17\\b|(^|\\D)4769\\D[^\\n]{0,200}Ticket[\\s_-]?Options[\\s:=]{1,3}0x4081|Ticket[\\s_-]?Encryption[\\s_-]?Type[\\s:=]{1,3}0x17\\b[^\\n]{0,200}(^|\\D)4769\\D)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

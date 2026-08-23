@@ -332,7 +332,13 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects POS RAM scraping malware activity",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(pos.*ram.*scraping|point.*of.*sale.*malware|pos.*memory.*scrape|track.*data.*steal.*pos|alina.*pos|dexter.*pos.*malware|backoff.*pos|cherrypicker.*pos|pos.*card.*data.*exfil|magnetic.*stripe.*scrape)" },
+      // Rewritten on real evidence. The family names are kept but every one of them is
+      // now qualified, because `backoff` is also the name of a retry strategy that
+      // appears in ordinary application logs several times a minute -- a bare
+      // \bbackoff\b would have made this critical rule fire on healthy software.
+      // The technique itself is a read of another process's memory looking for
+      // track data, which is what the last two branches read.
+      { field: "message", operator: "regex", value: "(?i)(\\b(alina|dexter|poseidon|framework\\s?pos|poslurp|tinypos|rdasrv|blackpos|prilex|backoff[\\s_-]?pos)\\b[^\\n]{0,60}(\\bpos\\b|track|card|scrap|memory|payment)|(track\\s?[12]|magnetic[\\s_-]?stripe)[^\\n]{0,60}(scrap|harvest|dump|memory|extract)|(ReadProcessMemory|process[\\s_-]?memory[\\s_-]?read)[^\\n]{0,80}(pos\\.exe|payment|pinpad|\\bcard\\b|merchant|\\bPOS\\b))" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -1459,7 +1465,17 @@ export const RULES_PACK14: SeedRule[] = [
     description: "Detects Cobalt Strike default named pipe patterns (MSSE-*) used for inter-process comms.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(PipeName.*MSSE|\\\\MSSE-[0-9]+-server|EventID.*17.*MSSE|cobalt.*strike.*pipe|named.*pipe.*MSSE)" },
+      // Rewritten on real evidence, and absorbs "Cobalt Strike Named Pipe
+      // Communication" -- two rules for one artefact in two packs, firing together on
+      // every event they shared. Sysmon event 17/18 writes the pipe name verbatim,
+      // and Cobalt Strike's default profiles use a small set of them.
+      //
+      // The framework's OTHER default names are deliberately absent: `ntsvcs` and
+      // `scerpc` are real Windows RPC pipes that every domain member creates, so
+      // matching them would alert on the operating system doing its job. `mojo_7###`
+      // comes across from the retired rule and is safe for the same reason it is
+      // specific -- Chrome's own IPC pipes are `mojo.<pid>.<n>`, with a dot.
+      { field: "message", operator: "regex", value: "(?i)(pipe\\\\?(msagent_[0-9a-f]{2,8}|postex_(ssh_)?[0-9a-f]{2,8}|status_[0-9a-f]{2,8}|MSSE-[0-9]+-server|mypipe-[fh]\\b|mojo_7\\d{3})|PipeName:?\\s*\\\\{1,2}(msagent_|postex_|status_|MSSE-)|cobalt\\s?strike[^\\n]{0,40}(pipe|beacon)|beacon[^\\n]{0,24}named[\\s_-]?pipe|\\bsmb[^\\n]{0,10}beacon\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
