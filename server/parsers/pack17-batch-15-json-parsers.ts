@@ -1618,9 +1618,17 @@ export function parseExtraHopSyslog(line: string): NormalizedLog | null {
     source: "extrahop",
     level: riskNum >= 80 || /critical|high/i.test(sevStr || "") ? "error" : riskNum >= 50 || /medium/i.test(sevStr || "") ? "warn" : "info",
     category: "ndr",
-    message: `${title || "detection"} risk=${risk || "?"} src=${src || ""}`,
+    // `risk=?` and a trailing `src=` were printed whether or not the record
+    // carried either.
+    message: [title || "detection",
+              risk ? `risk=${risk}` : "",
+              src ? `src=${src}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(src),
-    action: "deny",
+    // `action: "deny"` was hardcoded. ExtraHop is an out-of-band NDR — it
+    // detects and does not block — so every detection claimed an enforcement
+    // the product never performed, and a rule asking "what did we actually
+    // stop" counted them all.
+    action: undefined,
     rawLine: line,
     parserUsed: "extrahop",
   };
@@ -1996,6 +2004,109 @@ export function parseRapid7(obj: any): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// 1Password Events API — sign-in attempts and item usage
+//   { "uuid", "session_uuid", "timestamp", "category", "type", "country",
+//     "target_user": { "uuid", "email", "name" },
+//     "client": { "app_name", "app_version", "ip_address", "os_name",
+//                 "platform_name" } }
+//
+// A password manager had no parser, so its sign-in stream reached the generic
+// JSON handler: an MFA failure from another country arrived at `info` with no
+// user and no address, though `target_user.email` and `client.ip_address` are
+// both right there. `category` is 1Password's own outcome vocabulary —
+// `success`, `credentials_failed`, `mfa_failed`, `firewall_failed` — and
+// nothing downstream can read a value it has never been told about.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseOnePasswordEvent(obj: any): NormalizedLog | null {
+  // `target_user` + `category` together are the Events API's own shape;
+  // `session_uuid` is its own spelling. Requiring the pair keeps this from
+  // claiming any JSON with a category.
+  const tu = obj?.target_user;
+  if (!tu || typeof obj?.category !== "string") return null;
+  if (typeof tu.email !== "string" && typeof tu.uuid !== "string") return null;
+  const cat = obj.category.toLowerCase();
+  const failed = /failed|blocked|denied/.test(cat);
+  const client = obj.client ?? {};
+  return {
+    timestamp: _flexibleEventTime(obj.timestamp) ?? new Date(),
+    // An MFA failure on the vault that holds every other credential is not the
+    // same as a mistyped password, and neither is routine.
+    level: /mfa_failed|firewall/.test(cat) || /mfa/.test(String(obj.type ?? "")) ? "error"
+      : failed ? "warn" : "info",
+    source: "1password",
+    category: "authentication",
+    message: [obj.category,
+              obj.type && obj.type !== obj.category ? `type=${obj.type}` : "",
+              tu.email ? `user=${tu.email}` : "",
+              obj.country ? `country=${obj.country}` : "",
+              client.app_name ? `client=${client.app_name}` : "",
+              client.os_name ? `os=${client.os_name}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(client.ip_address),
+    user: safeUser(tu.email ?? tu.name),
+    // Sign-in is one of the few event classes where allow/deny genuinely IS the
+    // outcome — the attempt either authenticated or it did not. `deny` and
+    // `block` are the same canonical verdict downstream (normalizeAction folds
+    // deny into block), so the enforced-block case is carried by `level`, not
+    // by a second verdict word that cannot survive normalization.
+    action: failed ? "deny" : "allow",
+    fields: {
+      outcome: failed ? "failure" : "success",
+      ...(obj.type ? { operation: String(obj.type).slice(0, 64) } : {}),
+      ...(obj.country ? { sourceCountry: String(obj.country).slice(0, 8) } : {}),
+      ...(obj.session_uuid ? { sessionId: String(obj.session_uuid).slice(0, 64) } : {}),
+      ...(client.user_agent ? { userAgent: String(client.user_agent).slice(0, 300) } : {}),
+    },
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "1password",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// LastPass Enterprise reporting API
+//   { "Time": "yyyy-MM-dd HH:mm:ss", "Username": "...", "IP_Address": "...",
+//     "Action": "...", "Data": "..." }
+//
+// Also unparsed, and the column names are the whole giveaway: `IP_Address` and
+// `Username` in PascalCase-with-underscore appear nowhere else. A shared-folder
+// item being removed — the record that says a stored credential left a
+// collection — arrived as anonymous JSON.
+// ══════════════════════════════════════════════════════════════════════════════
+export function parseLastPassReport(obj: any): NormalizedLog | null {
+  if (typeof obj?.Action !== "string") return null;
+  if (typeof obj?.Username !== "string" && typeof obj?.IP_Address !== "string") return null;
+  if (obj?.Time === undefined && obj?.Timestamp === undefined) return null;
+  const act = obj.Action;
+  // LastPass writes its administrative actions in plain English. The ones that
+  // move or expose a stored secret are the ones worth separating from a login.
+  const sensitive = /shared folder|share|export|master password|deleted|removed|disabled|policy|admin|impersonat|super admin/i.test(act);
+  const failed = /fail|denied|invalid|blocked/i.test(act);
+  return {
+    timestamp: _flexibleEventTime(obj.Time ?? obj.Timestamp) ?? new Date(),
+    source: "lastpass",
+    level: failed ? "warn" : sensitive ? "warn" : "info",
+    category: /login|log in|master password|multifactor|mfa/i.test(act) ? "authentication" : "identity",
+    message: [act,
+              obj.Username ? `user=${obj.Username}` : "",
+              obj.Data ? `data="${String(obj.Data).slice(0, 200)}"` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.IP_Address ?? obj.IP),
+    user: safeUser(obj.Username),
+    // `Action` is a free-text administrative verb — "Removed item from Shared
+    // Folder", "Created group". Copying that sentence into the verdict column
+    // makes an audit record read as an enforcement decision it never was, and
+    // the column stops being groupable at all. Only a login outcome, which IS a
+    // verdict, renders one; the verb itself belongs in `operation`.
+    action: failed ? "deny" : /^log ?in$/i.test(act.trim()) ? "allow" : undefined,
+    fields: {
+      operation: act.slice(0, 96),
+      ...(obj.Data ? { targetObject: String(obj.Data).slice(0, 200) } : {}),
+      ...(failed ? { outcome: "failure" } : {}),
+    },
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "lastpass",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // ExtraHop RevealX NDR
 //    { "type": "DETECTION", "title": "...", "risk_score": 85, "participants": [...] }
 // ══════════════════════════════════════════════════════════════════════════════
@@ -2005,16 +2116,53 @@ export function parseExtraHop(obj: any): NormalizedLog | null {
   const victim = (obj.participants || []).find((p: any) => p.role === "victim") || {};
   // Detections API participants carry the address as object_value with
   // object_type "ipaddr" (ip_addr is the older webhook shape).
-  const partIp = (p: any) => p.ip_addr ?? (p.object_type === "ipaddr" ? p.object_value : undefined);
+  // The Detections API spells it `ipaddr`, with no underscore, on every
+  // participant — and only the older webhook's `ip_addr` was read, so a
+  // ransomware detection knew which host was the offender and which the victim
+  // and could put neither address in a column. One character.
+  const partIp = (p: any) => p.ipaddr ?? p.ip_addr
+    ?? (p.object_type === "ipaddr" ? p.object_value : undefined);
+  // `mitre_tactics` is an array of OBJECTS on the Detections API
+  // (`{tactic_id, name, url}`), not of strings. Joining it stringified each
+  // element as "[object Object]", so both the message and the `mitreTactic`
+  // field named the literal text `[object Object]` instead of `TA0040` —
+  // a technique column that cannot be grouped, filtered or mapped to ATT&CK.
+  const tacticIds: string[] = (Array.isArray(obj.mitre_tactics) ? obj.mitre_tactics : [])
+    .map((t: any) => typeof t === "string" ? t : (t?.tactic_id ?? t?.id ?? t?.name))
+    .filter((t: any) => typeof t === "string" && t.length > 0)
+    .map((t: string) => t.slice(0, 32));
   return {
-    timestamp: obj.start_time ? new Date(obj.start_time * 1000) : new Date(),
+    // `start_time` is MILLISECONDS on the Detections API, and multiplying it by
+    // a thousand put every detection tens of thousands of years in the future —
+    // outside every retention window and every correlation window at once.
+    // Decide by magnitude rather than by assumption.
+    timestamp: (() => {
+      const t = Number(obj.start_time);
+      if (!Number.isFinite(t) || t <= 0) return new Date();
+      return new Date(t > 1e12 ? t : t * 1000);
+    })(),
     source: "extrahop",
     level: obj.risk_score >= 70 ? "error" : obj.risk_score >= 40 ? "warn" : "info",
     category: "ndr",
-    message: `[Risk ${obj.risk_score}] ${obj.title} — ${obj.categories.join(", ")}`,
+    message: [`[Risk ${obj.risk_score}] ${obj.title}`,
+               obj.type ? `type=${obj.type}` : "",
+               offender.hostname || partIp(offender)
+                 ? `offender=${offender.hostname ?? partIp(offender)}` : "",
+               victim.hostname || partIp(victim)
+                 ? `victim=${victim.hostname ?? partIp(victim)}` : "",
+               tacticIds.length ? `mitre=${tacticIds.join(",")}` : "",
+               `— ${obj.categories.join(", ")}`].filter(Boolean).join(" "),
     sourceIp: safeIp(partIp(offender)),
     destinationIp: safeIp(partIp(victim)),
     hostname: offender.hostname,
+    // ExtraHop is an NDR: it DETECTS. It sits out of band and permits and
+    // denies nothing, so no verdict is invented for it.
+    fields: {
+      riskScore: Number(obj.risk_score),
+      ...(obj.type ? { alertType: String(obj.type).slice(0, 128) } : {}),
+      ...(victim.hostname ? { targetObject: String(victim.hostname).slice(0, 128) } : {}),
+      ...(tacticIds.length ? { mitreTactic: tacticIds[0] } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "extrahop",
   };

@@ -96,10 +96,30 @@ try {
   }
 } catch { /* not a git checkout, or git unavailable — the local check still applies */ }
 
-const banner = readFileSync(bannerPath, "utf8").trimEnd();
+const bannerRaw = readFileSync(bannerPath, "utf8").trimEnd();
 const notes = readFileSync(changelogPath, "utf8").trimEnd();
-if (!banner.startsWith("> ")) { console.error("banner must start with '> ' (a markdown blockquote)"); process.exit(1); }
-if (!banner.includes(next)) { console.error(`banner does not mention ${next}`); process.exit(1); }
+if (!bannerRaw.startsWith("> ")) { console.error("banner must start with '> ' (a markdown blockquote)"); process.exit(1); }
+if (!bannerRaw.includes(next)) { console.error(`banner does not mention ${next}`); process.exit(1); }
+
+// The tool demotes the previous "Latest" a few lines below, but it used to
+// insert the author's banner VERBATIM — so a banner written `> **X.Y.Z** — …`
+// (the same spelling the demotion produces, and the obvious one to copy from
+// the release above) left a README with no "Latest" label at all. That is a
+// red `parser-count-consistency` on main — "found 0" — and it also strands the
+// next release: the label is the anchor the demotion pass looks for. Owning
+// the retirement of the old label and not the creation of the new one is half
+// a job; the tool now promotes the banner it was given.
+const banner = /^> \*\*Latest \(/.test(bannerRaw)
+  ? bannerRaw
+  : bannerRaw
+      .replace(/^> \*\*v?(\d+\.\d+\.\d+)\*\* — /, "> **Latest ($1)** — ")
+      .replace(/^> \*\*v?(\d+\.\d+\.\d+)\*\*(?! — )/, "> **Latest ($1)**");
+if (!/^> \*\*Latest \(/.test(banner)) {
+  console.error(`banner must name the release as its first bold span, so it can be`);
+  console.error(`labelled "Latest (${next})". Write it as:`);
+  console.error(`  > **${next}** — **headline.** body…`);
+  process.exit(1);
+}
 
 // ── Render every file in memory before touching the tree ────────────────────
 const out = new Map();

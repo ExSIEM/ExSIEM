@@ -1426,6 +1426,36 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "extrahop-participant-ipaddr-unread-and-ms-timestamp-multiplied",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "extrahop-out-of-band-ndr-asserted-a-deny-verdict",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "extrahop-mitre-tactics-objects-stringified-to-object-Object",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "1password-events-api-unparsed-mfa-failure-anonymous-at-info",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "lastpass-enterprise-report-unparsed-shared-folder-change-anonymous",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
     }
   ]
 }

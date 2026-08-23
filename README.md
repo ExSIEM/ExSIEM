@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.1113.0** | Free & Open Source | Enterprise-Grade Security | **3,879 Log Parsers · 1,540 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.1114.0** | Free & Open Source | Enterprise-Grade Security | **3,881 Log Parsers · 1,540 Detection Rules · 42 Endpoint Agent Rules · 52 SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -28,7 +28,7 @@ pricing, no license key.
 | 95-day investigation across all three tiers (download + decrypt + merge) | **719–745 ms p50** |
 | Recent-window search | **4 ms p50** |
 
-**In the box:** 3,879 log parsers · 1,540 detection rules mapped to MITRE ATT&CK
+**In the box:** 3,881 log parsers · 1,540 detection rules mapped to MITRE ATT&CK
 (1,460 out-of-box · 49 cloud · 31 AI/MCP), of which **1,519 are enabled on a fresh
 install** — 21 ship switched off because they need tuning to your environment
 before they are anything but noise · plus 42 endpoint agent rules ·
@@ -121,6 +121,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 > **v2.918.0 — the RICH-but-partial list, round four.** Five more parsers where a vendor names a field something no generic reader would try: Check Point calls the destination port `service`, FortiNAC calls the isolated endpoint `hostName`, CyberArk PTA calls the stolen account `account`. 59 → 54.
 
 > **v2.927.0 — four bugs in the field extractor every parser shares.** `_extractDetectionFields` gives all ~3,800 parsers a uniform `fields` bag, so a defect there is a defect on every source at once — and it shows up not as a missing field but as a field that is present, plausible and wrong.
+
+> **Latest (2.1114.0)** — **the two password vaults nobody was parsing.** 1Password and LastPass are the account whose compromise yields every other account, and neither had a parser: both streams fell through to the generic JSON handler with no user, no address and no outcome. A 1Password MFA failure from Russia arrived at `info` with an empty user column while `target_user.email` and `client.ip_address` sat in the record; a LastPass shared-folder removal — the line that says a stored credential moved — was anonymous JSON. `category` is 1Password's own outcome vocabulary and nothing downstream can read a value it has never been told about. LastPass's `Action` is a free-text administrative verb, so it goes to `operation`: copying "Removed item from Shared Folder" into the verdict column makes an audit record read as an enforcement decision that never happened, and a sentence cannot be grouped. The third fix is smaller and worse — a field that was populated, indexed and completely meaningless. ExtraHop's `mitre_tactics` is an array of **objects** on the Detections API, so `.join(",")` wrote the literal text `[object Object]` into both the message and `mitreTactic`; a technique column naming no technique beats an absent one only at looking full. Its participant addresses are spelled `ipaddr` and `object_value`, its `start_time` is already milliseconds — multiplying by a thousand put every detection tens of thousands of years out, past every retention and correlation window at once — and an out-of-band NDR that blocks nothing no longer asserts `deny`. Gate 3cl, 827 → 846 assertions, all four shown red on revert.
 
 > **2.1113.0** — **eleven Build 63 findings, and the one the audit could not see from outside.** The verdict was NO-GO on the documented production deployment, and the two blockers were both at the edge rather than in the application. **The base stack published an unauthenticated AI service to the internet.** nginx bound 80/443 and rewrote `/ai/*` straight to a FastAPI container that applies none of ExSIEM's trust boundary — no session, no API-key scope, no tenant authorization, no RBAC; `/analyze`'s only dependency checked that an OpenAI client existed. Anyone who could reach the host could spend the operator's provider quota, name any model, and read provider error text out of `/models/{name}/test`, with 300-second timeouts and no rate limit. The audit proposed removing the proxy *or* authenticating the service. Both were done, because the reason to remove it is stronger than the audit could establish from the archive: **nothing calls it.** ExSIEM's AI plane is `server/aiModelProvider.ts` — tenant model enablement, per-user model and task ACLs, budget, inference log — and no route, component or tool in the repository calls `/ai/*` or `ai-service:8000`. A second path to the same providers, governed by none of that, had no consumer to serve. **The documented production install was plaintext by default and could not work as written.** Step 4 started the compose stack, whose nginx has its TLS listener *and* its HTTP→HTTPS redirect commented out; Step 5 then said to `apt install nginx` and copy the same Docker-network config to `/etc/nginx/nginx.conf` — which competes for port 80 and proxies to hostnames that resolve only inside the Compose network. A correct Caddy overlay already existed; it simply was not what the guide told anyone to run. It is now the production command, and the bundled HTTP proxy binds to **loopback** by default, because prose can be re-edited and a bind cannot be misunderstood. **A private-IP check ran after the disclosure it was meant to prevent.** `/api/enrich/ip/:ip` sent the address to `http://ip-api.com` and computed `isPrivate` from the response afterwards — and that check was `10.|192.168.|172.16-31.|127.0.0.1`, so loopback beyond `.1`, link-local including `169.254.169.254`, CGNAT, every reserved range and all of IPv6 read as public. The audit found one instance. There were **nine implementations** of that predicate across `server/`, three of them hand-synced with a comment asking the next person to keep them in step; a ninth, in `uebaEngine`, was found by the gate rather than by the audit or by grepping the obvious names, and impossible-travel depends on it. One definition now, and a gate that fails on a tenth. **Two policy stores answered "I could not read this" by turning the policy off** — the third time this shape has been fixed here, after the AI ACL and the RBAC role lookup. Also: the AI cache key omitted `analysis_type` and used process-randomized `hash()`, so an anomaly request was served a threat-detection answer for up to an hour; `anomaly_detection` asked the model for prose and then rejected it against a strict JSON parser; a synchronous Redis client blocked the event loop and `/health` reported a deliberately-broken cache as healthy; and the durable spool silently lost unserializable events while reporting whole-batch durability, and wrote a single 980-byte segment against a 256-byte cap.
 
@@ -6581,7 +6583,7 @@ is honest — and the docs say so in the same words.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,460 out-of-box correlation rules, 3,879 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,460 out-of-box correlation rules, 3,881 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -6651,7 +6653,7 @@ is honest — and the docs say so in the same words.
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,879 parsers, all formats)    │
+  ──────────────────►  Log Parser (3,881 parsers, all formats)    │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Zero-Drop Ingest (spool → durable queue)   │
@@ -6765,7 +6767,7 @@ is honest — and the docs say so in the same words.
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,879 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,881 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
 
 **52 SOAR Playbooks** seeded out of the box (plus 10 starter templates in the builder), including incident response for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more.
 
@@ -6773,7 +6775,7 @@ is honest — and the docs say so in the same words.
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,879 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,881 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 Parser quality is enforced in CI with a **real-data corpus**: 397 authentic vendor log lines across firewalls, EDR, cloud, IDS/WAF/proxy, web/DB/OS, and email/VPN/network (`tests/fixtures/parser-corpus/`). Every line must route to its vendor parser (never a generic fallback) and extract the expected fields (source IP, action, user, protocol, port) — see `tests/parser-corpus.test.ts`.
 

@@ -4639,7 +4639,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 214;    // may only grow
+  const FIXED_FLOOR = 219;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -7019,6 +7019,97 @@ const covered = new Set<string>();
     event_type_name: "user_logged_in" }));
   ok(olOk?.level === "info",
     `3ck: a successful login stays at info (got ${olOk?.level})`);
+}
+
+// ── 3cl. The two password vaults, and a tactic that stringified to nothing ──
+// A password manager is the single account whose compromise yields every other
+// account, and neither of the two most widely deployed ones had a parser: both
+// streams reached the generic JSON handler, which found no user, no address and
+// no outcome in either. The third fix is smaller and worse — a field that was
+// populated, indexed and completely meaningless.
+{
+  // ── 1Password Events API ──
+  // An MFA failure on the vault, from another country. `target_user.email` and
+  // `client.ip_address` were both present and both dropped.
+  const op: any = parseLogLine(JSON.stringify({ uuid: "AB12",
+    timestamp: "2026-08-20T14:02:11Z", session_uuid: "S99", type: "mfa",
+    category: "mfa_failed", country: "RU",
+    target_user: { uuid: "U1", email: "dana@corp.example", name: "Dana" },
+    client: { app_name: "1Password for Mac", app_version: "8.10",
+      ip_address: "185.220.101.7", os_name: "macOS", platform_name: "Desktop" } }));
+  ok(op?.parserUsed === "1password",
+    `3cl: the Events API shape is 1Password's, not anonymous JSON (got ${op?.parserUsed})`);
+  ok(op?.user === "dana@corp.example" && op?.sourceIp === "185.220.101.7",
+    `3cl: the account and the address it was attempted from (got ${op?.user}/${op?.sourceIp})`);
+  ok(op?.level === "error",
+    `3cl: a failed second factor on the password vault is not informational (got ${op?.level})`);
+  ok(op?.action === "block" && op?.fields?.outcome === "failure",
+    `3cl: the attempt did not authenticate (got ${op?.action}/${op?.fields?.outcome})`);
+  ok(op?.fields?.sourceCountry === "RU" && op?.fields?.sessionId === "S99",
+    `3cl: country and session are columns, not prose (got ${JSON.stringify(op?.fields)})`);
+  // The negative: a successful sign-in is the overwhelming majority of this
+  // stream and must stay quiet, or the level carries no information at all.
+  const opOk: any = parseLogLine(JSON.stringify({ uuid: "AB13",
+    timestamp: "2026-08-20T14:05:00Z", type: "credentials_ok", category: "success",
+    country: "US", target_user: { uuid: "U1", email: "dana@corp.example" },
+    client: { app_name: "1Password for Mac", ip_address: "10.2.3.4", os_name: "macOS" } }));
+  ok(opOk?.level === "info" && opOk?.action === "allow",
+    `3cl: a successful sign-in stays at info (got ${opOk?.level}/${opOk?.action})`);
+  // The gate needs both halves of its own pairing, or it claims foreign JSON.
+  ok(parseLogLine(JSON.stringify({ category: "success", message: "unrelated" }))?.parserUsed
+       !== "1password",
+    `3cl: a bare "category" is not a 1Password event`);
+
+  // ── LastPass Enterprise reporting API ──
+  // A stored credential leaving a shared collection — the record that says a
+  // secret moved — arrived as anonymous JSON with no user and no address.
+  const lp: any = parseLogLine(JSON.stringify({ Time: "2026-08-20 09:14:02",
+    Username: "admin@corp.example", IP_Address: "198.51.100.20",
+    Action: "Removed item from Shared Folder", Data: "Shared-Finance/prod-db-root" }));
+  ok(lp?.parserUsed === "lastpass",
+    `3cl: PascalCase-with-underscore columns are LastPass's (got ${lp?.parserUsed})`);
+  ok(lp?.user === "admin@corp.example" && lp?.sourceIp === "198.51.100.20",
+    `3cl: the admin who moved the secret, and from where (got ${lp?.user}/${lp?.sourceIp})`);
+  ok(lp?.level === "warn",
+    `3cl: a stored credential leaving a shared folder is not routine (got ${lp?.level})`);
+  ok(lp?.fields?.targetObject === "Shared-Finance/prod-db-root",
+    `3cl: which secret moved (got ${JSON.stringify(lp?.fields)})`);
+  // The verdict column is for verdicts. An administrative verb copied into it
+  // reads as an enforcement decision that never happened, and a free-text
+  // sentence cannot be grouped — the operation belongs in its own field.
+  ok(!lp?.action || /^(?:allow|block)$/.test(String(lp.action)),
+    `3cl: "Removed item from Shared Folder" is not a verdict (got ${lp?.action})`);
+  ok(lp?.fields?.operation === "Removed item from Shared Folder",
+    `3cl: the verb is kept, in the column that is for verbs (got ${lp?.fields?.operation})`);
+  // The negative: a routine login is not a shared-folder change.
+  const lpOk: any = parseLogLine(JSON.stringify({ Time: "2026-08-20 09:00:00",
+    Username: "bob@corp.example", IP_Address: "10.5.5.5", Action: "Login", Data: "" }));
+  ok(lpOk?.level === "info" && lpOk?.category === "authentication",
+    `3cl: a routine LastPass login stays at info (got ${lpOk?.level}/${lpOk?.category})`);
+
+  // ── ExtraHop: mitre_tactics is an array of OBJECTS ──
+  // `.join(",")` on `[{tactic_id:"TA0040"}]` produced the literal text
+  // "[object Object]" — in the message and in the mitreTactic field. A
+  // technique column that names no technique cannot be grouped or mapped, and
+  // it is worse than an absent one because it looks populated.
+  const eh: any = parseLogLine(JSON.stringify({ type: "ransomware_activity",
+    title: "Suspicious File Renames Consistent with Ransomware", risk_score: 92,
+    categories: ["sec.attack"], start_time: 1755697200000,
+    mitre_tactics: [{ tactic_id: "TA0040", name: "Impact" }],
+    participants: [{ role: "offender", hostname: "WKS-22", object_type: "ipaddr",
+        object_value: "10.4.9.22" },
+      { role: "victim", hostname: "fileserver-01", ipaddr: "10.4.2.30" }] }));
+  ok(eh?.fields?.mitreTactic === "TA0040",
+    `3cl: the tactic is the tactic id (got ${eh?.fields?.mitreTactic})`);
+  ok(!/\[object Object\]/.test(String(eh?.message)),
+    `3cl: the message names a tactic, not a stringified object (got ${eh?.message})`);
+  ok(eh?.sourceIp === "10.4.9.22" && eh?.destinationIp === "10.4.2.30",
+    `3cl: offender and victim addresses, spelled ipaddr and object_value (got ${eh?.sourceIp} → ${eh?.destinationIp})`);
+  ok(eh?.timestamp instanceof Date && eh.timestamp.getUTCFullYear() === 2025,
+    `3cl: start_time is milliseconds, not seconds (got ${eh?.timestamp?.toISOString?.()})`);
+  // ExtraHop sits out of band. It detects; it permits and denies nothing.
+  ok(!eh?.action,
+    `3cl: an out-of-band NDR renders no verdict (got ${eh?.action})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
