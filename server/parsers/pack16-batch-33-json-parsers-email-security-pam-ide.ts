@@ -528,6 +528,14 @@ export function parseArmisJson(obj: any): NormalizedLog | null {
   // and it was dropped entirely.
   if (obj.policyTitle) extras.armisPolicy = String(obj.policyTitle);
   if (obj.alertId !== undefined) extras.armisAlertId = String(obj.alertId);
+  const firstStr = (v: unknown): string | undefined =>
+    Array.isArray(v) ? (typeof v[0] === "string" ? v[0] : undefined)
+    : typeof v === "string" ? v : undefined;
+  const srcEndpoint = firstStr(obj.sourceEndpoints);
+  const dstEndpoint = firstStr(obj.destinationEndpoints);
+  if (Array.isArray(obj.mitreAttackLabels) && obj.mitreAttackLabels.length) {
+    extras.mitreTactic = String(obj.mitreAttackLabels[0]).slice(0, 64);
+  }
   if (Array.isArray(obj.connectionIds) && obj.connectionIds.length) {
     extras.armisConnectionIds = obj.connectionIds.slice(0, 20).join(",");
   }
@@ -536,10 +544,23 @@ export function parseArmisJson(obj: any): NormalizedLog | null {
     source: "armis",
     level,
     category: "asset_management",
-    message: `Armis: ${title} [${severity}] device=${deviceName ?? "?"} type=${deviceType ?? "?"} category=${category ?? "?"} status=${status ?? "?"}`
-      + `${obj.policyTitle ? ` policy="${obj.policyTitle}"` : ""}`
-      + `${obj.description ? ` — ${String(obj.description).slice(0, 160)}` : ""}`,
-    sourceIp: safeIp(ipAddr),
+    // A `?` is not a value. Each clause was appended whether or not the record
+    // carried it, so an alert that names no device type arrived saying
+    // `type=? category=?` — strings an analyst can search for and a rule can
+    // match, standing where a real value would.
+    message: [`Armis: ${title}`,
+              severity ? `[${severity}]` : "",
+              deviceName ? `device=${deviceName}` : "",
+              deviceType ? `type=${deviceType}` : "",
+              category ? `category=${category}` : "",
+              status ? `status=${status}` : "",
+              obj.policyTitle ? `policy="${obj.policyTitle}"` : "",
+              srcEndpoint && dstEndpoint ? `${srcEndpoint} → ${dstEndpoint}` : "",
+              obj.description ? `— ${String(obj.description).slice(0, 160)}` : ""].filter(Boolean).join(" "),
+    // Armis names the two ends of the connection it alerted on, and neither was
+    // read — so "communicating with an external IP" did not say with which.
+    sourceIp: safeIp(ipAddr ?? srcEndpoint),
+    destinationIp: safeIp(dstEndpoint),
     hostname: obj.device?.name ?? obj.device?.hostname,
     action: status,
     fields: Object.keys(extras).length ? extras : undefined,

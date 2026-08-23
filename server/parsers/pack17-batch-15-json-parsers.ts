@@ -2750,16 +2750,27 @@ export function parseJamf(obj: any): NormalizedLog | null {
   if (!obj?.component || !obj?.action) return null;
   if (!obj?.computer && !obj?.device && !obj?.username) return null;
   if (!/jamf|JAMF|MDM/i.test(obj.component)) return null;
-  const device = obj.computer || obj.device || {};
+  // Jamf sends `computer` as an OBJECT on the MDM webhook and as a bare device
+  // NAME on several report exports. Only the object form was read, so the
+  // string form left the hostname column empty — on an MDM feed, where the
+  // device is the entire subject of the record.
+  const deviceName = typeof obj.computer === "string" ? obj.computer
+    : typeof obj.device === "string" ? obj.device : undefined;
+  const device = (typeof obj.computer === "object" && obj.computer)
+    || (typeof obj.device === "object" && obj.device) || {};
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "jamf-pro",
     level: /fail|error|remove|wipe/i.test(obj.action) ? "warn" : "info",
     category: "mdm",
-    message: `${obj.action} device=${device.name || device.serialNumber || ""} user=${obj.user?.username || obj.username || ""}`,
+    message: [obj.action,
+               device.name || device.serialNumber || deviceName
+                 ? `device=${device.name || device.serialNumber || deviceName}` : "",
+               obj.user?.username || obj.username
+                 ? `user=${obj.user?.username || obj.username}` : ""].filter(Boolean).join(" "),
     user: safeUser(obj.user?.username || obj.username),
     action: (obj.action || "").toLowerCase(),
-    hostname: device.name,
+    hostname: device.name ?? device.serialNumber ?? deviceName,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "jamf",
   };
@@ -2974,18 +2985,54 @@ export function parseTanium(obj: any): NormalizedLog | null {
 //    { "pce_fqdn": "...", "event_type": "...", "severity": "...", "src": { "ip": "..." } }
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseIllumio(obj: any): NormalizedLog | null {
-  if (!obj?.pce_fqdn || !obj?.event_type) return null;
-  const isBlocked = /blocked|violation|deny/i.test(obj.event_type + (obj.action || ""));
+  // `pce_fqdn` appears on the SIEM-export shape only. Illumio's auditable-events
+  // API — the one a webhook or a poller receives — identifies itself with an
+  // `href` under `/orgs/`, and carries the actor in `created_by.user.username`.
+  // Requiring the export-only field meant a segmentation-POLICY change reached
+  // no Illumio parser at all: the rule set that was edited, who edited it and
+  // from where were all dropped on the control plane for the estate's
+  // east-west enforcement.
+  const isApiEvent = typeof obj?.href === "string" && /^\/orgs\//.test(obj.href);
+  if ((!obj?.pce_fqdn && !isApiEvent) || !obj?.event_type) return null;
+  const isBlocked = /blocked|violation|deny/i.test(obj.event_type + (typeof obj.action === "string" ? obj.action : ""));
+  // A change to the security policy is not traffic; it is who changed the rules.
+  const isPolicyChange = /^sec_policy\./.test(String(obj.event_type));
+  const apiActor = obj?.created_by?.user?.username ?? obj?.created_by?.agent?.hostname
+    ?? obj?.created_by?.system;
+  const ruleSet = Array.isArray(obj?.resource_changes)
+    ? obj.resource_changes.map((c: any) => c?.resource?.rule_set?.name).filter((n: any) => typeof n === "string")[0]
+    : undefined;
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "illumio",
-    level: isBlocked ? "warn" : "info",
+    level: isBlocked || isPolicyChange ? "warn" : "info",
     category: "microsegmentation",
-    message: `${obj.event_type} src=${obj.src?.ip || ""} dst=${obj.dst?.ip || ""} proto=${obj.network_traffic?.proto || ""}`,
-    sourceIp: safeIp(obj.src?.ip),
+    message: isApiEvent
+      ? [obj.event_type,
+         apiActor ? `by ${apiActor}` : "",
+         ruleSet ? `rule_set=${ruleSet}` : "",
+         obj.status ? `status=${obj.status}` : "",
+         obj.action?.api_method && obj.action?.api_endpoint
+           ? `${obj.action.api_method} ${obj.action.api_endpoint}` : "",
+         obj.action?.src_ip ? `from=${obj.action.src_ip}` : ""].filter(Boolean).join(" ")
+      : [obj.event_type,
+         obj.src?.ip && obj.dst?.ip ? `src=${obj.src.ip} dst=${obj.dst.ip}` : "",
+         obj.network_traffic?.proto ? `proto=${obj.network_traffic.proto}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(obj.src?.ip ?? obj?.action?.src_ip),
     destinationIp: safeIp(obj.dst?.ip),
     protocol: safeProto(obj.network_traffic?.proto),
-    action: obj.action || (isBlocked ? "deny" : "allow"),
+    user: safeUser(apiActor),
+    // On the API shape `action` is an OBJECT (the HTTP call), not a verdict —
+    // handing it to a string field would have written "[object Object]" into
+    // the outcome column.
+    action: typeof obj.action === "string" ? obj.action
+      : isApiEvent ? (isPolicyChange ? "modify" : undefined)
+      : (isBlocked ? "deny" : "allow"),
+    fields: {
+      ...(ruleSet ? { policyName: String(ruleSet).slice(0, 128) } : {}),
+      ...(obj.status ? { outcome: String(obj.status) === "success" ? "success" : "failure" } : {}),
+      ...(obj?.action?.api_endpoint ? { requestUrl: String(obj.action.api_endpoint).slice(0, 300) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "illumio",
   };
@@ -3664,21 +3711,49 @@ export function parseStrongDM(obj: any): NormalizedLog | null {
 //    { "type": "audit_trail_event", "attributes": { "action": { "type": "..." }, "actor": {...} } }
 // ══════════════════════════════════════════════════════════════════════════════
 export function parseTerraformCloud(obj: any): NormalizedLog | null {
-  if (obj?.type !== "audit_trail_event" && !obj?.attributes?.action?.type) return null;
-  if (!obj?.attributes?.actor) return null;
+  // The gate expected a JSON:API `attributes` wrapper. Terraform Cloud's audit
+  // trail returns elements of the documented shape
+  //   { id, type, timestamp, auth: {…}, request: {…}, resource: { id, type, action, meta } }
+  // and nothing here read it, so the whole trail reached the generic JSON
+  // fallback: a workspace flipped from remote to LOCAL execution — which moves
+  // every subsequent plan and apply, and the credentials they use, off the
+  // platform — arrived with no actor, no action and no resource.
+  const hasElem = obj?.resource?.action !== undefined && obj?.auth !== undefined;
+  if (obj?.type !== "audit_trail_event" && !obj?.attributes?.action?.type && !hasElem) return null;
+  if (!obj?.attributes?.actor && !hasElem) return null;
   const attrs = obj.attributes || {};
-  const action = attrs.action?.type || "event";
-  const actor = attrs.actor?.email || attrs.actor?.name || "";
-  const ip = attrs.actor?.ip_address;
+  const action = attrs.action?.type
+    ?? (hasElem ? `${obj.resource.type ?? "resource"}.${obj.resource.action}` : "event");
+  // `auth.description` is the token's own name — the closest thing an audit
+  // element has to a principal, since a Team Token has no email.
+  const actor = attrs.actor?.email || attrs.actor?.name
+    || (hasElem ? (obj.auth.description ?? obj.auth.accessor_id ?? "") : "");
+  const ip = attrs.actor?.ip_address ?? obj?.auth?.ip_address;
+  const meta = hasElem ? (obj.resource.meta ?? {}) : {};
   return {
-    timestamp: attrs.timestamp ? new Date(attrs.timestamp) : new Date(),
+    timestamp: _flexibleEventTime(attrs.timestamp ?? obj?.timestamp) ?? new Date(),
     source: "terraform-cloud",
-    level: /destroy|delete|error|fail/i.test(action) ? "warn" : "info",
+    // Moving a workspace to LOCAL execution takes the plan, the apply and the
+    // credentials off the platform — a supply-chain change, not a setting.
+    level: /destroy|delete|error|fail/i.test(action)
+      || (String(meta.attribute ?? "") === "execution_mode" && /local/i.test(String(meta.new_value ?? "")))
+      ? "warn" : "info",
     category: "devops",
-    message: `${action} by ${actor} org=${attrs.organization?.name || ""}`,
+    message: [action,
+              actor ? `by ${actor}` : "",
+              obj?.auth?.type ? `via ${obj.auth.type}` : "",
+              hasElem && obj.resource?.id ? `resource=${obj.resource.id}` : "",
+              meta.attribute ? `${meta.attribute}: ${meta.old_value ?? "?"} → ${meta.new_value ?? "?"}` : "",
+              attrs.organization?.name || obj?.auth?.organization_id
+                ? `org=${attrs.organization?.name ?? obj.auth.organization_id}` : ""].filter(Boolean).join(" "),
     sourceIp: safeIp(ip),
     user: safeUser(actor),
     action: action.toLowerCase(),
+    fields: {
+      ...(hasElem && obj.resource?.id ? { targetObject: String(obj.resource.id).slice(0, 200) } : {}),
+      ...(obj?.auth?.type ? { authPackage: String(obj.auth.type).slice(0, 64) } : {}),
+      ...(meta.attribute ? { operation: String(meta.attribute).slice(0, 64) } : {}),
+    },
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "terraform-cloud",
   };

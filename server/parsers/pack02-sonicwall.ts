@@ -3165,8 +3165,15 @@ export function parseESET(obj: any): NormalizedLog | null {
   // Require ESET-specific fields — 'event_type' alone is too generic (Suricata, OneLogin also use it),
   // and 'threat_name' alone matched Malwarebytes / generic AV JSON. Accept threat_name only when
   // paired with another ESET marker (ipv4, occured, source_uuid, threat_type, threat_handled).
+  // …and `threat_type` is not an ESET marker either — it is what every AV and
+  // SASE product calls the same field. Paired with `threat_name` it made this
+  // gate read as "any JSON naming a threat and its type", so a Cato Networks
+  // anti-malware BLOCK was claimed here: reported as ESET, message "Security
+  // Trojan.GenericKD on " with an empty host, and the user, both addresses and
+  // the Block verdict all dropped. `ipv4`, `occured` (ESET's own misspelling),
+  // `source_uuid` and `threat_handled` stay — those ARE ESET's.
   if (!obj.scanner_id && !obj.eset_version
-      && !(obj.threat_name && (obj.ipv4 || obj.occured || obj.source_uuid || obj.threat_type || obj.threat_handled !== undefined))) return null;
+      && !(obj.threat_name && (obj.ipv4 || obj.occured || obj.source_uuid || obj.threat_handled !== undefined))) return null;
   return {
     timestamp: obj.occured || obj.firstseen ? new Date(obj.occured || obj.firstseen) : new Date(),
     source: "eset", level: obj.threat_name ? "warn" : "info", category: "edr",

@@ -1496,7 +1496,13 @@ export function parseOktaB201Json(line: string): NormalizedLog | null {
       message: obj.displayMessage || obj.eventType || "",
       sourceIp: safeIp(obj.client?.ipAddress || obj.src_ip),
       destinationIp: safeIp(obj.dst_ip),
-      user: safeUser(obj.actor?.alternateId || obj.actor?.displayName),
+      // Okta's `actor` is an object on the System Log shape and a bare STRING on
+      // several of its webhook shapes; only the object form was read, so the
+      // string form left the user column empty on a record that names the
+      // principal outright. `actor.id` is deliberately NOT in this chain — an
+      // opaque `00u…` identifier is not an account name.
+      user: safeUser(obj.actor?.alternateId || obj.actor?.displayName
+        || (typeof obj.actor === "string" ? obj.actor : undefined)),
       hostname: obj.client?.device || obj.hostname,
       rawLine: line,
       parserUsed: "parseOktaB201Json",
@@ -3062,8 +3068,13 @@ export function parseSplunkUbaSyslog(line: string): NormalizedLog | null {
 export function parseSplunkUbaJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.splunk_uba && !obj.threat_name) return null;
-    if (!obj.anomaly_type && !obj.risk_score && !obj.uba_version) return null;
+    // `threat_name` alone let this claim any record naming a threat, and
+    // `risk_score` alone let the second guard pass on the same records — so
+    // between them the two guards identified no vendor. `anomaly_type` and
+    // `uba_version` are Splunk UBA's own vocabulary; `threat_name` is now read
+    // for its VALUE but no longer sufficient on its own to claim a record.
+    if (!obj.splunk_uba && !obj.anomaly_type && !obj.uba_version) return null;
+    if (!obj.anomaly_type && !obj.risk_score && !obj.uba_version && !obj.threat_name) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Splunk UBA",

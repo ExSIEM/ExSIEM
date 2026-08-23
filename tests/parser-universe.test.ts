@@ -4328,7 +4328,7 @@ const covered = new Set<string>();
   }
   ok(candidates > 300,
     `3au: the sweep found slot candidates to check (${candidates}) — a sweep over nothing passes vacuously`);
-  const SLOT_GAP_CEILING = 13;   // may only shrink; see the adjudication above
+  const SLOT_GAP_CEILING = 11;   // may only shrink; see the adjudication above
   ok(gaps.length <= SLOT_GAP_CEILING,
     `3au: parsers leaving a canonical slot empty ${gaps.length} <= ceiling ${SLOT_GAP_CEILING} ` +
     `(new: ${gaps.slice(0, 4).join(", ")})`);
@@ -4639,7 +4639,7 @@ const covered = new Set<string>();
   // to "fix" it would be the same defect wearing a fix's clothes. Recorded as
   // debt until a real ShareFile schema is in hand, held to the same standard.
   const OPEN_CEILING = 2;    // may only shrink
-  const FIXED_FLOOR = 197;    // may only grow
+  const FIXED_FLOOR = 205;    // may only grow
   ok(open <= OPEN_CEILING,
     `3t: unfixed confirmed defects ${open} <= ceiling ${OPEN_CEILING} (raise it only when newly-confirmed debt is accepted deliberately)`);
   ok(fixed >= FIXED_FLOOR,
@@ -6798,6 +6798,92 @@ const covered = new Set<string>();
     disclosureTime: "2026-08-20T15:00:00Z" }));
   ok(String(syFlat?.source ?? "") === "snyk" && syFlat?.level === "error",
     `3ch: the flat Snyk API issue object still parses (got ${syFlat?.parserUsed})`);
+}
+
+// ── 3ci. Gates that named no vendor, and two that named the wrong one ──────
+{
+  // `threat_name` + `threat_type` is what EVERY AV and SASE product calls the
+  // same pair, so the ESET gate read as "any JSON naming a threat and its
+  // type" — and a Cato Networks anti-malware BLOCK was claimed by it. Cato's
+  // own gate meanwhile keyed on `obj.cato` / `vendor: "cato"`, markers no
+  // deployment sends, so the record it should have taken was declined.
+  const cato: any = parseLogLine(JSON.stringify({ event_type: "Security",
+    event_sub_type: "Anti Malware", time: 1787076540000, src_ip: "10.4.9.22",
+    dest_ip: "203.0.113.66", src_site_name: "HQ", dest_country: "RU", action: "Block",
+    threat_name: "Trojan.GenericKD", threat_type: "Malware", threat_verdict: "Malicious",
+    file_name: "invoice.exe", user_name: "jrivera@acme.com", rule_name: "Anti-Malware Default" }));
+  ok(!/eset/i.test(String(cato?.source ?? "") + String(cato?.parserUsed ?? "")),
+    `3ci: naming a threat and its type is not an ESET marker (got ${cato?.parserUsed})`);
+  ok(/cato/i.test(String(cato?.source ?? "")) && cato?.level === "error",
+    `3ci: a blocked Trojan on a SASE fabric is not informational (got ${cato?.source}/${cato?.level})`);
+  ok(cato?.user === "jrivera@acme.com" && cato?.sourceIp === "10.4.9.22"
+     && cato?.destinationIp === "203.0.113.66" && /^block/i.test(String(cato?.action ?? "")),
+    `3ci: the user, both addresses and the verdict (got ${cato?.user}/${cato?.action})`);
+  // A genuine ESET record is still claimed — the gate was narrowed, not removed.
+  const eset: any = parseLogLine(JSON.stringify({ event_type: "Threat_Event",
+    threat_name: "Win32/Agent.ABC", threat_type: "Trojan", ipv4: "10.4.9.22",
+    hostname: "WKS-22", scanner_id: "On-demand scanner" }));
+  ok(/eset/i.test(String(eset?.source ?? "")),
+    `3ci: a record carrying ESET's own markers is still ESET (got ${eset?.parserUsed})`);
+
+  // ForeScout wrote the endpoint's ADDRESS under `Host=`, so an IP sat in the
+  // hostname column while `sourceIp` stayed empty and the message rendered a
+  // bare `ip=` beside it. `Action="Assign to VLAN"` was also truncated at the
+  // space inside its own quotes, and the RULE — why the policy matched — was
+  // dropped entirely.
+  const fs: any = parseLogLine('<134>Aug 20 16:02:00 fs1 CounterACT: Policy="Corporate Compliance" Rule="Antivirus Not Running" Action="Assign to VLAN" Host=10.4.9.44 MAC=00:50:56:9f:2b:11 User=jrivera Segment="Corp-Wired" Status=Match');
+  ok(fs?.sourceIp === "10.4.9.44" && !fs?.hostname,
+    `3ci: an address under Host= is an address (got ip=${fs?.sourceIp} host=${fs?.hostname})`);
+  ok(fs?.action === "assign to vlan" && fs?.level === "warn",
+    `3ci: the whole quoted action, and quarantining is enforcement (got ${fs?.action}/${fs?.level})`);
+  ok(fs?.fields?.ruleName === "Antivirus Not Running" && fs?.user === "jrivera",
+    `3ci: the rule that matched and who it matched on (got ${JSON.stringify(fs?.fields)})`);
+  ok(!/\w+=\s(?:\w+=|$)/.test(String(fs?.message ?? "")),
+    `3ci: no empty ip=/policy= assignments (got ${fs?.message})`);
+
+  // Terraform Cloud's gate expected a JSON:API `attributes` wrapper; the audit
+  // trail returns the documented element shape, so the whole trail reached the
+  // generic JSON fallback.
+  const tfc: any = parseLogLine(JSON.stringify({ id: "9f2b", version: "0", type: "Change",
+    timestamp: "2026-08-20T15:02:00Z",
+    auth: { accessor_id: "user-abc", description: "svc-deploy", type: "Team Token", organization_id: "org-acme" },
+    request: { id: "req-1" },
+    resource: { id: "ws-prod-payments", type: "workspace", action: "update",
+      meta: { attribute: "execution_mode", new_value: "local", old_value: "remote" } } }));
+  ok(String(tfc?.source ?? "") === "terraform-cloud" && tfc?.user === "svc-deploy",
+    `3ci: the audit element shape is Terraform Cloud (got ${tfc?.parserUsed}/${tfc?.user})`);
+  ok(/execution_mode: remote → local/.test(String(tfc?.message ?? "")) && tfc?.level === "warn",
+    `3ci: moving a workspace to LOCAL execution is not a setting change (got ${tfc?.level})`);
+
+  // Illumio's gate required `pce_fqdn`, which appears on the SIEM-export shape
+  // only, so a segmentation-POLICY change reached no Illumio parser.
+  const ill: any = parseLogLine(JSON.stringify({ href: "/orgs/1/events/9f2b",
+    timestamp: "2026-08-20T15:12:00Z", event_type: "sec_policy.update", status: "success",
+    created_by: { user: { username: "jrivera@acme.com", href: "/users/1" } },
+    action: { uuid: "a1", api_endpoint: "/api/v2/orgs/1/sec_policy", api_method: "POST",
+      src_ip: "10.4.9.31", http_status_code: 201 },
+    resource_changes: [{ resource: { rule_set: { name: "PCI-Segmentation" } }, change_type: "update" }] }));
+  ok(String(ill?.source ?? "") === "illumio" && ill?.user === "jrivera@acme.com",
+    `3ci: the auditable-events shape is Illumio (got ${ill?.parserUsed}/${ill?.user})`);
+  ok(ill?.fields?.policyName === "PCI-Segmentation" && ill?.sourceIp === "10.4.9.31",
+    `3ci: which rule set was edited, and from where (got ${JSON.stringify(ill?.fields)})`);
+  // On the API shape `action` is an OBJECT (the HTTP call), not a verdict —
+  // handing it to a string field would write "[object Object]" into the
+  // outcome column.
+  ok(typeof ill?.action !== "object" && !/object Object/.test(String(ill?.action ?? "")),
+    `3ci: an action object is not a verdict (got ${ill?.action})`);
+
+  // Armis appended every clause whether or not the record carried it.
+  const arm: any = parseLogLine(JSON.stringify({ alertId: 4412, type: "Policy Violation",
+    severity: "High", title: "Medical device communicating with external IP",
+    time: "2026-08-20T16:06:00Z", status: "Unhandled",
+    deviceIds: [991], policyTitle: "No External Comms for Medical",
+    destinationEndpoints: ["203.0.113.66"], sourceEndpoints: ["10.30.1.55"],
+    mitreAttackLabels: ["Exfiltration"] }));
+  ok(!/=\?(?:\s|$)/.test(String(arm?.message ?? "")),
+    `3ci: an absent field is absent, not a value of "?" (got ${arm?.message})`);
+  ok(arm?.sourceIp === "10.30.1.55" && arm?.destinationIp === "203.0.113.66",
+    `3ci: "communicating with an external IP" says with which (got ${arm?.sourceIp} → ${arm?.destinationIp})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

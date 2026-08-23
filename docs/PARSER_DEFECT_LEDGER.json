@@ -1324,6 +1324,54 @@
       "severity": "high",
       "status": "fixed",
       "hasRealisticFixture": true
+    },
+    {
+      "id": "eset-gate-claimed-a-cato-anti-malware-block",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "cato-json-gate-keyed-on-invented-vendor-markers",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "forescout-address-in-the-hostname-column",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "terraform-cloud-audit-element-shape-declined",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "illumio-gate-required-the-siem-export-only-field",
+      "severity": "high",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "armis-rendered-question-marks-and-dropped-both-endpoints",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": true
+    },
+    {
+      "id": "avast-and-splunk-uba-gates-named-no-vendor",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false
+    },
+    {
+      "id": "okta-and-jamf-left-a-canonical-slot-empty",
+      "severity": "medium",
+      "status": "fixed",
+      "hasRealisticFixture": false
     }
   ]
 }

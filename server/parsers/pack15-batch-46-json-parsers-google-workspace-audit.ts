@@ -3275,7 +3275,14 @@ export function parseChefInSpecJson(obj: any): NormalizedLog | null {
 // Avast/AVG Business JSON threat event
 //   { "threatName": "...", "type": "Malware", "action": "quarantined", "filePath": "...", "hostname": "...", "username": "..." }
 export function parseAvastAVGJson(obj: any): NormalizedLog | null {
-  if (!obj?.threatName && !obj?.threat_name) return null;
+  // Every alternative in these three guards is a key twenty or more other
+  // parsers also read — `threat_name`, `action`, `type` — so the combination
+  // identified no vendor at all and would claim the first AV-shaped record to
+  // reach it. Avast/AVG's console writes the CAMEL-case spellings; the
+  // snake_case ones are the generic form every other product uses. Gate on the
+  // vendor's own spelling, and go on READING both once the record is claimed,
+  // so nothing that already parsed loses a field.
+  if (!obj?.threatName) return null;
   if (!obj?.action && !obj?.result) return null;
   if (!obj?.type && !obj?.threatType) return null;
   const threatName = String(obj.threatName ?? obj.threat_name ?? "");

@@ -3096,20 +3096,54 @@ export function parseInsightConnect(line: string): NormalizedLog | null {
 export function parseForescout(line: string): NormalizedLog | null {
   if (_isJsonDoc(line)) return null;
   if (!/forescout|Forescout|CounterACT|counteract/i.test(line)) return null;
-  const ip = line.match(/ip[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
-  const host = line.match(/host[=:\s]+"?([^"',\s]+)/i)?.[1];
-  const action = line.match(/action[=:\s]+"?([^"',\s]+)/i)?.[1];
-  const policy = line.match(/policy[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
-  const isBlocked = /block|isolate|quarantine|deny/i.test(action || "");
+  // Explicit `=`/`:` only. The `\s` in these separator classes meant a bare
+  // space counted, so ordinary prose containing "host" or "policy" handed over
+  // its next word — the same trap the SAP parser had.
+  const ip = line.match(/\bip\s*[=:]\s*"?([0-9a-fA-F.:]+)/i)?.[1];
+  const hostRaw = line.match(/\bhost\s*[=:]\s*"?([^"',\s]+)/i)?.[1];
+  // CounterACT writes the endpoint's ADDRESS under `Host=`, so an IP was
+  // landing in the hostname column while `sourceIp` stayed empty — the two
+  // fields inverted, and the message rendered a bare `ip=` next to it.
+  const hostIsIp = hostRaw !== undefined && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostRaw);
+  const host = hostIsIp ? undefined : hostRaw;
+  // `[^"',\s]+` stopped at the space INSIDE the quoted value, so
+  // `Action="Assign to VLAN"` came back as "Assign" — a truncated verdict that
+  // no vocabulary recognises. Read the quoted form whole.
+  const action = line.match(/\baction\s*[=:]\s*"([^"]{1,64})"/i)?.[1]
+    ?? line.match(/\baction\s*[=:]\s*([^"',\s]+)/i)?.[1];
+  const policy = line.match(/\bpolicy\s*[=:]\s*"([^"]{1,200})"/i)?.[1]
+    ?? line.match(/\bpolicy\s*[=:]\s*([^"',\n]{1,200})/i)?.[1]?.trim();
+  // The RULE is why the policy matched — "Antivirus Not Running" — and it was
+  // dropped, so every match under one policy read identically.
+  const rule = line.match(/\brule\s*[=:]\s*"([^"]{1,200})"/i)?.[1];
+  const fsUser = line.match(/\buser\s*[=:]\s*"?([^"',\s]{1,128})/i)?.[1];
+  const segment = line.match(/\bsegment\s*[=:]\s*"([^"]{1,128})"/i)?.[1];
+  // Reassigning a non-compliant endpoint to a remediation VLAN IS an
+  // enforcement action; only the explicit block words were being counted.
+  const isBlocked = /block|isolate|quarantine|deny|assign to vlan|restrict/i.test(action || "");
   return {
     timestamp: new Date(),
     source: "forescout",
     level: isBlocked ? "warn" : "info",
     category: "nac",
-    message: `${action || "event"} host=${host || ""} ip=${ip || ""} policy=${policy || ""}`,
-    sourceIp: safeIp(ip),
+    // Only what the record carried — this used to append `host= ip= policy=`
+    // whether or not any of them was known.
+    message: [action || "event",
+              rule ? `rule="${rule}"` : "",
+              policy ? `policy="${policy}"` : "",
+              host ? `host=${host}` : "",
+              ip ?? (hostIsIp ? hostRaw : undefined) ? `ip=${ip ?? hostRaw}` : "",
+              fsUser ? `user=${fsUser}` : "",
+              segment ? `segment=${segment}` : ""].filter(Boolean).join(" "),
+    sourceIp: safeIp(ip ?? (hostIsIp ? hostRaw : undefined)),
     hostname: host,
+    user: safeUser(fsUser),
     action: action?.toLowerCase(),
+    fields: {
+      ...(rule ? { ruleName: rule.slice(0, 200) } : {}),
+      ...(policy ? { policyName: policy.slice(0, 200) } : {}),
+      ...(segment ? { site: segment.slice(0, 128) } : {}),
+    },
     rawLine: line,
     parserUsed: "forescout",
   };
